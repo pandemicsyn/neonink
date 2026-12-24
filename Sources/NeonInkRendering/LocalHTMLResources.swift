@@ -49,6 +49,15 @@ struct LocalHTMLPage: Sendable {
             let ext = url.pathExtension.lowercased()
             switch ext {
             case "js", "mjs": mime = "text/javascript"
+            case "download" where url.deletingPathExtension().pathExtension.lowercased() == "js":
+                mime = "text/javascript"
+            case "":
+                // Saved webpages often have extensionless images. Only expose
+                // recognized image bytes, never arbitrary extensionless files.
+                guard let asset = ICloudDrive.$current.withValue(drive, operation: { files.openLocalAsset(path) }),
+                      let header = try? asset.read(0..<min(12, asset.length)),
+                      let type = Self.imageMIME(header) else { return nil }
+                return LocalHTMLResponse(asset: asset, request: request, mime: type)
             case "css": mime = "text/css"
             case "woff", "woff2", "ttf", "otf": mime = "font/" + ext
             case "vtt": mime = "text/vtt"
@@ -63,6 +72,14 @@ struct LocalHTMLPage: Sendable {
         let asset = ICloudDrive.$current.withValue(drive) { files.openLocalAsset(path) }
         guard let asset, !isDocument || asset.length <= DocumentLoader.defaultMaxRenderBytes else { return nil }
         return LocalHTMLResponse(asset: asset, request: request, mime: mime)
+    }
+
+    private static func imageMIME(_ header: Data) -> String? {
+        if header.starts(with: [0x89, 0x50, 0x4E, 0x47, 13, 10, 26, 10]) { return "image/png" }
+        if header.starts(with: [0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
+        if header.starts(with: "GIF87a".utf8) || header.starts(with: "GIF89a".utf8) { return "image/gif" }
+        if header.starts(with: "RIFF".utf8), header.dropFirst(8).starts(with: "WEBP".utf8) { return "image/webp" }
+        return nil
     }
 }
 
@@ -110,6 +127,7 @@ struct LocalHTMLResponse: Sendable {
 @MainActor
 final class LocalHTMLResources: NSObject, WKURLSchemeHandler {
     var page: LocalHTMLPage?
+    var onUnavailableAsset: ((URL) -> Void)?
     private var loading: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
@@ -126,6 +144,9 @@ final class LocalHTMLResources: NSObject, WKURLSchemeHandler {
             guard let self, !Task.isCancelled else { return }
             guard self.page?.url == page.url, let result else {
                 task.didFailWithError(URLError(.resourceUnavailable))
+                if let url = request.url, url.host == page.url.host, !page.matches(url) {
+                    self.onUnavailableAsset?(page.url)
+                }
                 return
             }
             task.didReceive(result.response)
@@ -137,6 +158,7 @@ final class LocalHTMLResources: NSObject, WKURLSchemeHandler {
                 guard !Task.isCancelled else { return }
                 guard self.page?.url == page.url, let data else {
                     task.didFailWithError(URLError(.resourceUnavailable))
+                    self.onUnavailableAsset?(page.url)
                     return
                 }
                 task.didReceive(data)

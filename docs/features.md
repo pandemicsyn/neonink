@@ -171,6 +171,8 @@ Open an HTML file to preview it without leaving Neon Ink. JavaScript runs by def
 
 HTML previews are read-only and block network access. You can select text, add private notes and share comments with either setting. Text inside a web component’s shadow tree can’t be annotated. Choose **Approve** in Review to approve the current revision.
 
+**Local assets in the development build.** Use relative paths such as `images/plot.png` for pictures, styles, scripts, fonts and media. Keep these files downloaded inside the library, outside hidden or excluded folders such as `vendor` and `build`. The preview blocks symbolic links and absolute `file://` URLs, even when they point inside the library. If a page looks incomplete, check its paths and use Finder to download any needed files from iCloud.
+
 ## Mermaid diagrams
 
 Add a fenced `mermaid` block to a Markdown note. The surrounding text appears first, so you can keep reading while the diagram loads.

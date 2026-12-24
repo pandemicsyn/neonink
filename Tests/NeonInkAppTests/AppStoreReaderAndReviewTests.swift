@@ -944,11 +944,12 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
             let file = try writeUTF8(markdown, to: "Iceland/Lagoon.md", in: root)
             try writeTinyPNG(to: "Iceland/Sky.png", in: root)
             let requests = Mutex<[String]>([])
-            let drive = ICloudDrive(metadata: { url in
+            let metadata: @Sendable (URL) -> ICloudMetadata = { url in
                 let name = url.lastPathComponent
                 let offline = ["Lagoon.md", "Waterfalls.md", "Sky.png"].contains(name) && !requests.withLock { $0.contains(name) }
                 return ICloudMetadata(isUbiquitous: true, availability: offline ? .cloudOnly : .local)
-            }, startDownload: { url in requests.withLock { $0.append(url.lastPathComponent) } })
+            }
+            let drive = ICloudDrive(metadata: metadata, startDownload: { url in requests.withLock { $0.append(url.lastPathComponent) } })
             let (store, _, _) = try makeStore(appSupportDir: folder.appendingPathComponent("Profile"))
             defer { store.shutdownMonitoring() }
             try await ICloudDrive.$current.withValue(drive) {
@@ -986,6 +987,21 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
                 XCTAssertTrue(store.renderedDocument?.attributedString.string.contains("\u{fffc}") == true)
                 XCTAssertEqual(requests.withLock { $0 }, ["Lagoon.md", "Sky.png"])
                 XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), markdown)
+
+                // A fresh reader has no cached render and no network access.
+                let offline = ICloudDrive(metadata: metadata, startDownload: { _ in
+                    XCTFail("An offline reopen should use both local copies")
+                    throw ICloudDownloadError.unavailable
+                })
+                try await ICloudDrive.$current.withValue(offline) {
+                    let (reader, _, _) = try makeStore(appSupportDir: folder.appendingPathComponent("Offline"), libraries: [library])
+                    defer { reader.shutdownMonitoring() }
+                    reader.openDocument(result.id)
+                    await flushDocumentWork(reader)
+                    XCTAssertEqual(reader.loadedDocument?.sourceText, markdown)
+                    XCTAssertTrue(reader.renderedDocument?.attributedString.string.contains("\u{fffc}") == true)
+                    XCTAssertNil(reader.documentDownload)
+                }
             }
         }
     }

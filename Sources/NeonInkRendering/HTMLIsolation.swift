@@ -166,6 +166,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     private let navigationLoadHandler: NavigationLoadHandler?
     private let library: LibraryRecord?
     private var localPage: LocalHTMLPage?
+    private var reportedMissingAssets = false
     private var requestGeneration: UInt64 = 0
     /// WebKit keeps rules on the user content controller across detach/reattach.
     /// Retain just our last rule per live controller, without retaining the WebView.
@@ -262,6 +263,8 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
 
         requestGeneration &+= 1
         let generation = requestGeneration
+        reportedMissingAssets = false
+        localPage = nil
         activeDocumentURL = documentURL
         activeLibraryRootURL = libraryRootURL
         activeContentRevision = contentRevision
@@ -289,7 +292,6 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         // Even a local HTML file can refer to an offloaded asset elsewhere
         // under the same root. All on-disk pages share the guarded loader.
         let guarded = navigationLoadHandler == nil
-        localPage = nil
         if guarded {
             guard let page = LocalHTMLPage(target: target, library: library, drive: .current) else {
                 unloadActivePageIfNeeded(in: webView)
@@ -520,6 +522,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
             navigation = navigationLoadHandler(webView, target.documentURL, target.libraryRootURL)
         } else if let localPage, let handler = webView.configuration.urlSchemeHandler(forURLScheme: HTMLIsolation.resourceScheme) as? LocalHTMLResources {
             handler.page = localPage
+            handler.onUnavailableAsset = { [weak self] page in self?.reportMissingAssets(for: page) }
             navigation = webView.load(URLRequest(url: localPage.url))
         } else {
             navigation = nil
@@ -545,6 +548,25 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     private func reportBlockedNavigation(_ message: String) {
         DispatchQueue.main.async { [weak self] in
             self?.onBlockedNavigation?(message)
+        }
+    }
+
+    private func reportMissingAssets(for page: URL) {
+        guard page == localPage?.url, !reportedMissingAssets else { return }
+        reportedMissingAssets = true
+        onBlockedNavigation?("Some files couldn’t load. Use relative paths to downloaded files inside the library.")
+    }
+
+    /// Absolute file URLs are blocked before they reach the scheme handler.
+    /// Query the isolated DOM for a single bit, never a path or any page text.
+    private func checkFileReferences(in webView: WKWebView, page: URL) {
+        guard !reportedMissingAssets, onBlockedNavigation != nil else { return }
+        let check = """
+        document.querySelector('base[href^="file:" i], link[href^="file:" i], [src^="file:" i], [poster^="file:" i], [srcset*="file:" i]') !== null
+        """
+        webView.evaluateJavaScript(check, in: nil, in: .defaultClient) { [weak self] result in
+            guard case let .success(found) = result, found as? Bool == true else { return }
+            self?.reportMissingAssets(for: page)
         }
     }
 
@@ -701,6 +723,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
 
         let finishedRevision = activeContentRevision
         clearPendingNavigationState()
+        if let localPage { checkFileReferences(in: webView, page: localPage.url) }
         onNavigationDidFinish?(localPage == nil ? webView.url : context.documentURL)
         onDocumentNavigationDidFinish?(context.documentURL, finishedRevision)
     }

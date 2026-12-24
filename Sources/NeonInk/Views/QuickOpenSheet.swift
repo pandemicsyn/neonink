@@ -119,7 +119,7 @@ struct QuickOpenSheet: View {
                         Button(store.libraryLabel(for: library)) { scope = .local }
                         Button("All Libraries") { scope = .all }
                     } label: {
-                        Label(searchLocation, systemImage: "folder")
+                        Label(searchLocation, systemImage: store.latestSnapshotsByLibrary[library]?.isICloudDrive == true ? "icloud" : "folder")
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 300, alignment: .leading)
