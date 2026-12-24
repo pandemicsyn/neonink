@@ -946,6 +946,9 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         let start = DocumentID(libraryID: library.id, relativePath: "Start.md")
         let attempts = Mutex<[String]>([])
         let drive = ICloudDrive(metadata: { url in
+            guard ["Blue hour.png", "Route.pdf", "Model.stl"].contains(url.lastPathComponent) else {
+                return ICloudMetadata(isUbiquitous: true, availability: .local)
+            }
             let ready = url.lastPathComponent == "Blue hour.png" && attempts.withLock { $0.count == 2 }
             return ICloudMetadata(isUbiquitous: true, availability: ready ? .local : .cloudOnly)
         }, startDownload: { url in
@@ -960,19 +963,30 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
             let text = try XCTUnwrap(store.renderedDocument?.attributedString)
             let action = try XCTUnwrap(text.attribute(.link, at: 0, effectiveRange: nil) as? URL)
             XCTAssertEqual(AttachmentAction.target(action.absoluteString, from: start), "Blue hour.png")
+            store.handleLinkTap(rawHref: "Blue%20hour.png")
+            XCTAssertEqual(store.linkSheet?.singleAttachment?.relativePath, "Blue hour.png")
+            XCTAssertNil(store.pendingLinkChoice?.inlineImageDownload)
+            store.linkSheet = nil
             store.handleLinkTap(rawHref: action.absoluteString)
+            XCTAssertNil(store.linkSheet)
+            store.cancelPendingOpen()
+            XCTAssertNil(store.pendingLinkChoice)
+            store.handleLinkTap(rawHref: action.absoluteString)
+            store.linkSheet = nil
             let choice = try XCTUnwrap(store.pendingLinkChoice)
             let target = try XCTUnwrap(choice.singleAttachment)
+            XCTAssertEqual(choice.inlineImageDownload, target)
             let transfer = AttachmentTransfer()
             await transfer.update(store: store, choice: choice, target: target, download: false)
             XCTAssertEqual(transfer.state, .cloudOnly)
             XCTAssertTrue(attempts.withLock { $0.isEmpty })
-            await transfer.update(store: store, choice: choice, target: target, download: true)
+            await transfer.downloadInlineImage(store: store, choice: choice)
             XCTAssertEqual(transfer.state, .failed)
-            await transfer.update(store: store, choice: choice, target: target, download: true)
+            XCTAssertEqual(store.pendingLinkChoice?.id, choice.id)
+            await transfer.downloadInlineImage(store: store, choice: choice)
             XCTAssertEqual(transfer.state, .local)
             await store.renderTask?.value
-            XCTAssertEqual(store.pendingLinkChoice?.id, choice.id)
+            XCTAssertNil(store.pendingLinkChoice)
             let updated = try XCTUnwrap(store.renderedDocument?.attributedString.string)
             XCTAssertEqual(updated.filter { $0 == "\u{fffc}" }.count, 2, updated)
             XCTAssertTrue(updated.contains("Route.pdf  ·  Download"), updated)
@@ -980,7 +994,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
             XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
             store.handleLinkTap(rawHref: "Model.stl")
             XCTAssertNil(store.activeSTLPreview)
-            XCTAssertEqual(store.pendingLinkChoice?.singleAttachment?.relativePath, "Model.stl")
+            XCTAssertEqual(store.linkSheet?.singleAttachment?.relativePath, "Model.stl")
             store.pendingLinkChoice = nil
             store.handleLinkTap(rawHref: try XCTUnwrap(WikiLink.matches("![[Route.pdf]]").first).href)
             await store.wikiTask?.value

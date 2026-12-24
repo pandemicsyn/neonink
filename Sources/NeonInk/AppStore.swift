@@ -2759,6 +2759,7 @@ public final class AppStore {
     }
 
     func cancelPendingOpen() {
+        if pendingLinkChoice?.inlineImageDownload != nil { pendingLinkChoice = nil }
         documentDownload = nil
         openPreflightTask?.cancel()
         openPreflightTask = nil

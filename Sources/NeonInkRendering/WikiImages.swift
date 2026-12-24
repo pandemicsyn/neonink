@@ -12,14 +12,17 @@ package enum AttachmentAction {
         prefix + source.libraryID.uuidString + "/" + Data(source.relativePath.utf8).base64EncodedString() + ":"
     }
 
-    static func download(_ path: String, from source: DocumentID) -> String {
-        key(source) + MarkdownAttachment.href(for: path)
+    static func download(_ path: String, from source: DocumentID, inlineImage: Bool = false) -> String {
+        key(source) + (inlineImage ? "image:" : "file:") + MarkdownAttachment.href(for: path)
     }
 
-    package static func target(_ href: String, from source: DocumentID) -> String? {
+    package static func target(_ href: String, from source: DocumentID, imageOnly: Bool = false) -> String? {
         let start = key(source)
         guard href.hasPrefix(start) else { return nil }
-        return MarkdownAttachment.path(String(href.dropFirst(start.count)), from: source.relativePath)
+        let action = href.dropFirst(start.count)
+        let kind = action.hasPrefix("image:") ? "image:" : "file:"
+        guard action.hasPrefix(kind), !imageOnly || kind == "image:" else { return nil }
+        return MarkdownAttachment.path(String(action.dropFirst(kind.count)), from: source.relativePath)
     }
 }
 
@@ -112,7 +115,8 @@ public actor WikiImages {
         }
         switch availability {
         case .cloudOnly:
-            return AttachmentDisplay(title: (path as NSString).lastPathComponent, href: AttachmentAction.download(path, from: context.source), status: "Download")
+            let action = AttachmentAction.download(path, from: context.source, inlineImage: preview)
+            return AttachmentDisplay(title: (path as NSString).lastPathComponent, href: action, status: "Download")
         case .downloading: result.status = "Downloading…"
         case .missing: result.status = "File not found"
         case .inaccessible: result.status = "Access denied"

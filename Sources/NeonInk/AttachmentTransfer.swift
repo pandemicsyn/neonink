@@ -3,6 +3,15 @@ import NeonInkRendering
 import SwiftUI
 
 extension AppStore {
+    /// A renderer's explicit image request stays in the reader. A regular link
+    /// to that same file still opens the sheet and never starts a download.
+    var linkSheet: LinkChoice? {
+        get { pendingLinkChoice?.inlineImageDownload == nil ? pendingLinkChoice : nil }
+        set {
+            if pendingLinkChoice?.inlineImageDownload == nil { pendingLinkChoice = newValue }
+        }
+    }
+
     func presentAttachment(_ href: String, source: DocumentID, library: LibraryRecord) -> Bool {
         let download = AttachmentAction.target(href, from: source)
         guard let path = download ?? MarkdownAttachment.path(href, from: source.relativePath) else { return false }
@@ -37,6 +46,13 @@ final class AttachmentTransfer {
     }
 
     private(set) var state: State = .checking
+
+    func downloadInlineImage(store: AppStore, choice: LinkChoice) async {
+        guard let target = choice.inlineImageDownload else { return }
+        await update(store: store, choice: choice, target: target, download: true)
+        guard !Task.isCancelled, store.pendingLinkChoice?.id == choice.id else { return }
+        if state == .local || state == .changed { store.pendingLinkChoice = nil }
+    }
 
     func update(store: AppStore, choice: LinkChoice, target: DocumentID, download: Bool) async {
         guard store.canAccessAttachment(target, choice: choice) else { state = .changed; return }

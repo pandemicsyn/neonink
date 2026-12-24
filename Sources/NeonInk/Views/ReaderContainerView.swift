@@ -82,6 +82,8 @@ struct ReaderContainerView: View {
         VStack(spacing: 0) {
             if let download = store.documentDownload {
                 DocumentDownloadNotice(store: store, download: download).id(download.request.id)
+            } else if let choice = store.pendingLinkChoice, let target = choice.inlineImageDownload {
+                InlineImageDownload(store: store, choice: choice, target: target).id(choice.id).zIndex(1)
             }
             if store.isPresentingWhatsNew {
                 whatsNewContainer(colors: store.activeColors)

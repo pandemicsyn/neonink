@@ -33,11 +33,8 @@ struct DocumentDownloadNotice: View {
         let colors = store.activeColors
         let waiting = download.phase == .waiting
         if !waiting || slow {
-            HStack(spacing: 10) {
-                Image(systemName: download.phase == .ready ? "checkmark.circle" : waiting ? "icloud" : "icloud.and.arrow.down")
-                    .accessibilityHidden(true)
-                Text(message).lineLimit(3).truncationMode(.middle)
-                Spacer(minLength: 0)
+            let symbol = download.phase == .ready ? "checkmark.circle" : waiting ? "icloud" : "icloud.and.arrow.down"
+            DownloadNoticeRow(store: store, symbol: symbol, message: message) {
                 if waiting {
                     Button(action) { store.cancelPendingOpen() }
                         .help("Stop waiting for this file. iCloud may finish downloading it.")
@@ -47,11 +44,6 @@ struct DocumentDownloadNotice: View {
                         .labelStyle(.iconOnly).buttonStyle(.plain)
                 }
             }
-            .controlSize(.small).font(.callout)
-            .foregroundStyle(colors.text.swiftUIColor)
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(colors.sidebarBackground.swiftUIColor)
-            .overlay(alignment: .bottom) { Divider() }
             .overlay(alignment: .top) {
                 if waiting {
                     ReaderAurora(accent: colors.accent.swiftUIColor, label: "Downloading from iCloud", delay: .zero)
@@ -64,5 +56,26 @@ struct DocumentDownloadNotice: View {
                     if !Task.isCancelled { slow = true }
                 }
         }
+    }
+}
+
+struct DownloadNoticeRow<Actions: View>: View {
+    let store: AppStore
+    let symbol: String
+    let message: String
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).accessibilityHidden(true)
+            Text(message).lineLimit(3).truncationMode(.middle)
+            Spacer(minLength: 0)
+            actions
+        }
+        .controlSize(.small).font(.callout)
+        .foregroundStyle(store.activeColors.text.swiftUIColor)
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(store.activeColors.sidebarBackground.swiftUIColor)
+        .overlay(alignment: .bottom) { Divider() }
     }
 }

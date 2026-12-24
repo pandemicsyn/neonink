@@ -8,6 +8,49 @@ extension LinkChoice {
         guard candidates.count == 1, let target = candidates.first, target.isWikiAttachment else { return nil }
         return target
     }
+
+    var inlineImageDownload: DocumentID? {
+        guard let target = singleAttachment, AttachmentAction.target(href, from: source, imageOnly: true) == target.relativePath else { return nil }
+        return target
+    }
+}
+
+struct InlineImageDownload: View {
+    let store: AppStore
+    let choice: LinkChoice
+    let target: DocumentID
+    @State private var transfer = AttachmentTransfer()
+    @State private var attempt = 0
+
+    private var failure: String? {
+        let name = target.fileName
+        switch transfer.state {
+        case .missing: return "Can’t find “\(name)”. Check its location in Finder."
+        case .inaccessible: return "Can’t access “\(name)”. Check file permissions."
+        case .unavailable: return "“\(name)” isn’t available on this Mac. Check its status in Finder."
+        case .cloudOnly, .failed: return "Couldn’t download “\(name)”. Check your connection."
+        default: return nil
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let failure {
+                DownloadNoticeRow(store: store, symbol: "icloud.and.arrow.down", message: failure) {
+                    Button("Retry") { attempt += 1 }
+                    Button("Dismiss", systemImage: "xmark") { store.pendingLinkChoice = nil }
+                        .labelStyle(.iconOnly).buttonStyle(.plain)
+                }
+            } else {
+                Color.clear.frame(height: 0)
+                    .overlay(alignment: .top) {
+                        ReaderAurora(accent: store.activeColors.accent.swiftUIColor, label: "Downloading image from iCloud")
+                            .frame(height: 32)
+                    }
+            }
+        }
+        .task(id: attempt) { await transfer.downloadInlineImage(store: store, choice: choice) }
+    }
 }
 
 struct AttachmentPreview: View {
@@ -52,8 +95,7 @@ struct AttachmentPreview: View {
                 case .local:
                     if !target.canOpenWikiAttachment { Text("Open this file from Finder.").foregroundStyle(.secondary) }
                 case .cloudOnly: Label("This file is in iCloud Drive.", systemImage: "icloud")
-                case .downloading:
-                    HStack { ProgressView().controlSize(.small); Text("Downloading from iCloud Drive…") }
+                case .downloading: Label("Downloading from iCloud Drive…", systemImage: "icloud")
                 case .missing: Text("File not found. Check its name and folder.")
                 case .inaccessible: Text("Neon Ink can’t access this file. Check its permissions in Finder.")
                 case .unavailable: Text("This file isn’t available on this Mac. Check its status in Finder.")
@@ -76,6 +118,11 @@ struct AttachmentPreview: View {
             }
         }
         .padding(22).frame(width: 460)
+        .overlay(alignment: .top) {
+            if transfer.state == .downloading {
+                ReaderAurora(accent: store.activeColors.accent.swiftUIColor, label: "Downloading from iCloud")
+            }
+        }
         .task(id: attempt) {
             let requested = attempt == 0 ? AttachmentAction.target(choice.href, from: choice.source) == target.relativePath :
                 transfer.state == .cloudOnly || transfer.state == .failed
