@@ -287,6 +287,10 @@ extension AppStore {
 
     func organize(_ id: DocumentID, action: LibraryItemPlan.Action, directory: String = "", rename: Bool = false) {
         guard !organizingItem, creation == nil, let library = library(for: id.libraryID) else { return }
+        if latestSnapshotsByLibrary[id.libraryID]?.isAwaitingContent(id) == true {
+            showBanner("Make “\(id.fileName)” available on this Mac before organizing it.", kind: .warning)
+            return
+        }
         guard let window = activateItemReader() else { return }
         itemFeedback.pendingAnnouncement = nil
         organizingItem = true

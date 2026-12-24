@@ -46,6 +46,7 @@ struct VaultPreview: Sendable {
     private(set) var firstRequired: (path: String, reveal: URL)?
     var destination: Destination?
     var problem: String?
+    var cloudDocuments = 0
     var markdown = 0
     var html = 0
     var excluded: [String] = []
@@ -109,17 +110,14 @@ struct VaultPreview: Sendable {
         }
 
         let result = LibraryFileSystem.scanLibrary(library) { file, path, values, excluded in
-            if values.isRegularFile == true, file.lastPathComponent.hasPrefix("."), file.pathExtension == "icloud" {
-                let original = String(file.deletingPathExtension().lastPathComponent.dropFirst())
-                let parent = (path as NSString).deletingLastPathComponent
-                let restored = (parent as NSString).appendingPathComponent(original)
-                if !LibraryFileSystem.isPathExcluded(relativePath: restored, exclusions: library.exclusions) {
-                    preview.recordUnavailable(restored, directory: false, reveal: file.deletingLastPathComponent())
-                }
-                return false
-            }
             if excluded {
                 if values.isDirectory == true { preview.excluded.append(path) }
+                return false
+            }
+            if values.isRegularFile == true,
+               ICloudDrive.logicalName(forPlaceholder: file.lastPathComponent) != nil || ICloudDrive.current.metadata(at: file).needsDownload {
+                if DocumentFormat.from(fileExtension: (path as NSString).pathExtension) != nil { return true }
+                preview.attachments.append(path)
                 return false
             }
             guard isLocal(file) else {
@@ -132,6 +130,7 @@ struct VaultPreview: Sendable {
         case .failure(let error):
             preview.problem = error.localizedDescription
         case .success(let items):
+            preview.cloudDocuments = items.count(where: \.isCloudOnly)
             preview.markdown = items.count { $0.format == .markdown }
             preview.html = items.count - preview.markdown
         }
@@ -154,10 +153,7 @@ struct VaultPreview: Sendable {
     }
 
     private static func locallyAvailable(_ url: URL) -> Bool {
-        var info = stat()
-        guard lstat(url.path, &info) == 0, info.st_flags & UInt32(SF_DATALESS) == 0,
-              FileManager.default.isReadableFile(atPath: url.path) else { return false }
-        return (try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]))?.ubiquitousItemDownloadingStatus != .notDownloaded
+        ICloudDrive.current.metadata(at: url).isLocal && FileManager.default.isReadableFile(atPath: url.path)
     }
 
     /// Syncing optional files and reading positions cannot change the decision.

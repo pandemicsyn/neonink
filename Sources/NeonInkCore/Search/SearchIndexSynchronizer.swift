@@ -62,6 +62,16 @@ private enum BoundedDocumentReader {
         matching indexed: SearchIndex.IndexedDocument? = nil,
         onRead: () -> Void = {}
     ) -> Source? {
+        try? ICloudDrive.withoutMaterializing {
+            guard ICloudDrive.current.metadata(at: fileURL).isLocal else { return nil }
+            return readLocal(fileURL, maxFileBytes: maxFileBytes, scanned: scanned, indexed: indexed, onRead: onRead)
+        }
+    }
+
+    private static func readLocal(
+        _ fileURL: URL, maxFileBytes: Int, scanned: DocumentSnapshot?, indexed: SearchIndex.IndexedDocument?,
+        onRead: () -> Void
+    ) -> Source? {
         guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
             return nil
         }
@@ -372,7 +382,7 @@ public extension SearchIndex {
         } else {
             inventory = nil
             allowedItems = try LibraryFileSystem.scanLibrary(library).get().filter {
-                !SearchExclusions.isExcluded(relativePath: $0.relativePath, in: library)
+                !$0.isCloudOnly && !SearchExclusions.isExcluded(relativePath: $0.relativePath, in: library)
             }
         }
         return try performTransaction {
@@ -503,7 +513,7 @@ public extension SearchIndex {
                 }
 
                 let allowedItems = scannedItems.filter {
-                    !SearchExclusions.isExcluded(relativePath: $0.relativePath, in: library)
+                    !$0.isCloudOnly && !SearchExclusions.isExcluded(relativePath: $0.relativePath, in: library)
                 }
 
                 summaries.append(try indexDocuments(

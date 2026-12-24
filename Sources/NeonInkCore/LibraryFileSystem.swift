@@ -364,9 +364,24 @@ public extension LibraryFileSystem {
     }
 
     /// Preview clients return false to prune unavailable entries before descending.
-    /// Normal scans retain Foundation's hidden-file filtering and incur no availability probes.
+    /// Inspect hidden names only to recognize OS-confirmed legacy iCloud placeholders.
     static func scanLibrary(
         _ library: LibraryRecord, folders: inout Set<String>, preview: ScanPreview? = nil
+    ) -> Result<[DocumentItem], LibraryScanError> {
+        var unlisted = Set<String>()
+        return scanLibrary(library, folders: &folders, unlisted: &unlisted, preview: preview)
+    }
+
+    internal static func scanLibrary(
+        _ library: LibraryRecord, folders: inout Set<String>, unlisted: inout Set<String>, preview: ScanPreview? = nil
+    ) -> Result<[DocumentItem], LibraryScanError> {
+        (try? ICloudDrive.withoutMaterializing {
+            discover(library, folders: &folders, unlisted: &unlisted, preview: preview)
+        }) ?? .failure(.unreadable(library.rootPath))
+    }
+
+    private static func discover(
+        _ library: LibraryRecord, folders: inout Set<String>, unlisted: inout Set<String>, preview: ScanPreview?
     ) -> Result<[DocumentItem], LibraryScanError> {
         let canonicalRoot = canonicalDirectoryURL(for: library.rootURL)
         var isDir: ObjCBool = false
@@ -390,13 +405,15 @@ public extension LibraryFileSystem {
             .contentModificationDateKey
         ]
 
-        if preview != nil { resourceKeys.append(.isHiddenKey) }
+        resourceKeys.append(.isHiddenKey)
         var enumerationError: LibraryScanError?
+        var deferredFolders = Set<String>()
+        defer { unlisted.formUnion(deferredFolders) }
 
         guard let enumerator = FileManager.default.enumerator(
             at: canonicalRoot,
             includingPropertiesForKeys: resourceKeys,
-            options: preview == nil ? [.skipsHiddenFiles, .skipsPackageDescendants] : [.skipsPackageDescendants],
+            options: [.skipsPackageDescendants],
             errorHandler: { failingURL, error in
                 if Task.isCancelled {
                     enumerationError = .cancelled
@@ -411,6 +428,13 @@ public extension LibraryFileSystem {
                    !candidateRel.isEmpty,
                    isPathExcluded(relativePath: candidateRel, normalizedExclusions: normalized, isDirectory: true) {
                     return true
+                }
+                if let candidateRel, !candidateRel.isEmpty, preview == nil {
+                    let status = ICloudDrive.current.metadata(at: failingURL)
+                    if status.needsDownload || status.availability == .unavailable {
+                        deferredFolders.insert(candidateRel)
+                        return true
+                    }
                 }
                 enumerationError = .unreadable(failingURL.path)
                 return false
@@ -431,7 +455,7 @@ public extension LibraryFileSystem {
             }
 
             let standardized = fileURL.standardizedFileURL
-            let relPath = standardized.pathComponents.dropFirst(rootComponentsCount).joined(separator: "/")
+            var relPath = standardized.pathComponents.dropFirst(rootComponentsCount).joined(separator: "/")
 
             let values: URLResourceValues
             do {
@@ -452,29 +476,39 @@ public extension LibraryFileSystem {
             }
             guard !relPath.isEmpty else { continue }
 
-            if let preview {
-                let excluded = values.isHidden == true || isPathExcluded(
-                    relativePath: relPath, normalizedExclusions: normalized, isDirectory: values.isDirectory == true
-                )
-                if !preview(fileURL, relPath, values, excluded) || excluded {
-                    if values.isDirectory == true { enumerator.skipDescendants() }
-                    continue
-                }
+            var name = fileURL.lastPathComponent
+            let placeholder = values.isRegularFile == true ? ICloudDrive.logicalName(forPlaceholder: name) : nil
+            if let placeholder {
+                name = placeholder
+                relPath = ((relPath as NSString).deletingLastPathComponent as NSString).appendingPathComponent(name)
+                guard !isPathExcluded(relativePath: relPath, normalizedExclusions: normalized),
+                      ICloudDrive.current.metadata(at: fileURL).checkingDataless(true).needsDownload else { continue }
+                // A physical sibling (including a hidden file or symlink) takes precedence.
+                var sibling = stat()
+                guard lstat(canonicalRoot.appendingPathComponent(relPath, isDirectory: false).path, &sibling) != 0,
+                      errno == ENOENT else { continue }
             }
-            let name = fileURL.lastPathComponent
+            let excluded = (placeholder == nil && values.isHidden == true) || isPathExcluded(
+                relativePath: relPath, normalizedExclusions: normalized, isDirectory: values.isDirectory == true
+            )
+            if preview?(fileURL, relPath, values, excluded) == false || excluded {
+                if values.isDirectory == true { enumerator.skipDescendants() }
+                continue
+            }
             if values.isDirectory == true {
-                if isPathExcluded(relativePath: relPath, normalizedExclusions: normalized, isDirectory: true) {
-                    enumerator.skipDescendants()
-                } else if values.isPackage != true {
+                if values.isPackage != true {
                     folders.insert(relPath)
+                    let metadata = ICloudDrive.current.metadata(at: fileURL)
+                    if metadata.needsDownload || metadata.availability == .unavailable {
+                        unlisted.insert(relPath)
+                        enumerator.skipDescendants()
+                    }
                 }
                 continue
             }
             guard values.isRegularFile == true,
-                  !isPathExcluded(relativePath: relPath, normalizedExclusions: normalized, isDirectory: false),
-                  let format = DocumentFormat.from(fileExtension: fileURL.pathExtension) else {
-                continue
-            }
+                  let format = DocumentFormat.from(fileExtension: (name as NSString).pathExtension) else { continue }
+            let cloudOnly = placeholder != nil || ICloudDrive.current.metadata(at: fileURL).needsDownload
 
             let docID = DocumentID(libraryID: library.id, relativePath: relPath)
             let stem = (name as NSString).deletingPathExtension
@@ -489,7 +523,8 @@ public extension LibraryFileSystem {
                     directoryPath: dirPath,
                     format: format,
                     fileSize: Int64(values.fileSize ?? 0),
-                    modifiedAt: values.contentModificationDate
+                    modifiedAt: values.contentModificationDate,
+                    isCloudOnly: cloudOnly
                 )
             )
         }

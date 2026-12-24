@@ -41,7 +41,7 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 
 **Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** Neon Ink will recognize any library in iCloud Drive, whether you add an ordinary folder or open an Obsidian vault in place. macOS handles syncing.
 
-- **Find your files.** A cloud in the sidebar will identify a library in iCloud Drive. In the document list, a cloud with a down arrow will mark files that need downloading. The download icon will disappear once the file is on this Mac.
+- **Find your files.** A cloud in the sidebar identifies libraries in iCloud Drive. Browse folders or use Quick Open to find a document by name or path. A cloud with a down arrow in the document list means the file still needs to download. Full-text search includes only files on this Mac.
 - **Open one note.** Find a document by name or path and open it to download just that file. Keep reading while you wait, or choose **Cancel** to stay on the current note. If the download fails, reconnect and choose **Retry**. Restoring a window won’t download notes. Full-text search will index local content only. Browsing, background scans and agent checks will leave other files in iCloud.
 - **Choose which attachments to download.** In Read or Live, choose **Download** beside an embedded photo or PDF to fetch just that file. For a file link, open its options first. If several folders match, choose one. Images appear in the note when ready. Choose **Open** or **Reveal in Finder** separately. If the download fails, choose **Retry** without leaving your note. Missing files and permission problems have separate messages. Use a direct path inside the library. Hidden items, excluded paths and symbolic links are skipped.
 - **Work offline.** Local files will remain available without a connection. To keep a whole folder on this Mac, use [Keep Downloaded in Finder](https://support.apple.com/guide/mac-help/work-with-folders-and-files-in-icloud-drive-mchl1a02d711/mac). Library exclusions and agent permissions will still apply.
@@ -80,7 +80,7 @@ Choose **Import Obsidian Vaults…** during setup, from **+** beside Libraries o
 
 Select a location from Obsidian’s local list and press Return to preview it. Check the parent names beside matching vault names or use **Browse** to find another folder. You can choose any notes folder, even without Obsidian installed. Neon Ink checks only the folder you choose.
 
-Review excluded folders and unavailable files before adding the library. If a document or folder is waiting for iCloud, choose **Reveal in Finder**, download the missing item and choose **Check Again** (⌘R). Optional attachments can download later. See the [iCloud Drive plans](#icloud-drive) for opening files on demand.
+Review excluded folders and unavailable files before adding the library. Documents in [iCloud Drive](#icloud-drive) count toward the totals and can download when you open them. Optional attachments can wait, too. If a folder or document still needs attention, choose **Reveal in Finder**, check its availability and permissions, then choose **Check Again** (⌘R).
 
 If the vault is already inside a library, expand **Full paths** to check both locations. Open the selected folder directly if it appears in the sidebar. Excluded folders stay excluded. If the vault contains an existing library, open that library or browse to a separate folder. Your sharing settings stay the same.
 

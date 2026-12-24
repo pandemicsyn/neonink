@@ -1396,7 +1396,7 @@ public final class AppStore {
                         showBanner("Document renamed to “\(renamedTarget.relativePath)” and updated on disk.", kind: .info)
                     }
                 } else if let renamedTarget = renamedActiveTarget {
-                    if needsLoadedRefresh {
+                    if needsLoadedRefresh, !snapshot.isAwaitingContent(renamedTarget) {
                         triggeredReload = true
                         reloadCurrentDocumentPreservingAnchor(
                             for: renamedTarget,
@@ -2467,6 +2467,11 @@ public final class AppStore {
                 if let current = self.currentDocumentID,
                    current.libraryID == id,
                    self.loadedDocument == nil {
+                    let target = outcome.reconciliation?.renamed[current] ?? current
+                    if outcome.snapshot.isAwaitingContent(target) {
+                        self.currentDocumentID = target
+                        return
+                    }
                     if outcome.snapshot.documents[current] != nil {
                         self.openDocument(current, recordHistory: false, userInitiated: false)
                     } else if let renamedTarget = outcome.reconciliation?.renamed[current],

@@ -16,6 +16,8 @@ public struct LibraryReconciliation: Equatable, Sendable {
     public let modified: [DocumentID]
     public let removed: [DocumentID]
     public let renamed: [DocumentID: DocumentID]
+    /// Search must refresh these paths even when no content change was observed.
+    public internal(set) var availabilityChanged: Set<DocumentID> = []
 
     public init(
         libraryID: UUID,
@@ -88,22 +90,47 @@ public enum LibraryReconciler {
         previous: LibrarySnapshot,
         current: LibrarySnapshot
     ) -> LibraryReconciliation {
-        reconcile(
-            libraryID: current.libraryID,
-            previous: previous.revisionMetadata,
-            current: current.revisionMetadata
-        )
+        reconcile(baseline: previous.baseline, current: current)
     }
 
     public static func reconcile(
         baseline: LibraryBaseline,
         current: LibrarySnapshot
     ) -> LibraryReconciliation {
-        reconcile(
+        guard baseline.libraryID == current.libraryID,
+              !baseline.pendingPaths.isEmpty || !current.pendingPaths.isEmpty else {
+            return reconcile(libraryID: current.libraryID, previous: baseline.documents, current: current.revisionMetadata)
+        }
+        // A known path changing availability cannot be a rename source or destination.
+        let priorCloud = Set(baseline.pendingPaths.keys.map { DocumentID(libraryID: current.libraryID, relativePath: $0) })
+        let nowCloud = Set(current.pendingPaths.keys.map { DocumentID(libraryID: current.libraryID, relativePath: $0) })
+        let pendingRenames = current.pendingRenames(from: baseline)
+        let targets = Set(pendingRenames.values)
+        let local = reconcile(
             libraryID: current.libraryID,
-            previous: baseline.documents,
-            current: current.revisionMetadata
+            previous: baseline.documents.filter { !nowCloud.contains($0.key) && pendingRenames[$0.key] == nil },
+            current: current.revisionMetadata.filter { !priorCloud.contains($0.key) && !targets.contains($0.key) }
         )
+        var modified = local.modified
+        for (source, target) in pendingRenames {
+            if let last = baseline.pendingPaths[source.relativePath]?.lastRevision,
+               let doc = current.documents[target], last != doc.revision { modified.append(target) }
+        }
+        var removed = local.removed
+        for id in priorCloud.subtracting(nowCloud) where pendingRenames[id] == nil {
+            guard let doc = current.documents[id] else {
+                removed.append(id)
+                continue
+            }
+            if let last = baseline.pendingPaths[id.relativePath]?.lastRevision, last != doc.revision {
+                modified.append(id)
+            }
+        }
+        var result = LibraryReconciliation(
+            libraryID: current.libraryID, added: local.added, modified: modified, removed: removed, renamed: local.renamed.merging(pendingRenames) { old, _ in old }
+        )
+        result.availabilityChanged = priorCloud.symmetricDifference(nowCloud)
+        return result
     }
 
     public static func reconcile(

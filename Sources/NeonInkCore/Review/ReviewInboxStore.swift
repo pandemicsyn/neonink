@@ -151,7 +151,33 @@ public actor ReviewInboxStore {
         }
 
         // Subsequent full snapshot reconciliation.
-        let previousDocs = library.documents
+        var filesToDeleteAfterCommit: [String] = []
+        var previousDocs = library.documents
+        var renamedDocuments: [ReviewRenamedDocument] = []
+        // A stable, single-link placeholder can move without ever yielding a revision.
+        for (source, destination) in snapshot.renames where snapshot.pendingDocumentIDs.contains(destination) {
+            guard var record = previousDocs[source.relativePath],
+                  record.presence == .present || record.presence == .disconnected,
+                  previousDocs[destination.relativePath].map({ $0.presence == .deleted || $0.presence == .excluded }) ?? true else { continue }
+            if let stale = previousDocs[destination.relativePath]?.retainedSource {
+                filesToDeleteAfterCommit.append(stale.fileName)
+            }
+            previousDocs[source.relativePath] = nil
+            record.id = destination
+            record.title = (destination.fileName as NSString).deletingPathExtension
+            record.renamedFrom = source
+            record.lastRenamedAt = timestamp
+            previousDocs[destination.relativePath] = record
+            renamedDocuments.append(ReviewRenamedDocument(
+                from: source, to: destination, matchedByFilesystemIdentity: true, contentChanged: false
+            ))
+            if record.hasSubmission {
+                appendHistory(to: &nextState, event: ReviewHistoryEvent(
+                    libraryID: snapshot.libraryID, documentID: destination, documentFormat: record.format, timestamp: timestamp,
+                    kind: .documentRenamed(from: source, to: destination, matchedByFilesystemIdentity: true, contentChanged: false)
+                ))
+            }
+        }
         var incomingByPath: [String: ReviewSnapshotDocument] = [:]
         incomingByPath.reserveCapacity(snapshot.documents.count)
         for doc in snapshot.documents {
@@ -163,17 +189,15 @@ public actor ReviewInboxStore {
             previousDocs: previousDocs,
             incomingByPath: incomingByPath,
             explicitRenames: snapshot.renames,
-            excludedDocumentIDs: snapshot.excludedDocumentIDs
+            excludedDocumentIDs: snapshot.excludedDocumentIDs.union(snapshot.pendingDocumentIDs)
         )
         let resolvedRenamesByTarget = renameResolution.byTargetPath
         let consumedSourcePaths = renameResolution.consumedSourcePaths
 
         var nextDocs: [String: PersistedDocumentRecord] = [:]
-        var filesToDeleteAfterCommit: [String] = []
 
         var addedDocuments: [DocumentID] = []
         var changedDocuments: [DocumentID] = []
-        var renamedDocuments: [ReviewRenamedDocument] = []
         var deletedDocuments: [DocumentID] = []
         var excludedDocuments: [DocumentID] = []
         var restoredDocuments: [DocumentID] = []
@@ -347,6 +371,7 @@ public actor ReviewInboxStore {
             }
 
             // Brand new document (including a brand new file created at a path vacated by a rename).
+            let downloaded = snapshot.downloadedDocumentIDs.contains(incoming.id)
             let created = PersistedDocumentRecord(
                 id: incoming.id,
                 title: incoming.title,
@@ -355,11 +380,11 @@ public actor ReviewInboxStore {
                 modifiedAt: incoming.modifiedAt,
                 filesystemIdentity: incoming.filesystemIdentity.map(PersistedFilesystemIdentity.init),
                 presence: .present,
-                origin: .addedAfterBaseline,
+                origin: downloaded ? .baseline : .addedAfterBaseline,
                 inboxReason: nil,
                 currentRevision: incoming.contentRevision,
                 previousRevision: nil,
-                baselineRevision: nil,
+                baselineRevision: downloaded ? incoming.contentRevision : nil,
                 revisionGeneration: 0,
                 lastReadRevision: nil,
                 lastReadGeneration: nil,
@@ -372,7 +397,7 @@ public actor ReviewInboxStore {
                 lastReviewRequestedAt: nil,
                 firstSeenAt: timestamp,
                 lastSeenAt: timestamp,
-                lastChangedAt: timestamp,
+                lastChangedAt: downloaded ? nil : timestamp,
                 renamedFrom: nil,
                 lastRenamedAt: nil,
                 deletedAt: nil,
@@ -381,7 +406,7 @@ public actor ReviewInboxStore {
                 retainedSourceUnavailableReason: nil
             )
             nextDocs[newPath] = created
-            addedDocuments.append(incoming.id)
+            if !downloaded { addedDocuments.append(incoming.id) }
         }
 
         // Phase 3: Classify previously tracked documents missing from this snapshot.
@@ -391,6 +416,17 @@ public actor ReviewInboxStore {
                 continue
             }
             var oldRecord = previousDocs[oldPath]!
+            // Eviction says nothing about the current bytes. Preserve submissions and retained sources.
+            if snapshot.pendingDocumentIDs.contains(oldRecord.id) {
+                if oldRecord.presence == .disconnected || oldRecord.presence == .excluded {
+                    oldRecord.presence = .present
+                    oldRecord.excludedAt = nil
+                    restoredDocuments.append(oldRecord.id)
+                }
+                oldRecord.filesystemIdentity = nil
+                nextDocs[oldPath] = oldRecord
+                continue
+            }
             switch oldRecord.presence {
             case .present, .disconnected:
                 let isExcluded = snapshot.excludedDocumentIDs.contains(oldRecord.id)
@@ -1325,7 +1361,7 @@ public actor ReviewInboxStore {
             }
         }
 
-        for excludedID in snapshot.excludedDocumentIDs {
+        for excludedID in snapshot.excludedDocumentIDs.union(snapshot.pendingDocumentIDs).union(snapshot.downloadedDocumentIDs) {
             guard excludedID.libraryID == snapshot.libraryID else {
                 throw ReviewStoreError.invalidSnapshotLibraryMismatch(
                     expected: snapshot.libraryID,

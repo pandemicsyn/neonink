@@ -1,0 +1,279 @@
+import Foundation
+@testable import NeonInkCore
+import os
+import Testing
+
+struct CloudLibraryTests {
+    private func fixture(_ paths: [String]) throws -> LibraryRecord {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        for path in paths {
+            let url = root.appending(path: path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("auroraborealis".utf8).write(to: url)
+        }
+        return LibraryRecord(displayName: "Field Notes", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
+    }
+
+    private let drive = ICloudDrive(metadata: { url in
+        let local = url.hasDirectoryPath || url.lastPathComponent == "Local.md"
+        return ICloudMetadata(isUbiquitous: true, availability: local ? .local : .downloading)
+    }, startDownload: { _ in Issue.record("Passive scans must never request downloads") })
+
+    @Test func discovery() async throws {
+        var library = try fixture(["Iceland/Local.md", "Iceland/.Lagoon.md.icloud", "Report.html", "Iceland/.Local.md.icloud",
+                                   ".private.md", "build/Skip.md", "Iceland/.Skip.md.icloud", ".obsidian/Hidden.md"])
+        defer { try? FileManager.default.removeItem(at: library.rootURL) }
+        library.exclusions.append("Iceland/Skip.md")
+        let scanner = LibrarySnapshotScanner(beforeOpenFileForTesting: { path in
+            #expect(path == "Iceland/Local.md")
+        }, beforeHashForTesting: { path in
+            #expect(path == "Iceland/Local.md")
+        })
+        let snapshot = try await ICloudDrive.$current.withValue(drive) {
+            try await scanner.scanSnapshot(for: library).get()
+        }
+        #expect(snapshot.isICloudDrive)
+        #expect(snapshot.sortedItems.map(\.relativePath) == ["Iceland/Lagoon.md", "Iceland/Local.md", "Report.html"])
+        #expect(snapshot.documents.count == 1 && snapshot.cloudDocuments.count == 2)
+        #expect(snapshot.baseline.documents.count == 1)
+        let tree = LibraryFileSystem.buildFolderTree(for: library.id, from: snapshot.sortedItems, folders: snapshot.folders)
+        #expect(tree.map(\.documentCount) == [2])
+        for query in ["Lagoon", "Iceland/Lagoon.md"] {
+            let results = QuickOpenEngine.search(query: query, libraries: [library],
+                                                 documentsByLibrary: [library.id: snapshot.sortedItems], scopeLibraryID: library.id)
+            #expect(results.map(\.item.fileName) == ["Lagoon.md"])
+            #expect(results.first?.item.isCloudOnly == true)
+        }
+    }
+
+    @Test func `eviction and return`() async throws {
+        let library = try fixture(["Report.md"])
+        let base = library.rootURL
+        defer { try? FileManager.default.removeItem(at: base) }
+        let id = DocumentID(libraryID: library.id, relativePath: "Report.md")
+        let monitor = LibraryChangeMonitor(eventSource: nil)
+        let first = try await monitor.startMonitoring(library).get().snapshot
+        let revision = try #require(first.documents[id]?.revision)
+        let inbox = try ReviewInboxStore(storageDirectoryURL: base.appending(path: ".review"))
+        _ = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: first))
+        _ = try await inbox.markRead(documentID: id, expectedRevision: revision, sourceText: "auroraborealis")
+        _ = try await inbox.applyReviewRequest(documentID: id, expectedRevision: revision)
+        let remote = try await ICloudDrive.$current.withValue(drive) {
+            try await monitor.rescan(libraryID: library.id, forceFullHash: false).get()
+        }
+        #expect(remote.reconciliation?.isEmpty == true)
+        #expect(remote.reconciliation?.availabilityChanged == [id])
+        #expect(remote.snapshot.documents.isEmpty)
+        #expect(remote.snapshot.cloudDocuments[id] != nil)
+        let summary = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: remote.snapshot))
+        #expect(summary.deletedDocuments.isEmpty)
+        let retained = await inbox.documentState(for: id)
+        #expect(retained?.presence == .present)
+        #expect(retained?.lastReadRevision == revision)
+        #expect(retained?.inboxReason == .reviewRequested)
+        let baseline = try JSONDecoder().decode(LibraryBaseline.self, from: JSONEncoder().encode(remote.snapshot.baseline))
+        let restored = try await monitor.rescan(libraryID: library.id).get()
+        #expect(restored.reconciliation?.isEmpty == true)
+        #expect(restored.reconciliation?.availabilityChanged == [id])
+        await monitor.shutdown()
+        let scanner = LibrarySnapshotScanner()
+        let cold = try await ICloudDrive.$current.withValue(drive) {
+            try await scanner.scanAndReconcile(library, against: first.baseline).get()
+        }
+        #expect(cold.reconciliation?.isEmpty == true)
+        #expect(cold.snapshot.baseline == baseline)
+        let url = base.appending(path: id.relativePath)
+        try Data("edited".utf8).write(to: url)
+        let changed = try await scanner.scanAndReconcile(library, against: baseline).get()
+        #expect(changed.reconciliation?.modified == [id])
+        #expect(changed.reconciliation?.added.isEmpty == true)
+        try FileManager.default.removeItem(at: url)
+        let removed = try await scanner.scanAndReconcile(library, against: baseline).get()
+        #expect(removed.reconciliation?.removed == [id])
+    }
+
+    @Test func `search drops evicted content even with stale inventory`() async throws {
+        let library = try fixture(["Local.md", "A.md", "B.md", "C.md", "D.md"])
+        defer { try? FileManager.default.removeItem(at: library.rootURL) }
+        let index = try SearchIndex(databaseURL: library.rootURL.appending(path: ".index"))
+        let first = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+        _ = try await index.syncLibrary(library, snapshot: first)
+        let initial = try await index.search("auroraborealis", in: [library])
+        #expect(initial.count == 5)
+        try await ICloudDrive.$current.withValue(drive) {
+            _ = try await index.syncLibrary(library, snapshot: first)
+            let matches = try await index.search("auroraborealis", in: [library])
+            #expect(matches.map(\.relativePath) == ["Local.md"])
+            _ = try await index.syncDocument(relativePath: "A.md", in: library)
+            _ = try await index.rebuild(libraries: [library])
+            let rebuilt = try await index.search("auroraborealis", in: [library])
+            #expect(rebuilt.map(\.relativePath) == ["Local.md"])
+        }
+    }
+
+    @Test func `unavailable provider and folder do not disconnect local files`() async throws {
+        let library = try fixture(["Local.md", "Elsewhere.md", "Trips/Report.md"])
+        defer { try? FileManager.default.removeItem(at: library.rootURL) }
+        let scanner = LibrarySnapshotScanner()
+        let first = try await scanner.scanSnapshot(for: library).get()
+        let drive = ICloudDrive { url in
+            switch url.lastPathComponent {
+            case "Trips": ICloudMetadata(isUbiquitous: true, availability: .cloudOnly)
+            case "Elsewhere.md": ICloudMetadata(isUbiquitous: false, availability: .unavailable)
+            default: ICloudMetadata(isUbiquitous: false, availability: .local)
+            }
+        }
+        let deferred = try await ICloudDrive.$current.withValue(drive) {
+            try await scanner.scanAndReconcile(library, against: first).get()
+        }
+        #expect(deferred.reconciliation?.isEmpty == true)
+        #expect(deferred.snapshot.cloudDocuments.isEmpty)
+        #expect(deferred.snapshot.unlistedFolders == ["Trips"])
+        #expect(deferred.snapshot.sortedItems.map(\.relativePath) == ["Elsewhere.md", "Local.md"])
+        #expect(deferred.snapshot.documents.keys.map(\.relativePath) == ["Local.md"])
+        let review = try ReviewInboxStore(storageDirectoryURL: library.rootURL.appending(path: ".review"))
+        _ = try await review.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: first))
+        let summary = try await review.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: deferred.snapshot))
+        #expect(summary.deletedDocuments.isEmpty)
+        let cold = try await scanner.scanAndReconcile(library, against: deferred.snapshot.baseline).get()
+        #expect(cold.reconciliation?.isEmpty == true)
+    }
+
+    @Test func `cloud rename preserves history`() async throws {
+        let library = try fixture(["Report.md"])
+        defer { try? FileManager.default.removeItem(at: library.rootURL) }
+        let scanner = LibrarySnapshotScanner()
+        let first = try await scanner.scanSnapshot(for: library).get()
+        let old = DocumentID(libraryID: library.id, relativePath: "Report.md")
+        let new = DocumentID(libraryID: library.id, relativePath: "Moved.md")
+        let inbox = try ReviewInboxStore(storageDirectoryURL: library.rootURL.appending(path: ".review"))
+        _ = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: first))
+        let revision = try #require(first.documents[old]?.revision)
+        _ = try await inbox.applyReviewRequest(documentID: old, expectedRevision: revision)
+        let moved = try await ICloudDrive.$current.withValue(drive) {
+            let offloaded = try await scanner.scanAndReconcile(library, against: first).get()
+            _ = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: offloaded.snapshot))
+            try FileManager.default.moveItem(at: library.rootURL.appending(path: old.relativePath),
+                                             to: library.rootURL.appending(path: new.relativePath))
+            return try await scanner.scanAndReconcile(library, against: offloaded.snapshot.baseline).get()
+        }
+        #expect(moved.reconciliation?.renamed == [old: new])
+        #expect(moved.reconciliation?.removed.isEmpty == true)
+        let summary = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(
+            from: moved.snapshot, reconciliation: moved.reconciliation
+        ))
+        #expect(summary.deletedDocuments.isEmpty)
+        #expect(summary.renamedDocuments.map(\.to) == [new])
+        let retained = await inbox.documentState(for: new)
+        #expect(retained?.inboxReason == .reviewRequested)
+        #expect(moved.snapshot.baseline.pendingPaths[new.relativePath]?.lastRevision == revision)
+    }
+
+    @Test func `first download and reinclusion`() async throws {
+        let library = try fixture(["Guide.md"])
+        defer { try? FileManager.default.removeItem(at: library.rootURL) }
+        let id = DocumentID(libraryID: library.id, relativePath: "Guide.md")
+        let scanner = LibrarySnapshotScanner()
+        let remote = try await ICloudDrive.$current.withValue(drive) {
+            try await scanner.scanSnapshot(for: library).get()
+        }
+        let inbox = try ReviewInboxStore(storageDirectoryURL: library.rootURL.appending(path: ".review"))
+        _ = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: remote))
+        let first = try await scanner.scanAndReconcile(library, against: remote.baseline).get()
+        let summary = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(
+            from: first.snapshot, reconciliation: first.reconciliation
+        ))
+        #expect(summary.addedDocuments.isEmpty)
+        let state = await inbox.documentState(for: id)
+        #expect(state?.origin == .baseline)
+        _ = try await inbox.reconcile(ReviewLibrarySnapshot(libraryID: library.id, documents: [], excludedDocumentIDs: [id]))
+        _ = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: remote))
+        let restored = await inbox.documentState(for: id)
+        #expect(restored?.presence == .present)
+    }
+
+    @Test func `late eviction during hash`() async throws {
+        let library = try fixture(["Local.md", "Remote.md"])
+        defer { try? FileManager.default.removeItem(at: library.rootURL) }
+        let evicted = OSAllocatedUnfairLock(initialState: false)
+        let drive = ICloudDrive { url in
+            let remote = url.lastPathComponent == "Remote.md" && evicted.withLock { $0 }
+            return ICloudMetadata(isUbiquitous: true, availability: remote ? .cloudOnly : .local)
+        }
+        let scanner = LibrarySnapshotScanner(beforeHashForTesting: { path in
+            guard path == "Remote.md" else { return }
+            evicted.withLock { $0 = true }
+            throw POSIXError(.EIO)
+        })
+        let scan = try await ICloudDrive.$current.withValue(drive) {
+            try await scanner.scanSnapshot(for: library).get()
+        }
+        #expect(scan.documents.keys.map(\.relativePath) == ["Local.md"])
+        #expect(scan.cloudDocuments.keys.map(\.relativePath) == ["Remote.md"])
+        let localError = await scanner.scanSnapshot(for: library)
+        #expect(localError == .failure(.unreadable(library.rootURL.appending(path: "Remote.md").path)))
+    }
+
+    @Test func `move and change availability between scans`() async throws {
+        let library = try fixture(["Draft.md", "Final.md"])
+        defer { try? FileManager.default.removeItem(at: library.rootURL) }
+        let scanner = LibrarySnapshotScanner()
+        let first = try await scanner.scanSnapshot(for: library).get()
+        let inbox = try ReviewInboxStore(storageDirectoryURL: library.rootURL.appending(path: ".review"))
+        _ = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: first))
+        let draft = DocumentID(libraryID: library.id, relativePath: "Draft.md")
+        let final = DocumentID(libraryID: library.id, relativePath: "Final.md")
+        let revision = try #require(first.documents[draft]?.revision)
+        _ = try await inbox.applyReviewRequest(documentID: draft, expectedRevision: revision)
+        let from = library.rootURL.appending(path: draft.relativePath)
+        let to = library.rootURL.appending(path: final.relativePath)
+        try FileManager.default.removeItem(at: to)
+        let deleted = try await scanner.scanSnapshot(for: library).get()
+        _ = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: deleted))
+        try FileManager.default.moveItem(at: from, to: to)
+        let evicted = try await ICloudDrive.$current.withValue(drive) {
+            try await scanner.scanAndReconcile(library, against: deleted.baseline).get()
+        }
+        #expect(evicted.reconciliation?.renamed == [draft: final])
+        #expect(evicted.reconciliation?.removed.isEmpty == true)
+        let moved = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(
+            from: evicted.snapshot, reconciliation: evicted.reconciliation
+        ))
+        #expect(moved.renamedDocuments.map(\.to) == [final])
+        let retained = await inbox.documentState(for: final)
+        #expect(retained?.inboxReason == .reviewRequested)
+        try FileManager.default.moveItem(at: to, to: from)
+        let restored = try await scanner.scanAndReconcile(library, against: evicted.snapshot.baseline).get()
+        #expect(restored.reconciliation?.renamed == [final: draft])
+        #expect(restored.reconciliation?.removed.isEmpty == true)
+        _ = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(
+            from: restored.snapshot, reconciliation: restored.reconciliation
+        ))
+        let returned = await inbox.documentState(for: draft)
+        #expect(returned?.inboxReason == .reviewRequested)
+    }
+
+    @Test func `unlisted folder moves`() async throws {
+        let library = try fixture(["Trips/Note.md", "Local.md"])
+        defer { try? FileManager.default.removeItem(at: library.rootURL) }
+        let scanner = LibrarySnapshotScanner()
+        let first = try await scanner.scanSnapshot(for: library).get()
+        let old = DocumentID(libraryID: library.id, relativePath: "Trips/Note.md")
+        let new = DocumentID(libraryID: library.id, relativePath: "Travels/Note.md")
+        let drive = ICloudDrive { url in
+            let remote = ["Trips", "Travels"].contains(url.lastPathComponent)
+            return ICloudMetadata(isUbiquitous: true, availability: remote ? .cloudOnly : .local)
+        }
+        let renamed = try await ICloudDrive.$current.withValue(drive) {
+            let offloaded = try await scanner.scanAndReconcile(library, against: first).get()
+            try FileManager.default.moveItem(at: library.rootURL.appending(path: "Trips"),
+                                             to: library.rootURL.appending(path: "Travels"))
+            return try await scanner.scanAndReconcile(library, against: offloaded.snapshot.baseline).get()
+        }
+        #expect(renamed.reconciliation?.renamed == [old: new])
+        #expect(renamed.reconciliation?.removed.isEmpty == true)
+        #expect(renamed.snapshot.isAwaitingContent(new))
+        let returned = try await scanner.scanAndReconcile(library, against: renamed.snapshot).get()
+        #expect(returned.reconciliation?.isEmpty == true)
+    }
+}

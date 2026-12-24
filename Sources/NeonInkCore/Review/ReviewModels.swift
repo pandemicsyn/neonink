@@ -42,6 +42,9 @@ public struct ReviewLibrarySnapshot: Equatable, Sendable {
     public let renames: [DocumentID: DocumentID]
     /// Optional explicit set of previously tracked documents known to be excluded in this scan.
     public let excludedDocumentIDs: Set<DocumentID>
+    /// Paths that are present but have no readable bytes in this scan.
+    public let pendingDocumentIDs: Set<DocumentID>
+    public let downloadedDocumentIDs: Set<DocumentID>
     /// Optional active exclusion names or path patterns (such as `LibraryRecord.exclusions`)
     /// used to classify missing previously tracked documents as `.excluded` instead of `.deleted`.
     public let activeExclusions: [String]?
@@ -52,6 +55,8 @@ public struct ReviewLibrarySnapshot: Equatable, Sendable {
         documents: [ReviewSnapshotDocument],
         renames: [DocumentID: DocumentID] = [:],
         excludedDocumentIDs: Set<DocumentID> = [],
+        pendingDocumentIDs: Set<DocumentID> = [],
+        downloadedDocumentIDs: Set<DocumentID> = [],
         activeExclusions: [String]? = nil,
         capturedAt: Date = Date()
     ) {
@@ -59,6 +64,8 @@ public struct ReviewLibrarySnapshot: Equatable, Sendable {
         self.documents = documents
         self.renames = renames
         self.excludedDocumentIDs = excludedDocumentIDs
+        self.pendingDocumentIDs = pendingDocumentIDs
+        self.downloadedDocumentIDs = downloadedDocumentIDs
         self.activeExclusions = activeExclusions
         self.capturedAt = capturedAt
     }

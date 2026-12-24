@@ -372,6 +372,8 @@ public extension LibrarySnapshot {
     /// even when the editor wrote identical bytes to a new inode.
     func hasSameItemInventory(as other: LibrarySnapshot) -> Bool {
         guard scannedRootIdentity == other.scannedRootIdentity, folders == other.folders,
+              isICloudDrive == other.isICloudDrive, cloudDocuments == other.cloudDocuments,
+              unavailableDocuments == other.unavailableDocuments, unlistedFolders == other.unlistedFolders,
               documents.count == other.documents.count else { return false }
         return documents.allSatisfy { id, document in
             guard let previous = other.documents[id] else { return false }

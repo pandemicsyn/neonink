@@ -34,6 +34,11 @@ public struct DocumentItem: Hashable, Identifiable, Sendable {
         self.isCloudOnly = isCloudOnly
     }
 
+    var cloudListing: Self {
+        Self(id: id, title: title, fileName: fileName, relativePath: relativePath, directoryPath: directoryPath,
+             format: format, fileSize: fileSize, modifiedAt: modifiedAt, isCloudOnly: true)
+    }
+
     public var libraryID: UUID { id.libraryID }
 }
 

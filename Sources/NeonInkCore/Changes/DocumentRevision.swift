@@ -161,9 +161,76 @@ public struct LibrarySnapshot: Equatable, Sendable {
     public let rootPath: String
     public let capturedAt: Date
     public let documents: [DocumentID: DocumentSnapshot]
-    /// Name-only inventory. No revision or stable file identity until downloaded.
+    /// Name-only inventory. No revision until downloaded.
     public internal(set) var cloudDocuments: [DocumentID: DocumentItem] = [:]
     public internal(set) var isICloudDrive = false
+    var unavailableDocuments: [DocumentID: DocumentItem] = [:]
+    var unlistedFolders: Set<String> = []
+    var unlistedIdentities: [String: CloudFileIdentity] = [:]
+    var folderMoves: [DocumentID: DocumentID] = [:]
+    var pendingPaths: [String: LibraryBaseline.PendingEntry] = [:]
+
+    package func isAwaitingContent(_ id: DocumentID) -> Bool {
+        id.libraryID == libraryID && pendingPaths[id.relativePath] != nil
+    }
+
+    mutating func rememberCloudHistory(from prior: LibraryBaseline) {
+        guard prior.libraryID == libraryID else { return }
+        // Descendants of an offloaded directory are unknown, not deleted. Do not display stale names.
+        if !unlistedFolders.isEmpty {
+            let paths = Set(prior.documents.keys.map(\.relativePath)).union(prior.pendingPaths.keys)
+            for folder in unlistedFolders {
+                let previousFolder = unlistedIdentities[folder].flatMap { identity in
+                    prior.unlistedIdentities.first { $0.value == identity && !folders.contains($0.key) }?.key
+                } ?? folder
+                for path in paths {
+                    guard let suffix = LibraryFileSystem.pathSuffix(path, afterFolderPrefix: previousFolder + "/") else { continue }
+                    let destination = folder + "/" + suffix
+                    guard !LibraryFileSystem.isPathExcluded(relativePath: destination, exclusions: scannedExclusions ?? []) else { continue }
+                    pendingPaths[destination] = LibraryBaseline.PendingEntry()
+                    if path != destination {
+                        folderMoves[DocumentID(libraryID: libraryID, relativePath: path)] = DocumentID(libraryID: libraryID, relativePath: destination)
+                    }
+                }
+            }
+        }
+        let sources = pendingRenames(from: prior).reduce(into: [DocumentID: DocumentID]()) { $0[$1.value] = $1.key }
+        for path in pendingPaths.keys {
+            let id = DocumentID(libraryID: libraryID, relativePath: path)
+            let source = sources[id] ?? id
+            pendingPaths[path]?.lastRevision = prior.documents[source]?.revision ?? prior.pendingPaths[source.relativePath]?.lastRevision
+        }
+    }
+
+    func pendingRenames(from prior: LibraryBaseline) -> [DocumentID: DocumentID] {
+        var renames = folderMoves
+        guard prior.pendingPaths.keys.contains(where: { pendingPaths[$0] == nil }) ||
+            pendingPaths.keys.contains(where: { prior.pendingPaths[$0] == nil }) else { return renames }
+        // Match across a move and a simultaneous download or eviction. Require unique
+        // identity on both sides, and matching creation dates when both are offloaded.
+        var old = prior.documents.compactMapValues(\.filesystemIdentity)
+        var new = documents.compactMapValues(\.filesystemIdentity)
+        for (path, entry) in prior.pendingPaths {
+            old[DocumentID(libraryID: libraryID, relativePath: path)] = entry.identity?.filesystemIdentity
+        }
+        for (path, entry) in pendingPaths {
+            new[DocumentID(libraryID: libraryID, relativePath: path)] = entry.identity?.filesystemIdentity
+        }
+        let sources = Dictionary(grouping: old, by: \.value)
+        let destinations = Dictionary(grouping: new, by: \.value)
+        for (identity, ids) in sources where ids.count == 1 {
+            guard let source = ids.first?.key, let targets = destinations[identity], targets.count == 1,
+                  let target = targets.first?.key, source.format == target.format,
+                  documents[source] == nil, pendingPaths[source.relativePath] == nil,
+                  prior.documents[target] == nil, prior.pendingPaths[target.relativePath] == nil else { continue }
+            let before = prior.pendingPaths[source.relativePath]?.identity
+            let after = pendingPaths[target.relativePath]?.identity
+            guard before != nil || after != nil else { continue }
+            if let before, let after, before != after { continue }
+            renames[source] = target
+        }
+        return renames
+    }
 
     public init(
         libraryID: UUID,
@@ -181,7 +248,7 @@ public struct LibrarySnapshot: Equatable, Sendable {
 
     /// Deterministically sorted list of discovered `DocumentItem`s, matching `LibraryFileSystem.scanLibrary` order.
     public var sortedItems: [DocumentItem] {
-        (documents.values.map(\.item) + cloudDocuments.values)
+        (documents.values.map(\.item) + cloudDocuments.values + unavailableDocuments.values)
             .sorted { lhs, rhs in
                 let cmp = lhs.relativePath.localizedStandardCompare(rhs.relativePath)
                 if cmp != .orderedSame {
@@ -207,6 +274,13 @@ public struct LibrarySnapshot: Equatable, Sendable {
 public struct LibraryBaseline: Equatable, Codable, Sendable {
     public let libraryID: UUID
     public let documents: [DocumentID: DocumentRevisionMetadata]
+    struct PendingEntry: Codable, Equatable, Sendable {
+        var lastRevision: String?
+        var identity: CloudFileIdentity?
+    }
+
+    private(set) var pendingPaths: [String: PendingEntry] = [:]
+    private(set) var unlistedIdentities: [String: CloudFileIdentity] = [:]
 
     public init(libraryID: UUID, documents: [DocumentID: DocumentRevisionMetadata] = [:]) {
         self.libraryID = libraryID
@@ -226,11 +300,15 @@ public struct LibraryBaseline: Equatable, Codable, Sendable {
     public init(snapshot: LibrarySnapshot) {
         self.libraryID = snapshot.libraryID
         self.documents = snapshot.revisionMetadata
+        pendingPaths = snapshot.pendingPaths
+        unlistedIdentities = snapshot.unlistedIdentities
     }
 
     private enum CodingKeys: String, CodingKey {
         case libraryID
         case documents
+        case pendingPaths
+        case unlistedIdentities
     }
 
     public init(from decoder: Decoder) throws {
@@ -238,6 +316,8 @@ public struct LibraryBaseline: Equatable, Codable, Sendable {
         let libraryID = try container.decode(UUID.self, forKey: .libraryID)
         let list = try container.decode([DocumentRevisionMetadata].self, forKey: .documents)
         self.init(libraryID: libraryID, metadata: list)
+        unlistedIdentities = try container.decodeIfPresent([String: CloudFileIdentity].self, forKey: .unlistedIdentities) ?? [:]
+        pendingPaths = try container.decodeIfPresent([String: PendingEntry].self, forKey: .pendingPaths) ?? [:]
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -251,6 +331,8 @@ public struct LibraryBaseline: Equatable, Codable, Sendable {
             return lhs.documentID.relativePath < rhs.documentID.relativePath
         }
         try container.encode(sorted, forKey: .documents)
+        if !unlistedIdentities.isEmpty { try container.encode(unlistedIdentities, forKey: .unlistedIdentities) }
+        if !pendingPaths.isEmpty { try container.encode(pendingPaths, forKey: .pendingPaths) }
     }
 }
 

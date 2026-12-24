@@ -494,6 +494,8 @@ struct SidebarView: View {
         let label = store.libraryLabel(for: library.id)
         let isSelected = store.middlePane == .documents && store.documentScope == .library(library.id)
         let isOffline = store.offlineLibraryIDs.contains(library.id)
+        let cloud = store.latestSnapshotsByLibrary[library.id]?.isICloudDrive == true
+        let symbol = cloud ? "icloud" : "folder"
         let isScanning = store.scanningLibraryIDs.contains(library.id)
         let progress = store.indexingProgress(for: library.id)
         let folders = store.folderTreesByLibrary[library.id] ?? []
@@ -549,7 +551,7 @@ struct SidebarView: View {
                                     .frame(width: 16)
                                     .accessibilityHidden(true)
                             } else {
-                                Image(systemName: isSelected ? "folder.fill" : "folder")
+                                Image(systemName: isSelected ? symbol + ".fill" : symbol)
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
                                     .frame(width: 16)
@@ -644,9 +646,9 @@ struct SidebarView: View {
                     (isOffline
                         ? "\(label), Offline library"
                         : "\(label), \(Self.documentCountLabel(docCount))")
-                        + sharingAccessibilitySuffix + (progress.map { ", Indexing \($0.countLabel)" } ?? "")
+                        + (cloud ? ", iCloud Drive" : "") + sharingAccessibilitySuffix + (progress.map { ", Indexing \($0.countLabel)" } ?? "")
                 )
-                .help(library.rootPath)
+                .help(cloud ? "iCloud Drive\n\(library.rootPath)" : library.rootPath)
                 .accessibilityHint(label == library.displayName ? "Select to browse documents in \(label)" : "Browse \(library.rootPath)")
                 .libraryItem(store, id: DocumentID(libraryID: library.id, relativePath: ""), folder: true, focused: focusedLibrary == library.id)
                 .focused($focusedLibrary, equals: library.id)
