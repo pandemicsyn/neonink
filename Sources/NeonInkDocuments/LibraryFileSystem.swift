@@ -11,6 +11,15 @@ public enum LibraryFileSystem {
         return resolveDocumentURL(relativePath: documentID.relativePath, in: library.rootURL)
     }
 
+    public static func markdownLinkCandidates(for candidate: URL) -> [URL] {
+        guard candidate.pathExtension.isEmpty else { return [candidate] }
+        return [
+            candidate,
+            candidate.appendingPathExtension("md"),
+            candidate.appendingPathExtension("markdown")
+        ]
+    }
+
     /// Checks whether `candidate` is equal to or strictly inside `root` by path components.
     public static func pathComponentsContain(root: URL, candidate: URL) -> Bool {
         let rootParts = canonicalDirectoryURL(for: root).pathComponents

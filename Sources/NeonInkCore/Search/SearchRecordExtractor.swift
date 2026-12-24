@@ -268,11 +268,7 @@ enum SearchLinkResolver {
 
         let options: [URL]
         if candidate.pathExtension.isEmpty {
-            options = [
-                candidate,
-                candidate.appendingPathExtension("md"),
-                candidate.appendingPathExtension("markdown")
-            ]
+            options = LibraryFileSystem.markdownLinkCandidates(for: candidate)
         } else if includeAssets || DocumentFormat.from(fileExtension: candidate.pathExtension) != nil {
             options = [candidate]
         } else {

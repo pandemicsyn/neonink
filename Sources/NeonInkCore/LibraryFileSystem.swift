@@ -311,14 +311,8 @@ public extension LibraryFileSystem {
             return .blocked(reason: "Link points outside the library “\(library.displayName)”.")
         }
 
-        // An extensionless link can have two distinct, valid Markdown destinations.
         var targets: [DocumentID] = []
-        let candidatesToTry: [URL] = {
-            if candidate.pathExtension.isEmpty {
-                return [candidate, candidate.appendingPathExtension("md"), candidate.appendingPathExtension("markdown")]
-            }
-            return [candidate]
-        }()
+        let candidatesToTry = markdownLinkCandidates(for: candidate)
 
         for option in candidatesToTry {
             let resolved = option.resolvingSymlinksInPath().standardizedFileURL
