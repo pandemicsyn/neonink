@@ -13,6 +13,8 @@ struct ICloudItem: Equatable {
         }
     }
 
+    private let caseSensitive: Bool
+    let relativePath: String
     let logicalURL: URL
     let physicalURL: URL
     let parent: Identity
@@ -20,7 +22,8 @@ struct ICloudItem: Equatable {
     var placeholder: Bool { physicalURL != logicalURL }
 
     func installed(from previous: Self) -> Bool {
-        previous.placeholder && !placeholder && parent == previous.parent && logicalURL == previous.logicalURL
+        previous.placeholder && !placeholder && parent == previous.parent
+            && Self.matches(relativePath, previous.relativePath, sensitive: caseSensitive || previous.caseSensitive)
     }
 
     init(library: LibraryRecord, path: String) throws {
@@ -32,6 +35,7 @@ struct ICloudItem: Equatable {
         guard let root = try? PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: identity)
         else { throw ICloudDownloadError.unavailable }
         defer { root.close() }
+        caseSensitive = root.isCaseSensitiveVolume
         guard !PinnedFileAccess.isPathExcluded(relativePath: path, exclusions: library.exclusions,
                                                isCaseSensitiveVolume: root.isCaseSensitiveVolume)
         else { throw ICloudDownloadError.inaccessible }
@@ -39,21 +43,27 @@ struct ICloudItem: Equatable {
         var directory = root.fd
         defer { if directory != root.fd { close(directory) } }
         var base = root.realPath == "/" ? "" : root.realPath
+        var resolved = [String]()
         var info = stat()
         for component in components.dropLast() {
             let fd = openat(directory, component, O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard fd >= 0 else { throw Self.lookupError(errno) }
             if directory != root.fd { close(directory) }
             directory = fd
-            base += "/" + component
             guard fstat(directory, &info) == 0, info.st_flags & UInt32(UF_HIDDEN) == 0,
-                  PinnedFileAccess.realPathForFD(directory) == base,
-                  !DocumentPathUtilities.isPackageDirectory(atRealPath: base)
+                  let real = PinnedFileAccess.realPathForFD(directory),
+                  let actual = LibraryFileSystem.pathSuffix(real, afterFolderPrefix: base + "/").map(String.init),
+                  Self.matches(actual, component, sensitive: root.isCaseSensitiveVolume),
+                  !DocumentPathUtilities.isPackageDirectory(atRealPath: real)
+            else { throw ICloudDownloadError.inaccessible }
+            base = real
+            resolved.append(actual)
+            guard !PinnedFileAccess.isPathExcluded(relativePath: resolved.joined(separator: "/"), exclusions: library.exclusions,
+                                                   isCaseSensitiveVolume: root.isCaseSensitiveVolume, isDirectory: true)
             else { throw ICloudDownloadError.inaccessible }
         }
         guard fstat(directory, &info) == 0 else { throw ICloudDownloadError.inaccessible }
         parent = Identity(info)
-        logicalURL = URL(fileURLWithPath: base + "/" + name, isDirectory: false)
         var leaf = name
         if fstatat(directory, leaf, &info, AT_SYMLINK_NOFOLLOW) != 0 {
             guard errno == ENOENT else { throw Self.lookupError(errno) }
@@ -68,15 +78,52 @@ struct ICloudItem: Equatable {
         guard info.st_mode & S_IFMT == S_IFREG, leaf != name || info.st_flags & UInt32(UF_HIDDEN) == 0
         else { throw ICloudDownloadError.inaccessible }
         file = Identity(info)
-        let fd = openat(directory, leaf, O_EVTONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { throw Self.lookupError(errno) }
-        defer { close(fd) }
-        let physicalPath = base + "/" + leaf
-        guard fstat(fd, &info) == 0, Identity(info) == file,
-              PinnedFileAccess.realPathForFD(fd) == physicalPath,
-              PinnedFileAccess.realPathForFD(root.fd) == root.realPath
+        let actual = try Self.diskName(in: directory, leaf: leaf)
+        guard Self.matches(actual, leaf, sensitive: root.isCaseSensitiveVolume),
+              let logical = leaf == name ? actual : ICloudDrive.logicalName(forPlaceholder: actual)
         else { throw ICloudDownloadError.inaccessible }
-        physicalURL = URL(fileURLWithPath: physicalPath, isDirectory: false)
+        relativePath = (resolved + [logical]).joined(separator: "/")
+        let physical = (resolved + [actual]).joined(separator: "/")
+        guard !PinnedFileAccess.isPathExcluded(relativePath: relativePath, exclusions: library.exclusions,
+                                               isCaseSensitiveVolume: root.isCaseSensitiveVolume)
+        else { throw ICloudDownloadError.inaccessible }
+        logicalURL = URL(fileURLWithPath: base + "/" + logical, isDirectory: false)
+        physicalURL = URL(fileURLWithPath: base + "/" + actual, isDirectory: false)
+        // Finder aliases are regular files. Never hand one to a consumer that might resolve it.
+        let alias = try? physicalURL.resourceValues(forKeys: [.isAliasFileKey]).isAliasFile
+        guard faccessat(directory, actual, R_OK, AT_SYMLINK_NOFOLLOW) == 0,
+              fstatat(root.fd, physical, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0
+        else { throw Self.lookupError(errno) }
+        guard alias == false, info.st_mode & S_IFMT == S_IFREG else { throw ICloudDownloadError.inaccessible }
+        guard Identity(info) == file, PinnedFileAccess.realPathForFD(root.fd) == root.realPath
+        else { throw ICloudDownloadError.unavailable }
+    }
+
+    private static func matches(_ actual: String, _ requested: String, sensitive: Bool) -> Bool {
+        actual == requested || (!sensitive && actual.caseInsensitiveCompare(requested) == .orderedSame)
+    }
+
+    /// Ask the filesystem for the entry name without opening a dataless leaf, even for events.
+    /// ATTR_CMN_NAME returns a length word followed by an offset relative to the reference itself.
+    private static func diskName(in directory: Int32, leaf: String) throws -> String {
+        var attrs = attrlist()
+        attrs.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+        attrs.commonattr = attrgroup_t(ATTR_CMN_NAME)
+        var bytes = [UInt8](repeating: 0, count: Int(MAXPATHLEN) + 16)
+        guard getattrlistat(directory, leaf, &attrs, &bytes, bytes.count, UInt(FSOPT_NOFOLLOW)) == 0
+        else { throw lookupError(errno) }
+        return try bytes.withUnsafeBytes { buffer in
+            let length = Int(buffer.loadUnaligned(as: UInt32.self))
+            let offset = MemoryLayout<UInt32>.size
+            let ref = buffer.loadUnaligned(fromByteOffset: offset, as: attrreference_t.self)
+            let start = offset + Int(ref.attr_dataoffset)
+            let end = start + Int(ref.attr_length)
+            guard start >= offset + MemoryLayout<attrreference_t>.size, end > start + 1,
+                  end <= length, length <= buffer.count, buffer[end - 1] == 0,
+                  let name = String(bytes: buffer[start..<(end - 1)], encoding: .utf8)
+            else { throw ICloudDownloadError.unavailable }
+            return name
+        }
     }
 
     private static func lookupError(_ code: Int32) -> ICloudDownloadError {

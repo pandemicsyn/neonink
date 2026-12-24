@@ -328,10 +328,11 @@ public extension LibraryFileSystem {
             guard DocumentFormat.from(fileExtension: resolved.pathExtension) != nil,
                   let path = relativePath(from: canonicalRoot, to: resolved), !path.isEmpty else { continue }
             let regular = try? resolved.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile
-            if regular == true || ICloudDrive.current.metadata(in: library, relativePath: path).needsDownload {
-                let id = DocumentID(libraryID: library.id, relativePath: path)
-                if !targets.contains(id) { targets.append(id) }
-            }
+            // A legacy placeholder has no logical directory entry for Foundation to canonicalize.
+            guard let target = regular == true ? path : ICloudDrive.current.canonicalRelativePath(in: library, relativePath: path)
+            else { continue }
+            let id = DocumentID(libraryID: library.id, relativePath: target)
+            if !targets.contains(id) { targets.append(id) }
         }
 
         guard let first = targets.first else { return .missing(path: decodedPath) }

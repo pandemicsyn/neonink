@@ -284,4 +284,75 @@ struct ICloudDriveTests {
             }
         }
     }
+
+    @Test func `mixed case paths respect volume and scope`() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let actual = "Images/foo.png"
+        let link = "images/Foo.PNG"
+        try f.make(actual)
+        let sensitive = try #require(f.root.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames as Bool?)
+        let local = ICloudDrive.system
+        #expect(local.canonicalRelativePath(in: f.library, relativePath: actual) == actual)
+        #expect(local.canonicalRelativePath(in: f.library, relativePath: link) == (sensitive ? nil : actual))
+        let requested = Mutex<[URL]>([])
+        let drive = ICloudDrive(metadata: { url in
+            #expect(url == f.url(actual))
+            return requested.withLock { $0.isEmpty } ? Self.remote : Self.local
+        }, startDownload: { url in requested.withLock { $0.append(url) } })
+        var excluded = f.library
+        excluded.exclusions = ["Images/*.png"]
+        #expect(drive.canonicalRelativePath(in: excluded, relativePath: link) == nil)
+        try FileManager.default.createSymbolicLink(at: f.url("Alternate"), withDestinationURL: f.url("Images"))
+        #expect(drive.canonicalRelativePath(in: f.library, relativePath: "alternate/Foo.PNG") == nil)
+        if sensitive {
+            #expect(drive.metadata(in: f.library, relativePath: link).availability == .missing)
+            return
+        }
+        #expect(drive.metadata(in: f.library, relativePath: link).needsDownload)
+        try await drive.download(in: f.library, relativePath: link, isAuthorized: { true })
+        #expect(requested.withLock { $0 } == [f.url(actual)])
+    }
+
+    @Test func `mixed case legacy names use logical spelling`() throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.make("Images/.Leaf.PDF.icloud")
+        let sensitive = try #require(f.root.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames as Bool?)
+        let drive = ICloudDrive(metadata: { url in
+            #expect(url.lastPathComponent == ".Leaf.PDF.icloud")
+            return Self.remote
+        })
+        let path = "images/leaf.pdf"
+        #expect(drive.canonicalRelativePath(in: f.library, relativePath: path) == (sensitive ? nil : "Images/Leaf.PDF"))
+        #expect(ICloudDrive.system.canonicalRelativePath(in: f.library, relativePath: path) == nil)
+        var excluded = f.library
+        excluded.exclusions = ["Images/Leaf.PDF"]
+        #expect(drive.canonicalRelativePath(in: excluded, relativePath: path) == nil)
+    }
+
+    @Test func `reject finder alias before provider`() throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.make("private/target.png")
+        let bookmark = try f.url("private/target.png").bookmarkData(options: .suitableForBookmarkFile)
+        try URL.writeBookmarkData(bookmark, to: f.url("Alias.png"))
+        let drive = ICloudDrive(metadata: { _ in Issue.record("Unexpected alias lookup"); return Self.remote })
+        #expect(drive.canonicalRelativePath(in: f.library, relativePath: "Alias.png") == nil)
+        #expect(drive.canonicalRelativePath(in: f.library, relativePath: "alias.PNG") == nil)
+    }
+
+    @Test func `mixed case link uses listed document identity`() throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.make("Index.md")
+        try f.make("Images/.Plan.md.icloud")
+        let sensitive = try #require(f.root.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames as Bool?)
+        let source = DocumentID(libraryID: f.library.id, relativePath: "Index.md")
+        let target = DocumentID(libraryID: f.library.id, relativePath: "Images/Plan.md")
+        let result = ICloudDrive.$current.withValue(ICloudDrive(metadata: { _ in Self.remote })) {
+            LibraryFileSystem.resolveLink(href: "images/plan.md#demo", from: source, in: f.library)
+        }
+        #expect(result == (sensitive ? .missing(path: "images/plan.md") : .libraryDocument(target, fragment: "demo")))
+    }
 }

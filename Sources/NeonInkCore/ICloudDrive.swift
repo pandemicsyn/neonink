@@ -124,7 +124,17 @@ package struct ICloudDrive: Sendable {
         return result.checkingDataless(fresh.st_flags & UInt32(SF_DATALESS) != 0)
     }
 
-    /// Single-item lookup using on-disk spelling. For inventories already pinned by the caller,
+    /// Resolve an authorized logical file, including a legacy placeholder, to its on-disk spelling.
+    /// Use this spelling for stored IDs. Metadata and download also accept equivalent case
+    /// on insensitive volumes. Unicode spelling follows the filesystem.
+    /// This is a snapshot. Readers must still pin and validate their own file descriptor.
+    package func canonicalRelativePath(in library: LibraryRecord, relativePath: String) -> String? {
+        guard let result = try? snapshot(library, relativePath),
+              result.metadata.isLocal || result.metadata.needsDownload else { return nil }
+        return result.item.relativePath
+    }
+
+    /// Single-item lookup. For inventories already pinned by the caller,
     /// use metadata(at:) on each authorized URL to avoid reopening the root for each file.
     package func metadata(in library: LibraryRecord, relativePath: String) -> ICloudMetadata {
         do {
@@ -194,7 +204,13 @@ package struct ICloudDrive: Sendable {
         var previousFailure = checked.metadata.downloadFailed
         while true {
             try await authorize()
-            let next = try snapshot(library, relativePath)
+            let next: (item: ICloudItem, metadata: ICloudMetadata)
+            do {
+                next = try snapshot(library, relativePath)
+            } catch ICloudDownloadError.missing where expected.placeholder {
+                // The stub may vanish during validation as its logical file arrives.
+                next = try snapshot(library, relativePath)
+            }
             try Task.checkCancellation()
             if next.item != expected {
                 guard next.item.installed(from: expected), next.metadata.isUbiquitous else {
