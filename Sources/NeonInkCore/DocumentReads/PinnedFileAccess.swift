@@ -192,7 +192,7 @@ enum PinnedFileAccess {
                 let flags: Int32 = isLeaf
                     ? (O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
                     : (O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                let nextFD = Darwin.openat(currentFD, component, flags)
+                let nextFD = LocalFileAccess.openat(currentFD, component, flags)
                 _ = Darwin.close(currentFD)
                 if nextFD < 0 {
                     throw DocumentReadError.libraryUnavailable(libraryID: library.id)
@@ -428,7 +428,9 @@ enum PinnedFileAccess {
             )
         }
 
-        let data = try readAllBytes(from: opened.fd, path: path, maxBytes: maxBytes)
+        let data = try LocalFileAccess.withContents(of: opened.fd, or: DocumentReadError.unreadableDocument(path: path)) {
+            try readAllBytes(from: opened.fd, path: path, maxBytes: maxBytes)
+        }
 
         // Re-verify descriptor containment after reading before returning bytes.
         let canonicalPath = try verifyOpenedFileWithinRoot(
@@ -851,7 +853,7 @@ enum PinnedFileAccess {
                         }
                     }
 
-                    let childFD = Darwin.openat(
+                    let childFD = LocalFileAccess.openat(
                         directoryFD,
                         name,
                         O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
@@ -935,7 +937,9 @@ enum PinnedFileAccess {
             }
         }
 
-        try walk(directoryFD: pinnedRoot.fd, relativeDir: "")
+        try ICloudDrive.withoutMaterializing {
+            try walk(directoryFD: pinnedRoot.fd, relativeDir: "")
+        }
         try verifyPinnedRootUnchanged(pinnedRoot, hooks: hooks)
         discovered.sort { $0.relativePath < $1.relativePath }
         return discovered
@@ -959,7 +963,7 @@ enum PinnedFileAccess {
         var ownsCurrentDirFD = false
 
         for dirComponent in components.dropLast() {
-            let nextDirFD = Darwin.openat(
+            let nextDirFD = LocalFileAccess.openat(
                 currentDirFD,
                 dirComponent,
                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
@@ -997,7 +1001,7 @@ enum PinnedFileAccess {
         }
 
         let fileName = components[components.count - 1]
-        let fileFD = Darwin.openat(
+        let fileFD = LocalFileAccess.openat(
             currentDirFD,
             fileName,
             O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC

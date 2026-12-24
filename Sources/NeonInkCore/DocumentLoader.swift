@@ -228,7 +228,15 @@ public enum DocumentLoader {
         in library: LibraryRecord,
         maxRenderBytes: Int = defaultMaxRenderBytes
     ) throws -> LoadedDocument {
-        let source = try DocumentSource.load(documentID: documentID, in: library, maxRenderBytes: maxRenderBytes)
+        let source = try ICloudDrive.withoutMaterializing {
+            guard let url = LibraryFileSystem.resolveDocumentURL(for: documentID, in: library) else {
+                throw CocoaError(.fileReadNoSuchFile)
+            }
+            guard ICloudDrive.current.metadata(at: url).isLocal else { throw CocoaError(.fileReadUnknown) }
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            return try DocumentSource.load(documentID: documentID, fileURL: url, handle: handle, maxRenderBytes: maxRenderBytes)
+        }
 
         return parse(source, in: library, maxRenderBytes: maxRenderBytes, allowAssets: true)
     }
@@ -241,13 +249,15 @@ public enum DocumentLoader {
         }
         let root = try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: identity)
         defer { root.close() }
-        let fd = openat(root.fd, documentID.fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let fd = LocalFileAccess.openat(root.fd, documentID.fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         guard DocumentWritePathGuard.regularFileIdentity(of: fd) != nil else { throw CocoaError(.fileReadNoPermission) }
         let file = library.rootURL.appendingPathComponent(documentID.fileName)
-        let source = try DocumentSource.load(documentID: documentID, fileURL: file, handle: handle, maxRenderBytes: defaultMaxRenderBytes)
+        let source = try LocalFileAccess.withContents(of: fd, or: CocoaError(.fileReadUnknown)) {
+            try DocumentSource.load(documentID: documentID, fileURL: file, handle: handle, maxRenderBytes: defaultMaxRenderBytes)
+        }
         return parse(source, in: library, maxRenderBytes: defaultMaxRenderBytes, allowAssets: false)
     }
 

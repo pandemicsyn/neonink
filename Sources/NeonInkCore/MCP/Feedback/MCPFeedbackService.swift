@@ -731,7 +731,7 @@ public struct MCPFeedbackService: Sendable {
         var ownsCurrentDirFD = false
 
         for dirComponent in components.dropLast() {
-            let nextDirFD = Darwin.openat(
+            let nextDirFD = LocalFileAccess.openat(
                 currentDirFD,
                 dirComponent,
                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
@@ -768,7 +768,7 @@ public struct MCPFeedbackService: Sendable {
         }
 
         let fileName = components[components.count - 1]
-        let fileFD = Darwin.openat(
+        let fileFD = LocalFileAccess.openat(
             currentDirFD,
             fileName,
             O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC

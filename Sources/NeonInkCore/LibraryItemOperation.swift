@@ -64,7 +64,7 @@ public struct LibraryItemPlan: Sendable {
     }
 
     private static func directory(_ path: String, root: PinnedFileAccess.PinnedRoot) throws -> Int32 {
-        let fd = openat(root.fd, path.isEmpty ? "." : path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        let fd = LocalFileAccess.openat(root.fd, path.isEmpty ? "." : path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard fd >= 0 else { throw ItemOperationError.changed }
         let expected = root.realPath + (path.isEmpty ? "" : "/" + path)
         guard PinnedFileAccess.realPathForFD(fd) == expected else {
@@ -106,7 +106,11 @@ public struct LibraryItemPlan: Sendable {
                       destination.lowercased() == source.lowercased(),
                       fstatat(parent, source.itemName, &original, AT_SYMLINK_NOFOLLOW) == 0,
                       original.st_ino == info.st_ino else { throw ItemOperationError.occupied }
-            } else if errno != ENOENT { throw ItemOperationError.unavailable }
+            } else if errno != ENOENT {
+                throw ItemOperationError.unavailable
+            } else if LocalFileAccess.hasPlaceholder(in: parent, named: destination.itemName) {
+                throw ItemOperationError.occupied
+            }
         } else { parentIdentity = nil }
 
         var found = [String: Entry]()
@@ -159,7 +163,9 @@ public struct LibraryItemPlan: Sendable {
         }
         let parent = try Self.directory(source.parentPath, root: root)
         defer { close(parent) }
-        try visit(source, parent: parent)
+        try ICloudDrive.withoutMaterializing {
+            try visit(source, parent: parent)
+        }
         if found[source]?.folder == false {
             let ext = (source as NSString).pathExtension
             guard DocumentFormat.from(fileExtension: ext) != nil,
@@ -210,7 +216,7 @@ public struct LibraryItemPlan: Sendable {
         } else {
             // Trash is a system service. Opening ~/.Trash itself requires privacy
             // privileges that are unnecessary for trashing a single item.
-            let check = openat(root.fd, source, O_EVTONLY | O_NOFOLLOW_ANY | O_CLOEXEC)
+            let check = LocalFileAccess.openat(root.fd, source, O_EVTONLY | O_NOFOLLOW_ANY | O_CLOEXEC)
             guard check >= 0 else { throw ItemOperationError.changed }
             defer { close(check) }
             var info = stat()
@@ -225,6 +231,7 @@ public struct LibraryItemPlan: Sendable {
     }
 
     private static func rename(_ from: Int32, _ old: String, _ to: Int32, _ new: String) throws {
+        guard !LocalFileAccess.hasPlaceholder(in: to, named: new) else { throw ItemOperationError.occupied }
         guard renameatx_np(from, old, to, new, UInt32(RENAME_EXCL)) == 0 else {
             throw errno == EEXIST ? ItemOperationError.occupied : ItemOperationError.unavailable
         }
@@ -246,7 +253,7 @@ public struct LibraryItemPlan: Sendable {
                     guard mkdirat(parent, target.itemName, 0o700) == 0 else { throw ItemOperationError.unavailable }
                     continue
                 }
-                let input = openat(root.fd, path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+                let input = LocalFileAccess.openat(root.fd, path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
                 guard input >= 0 else { throw ItemOperationError.changed }
                 defer { close(input) }
                 var info = stat()
@@ -254,7 +261,11 @@ public struct LibraryItemPlan: Sendable {
                 let output = openat(fd, target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW_ANY | O_CLOEXEC, 0o600)
                 guard output >= 0 else { throw ItemOperationError.unavailable }
                 defer { close(output) }
-                guard fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_XATTR | COPYFILE_STAT)) == 0 else { throw ItemOperationError.unavailable }
+                try LocalFileAccess.withContents(of: input, or: ItemOperationError.unavailable) {
+                    guard fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_XATTR | COPYFILE_STAT)) == 0 else {
+                        throw ItemOperationError.unavailable
+                    }
+                }
             }
             // Apply folder permissions and Finder metadata only after writing children.
             for path in paths.reversed() where entries[path]?.folder == true {

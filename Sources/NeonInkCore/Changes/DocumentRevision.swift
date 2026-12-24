@@ -290,7 +290,7 @@ public extension DocumentRevisionHasher {
             throw LibraryScanError.cancelled
         }
 
-        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let fd = LocalFileAccess.openat(AT_FDCWD, url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         if fd < 0 {
             let err = errno
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
@@ -322,6 +322,12 @@ public extension DocumentRevisionHasher {
 
     /// Bound work even when a file grows during a read. The caller retains the descriptor.
     internal static func sha256Hex(fileDescriptor: Int32, chunkSize: Int = defaultChunkSize, maxBytes: Int) throws -> String {
+        try LocalFileAccess.withContents(of: fileDescriptor, or: POSIXError(.EIO)) {
+            try hashLocalFile(fileDescriptor, chunkSize: chunkSize, maxBytes: maxBytes)
+        }
+    }
+
+    private static func hashLocalFile(_ fileDescriptor: Int32, chunkSize: Int, maxBytes: Int) throws -> String {
         var remaining = maxBytes
         if Task.isCancelled {
             throw LibraryScanError.cancelled
