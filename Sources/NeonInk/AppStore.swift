@@ -2893,16 +2893,22 @@ public final class AppStore {
         openPreflightTask = Task { [weak self, revisionOpenTask, generation = monitoringGeneration] in
             await revisionOpenTask?.value
             guard let self, !Task.isCancelled else { return }
+            // Refreshes and renames can change the visible file's token or ID.
+            // Only passive opens depend on that token. New navigation cancels
+            // the preflight task before it can commit an explicit open.
+            @MainActor func stillCurrent() -> Bool {
+                request.userInitiated || self.activeLoadToken == token
+            }
             let allowed = await self.authorizeDocumentLoad(target, generation: generation, showMissingBanner: request.userInitiated)
             var ready = false
-            if allowed, token == self.activeLoadToken, let live = self.library(for: docID.libraryID),
+            if allowed, stillCurrent(), let live = self.library(for: docID.libraryID),
                live.exclusions == target.exclusions {
                 ready = await self.prepareDocument(request, in: live, generation: generation)
             }
             guard !Task.isCancelled else { return }
             self.pendingOpen = nil
             self.openPreflightTask = nil
-            guard ready, token == self.activeLoadToken else { return }
+            guard ready, stillCurrent() else { return }
             if let direction = request.direction, let entry = request.navigation {
                 guard self.commitHistory(direction, entry: entry, steps: request.steps) else { return }
             }
@@ -3720,6 +3726,7 @@ public final class AppStore {
 
     public func jumpToHeading(_ heading: OutlineHeading) {
         guard loadedDocument?.canRenderRichMarkdown == true else { return }
+        cancelPendingOpen()
         if sourceEditor.isEditing {
             let headings = SourceHeadingExtractor.extractMarkdownHeadings(from: sourceEditor.text)
             guard let target = headings.first(where: { $0.index == heading.index && $0.title == heading.title })
