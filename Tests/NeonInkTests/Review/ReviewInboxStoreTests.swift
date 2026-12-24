@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import NeonInkCore
 import XCTest
@@ -41,7 +40,7 @@ final class ReviewInboxStoreTests: XCTestCase {
 
     private func sha256Revision(of url: URL) throws -> String {
         let data = try Data(contentsOf: url)
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return DocumentRevisionHasher.sha256Hex(data: data)
     }
 
     /// Scans a synthetic library folder into a `ReviewLibrarySnapshot` using SHA-256 content revisions
@@ -103,7 +102,7 @@ final class ReviewInboxStoreTests: XCTestCase {
                 inventory[relPath] = DirectoryEntrySnapshot(isDirectory: true, size: 0, sha256Hex: nil)
             } else {
                 let data = try Data(contentsOf: url)
-                let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                let digest = DocumentRevisionHasher.sha256Hex(data: data)
                 inventory[relPath] = DirectoryEntrySnapshot(
                     isDirectory: false,
                     size: Int64(data.count),

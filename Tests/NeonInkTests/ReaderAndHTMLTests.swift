@@ -1,5 +1,4 @@
 import AppKit
-import CryptoKit
 import Foundation
 import MarkdownKit
 @testable import NeonInkCore
@@ -57,7 +56,7 @@ final class ReaderAndHTMLTests: XCTestCase {
 
     private func sha256Hex(of url: URL) throws -> String {
         let data = try Data(contentsOf: url)
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return DocumentRevisionHasher.sha256Hex(data: data)
     }
 
     private func colorsApproximatelyEqual(_ lhs: NSColor, _ rhs: NSColor, tolerance: CGFloat = 0.02) -> Bool {
