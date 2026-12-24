@@ -179,7 +179,8 @@ struct VaultPreview: Sendable {
 
     var attention: String {
         if unavailable.count == 1 {
-            return unavailable[0].lowercased().hasSuffix(".md") ? "1 note needs attention" : "1 item needs attention"
+            let ext = (unavailable[0] as NSString).pathExtension
+            return DocumentFormat.from(fileExtension: ext) == .markdown ? "1 note needs attention" : "1 item needs attention"
         }
         return "\(unavailable.count) items need attention"
     }
