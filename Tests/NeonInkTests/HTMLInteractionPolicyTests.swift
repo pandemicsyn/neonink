@@ -192,6 +192,58 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         )
     }
 
+    func testCloudPreviewLoadsOnlyLocalAssetsAndRechecksEveryRevision() async throws {
+        let (workspace, ruleStore) = try makeWorkspace("CloudHTML")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Field Notes", isDirectory: true)
+        let file = try write("""
+        <!doctype html><meta charset="utf-8"><script src="../local.js"></script>
+        <link href="style.css" rel="stylesheet">
+        <img src="Pixel%20one.png"><img src="remote.png"><img src="alias.png">
+        <p id="out"></p><script>
+          window.onload = () => {
+            document.getElementById('out').textContent = [
+              window.marker, getComputedStyle(document.body).marginTop,
+              ...Array.from(document.images, img => img.naturalWidth)
+            ].join(',');
+          };
+        </script>
+        """, to: "Notes/Winter #1.html", in: root)
+        try write("window.marker = 'local';", to: "local.js", in: root)
+        try write("body{margin-top:17px}", to: "Notes/style.css", in: root)
+        let assets = file.deletingLastPathComponent()
+        for name in ["Pixel one.png", "remote.png"] {
+            try Self.tinyPNG.write(to: assets.appendingPathComponent(name))
+        }
+        try FileManager.default.createSymbolicLink(at: assets.appendingPathComponent("alias.png"), withDestinationURL: assets.appendingPathComponent("Pixel one.png"))
+        let offline = Mutex<Set<String>>(["remote.png"])
+        let seen = Mutex<Set<String>>([])
+        let drive = ICloudDrive(metadata: { url in
+            let pending = offline.withLock { $0.contains(url.lastPathComponent) }
+            _ = seen.withLock { $0.insert(url.lastPathComponent) }
+            return ICloudMetadata(isUbiquitous: true, availability: pending ? .cloudOnly : .local)
+        }, startDownload: { _ in XCTFail("An HTML preview must never initiate a download") })
+        let (webView, controller) = makePreview(ruleStore: ruleStore)
+        defer { controller.invalidate() }
+        var finished: URL?
+        controller.onDocumentNavigationDidFinish = { url, _ in finished = url }
+        await ICloudDrive.$current.withValue(drive) {
+            controller.load(documentURL: file, libraryRootURL: root, contentRevision: "first")
+            await waitForOut("local,17px,1,0,0", in: webView, "Only local assets should render")
+            XCTAssertEqual(finished, file)
+            XCTAssertTrue(seen.withLock { $0.contains("remote.png") })
+            XCTAssertEqual(webView.url?.scheme, HTMLIsolation.resourceScheme)
+            XCTAssertEqual(controller.navigationDecision(in: webView, url: file, isMainFrame: true, download: false, type: .other).policy, .cancel)
+            offline.withLock { $0 = ["Pixel one.png"] }
+            controller.load(documentURL: file, libraryRootURL: root, contentRevision: "second")
+            await waitForOut("local,17px,0,1,0", in: webView, "The previous load must not grant continued access to evicted files")
+            offline.withLock { $0 = [file.lastPathComponent] }
+            controller.load(documentURL: file, libraryRootURL: root, contentRevision: "third")
+            let failed = await waitUntil { if case .failed = controller.state { true } else { false } }
+            XCTAssertTrue(failed, "An evicted page must not fall back to a file load")
+        }
+    }
+
     func testLocalAssetsStayConfinedAcrossRootsAndSymlinksFailClosed() async throws {
         let (workspace, ruleStore) = try makeWorkspace("HTMLPolicyConfinement")
         defer { try? FileManager.default.removeItem(at: workspace) }

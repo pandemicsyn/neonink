@@ -7,6 +7,7 @@ import WebKit
 struct IsolatedHTMLPreviewView: View {
     let documentURL: URL
     let libraryRootURL: URL
+    let library: LibraryRecord?
     let contentRevision: String?
     let themeSnapshot: ResolvedThemeSnapshot
     private var colors: ThemePaletteColors { themeSnapshot.colors }
@@ -18,6 +19,8 @@ struct IsolatedHTMLPreviewView: View {
 
     private struct PreviewScope: Hashable {
         let root: URL
+        let identity: LibraryRootIdentity?
+        let exclusions: [String]
         let javaScriptEnabled: Bool
         let retry: Int
     }
@@ -30,6 +33,7 @@ struct IsolatedHTMLPreviewView: View {
     init(
         documentURL: URL,
         libraryRootURL: URL,
+        library: LibraryRecord? = nil,
         contentRevision: String? = nil,
         themeSnapshot: ResolvedThemeSnapshot,
         passageSelectionController: PassageSelectionController? = nil,
@@ -40,6 +44,7 @@ struct IsolatedHTMLPreviewView: View {
     ) {
         self.documentURL = documentURL
         self.libraryRootURL = libraryRootURL
+        self.library = library
         self.contentRevision = contentRevision
         self.themeSnapshot = themeSnapshot
         self.passageSelectionController = passageSelectionController
@@ -61,6 +66,7 @@ struct IsolatedHTMLPreviewView: View {
             IsolatedHTMLWebViewRepresentable(
                 documentURL: documentURL,
                 libraryRootURL: libraryRootURL,
+                library: library,
                 contentRevision: contentRevision,
                 themeSnapshot: themeSnapshot,
                 retryNonce: retryNonce,
@@ -77,7 +83,7 @@ struct IsolatedHTMLPreviewView: View {
             )
             // A new identity retires both the page and its data store. Revisions of
             // the same report can still use the existing view and compiled rules.
-            .id(PreviewScope(root: libraryRootURL, javaScriptEnabled: javaScriptEnabled, retry: retryNonce))
+            .id(PreviewScope(root: libraryRootURL, identity: library?.rootIdentity, exclusions: library?.exclusions ?? [], javaScriptEnabled: javaScriptEnabled, retry: retryNonce))
             .opacity(isReady ? 1 : 0)
             .allowsHitTesting(isReady)
             .accessibilityHidden(!isReady)
@@ -243,6 +249,7 @@ struct IsolatedHTMLPreviewView: View {
 private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
     let documentURL: URL
     let libraryRootURL: URL
+    let library: LibraryRecord?
     let contentRevision: String?
     let themeSnapshot: ResolvedThemeSnapshot
     private var colors: ThemePaletteColors { themeSnapshot.colors }
@@ -325,7 +332,7 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
 
         init(_ parent: IsolatedHTMLWebViewRepresentable) {
             self.parent = parent
-            self.controller = IsolatedHTMLPreviewController(javaScriptPolicy: parent.policy)
+            self.controller = IsolatedHTMLPreviewController(javaScriptPolicy: parent.policy, library: parent.library)
 
             self.controller.onBlockedNavigation = { [weak self] message in
                 self?.parent.onBlockedNavigation(message)

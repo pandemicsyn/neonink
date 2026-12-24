@@ -160,6 +160,14 @@ public enum HTMLIsolation {
         String(DocumentRevisionHasher.sha256Hex(data: Data(url.path.utf8)).prefix(16))
     }
 
+    package static let resourceScheme = "neonink-preview"
+
+    /// A cloud page receives no file URL grant. Each resource goes back through
+    /// the app's pinned, local-only reader, including resources requested by CSS.
+    package static func makeLocalOnlyRuleListJSON() -> String {
+        contentRules(allowing: ["^" + resourceScheme + "://"])
+    }
+
     /// A report may load local assets only under the folder also granted to
     /// loadFileURL. The two spellings cover system aliases such as /var and
     /// URL encodings where WebKit leaves brackets or colons literal.
@@ -177,6 +185,10 @@ public enum HTMLIsolation {
             localPrefixes.insert(alternate)
         }
         let localRules = localPrefixes.sorted().map { "^" + NSRegularExpression.escapedPattern(for: $0) }
+        return contentRules(allowing: localRules)
+    }
+
+    private static func contentRules(allowing localRules: [String]) -> String {
         let allowed = localRules + ["^data:", "^blob:", "^about:blank$"]
         let deny = ["trigger": ["url-filter": ".*"], "action": ["type": "block"]]
         let encodedTraversalBlocks = ["^file:///.*%2f", "^file:///.*%2e%2e"].map {

@@ -1054,6 +1054,7 @@ struct ReaderContainerView: View {
                     IsolatedHTMLPreviewView(
                         documentURL: loaded.fileURL,
                         libraryRootURL: lib.rootURL,
+                        library: lib,
                         contentRevision: loaded.contentRevision,
                         themeSnapshot: store.activeThemeSnapshot,
                         passageSelectionController: store.passageSelection,

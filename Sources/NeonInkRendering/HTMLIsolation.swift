@@ -32,6 +32,7 @@ public extension HTMLIsolation {
         configuration.preferences = preferences
 
         configuration.userContentController = WKUserContentController()
+        configuration.setURLSchemeHandler(CloudHTMLResources(), forURLScheme: HTMLIsolation.resourceScheme)
         return configuration
     }
 
@@ -164,6 +165,9 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     private let ruleCompiler: ContentRuleCompiler
     private let navigationLoadHandler: NavigationLoadHandler
     private let usesCustomLoadHandler: Bool
+    private let library: LibraryRecord?
+    private var drive = ICloudDrive.current
+    private var cloudPage: CloudHTMLPage?
     private var requestGeneration: UInt64 = 0
     /// WebKit keeps rules on the user content controller across detach/reattach.
     /// Retain just our last rule per live controller, without retaining the WebView.
@@ -191,8 +195,10 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         ruleCompiler: ContentRuleCompiler? = nil,
         loadHandler: DocumentLoadHandler? = nil,
         navigationLoadHandler: NavigationLoadHandler? = nil,
-        javaScriptPolicy: HTMLPreviewJavaScriptPolicy = .disabled
+        javaScriptPolicy: HTMLPreviewJavaScriptPolicy = .disabled,
+        library: LibraryRecord? = nil
     ) {
+        self.library = library
         self.ruleListIdentifier = ruleListIdentifier
         self.ruleCompiler = ruleCompiler ?? HTMLIsolation.makeContentRuleCompiler()
         self.javaScriptPolicy = javaScriptPolicy
@@ -287,7 +293,19 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
             return true
         }
 
-        let requiredRuleScope = "root:\(target.canonicalLibraryRootURL.path)"
+        drive = ICloudDrive.current
+        let guarded = !usesCustomLoadHandler && (drive.metadata(at: target.canonicalLibraryRootURL).isUbiquitous ||
+            drive.metadata(at: target.canonicalDocumentURL).isUbiquitous)
+        cloudPage = nil
+        if guarded {
+            guard let page = CloudHTMLPage(target: target, library: library, drive: drive) else {
+                unloadActivePageIfNeeded(in: webView)
+                transition(to: .failed(.documentOutsideAllowedRoot))
+                return true
+            }
+            cloudPage = page
+        }
+        let requiredRuleScope = (guarded ? "local-only:" : "root:") + target.canonicalLibraryRootURL.path
         if Self.isBoundToDifferentRoot(webView: webView, requiredScope: requiredRuleScope) {
             installedContentRuleScope = nil
             hasInstalledContentRules = false
@@ -305,8 +323,8 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
             return true
         }
 
-        let effectiveIdentifier = "\(ruleListIdentifier).\(HTMLIsolation.rootScopeDigest(for: target.canonicalLibraryRootURL))"
-        let effectiveRuleList = HTMLIsolation.makeContentRuleListJSON(
+        let effectiveIdentifier = "\(ruleListIdentifier).\(HTMLIsolation.rootScopeDigest(for: target.canonicalLibraryRootURL))" + (guarded ? ".local-only" : "")
+        let effectiveRuleList = guarded ? HTMLIsolation.makeLocalOnlyRuleListJSON() : HTMLIsolation.makeContentRuleListJSON(
             allowingLocalRoot: target.canonicalLibraryRootURL,
             standardizedRootURL: target.libraryRootURL
         )
@@ -386,6 +404,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
 
     public func invalidate() {
         requestGeneration &+= 1
+        cloudPage = nil
         activeDocumentURL = nil
         activeLibraryRootURL = nil
         activeContentRevision = nil
@@ -413,6 +432,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         in webView: WKWebView,
         detachDelegates: Bool = false
     ) {
+        (webView.configuration.urlSchemeHandler(forURLScheme: HTMLIsolation.resourceScheme) as? CloudHTMLResources)?.page = nil
         guard teardownNavigation == nil else { return }
         webView.stopLoading()
         webView.configuration.defaultWebpagePreferences.allowsContentJavaScript = false
@@ -505,7 +525,17 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         let navigation: WKNavigation?
         if usesCustomLoadHandler {
             navigation = navigationLoadHandler(webView, target.documentURL, target.libraryRootURL)
+        } else if let cloudPage, let handler = webView.configuration.urlSchemeHandler(forURLScheme: HTMLIsolation.resourceScheme) as? CloudHTMLResources {
+            handler.page = cloudPage
+            navigation = webView.load(URLRequest(url: cloudPage.url))
         } else {
+            // Availability can change while WebKit compiles the rule list.
+            let status = drive.metadata(at: target.canonicalDocumentURL)
+            guard cloudPage == nil, !status.isUbiquitous, status.isLocal,
+                  !drive.metadata(at: target.canonicalLibraryRootURL).isUbiquitous else {
+                failActiveLoad(in: webView, error: URLError(.cannotOpenFile))
+                return
+            }
             navigation = navigationLoadHandler(
                 webView,
                 target.canonicalDocumentURL,
@@ -557,6 +587,13 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         decisionHandler(decision.policy, preferences)
     }
 
+    private func allows(_ url: URL, documentURL: URL, libraryRootURL: URL) -> Bool {
+        if let cloudPage {
+            return url.absoluteString.lowercased() == "about:blank" || cloudPage.matches(url)
+        }
+        return HTMLIsolation.isAllowedNavigation(url: url, documentURL: documentURL, libraryRootURL: libraryRootURL)
+    }
+
     func navigationDecision(
         in webView: WKWebView,
         url: URL?,
@@ -574,9 +611,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
             return (.cancel, false)
         }
         guard isMainFrame, !download, [.linkActivated, .reload, .other].contains(type),
-              HTMLIsolation.isAllowedNavigation(
-                  url: url, documentURL: activeDocumentURL, libraryRootURL: activeLibraryRootURL
-              ) else {
+              allows(url, documentURL: activeDocumentURL, libraryRootURL: activeLibraryRootURL) else {
             reportBlockedNavigation("Blocked navigation in isolated HTML preview.")
             return (.cancel, false)
         }
@@ -603,11 +638,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
               let responseURL = navigationResponse.response.url,
               let docURL = activeDocumentURL,
               let rootURL = activeLibraryRootURL,
-              HTMLIsolation.isAllowedNavigation(
-                  url: responseURL,
-                  documentURL: docURL,
-                  libraryRootURL: rootURL
-              ) else {
+              allows(responseURL, documentURL: docURL, libraryRootURL: rootURL) else {
             reportBlockedNavigation("Blocked response in isolated HTML preview.")
             decisionHandler(.cancel)
             return
@@ -678,13 +709,8 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
             return
         }
 
-        guard let loadedURL = webView.url,
-              loadedURL.isFileURL,
-              HTMLIsolation.isAllowedNavigation(
-                  url: loadedURL,
-                  documentURL: context.documentURL,
-                  libraryRootURL: context.libraryRootURL
-              ) else {
+        guard let loadedURL = webView.url, loadedURL.absoluteString.lowercased() != "about:blank",
+              allows(loadedURL, documentURL: context.documentURL, libraryRootURL: context.libraryRootURL) else {
             // The active navigation has ended. A rejected destination cannot
             // become ready later, so give the reader its recovery actions.
             failActiveLoad(in: webView, error: URLError(.badURL))
@@ -693,7 +719,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
 
         let finishedRevision = activeContentRevision
         clearPendingNavigationState()
-        onNavigationDidFinish?(webView.url)
+        onNavigationDidFinish?(cloudPage == nil ? webView.url : context.documentURL)
         onDocumentNavigationDidFinish?(context.documentURL, finishedRevision)
     }
 
