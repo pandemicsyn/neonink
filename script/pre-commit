@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Pre-commit hook runner: format check, build/test, and script tests when relevant code changed."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shlex
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MANIFESTS = frozenset({"Package.swift", "Package.resolved"})
+FORMAT_CONFIG_FILES = frozenset({".swiftformat", "script/format.sh"})
+FORMAT_EXCLUDED_PREFIXES = (".build/", "site/", "docs/", "demo/", ".agents/skills/")
+SWIFT_BUILD_PREFIXES = ("Sources/", "Tests/")
+PORTABLE_PREFIXES = (
+    "Sources/NeonInkDocuments/",
+    "Sources/NeonInkCore/",
+    "Sources/NeonInkKit/",
+)
+SCRIPT_TEST_PREFIXES = ("script/", ".githooks/", "installer/")
+SPARKLE_SIGN_UPDATE = Path(".build/artifacts/sparkle/Sparkle/bin/sign_update")
+SCRIPT_TEST_CMD = ("python3", "-B", "-m", "unittest", "discover", "-s", "script")
+PORTABILITY_TEST_CMD = ("python3", "-B", "-m", "unittest", "script/test_portability.py")
+SKIP_VALUES = frozenset({"1", "true", "yes"})
+# Git sets these inside hooks; strip them for child build/test subprocesses so
+# tests that run `git` in temporary repositories stay isolated from this commit.
+GIT_HOOK_ENV_VARS = frozenset(
+    {
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_PREFIX",
+        "GIT_SUPER_PREFIX",
+        "GIT_WORK_TREE",
+    }
+)
+
+
+@dataclass(frozen=True)
+class StagedEntry:
+    status: str
+    new_mode: str
+    path: str
+
+
+@dataclass(frozen=True)
+class HookPlan:
+    format_full: bool
+    format_files: tuple[str, ...]
+    run_swift_test: bool
+    run_script_tests: bool
+    run_portability_test: bool
+    swiftformat_config_changed: bool
+
+    @property
+    def is_empty(self) -> bool:
+        return not (
+            self.format_full
+            or self.format_files
+            or self.run_swift_test
+            or self.run_script_tests
+            or self.run_portability_test
+        )
+
+
+def parse_git_diff_raw_z(raw: str) -> list[StagedEntry]:
+    entries: list[StagedEntry] = []
+    tokens = raw.split("\0")
+    i = 0
+    while i + 1 < len(tokens):
+        meta = tokens[i]
+        path = tokens[i + 1]
+        i += 2
+        if not meta.startswith(":") or not path:
+            continue
+        fields = meta[1:].split()
+        if len(fields) < 5:
+            continue
+        new_mode = fields[1]
+        status = fields[4][:1]
+        entries.append(StagedEntry(status=status, new_mode=new_mode, path=path.replace("\\", "/")))
+    return entries
+
+
+def git_staged_entries(root: Path) -> list[StagedEntry] | None:
+    try:
+        proc = subprocess.run(
+            ["git", "diff", "--cached", "--raw", "-z", "--no-renames"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    return parse_git_diff_raw_z(proc.stdout) if proc.returncode == 0 else None
+
+
+def git_unstaged_paths(root: Path) -> list[str]:
+    try:
+        proc = subprocess.run(
+            ["git", "diff", "--name-only", "-z"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return []
+    if proc.returncode != 0:
+        return []
+    return [p.replace("\\", "/") for p in proc.stdout.split("\0") if p]
+
+
+def is_formattable_swift(entry: StagedEntry) -> bool:
+    return (
+        entry.status != "D"
+        and entry.new_mode in {"100644", "100755"}
+        and entry.path.endswith(".swift")
+        and not entry.path.startswith(FORMAT_EXCLUDED_PREFIXES)
+    )
+
+
+def is_swift_build_path(path: str) -> bool:
+    return (
+        path in MANIFESTS
+        or path.startswith(SWIFT_BUILD_PREFIXES)
+        or ("/" not in path and path.endswith(".swift"))
+    )
+
+
+def is_script_test_path(path: str) -> bool:
+    return path in MANIFESTS or (path.startswith(SCRIPT_TEST_PREFIXES) and not path.endswith(".md"))
+
+
+def plan_for_entries(entries: list[StagedEntry]) -> HookPlan:
+    paths = [e.path for e in entries]
+    format_full = any(p in FORMAT_CONFIG_FILES for p in paths)
+    swiftformat_config_changed = ".swiftformat" in paths
+    format_files = () if format_full else tuple(e.path for e in entries if is_formattable_swift(e))
+    run_swift_test = any(is_swift_build_path(p) for p in paths)
+    run_script_tests = any(is_script_test_path(p) for p in paths)
+    run_portability_test = not run_script_tests and any(p.startswith(PORTABLE_PREFIXES) for p in paths)
+    return HookPlan(
+        format_full=format_full,
+        format_files=format_files,
+        run_swift_test=run_swift_test,
+        run_script_tests=run_script_tests,
+        run_portability_test=run_portability_test,
+        swiftformat_config_changed=swiftformat_config_changed,
+    )
+
+
+def clean_child_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in GIT_HOOK_ENV_VARS}
+
+
+def run_command(cmd: tuple[str, ...], root: Path, reason: str) -> int:
+    print(f"==> {reason}\n$ {shlex.join(cmd)}", flush=True)
+    try:
+        return subprocess.run(cmd, cwd=root, env=clean_child_env(), check=False).returncode
+    except KeyboardInterrupt:
+        return 130
+    except OSError as exc:
+        print(f"error: failed to run {cmd[0]}: {exc.strerror or exc}", file=sys.stderr)
+        return 127 if isinstance(exc, FileNotFoundError) else 126
+
+
+def lint_staged_swift_files(root: Path, files: tuple[str, ...]) -> int:
+    count = len(files)
+    noun = "file" if count == 1 else "files"
+    print(f"==> Checking formatting of {count} staged Swift {noun}", flush=True)
+    format_sh = str(root / "script" / "format.sh")
+    failures: list[str] = []
+    for rel_path in files:
+        blob = subprocess.run(
+            ["git", "show", f":{rel_path}"],
+            cwd=root,
+            capture_output=True,
+            check=False,
+        )
+        if blob.returncode != 0:
+            print(f"error: could not read staged blob for {rel_path}", file=sys.stderr)
+            return blob.returncode or 1
+        proc = subprocess.run(
+            [format_sh, "stdin", "--stdinpath", rel_path, "--config", ".swiftformat", "--lint"],
+            cwd=root,
+            input=blob.stdout,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            failures.append(rel_path)
+            stderr = proc.stderr.decode("utf-8", errors="replace").strip()
+            if stderr:
+                print(stderr, file=sys.stderr)
+    if failures:
+        fail_noun = "file" if len(failures) == 1 else "files"
+        print(
+            f"pre-commit: formatting check failed for {len(failures)} staged {fail_noun}. "
+            "Run 'script/format.sh', stage the changes, and commit again.",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+def has_relevant_unstaged_edits(unstaged: list[str], plan: HookPlan) -> bool:
+    for path in unstaged:
+        if plan.run_swift_test and is_swift_build_path(path):
+            return True
+        if plan.run_script_tests and is_script_test_path(path):
+            return True
+        if plan.run_portability_test and (path in MANIFESTS or path.startswith(PORTABLE_PREFIXES)):
+            return True
+    return False
+
+
+def main(argv: list[str] | None = None, root: Path = ROOT, platform: str | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="script/pre-commit",
+        description="Run SwiftFormat lint, Swift build/test, and Python script tests for staged changes.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show which checks would run for currently staged changes without executing them.",
+    )
+    args = parser.parse_args(argv)
+    plat = sys.platform if platform is None else platform
+
+    if os.environ.get("NEONINK_SKIP_PRE_COMMIT", "").strip().lower() in SKIP_VALUES:
+        print("pre-commit: skipped (NEONINK_SKIP_PRE_COMMIT is set)", flush=True)
+        return 0
+
+    entries = git_staged_entries(root)
+    if entries is None:
+        print("error: could not inspect staged git changes", file=sys.stderr)
+        return 1
+
+    plan = plan_for_entries(entries)
+    if plan.is_empty:
+        print("pre-commit: no relevant code changes staged; skipping format and tests.", flush=True)
+        return 0
+
+    if args.dry_run:
+        if plan.format_full:
+            print("plan: format (full repo via script/format.sh --lint)")
+        elif plan.format_files:
+            print(f"plan: format ({len(plan.format_files)} staged Swift file(s))")
+        if plan.run_swift_test:
+            print("plan: build & test (script/test)")
+        if plan.run_script_tests:
+            print("plan: script tests (python3 -B -m unittest discover -s script)")
+        elif plan.run_portability_test:
+            print("plan: portability check (python3 -B -m unittest script/test_portability.py)")
+        return 0
+
+    try:
+        if plan.format_full:
+            rc = run_command(
+                (str(root / "script" / "format.sh"), "--lint"),
+                root,
+                "SwiftFormat config or script changed; checking repository formatting",
+            )
+            if rc != 0:
+                print(
+                    "pre-commit: formatting check failed. Run 'script/format.sh', stage the changes, and commit again.",
+                    file=sys.stderr,
+                )
+                if plan.swiftformat_config_changed:
+                    print(
+                        "pre-commit: note: use 'git commit --no-verify' for a rules-only .swiftformat commit.",
+                        file=sys.stderr,
+                    )
+                return rc
+        elif plan.format_files:
+            rc = lint_staged_swift_files(root, plan.format_files)
+            if rc != 0:
+                return rc
+
+        needs_macos = plan.run_swift_test or plan.run_script_tests or plan.run_portability_test
+        if needs_macos and plat != "darwin":
+            print(
+                f"pre-commit: skipping macOS build/test checks on {plat}.",
+                flush=True,
+            )
+            return 0
+
+        if needs_macos and has_relevant_unstaged_edits(git_unstaged_paths(root), plan):
+            print(
+                "pre-commit: note: unstaged edits exist in the working tree; "
+                "build and tests run against the working tree.",
+                flush=True,
+            )
+
+        if plan.run_swift_test:
+            rc = run_command(
+                (str(root / "script" / "test"),),
+                root,
+                "Swift package or sources changed; running build and tests",
+            )
+            if rc != 0:
+                return rc
+
+        if plan.run_script_tests:
+            if not plan.run_swift_test and not (root / SPARKLE_SIGN_UPDATE).is_file():
+                rc = run_command(
+                    ("swift", "package", "resolve"),
+                    root,
+                    "Resolving SwiftPM packages for Sparkle appcast test tools",
+                )
+                if rc != 0:
+                    return rc
+            rc = run_command(
+                SCRIPT_TEST_CMD,
+                root,
+                "Scripts or manifests changed; running Python script tests",
+            )
+            if rc != 0:
+                return rc
+        elif plan.run_portability_test:
+            rc = run_command(
+                PORTABILITY_TEST_CMD,
+                root,
+                "Portable target changed; checking SwiftPM boundaries and imports",
+            )
+            if rc != 0:
+                return rc
+    except KeyboardInterrupt:
+        return 130
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
