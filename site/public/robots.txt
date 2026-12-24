@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /audit/
+
+Sitemap: https://neonink.app/sitemap-index.xml
