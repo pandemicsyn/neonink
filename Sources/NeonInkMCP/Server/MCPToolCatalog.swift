@@ -73,7 +73,7 @@ public enum MCPToolCatalog {
     private static func searchTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.search.rawValue,
-            description: "Search titles, headings, and text across one shared library or all shared libraries.",
+            description: "Search titles, headings, and text across one shared library or all shared libraries. Only local documents are searched. Files in iCloud are never downloaded.",
             inputSchema: objectSchema(
                 properties: [
                     "query": stringSchema(
@@ -185,7 +185,7 @@ public enum MCPToolCatalog {
     private static func getBacklinksTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.getBacklinks.rawValue,
-            description: "Find documents in the shared library that link to the specified document.",
+            description: "Find local documents in the shared library that link to the specified document. Files in iCloud are never downloaded.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of an explicitly shared library."),

@@ -932,6 +932,64 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         XCTAssertEqual(store.currentDocumentID?.relativePath, "Routes.md")
     }
 
+    func testQuickOpenThenInlineImageDownloadsOnlyTheTwoChosenFilesInLibraryAndVault() async throws {
+        for vault in [false, true] {
+            let folder = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let root = folder.appendingPathComponent("Field Notes", isDirectory: true)
+            let markdown = vault ? "![[Sky.png]]" : "![Sky](Sky.png)"
+            if vault { try writeUTF8("{}", to: ".obsidian/app.json", in: root) }
+            try writeUTF8("# Start", to: "Iceland/Start.md", in: root)
+            try writeUTF8("# Waterfalls", to: "Iceland/Waterfalls.md", in: root)
+            let file = try writeUTF8(markdown, to: "Iceland/Lagoon.md", in: root)
+            try writeTinyPNG(to: "Iceland/Sky.png", in: root)
+            let requests = Mutex<[String]>([])
+            let drive = ICloudDrive(metadata: { url in
+                let name = url.lastPathComponent
+                let offline = ["Lagoon.md", "Waterfalls.md", "Sky.png"].contains(name) && !requests.withLock { $0.contains(name) }
+                return ICloudMetadata(isUbiquitous: true, availability: offline ? .cloudOnly : .local)
+            }, startDownload: { url in requests.withLock { $0.append(url.lastPathComponent) } })
+            let (store, _, _) = try makeStore(appSupportDir: folder.appendingPathComponent("Profile"))
+            defer { store.shutdownMonitoring() }
+            try await ICloudDrive.$current.withValue(drive) {
+                if vault {
+                    let preview = await VaultPreview.inspect(root, libraries: [])
+                    XCTAssertEqual(preview.cloudDocuments, 2)
+                    XCTAssertTrue(preview.open(in: store))
+                } else {
+                    XCTAssertNotNil(store.addLibrary(url: root))
+                }
+                let library = try XCTUnwrap(store.libraries.first)
+                for _ in 0..<200 where store.latestSnapshotsByLibrary[library.id] == nil {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                let snapshot = try XCTUnwrap(store.latestSnapshotsByLibrary[library.id])
+                XCTAssertTrue(snapshot.isICloudDrive)
+                let matches = QuickOpenEngine.search(
+                    query: "Iceland/Lagoon.md", libraries: [library],
+                    documentsByLibrary: store.documentsByLibrary, scopeLibraryID: library.id
+                )
+                let result = try XCTUnwrap(matches.first)
+                XCTAssertEqual(result.id.relativePath, "Iceland/Lagoon.md")
+                XCTAssertTrue(result.item.isCloudOnly)
+                XCTAssertTrue(requests.withLock { $0.isEmpty })
+                store.openDocument(result.id)
+                await flushDocumentWork(store)
+                XCTAssertEqual(requests.withLock { $0 }, ["Lagoon.md"])
+                let text = try XCTUnwrap(store.renderedDocument?.attributedString)
+                let action = try XCTUnwrap(text.attribute(.link, at: 0, effectiveRange: nil) as? URL)
+                store.handleLinkTap(rawHref: action.absoluteString)
+                let choice = try XCTUnwrap(store.pendingLinkChoice)
+                XCTAssertEqual(choice.inlineImageDownload?.relativePath, "Iceland/Sky.png")
+                await AttachmentTransfer().downloadInlineImage(store: store, choice: choice)
+                await store.renderTask?.value
+                XCTAssertTrue(store.renderedDocument?.attributedString.string.contains("\u{fffc}") == true)
+                XCTAssertEqual(requests.withLock { $0 }, ["Lagoon.md", "Sky.png"])
+                XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), markdown)
+            }
+        }
+    }
+
     func testAttachmentDownloadRetriesOnlyExplicitTargetAndRefreshesBothReferences() async throws {
         let folder = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }

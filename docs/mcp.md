@@ -116,13 +116,15 @@ All wire names and fields use `snake_case`, and every tool schema rejects unknow
 | Tool | Required arguments | Optional arguments | Purpose |
 | --- | --- | --- | --- |
 | `list_libraries` | None | None | Lists explicitly shared libraries (`library_id`, `display_name` and `access_level` set to `read_only` or `read_write`). |
-| `list_documents` | `library_id` | `path_prefix`, `format`, `limit`, `offset` | Lists Markdown and HTML documents in one shared library. Files in iCloud can appear without a revision until they are downloaded on this Mac. |
-| `search` | `query` | `library_id`, `format`, `limit` | Searches across one shared library or all shared libraries. |
+| `list_documents` | `library_id` | `path_prefix`, `format`, `limit`, `offset` | Lists Markdown and HTML documents in one shared library. In the development build, files in iCloud can appear without a revision. `incomplete: true` means some entries were unavailable. `truncated` only describes pagination. |
+| `search` | `query` | `library_id`, `format`, `limit` | Searches local document content in one shared library or all shared libraries. |
 | `get_outline` | `library_id`, `path` | None | Returns the document format and current `revision`. Markdown outlines include headings, occurrence counts, byte ranges and revision-bound `section_id` values. HTML has an empty section list. |
 | `read_document` | `library_id`, `path` | `max_bytes` | Reads document text and returns its current `revision`, `byte_count` and `truncated` flag. |
 | `read_section` | `library_id`, `path`, `section_id` | `expected_revision` | Reads one Markdown section (heading through nested content up to the next same-or-higher heading). |
-| `get_backlinks` | `library_id`, `path` | `limit` | Lists documents in the shared library that link to the target document. |
+| `get_backlinks` | `library_id`, `path` | `limit` | Lists locally available documents in the shared library that link to the target document. |
 | `get_comments` | `library_id`, `path` | `include_resolved` (default `true`), `limit` (default `50`), `offset` (default `0`), `max_messages_per_thread` (default `50`) | Lists explicitly shared comment threads anchored to a Markdown or HTML document with current `revision` and bounded messages. |
+
+**iCloud Drive in the development build.** Agent tools never start a download. Search and backlinks skip files that aren’t on this Mac, so a result with no matches can mean the relevant notes are still in iCloud. Open the needed document in Neon Ink, then retry. Sharing a library does not grant permission to overwrite an offloaded file.
 
 ### Write and review tools (`read_write` grant required)
 

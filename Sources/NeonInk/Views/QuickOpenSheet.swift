@@ -105,7 +105,8 @@ struct QuickOpenSheet: View {
                     .onSubmit { activate() }
                     .onKeyPress(keys: [.upArrow, .downArrow]) { key in
                         guard let target = cursor.move(by: key.key == .upArrow ? -1 : 1, in: results) else { return .ignored }
-                        AccessibilityNotification.Announcement("\(target.fileName), \(store.displayLocation(target))").post()
+                        let cloud = results.selectedRow(preferred: target)?.item.isCloudOnly == true ? ", in iCloud" : ""
+                        AccessibilityNotification.Announcement("\(target.fileName), \(store.displayLocation(target))" + cloud).post()
                         return .handled
                     }
                 Button("Cancel") { store.isQuickOpenPresented = false }.keyboardShortcut(.cancelAction)
@@ -200,7 +201,7 @@ struct QuickOpenSheet: View {
                 if let selected {
                     Button("Show in Finder") { store.revealInFinder(selected.id) }
                         .keyboardShortcut(.return, modifiers: [.command])
-                    Button("Open") { activate() }.buttonStyle(.borderedProminent)
+                    Button(selected.item.isCloudOnly ? "Download & Open" : "Open") { activate() }.buttonStyle(.borderedProminent)
                 }
             }.padding(14)
         }
@@ -236,16 +237,23 @@ struct QuickOpenSheet: View {
                     }
                 }
                 Spacer()
-                if selected { Image(systemName: "return").accessibilityHidden(true) }
+                if row.item.isCloudOnly {
+                    Image(systemName: "icloud.and.arrow.down")
+                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                        .accessibilityHidden(true)
+                } else if selected {
+                    Image(systemName: "return").accessibilityHidden(true)
+                }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
             .contentShape(Rectangle())
             .background(selected ? colors.selection.swiftUIColor : .clear, in: RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(row.id.fileName), \(store.displayLocation(row.id)), \(row.id.relativePath)")
+        .accessibilityLabel("\(row.id.fileName), \(store.displayLocation(row.id)), \(row.id.relativePath)" + (row.item.isCloudOnly ? ", in iCloud" : ""))
+        .accessibilityHint(row.item.isCloudOnly ? "Download from iCloud and open in the reader" : "Open document in the reader")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
-        .help(row.id.relativePath)
+        .help(row.id.relativePath + (row.item.isCloudOnly ? " · Download from iCloud to open" : ""))
     }
 
     private func activate() {

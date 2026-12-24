@@ -63,17 +63,22 @@ final class AttachmentAccessibilityTests: XCTestCase {
         window.contentView = view
         defer { window.contentView = nil }
         view.isEditable = false
-        let attachment = NSTextAttachment()
-        attachment.image = NSImage(size: NSSize(width: 240, height: 100))
         let link = try XCTUnwrap(WikiLink.matches("![[Blue hour.png|North ridge]]").first)
-        let text = NSMutableAttributedString(attachment: attachment)
-        text.addAttribute(.link, value: try XCTUnwrap(URL(string: link.href)), range: NSRange(location: 0, length: 1))
+        let text = NSMutableAttributedString()
+        for href in [link.href, MarkdownAttachment.href(for: "Images/Blue hour.png")] {
+            let attachment = NSTextAttachment()
+            attachment.image = NSImage(size: NSSize(width: 240, height: 100))
+            let image = NSMutableAttributedString(attachment: attachment)
+            image.addAttribute(.link, value: try XCTUnwrap(URL(string: href)), range: NSRange(location: 0, length: 1))
+            text.append(image)
+            text.append(NSAttributedString(string: "\n"))
+        }
         view.textStorage?.setAttributedString(text)
         view.layoutManager?.ensureLayout(for: try XCTUnwrap(view.textContainer))
         let links = (view.accessibilityChildren() ?? []).compactMap { $0 as? NSAccessibilityProtocol }.filter { $0.accessibilityRole() == .link }
-        XCTAssertEqual(links.count, 1)
-        XCTAssertEqual(links.first?.accessibilityTitle(), "North ridge")
-        XCTAssertEqual(links.first?.accessibilityHelp(), "Show attachment options")
+        XCTAssertEqual(links.count, 2)
+        XCTAssertEqual(Set(links.compactMap { $0.accessibilityTitle() }), ["North ridge", "Blue hour.png, image attachment"])
+        XCTAssertTrue(links.allSatisfy { $0.accessibilityHelp() == "Show attachment options" })
     }
 
     func testLiveActionFollowsCaretAndRejectsStaleImage() throws {
