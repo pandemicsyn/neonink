@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 @testable import NeonInkCore
 import NeonInkLinks
@@ -152,5 +153,54 @@ final class MCPDocumentMetadataTests: XCTestCase {
             XCTAssertNil(error.currentRevision)
             XCTAssertFalse(error.message.contains("Real.md"))
         }
+    }
+
+    func testFinderHiddenFilesAndAncestorsStayOutOfDiscoveryReadsAndWrites() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let id = fixture.library.id
+        try MCPAccessStore(stateURL: fixture.state).setAccessLevel(.readWrite, for: id)
+        let handler = fixture.handler
+        let root = fixture.root
+        let archive = root.appendingPathComponent("Archive")
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
+        try Data("# Plan".utf8).write(to: root.appendingPathComponent("Plan.md"))
+        try Data("[[Plan]]".utf8).write(to: root.appendingPathComponent("Today.md"))
+        let secret = Data("# Private\n\n[[Plan]] #private".utf8)
+        let paths = ["Hidden.md", "Archive/Plan.md"]
+        for path in paths { try secret.write(to: root.appendingPathComponent(path)) }
+        for url in [archive, root.appendingPathComponent("Hidden.md")] {
+            XCTAssertEqual(chflags(url.path, UInt32(UF_HIDDEN)), 0)
+        }
+
+        let page = try await handler.listDocuments(.init(libraryID: id))
+        XCTAssertEqual(page.documents.map(\.path), ["Plan.md", "Today.md"])
+        let links = try await handler.getBacklinks(.init(libraryID: id, path: "Plan.md"))
+        XCTAssertEqual(links.backlinks.map(\.sourcePath), ["Today.md"])
+        XCTAssertFalse(links.incomplete)
+
+        func denied(_ call: () async throws -> some Any, line: UInt = #line) async throws {
+            do {
+                _ = try await call()
+                XCTFail("Finder-hidden content was accessible", line: line)
+            } catch let error as MCPToolExecutionError {
+                XCTAssertEqual(error.code, .invalidPath, line: line)
+                XCTAssertNil(error.currentRevision, line: line)
+            }
+        }
+        for path in paths {
+            try await denied { try await handler.getMetadata(.init(libraryID: id, path: path)) }
+            try await denied { try await handler.readDocument(.init(libraryID: id, path: path)) }
+            try await denied { try await handler.getBacklinks(.init(libraryID: id, path: path)) }
+            try await denied { try await handler.getComments(.init(libraryID: id, path: path)) }
+            try await denied { try await handler.createDocument(.init(libraryID: id, path: path, content: "Test")) }
+            try await denied {
+                try await handler.updateSection(.init(libraryID: id, path: path, expectedRevision: DocumentRevisionHasher.sha256Hex(data: secret),
+                                                      sectionID: "private", content: "Test", preview: false))
+            }
+            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(path)), secret)
+        }
+        try await denied { try await handler.createDocument(.init(libraryID: id, path: "Archive/New.md", content: "Test", preview: false)) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: archive.appendingPathComponent("New.md").path))
     }
 }

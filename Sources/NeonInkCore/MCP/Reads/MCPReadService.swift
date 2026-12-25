@@ -513,7 +513,6 @@ public enum MCPReadService {
                     exclusions: library.exclusions,
                     pathPrefix: validatedPrefix,
                     formatFilter: format,
-                    skipFinderHidden: true,
                     onIncomplete: { incomplete = true }
                 )
             } catch {

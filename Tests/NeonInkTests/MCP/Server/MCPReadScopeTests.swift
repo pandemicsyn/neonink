@@ -167,4 +167,21 @@ final class MCPReadScopeTests: XCTestCase {
         let result = try await handler.search(.init(query: "Needle"))
         XCTAssertEqual(result.matches.map(\.libraryID), [fixture.other.id])
     }
+
+    func testExclusionChangeRecountsStillVisibleTagsAndSearchHitsInSharedLibrary() async throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.workspace) }
+        let root = fixture.primary.rootURL
+        try Data("#retained".utf8).write(to: root.appendingPathComponent("target.md"))
+        try Data("#retained #secret".utf8).write(to: root.appendingPathComponent("private/source.md"))
+        let tags = try await fixture.excludingSource.listTags(.init())
+        XCTAssertEqual(tags.tags, [.init(path: "retained", documentCount: 1)])
+        XCTAssertFalse(tags.incomplete)
+        try fixture.save(fixture.primary)
+        let result = try await fixture.excludingSource.search(.init(query: "tag:retained", limit: 1))
+        XCTAssertEqual(result.matches.map(\.libraryID), [fixture.primary.id])
+        XCTAssertEqual(result.matches.map(\.path), ["target.md"])
+        XCTAssertFalse(result.truncated)
+        XCTAssertFalse(result.incomplete)
+    }
 }

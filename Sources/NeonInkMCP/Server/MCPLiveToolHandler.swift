@@ -149,8 +149,8 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         return refreshed
     }
 
-    /// Recompute counts, pages and incomplete flags once if a scope disappears.
-    /// Never add a library that wasn't authorized at the beginning of the scan.
+    /// Recompute counts, pages and incomplete flags once after a scope change.
+    /// Only revisit roots authorized at the beginning, with their current exclusions.
     private func withDiscoveryScope<T>(
         _ id: UUID?, read: ([LibraryRecord]) throws -> T
     ) throws -> (T, [LibraryRecord]) {
@@ -164,9 +164,15 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                     return try (result.get(), [refreshed])
                 }
                 try beforeReadReauthorizationForTesting?()
-                let original = Set(libraries.map(LibraryScopeID.init))
-                let allowed = try accessStore.sharedReadLibraries().filter { original.contains(LibraryScopeID($0)) }
-                if allowed.count == libraries.count { return try (result.get(), allowed) }
+                let original = Dictionary(grouping: libraries, by: \.id)
+                let allowed = try accessStore.sharedReadLibraries().filter { current in
+                    original[current.id]?.contains {
+                        $0.rootIdentity == current.rootIdentity && $0.rootPath == current.rootPath
+                    } == true
+                }
+                if Set(libraries.map(LibraryScopeID.init)) == Set(allowed.map(LibraryScopeID.init)) {
+                    return try (result.get(), allowed)
+                }
                 libraries = allowed
             }
             throw MCPAccessError.accessDenied
