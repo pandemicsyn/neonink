@@ -185,7 +185,7 @@ struct ObsidianVaultImportView: View {
                     HStack {
                         Image(systemName: "icloud")
                         Text(first).lineLimit(1).truncationMode(.middle).help(first)
-                        Text(VaultPreview.cloudAttachmentNote).foregroundStyle(.secondary).fixedSize()
+                        Text("In iCloud Drive · Download as needed").foregroundStyle(.secondary).fixedSize()
                     }
                     paths("All iCloud attachments", result.cloudAttachments, .cloudOptional, minimum: 2)
                 }
@@ -193,9 +193,9 @@ struct ObsidianVaultImportView: View {
                     HStack {
                         Image(systemName: "doc")
                         Text(first).lineLimit(1).truncationMode(.middle).help(first)
-                        Text(VaultPreview.unreadableAttachmentNote).foregroundStyle(.secondary).fixedSize()
+                        Text("You can open the vault without this file.").foregroundStyle(.secondary).fixedSize()
                     }
-                    paths("All optional files", result.unreadableAttachments, .optional, minimum: 2)
+                    paths("Files we couldn’t read", result.unreadableAttachments, .optional, minimum: 2)
                 }
                 paths("Excluded folders", result.excluded, .excluded)
                 Text("Hidden files and folders are skipped.").foregroundStyle(.secondary)

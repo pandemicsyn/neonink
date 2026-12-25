@@ -2257,31 +2257,22 @@ public final class AppStore {
         case .available(let root):
             canonical = root
         case .unavailable:
-            let rawName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
-            let folderName = (rawName.isEmpty || rawName == "/") ? url.path : rawName
-            if folderName.isEmpty {
-                showBanner("We couldn’t open that folder. Check that you can open it in Finder, then try again.", kind: .warning)
-            } else {
-                showBanner("We couldn’t open “\(folderName)”. Check that you can open it in Finder, then try again.", kind: .warning)
-            }
+            let name = url.lastPathComponent
+            let folder = name.isEmpty || name == "/" ? "that folder" : "“\(name)”"
+            showBanner("We couldn’t open \(folder). Check that you can open it in Finder, then try again.", kind: .warning)
             return nil
         case .overlap(let overlap):
-            switch overlap {
-            case .exactDuplicate(let existing):
+            let existing = overlap.existingLibrary
+            if case .insideExisting(_, let subpath) = overlap,
+               canShowFolderInSidebar(subpath, in: existing) {
+                listFilterQuery = ""
+                expandDestination(libraryID: existing.id, directory: subpath)
+                selectSidebar(.folder(libraryID: existing.id, relativePath: subpath))
+                vaultFolderReveal = DocumentID(libraryID: existing.id, relativePath: subpath)
                 showBanner(overlap.explanation, kind: .info)
+            } else {
                 selectSidebar(.library(existing.id))
-            case .insideExisting(let existing, let subpath):
-                let canShow = canShowFolderInSidebar(subpath, in: existing)
-                showBanner(overlap.explanation(canOpenSubpath: canShow), kind: .info)
-                if canShow {
-                    expandDestination(libraryID: existing.id, directory: subpath)
-                    selectSidebar(.folder(libraryID: existing.id, relativePath: subpath))
-                } else {
-                    selectSidebar(.library(existing.id))
-                }
-            case .enclosesExisting(let existing):
-                showBanner(overlap.explanation, kind: .info)
-                selectSidebar(.library(existing.id))
+                showBanner(overlap.explanation(canOpenSubpath: false), kind: .info)
             }
             return nil
         }
@@ -2313,20 +2304,11 @@ public final class AppStore {
     }
 
     private func canShowFolderInSidebar(_ subpath: String, in library: LibraryRecord) -> Bool {
-        guard !subpath.isEmpty else { return false }
-        var ancestor = ""
-        for part in subpath.unicodeScalars.split(separator: "/") {
-            let component = String(part)
-            if component.hasPrefix(".") { return false }
-            ancestor += (ancestor.isEmpty ? "" : "/") + component
-            if LibraryFileSystem.isPathExcluded(relativePath: ancestor, exclusions: library.exclusions, isDirectory: true) {
-                return false
-            }
-        }
-        if let snapshot = latestSnapshotsByLibrary[library.id] {
-            return snapshot.folders.contains(subpath)
-        }
-        return !offlineLibraryIDs.contains(library.id)
+        guard !subpath.isEmpty, !offlineLibraryIDs.contains(library.id),
+              !LibraryFileSystem.isPathExcluded(relativePath: subpath, exclusions: library.exclusions, isDirectory: true)
+        else { return false }
+        // A first scan can still be in progress when a second folder is chosen.
+        return latestSnapshotsByLibrary[library.id]?.folders.contains(subpath) ?? true
     }
 
     private func scheduleLibraryMonitoring(_ change: WorkspaceLibraries.MonitoringChange, id: UUID) {

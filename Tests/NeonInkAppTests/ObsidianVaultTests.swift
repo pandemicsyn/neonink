@@ -64,11 +64,11 @@ struct ObsidianVaultTests {
         #expect(preview.markdown == 1)
         #expect(preview.html == 1)
         #expect(preview.excluded == [".obsidian", "build"])
-        #expect(preview.attachments.isEmpty)
+        #expect(preview.unreadableAttachments.isEmpty && preview.cloudAttachments.isEmpty)
         #expect(preview.destination != nil)
         try fm.createDirectory(at: root.appending(path: "Attachment.rtfd"), withIntermediateDirectories: true)
         let package = VaultPreview.inspectFolder(root, libraries: []) { $0.pathExtension != "rtfd" }
-        #expect(package.attachments.contains("Attachment.rtfd"))
+        #expect(package.unreadableAttachments.contains("Attachment.rtfd"))
         #expect(package.confirms(preview))
         let offline = VaultPreview.inspectFolder(root, libraries: []) { $0.lastPathComponent != "Note.md" }
         #expect(offline.destination == nil)
@@ -153,7 +153,7 @@ struct ObsidianVaultTests {
         #expect(cloud.destination != nil)
         #expect(cloud.unavailable.isEmpty)
         #expect(cloud.markdown == 1 && cloud.html == 1 && cloud.cloudDocuments == 2)
-        #expect(cloud.attachments == ["Harbour.jpg"])
+        #expect(cloud.cloudAttachments == ["Harbour.jpg"])
         let blocked = ICloudDrive.$current.withValue(drive) {
             VaultPreview.inspectFolder(root, libraries: []) { _ in false }
         }
@@ -163,7 +163,7 @@ struct ObsidianVaultTests {
         #expect(ready.cloudDocuments == 1)
         #expect(ready.destination != nil)
         #expect(ready.unavailable.isEmpty)
-        #expect(ready.attachments == ["Harbour.jpg"])
+        #expect(ready.cloudAttachments == ["Harbour.jpg"])
         #expect(ready.markdown == 1)
         #expect(ready.retryAnnouncement(after: blocked) == "Ready to add this library.")
         #expect(blocked.retryAnnouncement(after: blocked) == nil)
@@ -223,8 +223,7 @@ struct ObsidianVaultTests {
         #expect(!nested.open(in: store))
         let moved = VaultPreview.inspectFolder(child, libraries: [library])
         #expect(moved.destination == nil)
-        #expect(moved.isExistingLibrary)
-        #expect(VaultPreview.assurance(for: moved) == "Neon Ink will skip the same files and keep your current agent access settings.")
+        #expect(VaultPreview.assurance(for: moved).contains("turns off agent access"))
         #expect(moved.recovery?.guidance == "Cancel, then choose Reconnect Folder from the library’s sidebar menu.")
     }
 
@@ -284,11 +283,8 @@ struct ObsidianVaultTests {
             VaultPreview.inspectFolder(root, libraries: []) { $0.lastPathComponent != "Locked.png" }
         }
         #expect(preview.destination != nil)
-        #expect(!preview.isAddingBlocked)
         #expect(preview.cloudAttachments == ["Harbour.jpg"])
         #expect(preview.unreadableAttachments == ["Locked.png"])
-        #expect(preview.attachments == ["Harbour.jpg", "Locked.png"])
-        #expect(VaultPreview.unreadableAttachmentNote == "You can open the vault without this file.")
     }
 
     @Test func `blocked new vault guidance applies only when adding is blocked`() throws {
@@ -303,7 +299,6 @@ struct ObsidianVaultTests {
             $0.lastPathComponent != "Draft.md" && $0.lastPathComponent != "Restricted"
         }
         #expect(blocked.destination == nil)
-        #expect(blocked.isAddingBlocked)
         #expect(blocked.recovery?.headline == "We can’t add this vault yet.")
         #expect(blocked.recovery?.path == "Draft.md")
         #expect(
@@ -321,7 +316,6 @@ struct ObsidianVaultTests {
             VaultPreview.inspectFolder(root, libraries: [])
         }
         #expect(cloudOnly.destination != nil)
-        #expect(!cloudOnly.isAddingBlocked)
         #expect(cloudOnly.cloudDocuments == 1)
         #expect(cloudOnly.cloudDocumentsSummary == "1 in iCloud Drive · Downloads when opened")
 
@@ -331,7 +325,6 @@ struct ObsidianVaultTests {
             $0.lastPathComponent != "Restricted"
         }
         #expect(existingPreview.destination == .existing(.exactDuplicate(existing: existingLib)))
-        #expect(!existingPreview.isAddingBlocked)
         #expect(existingPreview.recovery?.headline == "1 item couldn’t be read")
         #expect(
             existingPreview.recovery?.guidance

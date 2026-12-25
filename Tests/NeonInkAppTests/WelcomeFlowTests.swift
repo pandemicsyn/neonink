@@ -104,8 +104,12 @@ final class WelcomeFlowTests: XCTestCase {
         XCTAssertEqual(store.mcpAccessLevel(for: separate.id), .off)
 
         // W08: Visible subfolder inside an existing library selects the folder and explains where it opened.
+        store.listFilterQuery = "Other notes"
         XCTAssertNil(store.addLibrary(url: visibleChild))
         XCTAssertEqual(store.selectedSidebar, .folder(libraryID: library.id, relativePath: "Trips/Iceland"))
+        XCTAssertTrue(store.listFilterQuery.isEmpty)
+        XCTAssertTrue(store.expandedLibraryIDs.contains(library.id))
+        XCTAssertEqual(store.vaultFolderReveal, DocumentID(libraryID: library.id, relativePath: "Trips/Iceland"))
         XCTAssertEqual(
             store.statusBanner?.message,
             "“Trips/Iceland” is already in “Field Notes”. We’ve opened it there."
