@@ -1,5 +1,12 @@
 import Foundation
 
+/// Only confirmed provider states are reported. An unreadable file is not necessarily in iCloud.
+public enum MCPDocumentAvailability: String, Codable, Sendable {
+    case local
+    case cloudOnly = "cloud_only"
+    case downloading
+}
+
 /// Summary metadata for a discovered document in an authorized library.
 public struct MCPDocumentSummary: Codable, Equatable, Hashable, Sendable {
     public let libraryID: UUID
@@ -9,6 +16,8 @@ public struct MCPDocumentSummary: Codable, Equatable, Hashable, Sendable {
     public let byteCount: Int64
     public let modifiedAt: Date?
     public let revision: String?
+    /// Nil when the caller requested an inventory without checking the file.
+    public let availability: MCPDocumentAvailability?
 
     public init(
         libraryID: UUID,
@@ -17,7 +26,8 @@ public struct MCPDocumentSummary: Codable, Equatable, Hashable, Sendable {
         format: DocumentFormat,
         byteCount: Int64,
         modifiedAt: Date? = nil,
-        revision: String? = nil
+        revision: String? = nil,
+        availability: MCPDocumentAvailability? = nil
     ) {
         self.libraryID = libraryID
         self.path = path
@@ -26,6 +36,7 @@ public struct MCPDocumentSummary: Codable, Equatable, Hashable, Sendable {
         self.byteCount = byteCount
         self.modifiedAt = modifiedAt
         self.revision = revision
+        self.availability = availability
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -36,6 +47,7 @@ public struct MCPDocumentSummary: Codable, Equatable, Hashable, Sendable {
         case byteCount = "byte_count"
         case modifiedAt = "modified_at"
         case revision
+        case availability
     }
 }
 
@@ -305,17 +317,20 @@ public struct MCPSearchResult: Codable, Equatable, Sendable {
     public let hits: [MCPSearchHit]
     public let totalMatches: Int
     public let truncated: Bool
+    public let incomplete: Bool
 
     public init(
         query: String,
         hits: [MCPSearchHit],
         totalMatches: Int,
-        truncated: Bool
+        truncated: Bool,
+        incomplete: Bool = false
     ) {
         self.query = query
         self.hits = hits
         self.totalMatches = totalMatches
         self.truncated = truncated
+        self.incomplete = incomplete
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -323,6 +338,16 @@ public struct MCPSearchResult: Codable, Equatable, Sendable {
         case hits
         case totalMatches = "total_matches"
         case truncated
+        case incomplete
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(query: container.decode(String.self, forKey: .query),
+                      hits: container.decode([MCPSearchHit].self, forKey: .hits),
+                      totalMatches: container.decode(Int.self, forKey: .totalMatches),
+                      truncated: container.decode(Bool.self, forKey: .truncated),
+                      incomplete: container.decodeIfPresent(Bool.self, forKey: .incomplete) ?? false)
     }
 }
 
@@ -361,6 +386,7 @@ public struct MCPBacklinkEntry: Codable, Equatable, Hashable, Sendable {
     public let format: DocumentFormat
     public let title: String
     public let references: [MCPBacklinkReference]
+    public let referencesTruncated: Bool
 
     public init(
         libraryID: UUID,
@@ -368,7 +394,8 @@ public struct MCPBacklinkEntry: Codable, Equatable, Hashable, Sendable {
         revision: String,
         format: DocumentFormat,
         title: String,
-        references: [MCPBacklinkReference]
+        references: [MCPBacklinkReference],
+        referencesTruncated: Bool = false
     ) {
         self.libraryID = libraryID
         self.path = path
@@ -376,6 +403,18 @@ public struct MCPBacklinkEntry: Codable, Equatable, Hashable, Sendable {
         self.format = format
         self.title = title
         self.references = references
+        self.referencesTruncated = referencesTruncated
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.libraryID = try container.decode(UUID.self, forKey: .libraryID)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.revision = try container.decode(String.self, forKey: .revision)
+        self.format = try container.decode(DocumentFormat.self, forKey: .format)
+        self.title = try container.decode(String.self, forKey: .title)
+        self.references = try container.decode([MCPBacklinkReference].self, forKey: .references)
+        self.referencesTruncated = try container.decodeIfPresent(Bool.self, forKey: .referencesTruncated) ?? false
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -385,6 +424,7 @@ public struct MCPBacklinkEntry: Codable, Equatable, Hashable, Sendable {
         case format
         case title
         case references
+        case referencesTruncated = "references_truncated"
     }
 }
 
@@ -396,6 +436,7 @@ public struct MCPBacklinksResult: Codable, Equatable, Sendable {
     public let backlinks: [MCPBacklinkEntry]
     public let totalCount: Int
     public let truncated: Bool
+    public let incomplete: Bool
 
     public init(
         libraryID: UUID,
@@ -403,7 +444,8 @@ public struct MCPBacklinksResult: Codable, Equatable, Sendable {
         revision: String,
         backlinks: [MCPBacklinkEntry],
         totalCount: Int,
-        truncated: Bool
+        truncated: Bool,
+        incomplete: Bool = false
     ) {
         self.libraryID = libraryID
         self.path = path
@@ -411,6 +453,18 @@ public struct MCPBacklinksResult: Codable, Equatable, Sendable {
         self.backlinks = backlinks
         self.totalCount = totalCount
         self.truncated = truncated
+        self.incomplete = incomplete
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.libraryID = try container.decode(UUID.self, forKey: .libraryID)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.revision = try container.decode(String.self, forKey: .revision)
+        self.backlinks = try container.decode([MCPBacklinkEntry].self, forKey: .backlinks)
+        self.totalCount = try container.decode(Int.self, forKey: .totalCount)
+        self.truncated = try container.decode(Bool.self, forKey: .truncated)
+        self.incomplete = try container.decodeIfPresent(Bool.self, forKey: .incomplete) ?? false
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -420,5 +474,6 @@ public struct MCPBacklinksResult: Codable, Equatable, Sendable {
         case backlinks
         case totalCount = "total_count"
         case truncated
+        case incomplete
     }
 }

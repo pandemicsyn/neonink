@@ -24,11 +24,14 @@ public struct MCPServerConfiguration: Equatable, Sendable {
 
     public static let defaultInstructions = """
     Neon Ink local MCP service for Markdown and standalone HTML documents in explicitly shared libraries. \
-    No libraries are shared by default. Write tools default to preview: true; pass preview: false explicitly to commit changes. \
+    No libraries are shared by default. Use list_tags to discover nested tags, search to filter by tag and folder, \
+    and get_backlinks to find ordinary and wiki links. Use get_metadata to check the saved revision and availability without returning the document body. \
+    Only local files can be read. Ask the user to open cloud-only files in Neon Ink. An incomplete result can omit matches. \
+    Write tools default to preview: true. Pass preview: false explicitly to commit changes. \
     Committed writes that create or change bytes automatically queue the resulting revision for review. \
     Edits and review requests require expected_revision (lowercase 64-character SHA-256) and accept optional top-level meta. \
-    Supply a true original meta.session reference only when available from your runtime; omit if unknown and never invent session identifiers or URLs. \
-    Explicitly shared comment threads can be read with get_comments and answered with reply_to_comment (requires read/write access and expected_revision); \
-    private notes, thread resolution, and revision approval remain human-only.
+    Supply a true original meta.session reference only when available from your runtime. Omit it if unknown and never invent session identifiers or URLs. \
+    Read explicitly shared threads with get_comments. Use reply_to_comment with read/write access and expected_revision. \
+    Private notes and favorites stay private. Only the user can resolve threads and approve revisions.
     """
 }

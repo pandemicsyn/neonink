@@ -8,8 +8,18 @@ public enum MCPToolCatalog {
         [
             listLibrariesTool(),
             listDocumentsTool(limits: limits),
+            listTagsTool(limits: limits),
             searchTool(limits: limits),
-            getOutlineTool(limits: limits),
+            documentInfoTool(
+                .getMetadata,
+                description: "Check availability without downloading a file. For local documents get the title, revision, size, modification date, tags and aliases. Markdown notes include a link to open in Neon Ink.",
+                limits: limits
+            ),
+            documentInfoTool(
+                .getOutline,
+                description: "Return the heading outline, revision-bound opaque section identifiers, and current SHA-256 revision of a document.",
+                limits: limits
+            ),
             readDocumentTool(limits: limits),
             readSectionTool(limits: limits),
             getBacklinksTool(limits: limits),
@@ -39,7 +49,7 @@ public enum MCPToolCatalog {
     private static func listDocumentsTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.listDocuments.rawValue,
-            description: "List Markdown and HTML documents in a shared library. Offloaded files can lack a revision. If incomplete is true, some entries were unavailable. Listing never downloads files.",
+            description: "List Markdown and HTML documents and their availability (local, cloud_only or downloading). Only local files have revisions. If incomplete is true, some entries were unavailable. Listing never downloads files.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of an explicitly shared library."),
@@ -70,18 +80,36 @@ public enum MCPToolCatalog {
         )
     }
 
+    private static func listTagsTool(limits: MCPInputLimits) -> MCP.Tool {
+        MCP.Tool(
+            name: MCPToolName.listTags.rawValue,
+            description: "List nested tags and document counts in local Markdown across shared libraries. Each file counts once per branch. Unavailable files make counts incomplete.",
+            inputSchema: objectSchema(
+                properties: [
+                    "library_id": uuidSchema("Optional shared library identifier."),
+                    "prefix": stringSchema("Case-insensitive tag path prefix, such as travel/.", minLength: 1, maxBytes: limits.maxQueryBytes),
+                    "limit": integerSchema("Maximum tags per page (default \(min(100, limits.maxListLimit))).", minimum: 1, maximum: limits.maxListLimit),
+                    "offset": integerSchema("Zero-based pagination offset (default 0).", minimum: 0, maximum: limits.maxListOffset)
+                ],
+                required: []
+            ),
+            annotations: MCP.Tool.Annotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false)
+        )
+    }
+
     private static func searchTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.search.rawValue,
-            description: "Search titles, headings, and text across one shared library or all shared libraries. Only local documents are searched. Files in iCloud are never downloaded.",
+            description: "Search titles, headings, aliases and text in local documents across shared libraries. Filter by tags, folder and format. No iCloud downloads.",
             inputSchema: objectSchema(
                 properties: [
                     "query": stringSchema(
-                        "Search query string.",
+                        "Combine text with tag:travel, -tag:archived or is:untagged. Parent tags include descendants. Quote operators to search literally.",
                         minLength: 1,
                         maxBytes: limits.maxQueryBytes
                     ),
                     "library_id": uuidSchema("Optional shared library identifier to scope search."),
+                    "path_prefix": stringSchema("Optional relative folder prefix.", maxBytes: limits.maxPathBytes),
                     "format": formatSchema("Optional document format filter ('markdown' or 'html')."),
                     "limit": integerSchema(
                         "Maximum number of matches to return (default 20).",
@@ -100,10 +128,10 @@ public enum MCPToolCatalog {
         )
     }
 
-    private static func getOutlineTool(limits: MCPInputLimits) -> MCP.Tool {
+    private static func documentInfoTool(_ name: MCPToolName, description: String, limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
-            name: MCPToolName.getOutline.rawValue,
-            description: "Return the heading outline, revision-bound opaque section identifiers, and current SHA-256 revision of a document.",
+            name: name.rawValue,
+            description: description,
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of an explicitly shared library."),
@@ -185,7 +213,7 @@ public enum MCPToolCatalog {
     private static func getBacklinksTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.getBacklinks.rawValue,
-            description: "Find local documents in the shared library that link to the specified document. Files in iCloud are never downloaded.",
+            description: "Find ordinary links, wiki links, aliases and note embeds pointing here in the same library. Each source includes its revision and up to 16 references. Ambiguous links are skipped. Unavailable sources make results incomplete.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of an explicitly shared library."),

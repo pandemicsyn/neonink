@@ -52,6 +52,7 @@ let package = Package(
             dependencies: [
                 "NeonInkCore",
                 "NeonInkKit",
+                "NeonInkLinks",
                 .product(name: "MCP", package: "swift-sdk"),
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOHTTP1", package: "swift-nio"),

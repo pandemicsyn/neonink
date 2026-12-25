@@ -1,13 +1,20 @@
 import Foundation
 import os
 
-/// Prepare records off the index actor's isolated state. Only the caller writes
-/// SQLite, in discovery order, without yielding its transaction to another task.
+protocol SearchBatchInput: Sendable {
+    var fileSize: Int64 { get }
+}
+
+extension DocumentItem: SearchBatchInput {}
+extension PinnedFileAccess.DiscoveredFile: SearchBatchInput {}
+
+/// Only the caller writes SQLite or collects MCP results, in discovery order.
+/// Parallel workers prepare bounded batches and join before a pinned root closes.
 enum SearchDocumentBatches {
     static let maximumCount = 128
     static let byteBudget: Int64 = 8 * 1024 * 1024
 
-    static func endIndex(in items: [DocumentItem], startingAt start: Int) -> Int {
+    static func endIndex(in items: [some SearchBatchInput], startingAt start: Int) -> Int {
         var remaining = byteBudget
         var end = start
         while end < items.count, end - start < maximumCount {
@@ -19,11 +26,11 @@ enum SearchDocumentBatches {
         return end
     }
 
-    static func process<Record: Sendable>(
-        _ items: [DocumentItem],
+    static func process<Input: SearchBatchInput, Record: Sendable>(
+        _ items: [Input],
         serial: Bool,
-        prepare: @Sendable (DocumentItem) -> Record,
-        write: (DocumentItem, Record) throws -> Void
+        prepare: @Sendable (Input) -> Record,
+        write: (Input, Record) throws -> Void
     ) throws {
         let workers = serial ? 1 : min(4, max(1, ProcessInfo.processInfo.activeProcessorCount - 1))
         var start = 0

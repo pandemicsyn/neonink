@@ -313,7 +313,8 @@ enum DocumentWritePathGuard {
                     cleanupOnFailure()
                     throw DocumentWriteError.ioFailure(operation: "fcntl(F_GETPATH)", errno: err)
                 }
-                if DocumentPathUtilities.isPackageDirectory(atRealPath: nextRealPath) {
+                if !DocumentPathUtilities.isFinderVisible(directoryFD: nextFD) ||
+                    DocumentPathUtilities.isPackageDirectory(atRealPath: nextRealPath) {
                     _ = Darwin.close(nextFD)
                     cleanupOnFailure()
                     throw DocumentWriteError.excludedPath(path: relativePath)
@@ -414,7 +415,8 @@ enum DocumentWritePathGuard {
                     cleanupOnFailure()
                     throw DocumentWriteError.ioFailure(operation: "fcntl(F_GETPATH)", errno: err)
                 }
-                if DocumentPathUtilities.isPackageDirectory(atRealPath: createdRealPath) {
+                if !DocumentPathUtilities.isFinderVisible(directoryFD: openedCreatedFD) ||
+                    DocumentPathUtilities.isPackageDirectory(atRealPath: createdRealPath) {
                     _ = Darwin.close(openedCreatedFD)
                     cleanupOnFailure()
                     throw DocumentWriteError.excludedPath(path: relativePath)
@@ -545,6 +547,9 @@ enum DocumentWritePathGuard {
         guard fileType == S_IFREG else {
             throw DocumentWriteError.invalidFileType(path: relativePath)
         }
+        guard st.st_flags & UInt32(UF_HIDDEN) == 0 else {
+            throw DocumentWriteError.excludedPath(path: relativePath)
+        }
         // All callers are checking for exclusive creation. An offloaded item owns
         // the name even though a revision for the conflict cannot be read locally.
         if st.st_flags & UInt32(SF_DATALESS) != 0 {
@@ -593,6 +598,9 @@ enum DocumentWritePathGuard {
         }
         guard (st.st_mode & S_IFMT) == S_IFREG else {
             throw DocumentWriteError.invalidFileType(path: relativePath)
+        }
+        guard st.st_flags & UInt32(UF_HIDDEN) == 0 else {
+            throw DocumentWriteError.excludedPath(path: relativePath)
         }
 
         // Verify descriptor containment, exclusions, package policy, and canonical on-disk
@@ -838,6 +846,9 @@ enum DocumentWritePathGuard {
         }
         guard (st.st_mode & S_IFMT) == S_IFREG else {
             throw DocumentWriteError.invalidFileType(path: relativePath)
+        }
+        guard st.st_flags & UInt32(UF_HIDDEN) == 0 else {
+            throw DocumentWriteError.excludedPath(path: relativePath)
         }
 
         do {

@@ -456,28 +456,28 @@ public struct MCPFeedbackService: Sendable {
 
         let inspected: (revision: String, canonicalPath: String, format: DocumentFormat, fastFingerprint: DocumentFastFingerprint?)
         do {
-            let fileFD = try openRegularFileUnderPinnedRoot(
-                pinnedRoot: pinnedRoot,
-                library: library,
-                requestedPath: requestedPath
-            )
+            let fileFD = try MCPFileAccess.openDocument(
+                pinnedRoot: pinnedRoot, library: library, path: requestedPath, hooks: hooks.fileAccess
+            ).fd
             defer { _ = Darwin.close(fileFD) }
 
             hooks.fileAccess.afterOpenFile?(requestedPath)
 
-            _ = try verifyOpenedFileWithinRoot(
+            _ = try MCPFileAccess.verifyOpenedFileWithinRoot(
                 fd: fileFD,
                 requestedPath: requestedPath,
                 pinnedRoot: pinnedRoot,
-                exclusions: library.exclusions
+                exclusions: library.exclusions,
+                hooks: hooks.fileAccess
             )
 
             let hashed = try hashOpenFileWithStability(fd: fileFD, path: requestedPath)
-            let canonicalPath = try verifyOpenedFileWithinRoot(
+            let canonicalPath = try MCPFileAccess.verifyOpenedFileWithinRoot(
                 fd: fileFD,
                 requestedPath: requestedPath,
                 pinnedRoot: pinnedRoot,
-                exclusions: library.exclusions
+                exclusions: library.exclusions,
+                hooks: hooks.fileAccess
             )
             let ext = (canonicalPath as NSString).pathExtension
             guard let format = DocumentFormat.from(fileExtension: ext) else {
@@ -595,11 +595,9 @@ public struct MCPFeedbackService: Sendable {
         let canonicalPathBeforeCheck: String
         let liveStability: DocumentReadStabilitySnapshot
         do {
-            fileFD = try openRegularFileUnderPinnedRoot(
-                pinnedRoot: pinnedRoot,
-                library: commitLibrary,
-                requestedPath: initialDocument.canonicalPath
-            )
+            fileFD = try MCPFileAccess.openDocument(
+                pinnedRoot: pinnedRoot, library: commitLibrary, path: initialDocument.canonicalPath, hooks: hooks.fileAccess
+            ).fd
         } catch let readError as MCPReadError {
             try checkActive()
             _ = try authorize(libraryID: commitLibrary.id, write: true)
@@ -613,11 +611,12 @@ public struct MCPFeedbackService: Sendable {
 
         do {
             hooks.fileAccess.afterOpenFile?(initialDocument.canonicalPath)
-            canonicalPathBeforeCheck = try verifyOpenedFileWithinRoot(
+            canonicalPathBeforeCheck = try MCPFileAccess.verifyOpenedFileWithinRoot(
                 fd: fileFD,
                 requestedPath: initialDocument.canonicalPath,
                 pinnedRoot: pinnedRoot,
-                exclusions: commitLibrary.exclusions
+                exclusions: commitLibrary.exclusions,
+                hooks: hooks.fileAccess
             )
             liveStability = try readStabilitySnapshot(
                 forFD: fileFD,
@@ -666,11 +665,12 @@ public struct MCPFeedbackService: Sendable {
                 fd: fileFD,
                 path: initialDocument.canonicalPath
             ).revision
-            canonicalPathAfterRead = try verifyOpenedFileWithinRoot(
+            canonicalPathAfterRead = try MCPFileAccess.verifyOpenedFileWithinRoot(
                 fd: fileFD,
                 requestedPath: initialDocument.canonicalPath,
                 pinnedRoot: pinnedRoot,
-                exclusions: commitLibrary.exclusions
+                exclusions: commitLibrary.exclusions,
+                hooks: hooks.fileAccess
             )
         } catch let readError as MCPReadError {
             try checkActive()
@@ -707,159 +707,6 @@ public struct MCPFeedbackService: Sendable {
         }
 
         try checkActive()
-    }
-
-    private func openRegularFileUnderPinnedRoot(
-        pinnedRoot: MCPFileAccess.PinnedRoot,
-        library: LibraryRecord,
-        requestedPath: String
-    ) throws -> Int32 {
-        let (components, _) = try MCPFileAccess.validateDocumentPath(
-            requestedPath,
-            exclusions: library.exclusions
-        )
-        if MCPFileAccess.isPathExcluded(
-            relativePath: requestedPath,
-            exclusions: library.exclusions,
-            isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
-            isDirectory: false
-        ) {
-            throw MCPReadError.excludedPath(path: requestedPath)
-        }
-
-        var currentDirFD = pinnedRoot.fd
-        var ownsCurrentDirFD = false
-
-        for dirComponent in components.dropLast() {
-            let nextDirFD = LocalFileAccess.openat(
-                currentDirFD,
-                dirComponent,
-                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
-            )
-            let openErr = nextDirFD < 0 ? errno : 0
-            if nextDirFD < 0 {
-                var lst = stat()
-                let isSymlink = Darwin.fstatat(currentDirFD, dirComponent, &lst, AT_SYMLINK_NOFOLLOW) == 0
-                    && (lst.st_mode & S_IFMT) == S_IFLNK
-                if ownsCurrentDirFD {
-                    _ = Darwin.close(currentDirFD)
-                }
-                if isSymlink || openErr == ELOOP {
-                    throw MCPReadError.symlinkNotAllowed(path: requestedPath)
-                }
-                if openErr == ENOENT || openErr == ENOTDIR {
-                    throw MCPReadError.documentNotFound(path: requestedPath)
-                }
-                throw MCPReadError.unreadableDocument(path: requestedPath)
-            }
-            if let dirRealPath = MCPFileAccess.resolveRealPath(forFD: nextDirFD, hooks: hooks.fileAccess),
-               MCPFileAccess.isPackageDirectory(atRealPath: dirRealPath) {
-                _ = Darwin.close(nextDirFD)
-                if ownsCurrentDirFD {
-                    _ = Darwin.close(currentDirFD)
-                }
-                throw MCPReadError.excludedPath(path: requestedPath)
-            }
-            if ownsCurrentDirFD {
-                _ = Darwin.close(currentDirFD)
-            }
-            currentDirFD = nextDirFD
-            ownsCurrentDirFD = true
-        }
-
-        let fileName = components[components.count - 1]
-        let fileFD = LocalFileAccess.openat(
-            currentDirFD,
-            fileName,
-            O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
-        )
-        let openErr = fileFD < 0 ? errno : 0
-        if fileFD < 0 {
-            var lst = stat()
-            let statOK = Darwin.fstatat(currentDirFD, fileName, &lst, AT_SYMLINK_NOFOLLOW) == 0
-            if ownsCurrentDirFD {
-                _ = Darwin.close(currentDirFD)
-            }
-            if openErr == ELOOP || (statOK && (lst.st_mode & S_IFMT) == S_IFLNK) {
-                throw MCPReadError.symlinkNotAllowed(path: requestedPath)
-            }
-            if openErr == ENOENT {
-                throw MCPReadError.documentNotFound(path: requestedPath)
-            }
-            if openErr == EISDIR || openErr == ENXIO || (statOK && (lst.st_mode & S_IFMT) != S_IFREG) {
-                throw MCPReadError.notRegularFile(path: requestedPath)
-            }
-            throw MCPReadError.unreadableDocument(path: requestedPath)
-        }
-        if ownsCurrentDirFD {
-            _ = Darwin.close(currentDirFD)
-        }
-
-        var st = stat()
-        if Darwin.fstat(fileFD, &st) != 0 {
-            let err = errno
-            _ = Darwin.close(fileFD)
-            if err == ENOENT {
-                throw MCPReadError.documentNotFound(path: requestedPath)
-            }
-            throw MCPReadError.unreadableDocument(path: requestedPath)
-        }
-
-        guard (st.st_mode & S_IFMT) == S_IFREG else {
-            _ = Darwin.close(fileFD)
-            throw MCPReadError.notRegularFile(path: requestedPath)
-        }
-
-        return fileFD
-    }
-
-    private func verifyOpenedFileWithinRoot(
-        fd: Int32,
-        requestedPath: String,
-        pinnedRoot: MCPFileAccess.PinnedRoot,
-        exclusions: [String]
-    ) throws -> String {
-        try MCPFileAccess.verifyPinnedRootUnchanged(pinnedRoot, hooks: hooks.fileAccess)
-
-        guard let realFilePath = MCPFileAccess.resolveRealPath(forFD: fd, hooks: hooks.fileAccess) else {
-            throw MCPReadError.unreadableDocument(path: requestedPath)
-        }
-
-        guard let realRelPath = MCPFileAccess.relativePath(
-            fromRootRealPath: pinnedRoot.realPath,
-            toFileRealPath: realFilePath,
-            isCaseSensitive: pinnedRoot.isCaseSensitiveVolume
-        ) else {
-            throw MCPReadError.unreadableDocument(path: requestedPath)
-        }
-
-        if MCPFileAccess.isPathExcluded(
-            relativePath: realRelPath,
-            exclusions: exclusions,
-            isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
-            isDirectory: false
-        ) || MCPFileAccess.hasPackageAncestorOnDisk(
-            realRelativePath: realRelPath,
-            pinnedRootRealPath: pinnedRoot.realPath,
-            includeLeaf: false
-        ) {
-            throw MCPReadError.excludedPath(path: requestedPath)
-        }
-
-        let realExt = (realRelPath as NSString).pathExtension
-        guard DocumentFormat.from(fileExtension: realExt) != nil else {
-            throw MCPReadError.unsupportedFileType(path: requestedPath)
-        }
-
-        guard Self.pathsMatch(
-            realRelPath,
-            requestedPath,
-            isCaseSensitive: pinnedRoot.isCaseSensitiveVolume
-        ) else {
-            throw MCPReadError.unreadableDocument(path: requestedPath)
-        }
-
-        return realRelPath
     }
 
     private func hashOpenFileWithStability(
@@ -910,15 +757,6 @@ public struct MCPFeedbackService: Sendable {
             mtimeNanoseconds: Int64(st.st_mtimespec.tv_nsec),
             writeGenerationCount: writeGenCount
         )
-    }
-
-    private static func pathsMatch(_ lhs: String, _ rhs: String, isCaseSensitive: Bool) -> Bool {
-        let normL = lhs.precomposedStringWithCanonicalMapping
-        let normR = rhs.precomposedStringWithCanonicalMapping
-        if isCaseSensitive {
-            return normL == normR
-        }
-        return normL.caseInsensitiveCompare(normR) == .orderedSame
     }
 
     // MARK: - Store Bridging (Non-Leaky Errors)

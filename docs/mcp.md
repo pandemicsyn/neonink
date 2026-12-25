@@ -57,9 +57,9 @@ Each library starts **Off**. While the server is running, every client with the 
 | **Read Only** | List and search Markdown and HTML documents, read saved source, see revisions and backlinks, read Markdown sections and read shared comments, including resolved threads. |
 | **Read & Write** | All of the above, plus preview or save new documents, update a Markdown section, replace an HTML file, reply to a shared thread and request review of a saved revision. |
 
-**What you share.** The catalog includes the library name, ID and grant. Document results can include relative paths, titles, sizes, modification dates, revisions and excerpts. A [shared thread](#shared-comments) includes the quoted text, messages and resolution status. Its quote may still contain text removed from the current file. Archived threads stay hidden until you restore them.
+**What you share.** The catalog includes the library name, ID and grant. Document results can include relative paths, titles, sizes, modification dates, revisions, tags, aliases, links and excerpts. A [shared thread](#shared-comments) includes the quoted text, messages and resolution status. Its quote may still contain text removed from the current file. Archived threads stay hidden until you restore them.
 
-**What stays private.** MCP skips hidden files, excluded paths, packages and symbolic links. It does not expose library root paths, private notes, draft edits, reading history, saved comparisons, approval records, Inbox status, caches or credentials. Anything you put into a shared document or comment can be read by clients with access to that library.
+**What stays private.** MCP skips hidden files and folders, including items hidden in Finder, as well as excluded paths, packages and symbolic links. It does not expose library root paths, private notes, favorites, draft edits, reading history, saved comparisons, approval records, Inbox status, caches or credentials. Anything you put into a shared document or comment can be read by clients with access to that library.
 
 **What you decide.** Only a person can start, reattach, resolve, reopen or restore a thread, mark a submission reviewed, approve a revision or change a library’s grant. Saving changed bytes through MCP sends the document to your **Inbox**. A preview, an unchanged save or a reply leaves the Inbox alone. Even a preview requires **Read & Write**.
 
@@ -107,7 +107,9 @@ The HTTP request limit is 4 MiB. Tool input limits include 2 MiB of UTF-8 conten
 
 ## Tools
 
-Neon Ink exposes 13 tools (8 read and discovery tools, plus 5 write and review tools requiring a `read_write` grant). There is no `resolve_comment` tool and no approval tool. Starting threads, resolving or reopening threads, reattaching anchors and approving revisions remain human-only in Neon Ink. See the [feature catalog](features.md) for future tool ideas outside the current set.
+**Which version am I using?** [1.0 beta 6](releases.md) includes 13 tools. The source build adds `list_tags` and `get_metadata`, tag and folder filters in `search`, wiki references in `get_backlinks` and iCloud availability in `list_documents`. It reports server version `0.2.0`. Check `tools/list` for the tools and arguments your installed app supports.
+
+The source build offers 10 read and discovery tools and 5 write and review tools. Only the latter require a `read_write` grant. Starting a thread, resolving or reopening it, reattaching an anchor and approving a revision remain human decisions in Neon Ink.
 
 All wire names and fields use `snake_case`, and every tool schema rejects unknown fields and wrong types with `invalid_arguments`. `library_id` and `thread_id` are UUID strings, `path` is a forward-slash relative path inside the library (no leading `/`, `~`, `\`, `.`, `..` or control characters), and `revision` and `expected_revision` are lowercase 64-character SHA-256 hex digests of the actual file bytes.
 
@@ -117,14 +119,28 @@ All wire names and fields use `snake_case`, and every tool schema rejects unknow
 | --- | --- | --- | --- |
 | `list_libraries` | None | None | Lists explicitly shared libraries (`library_id`, `display_name` and `access_level` set to `read_only` or `read_write`). |
 | `list_documents` | `library_id` | `path_prefix`, `format`, `limit`, `offset` | Lists Markdown and HTML documents in one shared library. Files in iCloud can appear without a revision. `incomplete: true` means some entries were unavailable. `truncated` only describes pagination. |
-| `search` | `query` | `library_id`, `format`, `limit` | Searches local document content in one shared library or all shared libraries. |
+| `list_tags` | None | `library_id`, `prefix`, `limit`, `offset` | Lists nested Markdown tags and document counts in one shared library or all shared libraries. |
+| `search` | `query` | `library_id`, `path_prefix`, `format`, `limit` | Searches local documents by text and tags. Use a relative folder such as `Trips/` to narrow the search. |
+| `get_metadata` | `library_id`, `path` | None | Checks availability and returns details about the saved document without sending its body. |
 | `get_outline` | `library_id`, `path` | None | Returns the document format and current `revision`. Markdown outlines include headings, occurrence counts, byte ranges and revision-bound `section_id` values. HTML has an empty section list. |
 | `read_document` | `library_id`, `path` | `max_bytes` | Reads document text and returns its current `revision`, `byte_count` and `truncated` flag. |
 | `read_section` | `library_id`, `path`, `section_id` | `expected_revision` | Reads one Markdown section (heading through nested content up to the next same-or-higher heading). |
 | `get_backlinks` | `library_id`, `path` | `limit` | Lists locally available documents in the shared library that link to the target document. |
 | `get_comments` | `library_id`, `path` | `include_resolved` (default `true`), `limit` (default `50`), `offset` (default `0`), `max_messages_per_thread` (default `50`) | Lists explicitly shared comment threads anchored to a Markdown or HTML document with current `revision` and bounded messages. |
 
-**iCloud Drive.** Agent tools never start a download. Search and backlinks skip files that aren’t on this Mac, so a result with no matches can mean the relevant notes are still in iCloud. Open the needed document in Neon Ink, then retry. Sharing a library does not grant permission to overwrite an offloaded file.
+**Find notes by tag.** Try `tag:travel -tag:archived blue hour` to find travel notes about blue hour and skip archived ones. A parent matches descendants, so `tag:travel` finds `#Travel/Iceland`. Combine `tag:travel tag:photo` to require both. Use `is:untagged` for documents without tags, including HTML. Search for `"tag:travel"` in double quotes to find those literal words. Tag-only matches have an empty snippet and no line or section target.
+
+`list_tags` reads inline tags and YAML `tags` from saved Markdown. Each row in `tags` has a normalized `path` and a `document_count`. A file tagged with both `#Travel/Iceland` and `#Travel/Norway` counts once under `travel`. Results sort by path. Use a case-insensitive `prefix` such as `tra` or `travel/` (up to 512 UTF-8 bytes). The response includes `total_count` before pagination. Set `limit` from 1 to 500 (default 100) and `offset` from 0 to 100,000 (default 0).
+
+For both tools, `incomplete: true` means some files could not be checked. `truncated: true` means more results matched than the page could show. Both can be true at once.
+
+**Backlinks.** `get_backlinks` checks Markdown and HTML links, wiki links, aliases and note embeds. It skips ambiguous targets. A Markdown link without an extension can match `.md`, `.markdown`, `.mdown` or `.mkd`. The response includes `target_revision` and each source’s `source_revision`. The first match still supplies `link_text` and `context`. Each source lists up to 16 occurrences in `references`, with `raw_href`, a one-based `line` (zero if unknown), nearby text and any `fragment`. Check `references_truncated` for shortened details and `truncated` for omitted documents. Either limit or a skipped, unavailable source sets `incomplete`. Aliases are available only from readable notes.
+
+**Check one file.** Pass the `library_id` and relative `path` from a search result to `get_metadata`. For a local file it returns the saved revision, title, size in bytes, modification date, tags and aliases. The response omits the body, arbitrary YAML fields and private app data. A Markdown result can include a `note_url` to share with the reader, such as a link to a plan that needs their attention. The link works on a Mac with that library connected. The tool never opens a window.
+
+Metadata uses the same 2 MiB input limit as a document read. A title can take up to 1,024 UTF-8 bytes. Results include up to 256 tags and 64 aliases. Check `truncated` for shortened results. HTML files have empty tag and alias lists.
+
+**iCloud Drive.** Agent tools never request a download. In the source build, `list_documents` and `get_metadata` report `availability` as `local`, `cloud_only` or `downloading`. Only local files have a revision. Trust the size and modification date in a listing only for local files. Otherwise macOS may report details of a placeholder. For files still in iCloud, `get_metadata` omits content details, including tags and aliases. Reading a cloud-only note, checking or replying to its comments, updating it or requesting a review returns `service_unavailable`. Open it in Neon Ink, let it download and retry. If the file is already known to exceed the tool’s size limit, the call returns `payload_too_large` instead. Creating a new file at the same path returns `conflict` without a revision. Tag discovery, search and backlinks skip unavailable sources. Sharing a library never gives an agent permission to overwrite an offloaded file.
 
 ### Write and review tools (`read_write` grant required)
 
@@ -309,7 +325,7 @@ A successful call returns `library_id`, canonical `path`, `format`, the verified
 
 Check the endpoint and port if the connection fails. If authentication fails, check the bearer header and replace any stale token. The protocol version and request metadata must match the current specification.
 
-A failed tool call sets `isError` to `true` and returns a structured error. A conflict includes the current revision so the agent can reread the file.
+A failed tool call sets `isError` to `true` and returns a structured error. A revision conflict includes the current revision so the agent can reread the file. When the file is unavailable or another write is in progress, a conflict can omit `current_revision`.
 
 ```json
 {

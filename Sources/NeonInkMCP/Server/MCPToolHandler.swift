@@ -9,7 +9,9 @@ import NeonInkCore
 public protocol MCPToolHandler: Sendable {
     func listLibraries(_ request: MCPListLibrariesRequest) async throws -> MCPListLibrariesResponse
     func listDocuments(_ request: MCPListDocumentsRequest) async throws -> MCPListDocumentsResponse
+    func listTags(_ request: MCPListTagsRequest) async throws -> MCPListTagsResponse
     func search(_ request: MCPSearchRequest) async throws -> MCPSearchResponse
+    func getMetadata(_ request: MCPGetMetadataRequest) async throws -> MCPGetMetadataResponse
     func getOutline(_ request: MCPGetOutlineRequest) async throws -> MCPGetOutlineResponse
     func readDocument(_ request: MCPReadDocumentRequest) async throws -> MCPReadDocumentResponse
     func readSection(_ request: MCPReadSectionRequest) async throws -> MCPReadSectionResponse

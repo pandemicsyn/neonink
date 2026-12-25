@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import NeonInkCore
 import XCTest
@@ -69,6 +70,183 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
 
         let allPagedPaths = (page1.documents + page2.documents + page3.documents).map(\.path)
         XCTAssertEqual(Set(allPagedPaths).count, 5)
+    }
+
+    func testQuotedSourceAndNumericTagParents() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let libraries = [LibraryRecord(displayName: "Notes", rootPath: root.path)]
+        try writeUTF8(#"{"status": "draft"} class="note" #2024/trip"#, to: "source.md", in: root)
+        try writeUTF8("status: draft class=note #2024", to: "other.md", in: root)
+        for query in [#""status": "draft""#, #"class="note""#, "tag:2024/trip"] {
+            XCTAssertEqual(try MCPReadService.search(query: query, in: libraries).hits.map(\.path), ["source.md"])
+        }
+        XCTAssertEqual(try MCPReadService.listTags(in: libraries).tags, [.init(path: "2024/trip", documentCount: 1)])
+    }
+
+    func testSearchDecodesBeforeIncompleteFlagWasAdded() throws {
+        let decoder = JSONDecoder()
+        let response = try decoder.decode(MCPSearchResponse.self, from: Data(#"{"query":"text","matches":[],"truncated":false}"#.utf8))
+        XCTAssertFalse(response.incomplete)
+        let result = try decoder.decode(MCPSearchResult.self, from: Data(#"{"query":"text","hits":[],"total_matches":0,"truncated":false}"#.utf8))
+        XCTAssertFalse(result.incomplete)
+    }
+
+    func testNestedTagsAndSearchUseLiveMetadata() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path, exclusions: ["Private"])
+        try writeUTF8("""
+        ---
+        tags: [Travel/Iceland, Travel, travel/ICELAND, invalid//tag, "123"]
+        aliases: ["North\\u0073tar"]
+        ---
+        # Aurora
+        Blue hour #Travel/Norway #Photo
+        """, to: "Trips/one.md", in: root)
+        try writeUTF8("Blue hour #travel/Iceland #archived/2024", to: "Trips/two.markdown", in: root)
+        try writeUTF8("tag:travel blue hour `#travel` [#photo](url) #bad//tag #123", to: "literal.md", in: root)
+        try writeUTF8("<title>Blue hour</title><p>#travel</p>", to: "report.html", in: root)
+        for path in ["Private/hidden.md", ".hidden.md", "Archive.app/secret.md"] {
+            try writeUTF8("#secret", to: path, in: root)
+        }
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("link.md"),
+                                                   withDestinationURL: root.appendingPathComponent("Private/hidden.md"))
+        let hidden = try writeUTF8("#secret", to: "hidden.md", in: root)
+        try writeUTF8("#secret", to: "hidden-folder/note.md", in: root)
+        for url in [hidden, root.appendingPathComponent("hidden-folder")] {
+            XCTAssertEqual(chflags(url.path, UInt32(UF_HIDDEN)), 0)
+        }
+        let result = try MCPReadService.listTags(in: [library, library])
+        XCTAssertEqual(result.tags.map(\.path), ["archived", "archived/2024", "photo", "travel", "travel/iceland", "travel/norway"])
+        XCTAssertEqual(result.tags.map(\.documentCount), [1, 1, 1, 2, 2, 1])
+        XCTAssertFalse(result.incomplete)
+        let page = try MCPReadService.listTags(in: [library], prefix: "#TRa", limit: 1, offset: 1)
+        XCTAssertEqual(page.tags, [.init(path: "travel/iceland", documentCount: 2)])
+        XCTAssertEqual(page.totalCount, 3)
+        XCTAssertTrue(page.truncated)
+        XCTAssertFalse(try MCPReadService.listTags(in: [library], offset: 100_000).truncated)
+
+        func paths(_ query: String) throws -> [String] {
+            try MCPReadService.search(query: query, in: [library]).hits.map(\.path).sorted()
+        }
+        XCTAssertEqual(try paths("tag:TRAVEL tag:photo"), ["Trips/one.md"])
+        XCTAssertEqual(try paths("tag:travel -tag:archived \"blue hour\""), ["Trips/one.md"])
+        XCTAssertEqual(try paths("tag:travel Northstar"), ["Trips/one.md"])
+        XCTAssertEqual(try paths("is:untagged"), ["literal.md", "report.html"])
+        XCTAssertEqual(try paths("-tag:travel blue"), ["literal.md", "report.html"])
+        XCTAssertEqual(try paths("\"tag:travel\""), ["literal.md"])
+        XCTAssertEqual(try paths("tag:travel is:untagged"), [])
+        XCTAssertEqual(try paths("tag:secret"), [])
+        let hit = try XCTUnwrap(MCPReadService.search(query: "tag:photo", in: [library]).hits.first)
+        XCTAssertNil(hit.line)
+        XCTAssertNil(hit.sectionID)
+        XCTAssertTrue(hit.snippet.isEmpty)
+        XCTAssertEqual(hit.revision, try MCPReadService.readRaw(library: library, path: hit.path).revision)
+        try writeUTF8("# Replacement", to: hit.path, in: root)
+        XCTAssertEqual(try paths("tag:photo"), [])
+        XCTAssertEqual(try MCPReadService.listTags(in: [library], prefix: "travel/").tags, [.init(path: "travel/iceland", documentCount: 1)])
+    }
+
+    func testDiscoveryBatchesKeepSearchAndBacklinksInOrderAndUseLateAliases() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        // Cross a 128-file batch with tied scores, mixed file sizes and a target in the last batch.
+        let paths = (0..<140).map { String(format: "Log%03d.md", $0) }
+        for (index, path) in paths.enumerated().reversed() {
+            let body = String(repeating: "Windy. ", count: index % 13)
+            try writeUTF8("# Trip\n\n\(body)[[North light]] and [[North light#Sky]] #sky/dawn", to: path, in: root)
+        }
+        let target = "Station.md"
+        try writeUTF8("---\naliases: [North light]\n---\n# Station\n\n## Sky", to: target, in: root)
+        let tags = try MCPReadService.listTags(in: [library])
+        XCTAssertFalse(tags.incomplete)
+        XCTAssertEqual(tags.tags.map(\.path), ["sky", "sky/dawn"])
+        XCTAssertEqual(tags.tags.map(\.documentCount), [140, 140])
+
+        let query = try MCPReadService.search(query: "tag:sky", in: [library], limit: 130)
+        XCTAssertFalse(query.incomplete)
+        XCTAssertTrue(query.truncated)
+        XCTAssertEqual(query.totalMatches, paths.count)
+        XCTAssertEqual(query.hits.map(\.path), Array(paths.prefix(130)))
+
+        let page = try MCPReadService.backlinks(library: library, path: target, limit: 130)
+        XCTAssertEqual(page.totalCount, paths.count)
+        XCTAssertTrue(page.truncated)
+        XCTAssertTrue(page.incomplete)
+        XCTAssertEqual(page.backlinks.map(\.path), Array(paths.prefix(130)))
+        let all = try MCPReadService.backlinks(library: library, path: target, limit: 200)
+        XCTAssertFalse(all.incomplete)
+        XCTAssertFalse(all.truncated)
+        XCTAssertEqual(all.backlinks.map(\.path), paths)
+        XCTAssertTrue(all.backlinks.allSatisfy { $0.references.map(\.line) == [3, 3] })
+        XCTAssertEqual(Array(all.backlinks.prefix(130)), page.backlinks)
+
+        // Both batches must honor the caller's provider, even on worker threads.
+        let drive = ICloudDrive(metadata: { url in
+            let offline = url.lastPathComponent == paths[2] || url.lastPathComponent == paths[134]
+            return ICloudMetadata(isUbiquitous: true, availability: offline ? .cloudOnly : .local)
+        }, startDownload: { _ in XCTFail("Unexpected download") })
+        try ICloudDrive.$current.withValue(drive) {
+            let local = paths.filter { $0 != paths[2] && $0 != paths[134] }
+            let counts = try MCPReadService.listTags(in: [library])
+            XCTAssertTrue(counts.incomplete)
+            XCTAssertEqual(counts.tags.map(\.documentCount), [138, 138])
+            let hits = try MCPReadService.search(query: "tag:sky", in: [library], limit: 200)
+            XCTAssertTrue(hits.incomplete)
+            XCTAssertEqual(hits.hits.map(\.path), local)
+            let links = try MCPReadService.backlinks(library: library, path: target, limit: 200)
+            XCTAssertTrue(links.incomplete)
+            XCTAssertFalse(links.truncated)
+            XCTAssertEqual(links.backlinks.map(\.path), local)
+        }
+    }
+
+    @MainActor
+    func testCancelledDiscoveryThrowsInsteadOfReturningAPartialPage() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("#sky", to: "Morning.md", in: root)
+        let request = Task { @MainActor in try MCPReadService.listTags(in: [library]) }
+        request.cancel()
+        do {
+            _ = try await request.value
+            XCTFail("A cancelled scan should not return results.")
+        } catch is CancellationError {}
+    }
+
+    func testIncompleteIsScopedToRelevantFilesAndIndependentOfPagination() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("#a #b", to: "local/one.md", in: root)
+        try writeUTF8("#a", to: "local/two.md", in: root)
+        try writeUTF8("#never", to: "remote.html", in: root)
+        try writeUTF8("#secret", to: "remote.md", in: root)
+        let drive = ICloudDrive(metadata: { url in
+            ICloudMetadata(isUbiquitous: true, availability: url.lastPathComponent.hasPrefix("remote.") ? .cloudOnly : .local)
+        }, startDownload: { _ in XCTFail("Unexpected download") })
+        try ICloudDrive.$current.withValue(drive) {
+            let page = try MCPReadService.listTags(in: [library], limit: 1)
+            XCTAssertTrue(page.incomplete)
+            XCTAssertTrue(page.truncated)
+            XCTAssertEqual(page.totalCount, 2)
+            let search = try MCPReadService.search(query: "tag:a", in: [library], limit: 1)
+            XCTAssertTrue(search.incomplete)
+            XCTAssertTrue(search.truncated)
+            XCTAssertFalse(try MCPReadService.search(query: "tag:a", in: [library], pathPrefix: "local").incomplete)
+            try FileManager.default.removeItem(at: root.appendingPathComponent("remote.md"))
+            XCTAssertFalse(try MCPReadService.listTags(in: [library]).incomplete)
+            XCTAssertFalse(try MCPReadService.search(query: "tag:a", in: [library]).incomplete)
+            XCTAssertTrue(try MCPReadService.search(query: "is:untagged", in: [library], format: .html).incomplete)
+        }
+        try Data([0xFF]).write(to: root.appendingPathComponent("bad.md"))
+        let tags = try MCPReadService.listTags(in: [library])
+        XCTAssertTrue(tags.incomplete)
+        XCTAssertFalse(tags.truncated)
+        XCTAssertTrue(try MCPReadService.search(query: "nothing", in: [library], maxFileBytes: 1).incomplete)
     }
 
     // MARK: - Live Search (No Stale Cache, Section IDs, Script-Free HTML, Unicode)
@@ -243,6 +421,149 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         // 2. Backlinks to standalone HTML report `report.html`
         let reportBacklinks = try MCPReadService.backlinks(library: library, path: "report.html")
         XCTAssertEqual(reportBacklinks.backlinks.map(\.path), ["index.md"])
+    }
+
+    func testWikiBacklinksUseLiveAliasesAndRequireUniqueTargets() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path, exclusions: ["Hidden"])
+        try writeUTF8("---\naliases: [Map, Shared, Cover.png]\n---\n# Plan", to: "Notes/Plan.mkd", in: root)
+        try writeUTF8("---\naliases: Shared\n---\n", to: "Z/Plan.md", in: root)
+        try writeUTF8("---\naliases: Map\n---\n[[Map]]", to: "Hidden/Private.md", in: root)
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("Alias.md"),
+                                                   withDestinationURL: root.appendingPathComponent("Hidden/Private.md"))
+        let source = #"""
+        ---
+        title: "[[Map]]"
+        ---
+        [[Plan]] [[Shared]] ![[Cover.png]] [[#Local]]
+        [[map#Trip|Read]] [[map#Trip|Read]] ![[./Plan#Next]] [[Plan.mkd]]
+        [[/Notes/Plan]] [[../Notes/Plan.mkd]] [same](Plan) <a href="Plan.mkd">open</a>
+        \[[Map]] `[[Map]]` <!-- [[Map]] --> [label [[Map]]](missing.md)
+        `multiline
+        [[Map]] [skip](Plan)`
+
+        <!-- [[Map]] -->
+
+            [[Map]]
+
+        > ```
+        > [[Map]] [skip](Plan)
+        > ```
+
+        [[../../Notes/Plan]] [escape](../../Notes/Plan) [remote](//Notes/Plan.mkd)
+        """#
+        try writeUTF8(source, to: "Notes/A.md", in: root)
+        let result = try MCPReadService.backlinks(library: library, path: "Notes/Plan.mkd")
+        XCTAssertFalse(result.incomplete)
+        XCTAssertEqual(result.backlinks.map(\.path), ["Notes/A.md"])
+        let entry = try XCTUnwrap(result.backlinks.first)
+        XCTAssertEqual(entry.revision, SearchRecord.contentRevision(for: source))
+        XCTAssertEqual(entry.references.map(\.rawHref), ["[[map#Trip|Read]]", "[[map#Trip|Read]]", "![[./Plan#Next]]",
+                                                         "[[Plan.mkd]]", "[[/Notes/Plan]]", "[[../Notes/Plan.mkd]]", "Plan", "Plan.mkd"])
+        XCTAssertEqual(entry.references.map(\.line), [5, 5, 5, 5, 6, 6, 6, 6])
+        XCTAssertEqual(entry.references.compactMap(\.fragment), ["Trip", "Trip", "Next"])
+        XCTAssertTrue(try MCPReadService.backlinks(library: library, path: "Z/Plan.md").backlinks.isEmpty)
+    }
+
+    func testExtensionlessBacklinksIncludeAllFormatsAndRejectAmbiguity() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        for ext in DocumentFormat.markdownExtensions {
+            let path = "Guide." + ext
+            let url = try writeUTF8("# Guide", to: path, in: root)
+            try writeUTF8("[one](Guide) [two][ref]\n\n[ref]: Guide#top", to: "Index.md", in: root)
+            let result = try MCPReadService.backlinks(library: library, path: path)
+            XCTAssertEqual(result.backlinks.first?.references.map(\.rawHref), ["Guide", "Guide#top"])
+            try FileManager.default.removeItem(at: url)
+        }
+        try writeUTF8("# Guide", to: "Guide.md", in: root)
+        try writeUTF8("# Guide", to: "Guide.mdown", in: root)
+        try writeUTF8("[one](Guide) [[Guide]] [[Guide.md]]", to: "Index.md", in: root)
+        XCTAssertTrue(try MCPReadService.backlinks(library: library, path: "Guide.mdown").backlinks.isEmpty)
+        XCTAssertEqual(try MCPReadService.backlinks(library: library, path: "Guide.md").backlinks.first?.references.map(\.rawHref), ["[[Guide.md]]"])
+    }
+
+    func testHTMLCommentsAndLinksInInterruptedParagraphs() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("# Plan", to: "Plan.md", in: root)
+        try writeUTF8("# Meeting", to: "Meeting 10:30.md", in: root)
+        try writeUTF8("""
+        [meeting](Meeting%2010%3A30.md)
+
+          <!-- [[Plan]] -->
+
+          <p><a href="Plan.md">Block</a></p>
+
+        Continued
+          <a href="Plan.md">Inline</a>
+          <!-- [[Plan]] -->
+
+        [one](Plan.md)
+        See [two](Plan.md) <a href="Plan.md">three</a> [[Plan]]
+        | [four](Plan.md) | [[Plan]] |
+        | --- | --- |
+        """, to: "Index.md", in: root)
+        let result = try MCPReadService.backlinks(library: library, path: "Plan.md")
+        XCTAssertEqual(result.backlinks.first?.references.map(\.line), [5, 8, 11, 12, 12, 12, 13, 13])
+        XCTAssertEqual(try MCPReadService.backlinks(library: library, path: "Meeting 10:30.md").backlinks.first?.references.map(\.line), [1])
+    }
+
+    func testMixedCaseCandidatesAndLongUnicodeReferences() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("# Guide", to: "Guide.MD", in: root)
+        try writeUTF8("# Guide", to: "Guide.mkd", in: root)
+        let heading = String(repeating: "🪐", count: 200)
+        try writeUTF8("[short](Guide) [[Guide.mkd#\(heading)]]", to: "Index.md", in: root)
+        let result = try MCPReadService.backlinks(library: library, path: "Guide.mkd")
+        let entry = try XCTUnwrap(result.backlinks.first)
+        if FileManager.default.fileExists(atPath: root.appendingPathComponent("Guide.md").path) {
+            XCTAssertEqual(entry.references.count, 1)
+        }
+        XCTAssertTrue(result.incomplete)
+        XCTAssertFalse(result.truncated)
+        XCTAssertTrue(entry.referencesTruncated)
+        let reference = try XCTUnwrap(entry.references.last)
+        for value in [reference.context, reference.rawHref, try XCTUnwrap(reference.fragment)] {
+            XCTAssertLessThanOrEqual(value.utf8.count, 512)
+            XCTAssertFalse(value.contains("�"))
+        }
+    }
+
+    func testBacklinksBoundDetailsAndReportUnavailableSources() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("# Plan", to: "Plan.md", in: root)
+        try writeUTF8("[[Plan]] [local](Plan.md)", to: "Index.md", in: root)
+        try writeUTF8("[[/Plan]]", to: "Cloud/Plan.md", in: root)
+        try writeUTF8("[[/Plan]]", to: "Offline.html", in: root)
+        let drive = ICloudDrive { url in
+            switch url.lastPathComponent {
+            case "Offline.html": ICloudMetadata(isUbiquitous: false, availability: .unavailable)
+            case "Plan.md" where url.deletingLastPathComponent().lastPathComponent == "Cloud":
+                ICloudMetadata(isUbiquitous: true, availability: .cloudOnly)
+            default: ICloudMetadata(isUbiquitous: false, availability: .local)
+            }
+        }
+        let partial = try ICloudDrive.$current.withValue(drive) {
+            try MCPReadService.backlinks(library: library, path: "Plan.md")
+        }
+        XCTAssertTrue(partial.incomplete)
+        XCTAssertFalse(partial.truncated)
+        XCTAssertEqual(partial.backlinks.map(\.path), ["Index.md"])
+        XCTAssertEqual(partial.backlinks.first?.references.map(\.rawHref), ["Plan.md"])
+        try writeUTF8(String(repeating: "[[/Plan]] ", count: 40), to: "A.md", in: root)
+        let limited = try MCPReadService.backlinks(library: library, path: "Plan.md", limit: 1)
+        XCTAssertTrue(limited.incomplete)
+        XCTAssertTrue(limited.truncated)
+        XCTAssertEqual(limited.backlinks.first?.references.count, 16)
+        XCTAssertEqual(limited.backlinks.first?.referencesTruncated, true)
     }
 
     func testLongLineUnicodeSnippetAndPercentEncodedUnicodeBacklinks() throws {

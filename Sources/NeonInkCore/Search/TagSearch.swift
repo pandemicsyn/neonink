@@ -36,6 +36,22 @@ public struct DocumentSearchQuery: Sendable, Equatable {
     }
 }
 
+extension MarkdownMetadata {
+    /// Each document belongs to each branch at most once, including implicit ancestors.
+    var tagPaths: Set<String> {
+        var keys = Set<String>()
+        for tag in tags {
+            var path = ""
+            for part in MarkdownMetadata.key(tag).split(separator: "/") {
+                if !path.isEmpty { path += "/" }
+                path += part
+                keys.insert(path)
+            }
+        }
+        return keys
+    }
+}
+
 extension SearchIndex {
     static func prepareMetadata(_ db: SearchDatabase) throws {
         var hasMetadata = false
@@ -67,16 +83,8 @@ extension SearchIndex {
     }
 
     func insertMetadata(_ metadata: MarkdownMetadata, source: Int64) throws {
-        var keys = Set<String>()
-        for tag in metadata.tags {
-            var path = ""
-            for part in MarkdownMetadata.key(tag).split(separator: "/") {
-                if !path.isEmpty { path += "/" }
-                path += part
-                if keys.insert(path).inserted {
-                    try database.run("INSERT INTO document_tags(source, tag) VALUES (?, ?)", bindings: [.int64(source), .text(path)])
-                }
-            }
+        for path in metadata.tagPaths {
+            try database.run("INSERT INTO document_tags(source, tag) VALUES (?, ?)", bindings: [.int64(source), .text(path)])
         }
         for (position, alias) in metadata.aliases.enumerated() {
             try database.run("INSERT INTO document_aliases(source, position, alias) VALUES (?, ?, ?)",
