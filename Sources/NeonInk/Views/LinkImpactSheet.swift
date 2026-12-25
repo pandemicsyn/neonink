@@ -496,48 +496,18 @@ struct LinkImpactList: View {
             if impact.rows.isEmpty {
                 Label(LinkImpactPresentation.emptyMessage(for: impact), systemImage: impact.skippedItems.isEmpty ? "link" : "exclamationmark.triangle")
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(LinkImpact.Kind.allCases, id: \.self) { kind in
-                            let rows = impact.rows.filter { $0.kind == kind }
-                            if !rows.isEmpty {
-                                Label {
-                                    Text(LinkImpactPresentation.sectionHeader(for: kind, count: rows.count))
-                                } icon: {
-                                    Image(systemName: symbol(kind))
-                                        .foregroundStyle(kind == .broken ? Color.orange : kind == .changed ? .blue : .green)
-                                }.font(.headline).accessibilityAddTraits(.isHeader)
-                                ForEach(rows) { row in
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        HStack {
-                                            Text(row.source).fontWeight(.medium)
-                                            Spacer()
-                                            LinkDetailsButton(row: row)
-                                        }
-                                        Text(LinkImpactPresentation.rowStatus(for: row, rename: rename))
-                                        if let before = LinkImpactPresentation.beforeDetail(for: row) {
-                                            Text(before).font(.callout).foregroundStyle(.secondary)
-                                        }
-                                        if let after = LinkImpactPresentation.afterDetail(for: row, rename: rename) {
-                                            Text(after).font(.callout)
-                                        }
-                                        if let manualNote = LinkImpactPresentation.manualNote(for: row) {
-                                            Text(manualNote).font(.callout).foregroundStyle(.secondary)
-                                        }
-                                        if let title = LinkImpactPresentation.checkboxTitle(for: row) {
-                                            Toggle(title, isOn: Binding(get: { repairs.contains(row.id) }, set: {
-                                                if $0 { repairs.insert(row.id) } else { repairs.remove(row.id) }
-                                            })).toggleStyle(.checkbox).padding(.top, 2)
-                                                .accessibilityHint(LinkImpactPresentation.checkboxHint(for: row) ?? "")
-                                        }
-                                    }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
-                                        .accessibilityElement(children: .contain)
-                                }
-                            }
-                        }
-                    }.padding(.trailing, 8)
-                }.frame(height: min(420, 36 + CGFloat(impact.rows.count) * 115))
+                // Let short previews fit their actual labels. Large sets must stay
+                // lazy and long names must never push the action buttons out of view.
+                ViewThatFits(in: .vertical) {
+                    if impact.rows.count <= 3 {
+                        VStack(alignment: .leading, spacing: 10) { groups }
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) { groups }
+                            .padding(.trailing, 8)
+                    }.frame(height: 420)
+                }.frame(maxHeight: 420)
             }
             if let incomplete = LinkImpactPresentation.incompleteSummary(for: impact, rename: rename) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -559,6 +529,47 @@ struct LinkImpactList: View {
             if let summary = LinkImpactPresentation.selectionSummary(for: impact, repairs: repairs) {
                 Text(summary)
                     .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var groups: some View {
+        ForEach(LinkImpact.Kind.allCases, id: \.self) { kind in
+            let rows = impact.rows.filter { $0.kind == kind }
+            if !rows.isEmpty {
+                Label {
+                    Text(LinkImpactPresentation.sectionHeader(for: kind, count: rows.count))
+                } icon: {
+                    Image(systemName: symbol(kind))
+                        .foregroundStyle(kind == .broken ? Color.orange : kind == .changed ? .blue : .green)
+                }.font(.headline).accessibilityAddTraits(.isHeader)
+                ForEach(rows) { row in
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text(row.source).fontWeight(.medium)
+                            Spacer()
+                            LinkDetailsButton(row: row)
+                        }
+                        Text(LinkImpactPresentation.rowStatus(for: row, rename: rename))
+                        if let before = LinkImpactPresentation.beforeDetail(for: row) {
+                            Text(before).font(.callout).foregroundStyle(.secondary)
+                        }
+                        if let after = LinkImpactPresentation.afterDetail(for: row, rename: rename) {
+                            Text(after).font(.callout)
+                        }
+                        if let manualNote = LinkImpactPresentation.manualNote(for: row) {
+                            Text(manualNote).font(.callout).foregroundStyle(.secondary)
+                        }
+                        if let title = LinkImpactPresentation.checkboxTitle(for: row) {
+                            Toggle(title, isOn: Binding(get: { repairs.contains(row.id) }, set: {
+                                if $0 { repairs.insert(row.id) } else { repairs.remove(row.id) }
+                            })).toggleStyle(.checkbox).padding(.top, 2)
+                                .accessibilityHint(LinkImpactPresentation.checkboxHint(for: row) ?? "")
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
+                        .accessibilityElement(children: .contain)
+                }
             }
         }
     }
