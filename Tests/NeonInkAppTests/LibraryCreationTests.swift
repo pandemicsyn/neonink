@@ -290,12 +290,12 @@ final class LibraryCreationTests: XCTestCase {
         let broken = Data("unreadable".utf8)
         try broken.write(to: state.appendingPathExtension("notes"))
         let drafts = NoteDrafts(state: state)
-        let warning = try XCTUnwrap(drafts.launchWarning)
+        let warning = try XCTUnwrap(drafts.launchNotice?.message)
         drafts.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Fresh"))]
         XCTAssertTrue(drafts.flush())
-        XCTAssertEqual(drafts.launchWarning, warning)
+        XCTAssertEqual(drafts.launchNotice?.message, warning)
         let next = NoteDrafts(state: state)
-        XCTAssertNil(next.launchWarning)
+        XCTAssertNil(next.launchNotice?.message)
         XCTAssertEqual(next.items.first?.buffer.text, "Fresh")
         let files = try FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)
         XCTAssertTrue(files.contains { (try? Data(contentsOf: $0)) == broken })
@@ -357,7 +357,7 @@ final class LibraryCreationTests: XCTestCase {
         defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: profile.path) }
         guard !fm.isExecutableFile(atPath: profile.path) else { throw XCTSkip("Profile remains searchable") }
         let current = NoteDrafts(state: path)
-        XCTAssertNotNil(current.launchWarning)
+        XCTAssertNotNil(current.launchNotice?.message)
         current.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Today"))]
         let blocked = await current.flushBeforeClosing()
         XCTAssertFalse(blocked)
@@ -853,6 +853,16 @@ final class LibraryCreationTests: XCTestCase {
             XCTAssertEqual(draft.nameWarning(folderName: folderName), "Type a name or choose Use First Line.")
         }
 
+        for invalid in ["Trips/Cove", "Trips:Cove", "Trips\\Cove", ".hidden", String(repeating: "é", count: 127)] {
+            draft.buffer.name = invalid
+            XCTAssertTrue(draft.isNameBlocked)
+            XCTAssertNotNil(draft.nameWarning())
+            await store.saveNote(draft)
+            XCTAssertTrue(draft.editingPath)
+            XCTAssertEqual(draft.buffer.name, invalid)
+            XCTAssertTrue(store.noteDrafts.active === draft)
+        }
+
         // Clearing back to empty restores automatic naming (Use First Line).
         draft.buffer.name = ""
         XCTAssertFalse(draft.hasBlankManualName)
@@ -1018,7 +1028,7 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertEqual(blockedNotice.detailPath, blockedNotes.path)
         XCTAssertEqual(
             blockedDrafts.recoveryError,
-            "We can’t keep a copy of your drafts right now. Before you quit, save each note to a folder or copy its text somewhere safe."
+            "We can’t keep a copy of your drafts. Save each note or copy its text before quitting."
         )
         XCTAssertEqual(blockedDrafts.recoveryDetailPath, blockedNotes.path)
         let first = NoteDraft(NoteBuffer(id: UUID(), text: "First"))
@@ -1029,13 +1039,13 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertFalse(blockedDrafts.flush())
         XCTAssertEqual(
             blockedDrafts.recoveryError,
-            "We can’t keep a copy of your drafts right now. Before you quit, save each note to a folder or copy its text somewhere safe."
+            "We can’t keep a copy of your drafts. Save each note or copy its text before quitting."
         )
         await blockedDrafts.retryRecovery()
         XCTAssertTrue(fm.fileExists(atPath: blockedNotes.path))
         XCTAssertEqual(
             blockedDrafts.recoveryError,
-            "We can’t keep a copy of your drafts right now. Before you quit, save each note to a folder or copy its text somewhere safe."
+            "We can’t keep a copy of your drafts. Save each note or copy its text before quitting."
         )
 
         // Normal write failure and once-only cleanup warning after discard.
@@ -1058,7 +1068,7 @@ final class LibraryCreationTests: XCTestCase {
         writeDrafts.items.removeAll()
         XCTAssertTrue(writeDrafts.flush())
         XCTAssertEqual(
-            writeDrafts.launchWarning,
+            writeDrafts.launchNotice?.message,
             "We couldn’t remove an old draft. You might see it again the next time you open Neon Ink, even if you saved or discarded it."
         )
         writeDrafts.launchNotice = nil
@@ -1085,7 +1095,6 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertEqual(folder.error, "That name is too long. Try a shorter one.")
         XCTAssertEqual(
             LibraryCreationMessage.invalidPath(
-                reason: "Path component exceeds maximum byte length.",
                 name: String(repeating: "é🏔️", count: 40),
                 directory: "Trips",
                 kind: .note
@@ -1094,7 +1103,6 @@ final class LibraryCreationTests: XCTestCase {
         )
         XCTAssertEqual(
             LibraryCreationMessage.invalidPath(
-                reason: "Path component exceeds maximum byte length.",
                 name: "Short",
                 directory: "Trips/" + String(repeating: "a", count: 260),
                 kind: .folder
@@ -1103,9 +1111,8 @@ final class LibraryCreationTests: XCTestCase {
         )
         XCTAssertEqual(
             LibraryCreationMessage.invalidPath(
-                reason: "Path exceeds maximum length.",
                 name: "Short",
-                directory: "Trips",
+                directory: Array(repeating: "Trips", count: 64).joined(separator: "/"),
                 kind: .note
             ),
             "This folder path is too long. Choose a folder closer to the top of the library."
@@ -1120,15 +1127,15 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertEqual(folder.error, "Neon Ink skips folders with this name. Try another name.")
         XCTAssertEqual(folder.name, "vendor")
         XCTAssertEqual(
-            LibraryCreationMessage.excludedPath(name: "Other.md", directory: "Trips", library: library, kind: .note).message,
+            LibraryCreationMessage.excludedPath(directory: "Trips", library: library, kind: .note).message,
             "Neon Ink skips files with this name. Try another name."
         )
         XCTAssertEqual(
-            LibraryCreationMessage.excludedPath(name: "Entry", directory: "Trips/Private", library: library, kind: .folder).message,
+            LibraryCreationMessage.excludedPath(directory: "Trips/Private", library: library, kind: .folder).message,
             "Neon Ink skips this folder. Choose another one."
         )
         XCTAssertEqual(
-            LibraryCreationMessage.excludedPath(name: "Entry.md", directory: "Trips/Private", library: library, kind: .note).message,
+            LibraryCreationMessage.excludedPath(directory: "Trips/Private", library: library, kind: .note).message,
             "Neon Ink skips this folder. Choose another one."
         )
 

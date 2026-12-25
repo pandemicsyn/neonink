@@ -234,7 +234,7 @@ extension AppStore {
             draft.nameErrorBlocksFilename = false
             return
         }
-        if draft.hasBlankManualName || draft.hasManualConflict {
+        if draft.manualNameError != nil || draft.hasManualConflict {
             draft.focusNameRequest += 1
             draft.editingPath = true
             return
@@ -313,9 +313,9 @@ extension AppStore {
             draft.disconnected = true
             draft.buffer.requiresChoice = true
             draft.accessError = NoteDrafts.unavailableFolderMessage(for: location, libraries: libraries, offline: offlineLibraryIDs)
-        } catch DocumentWriteError.invalidPath(let reason) {
-            let message = LibraryCreationMessage.invalidPath(reason: reason, name: name, directory: location.directory, kind: .note)
-            if LibraryCreationMessage.isParentPathLengthError(reason: reason, name: name, directory: location.directory, kind: .note) {
+        } catch DocumentWriteError.invalidPath {
+            let message = LibraryCreationMessage.invalidPath(name: name, directory: location.directory, kind: .note)
+            if LibraryCreation.pathIsTooLong(directory: location.directory, leaf: name) {
                 draft.accessError = message
             } else {
                 draft.nameError = message
@@ -324,8 +324,8 @@ extension AppStore {
             }
             draft.editingPath = true
         } catch DocumentWriteError.excludedPath {
-            let result = LibraryCreationMessage.excludedPath(name: name, directory: location.directory, library: library, kind: .note)
-            if result.cause == .skippedFolder {
+            let result = LibraryCreationMessage.excludedPath(directory: location.directory, library: library, kind: .note)
+            if result.skippedFolder {
                 draft.buffer.requiresChoice = true
                 draft.accessError = result.message
             } else {

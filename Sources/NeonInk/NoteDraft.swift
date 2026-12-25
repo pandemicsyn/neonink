@@ -109,12 +109,16 @@ final class NoteDraft: Identifiable {
         !buffer.name.isEmpty && buffer.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    var manualNameError: String? {
+        buffer.name.isEmpty ? nil : LibraryCreationMessage.nameError(buffer.name, kind: .note)
+    }
+
     var hasManualConflict: Bool {
-        !buffer.name.isEmpty && !hasBlankManualName && available != proposed
+        !buffer.name.isEmpty && manualNameError == nil && available != proposed
     }
 
     var isNameBlocked: Bool {
-        hasBlankManualName || hasManualConflict || nameErrorBlocksFilename
+        manualNameError != nil || hasManualConflict || nameErrorBlocksFilename
     }
 
     var filename: String { buffer.name.isEmpty ? available : proposed }
@@ -143,7 +147,7 @@ final class NoteDraft: Identifiable {
     }
 
     var markdownExtensionSuggestion: String? {
-        guard !hasBlankManualName else { return nil }
+        guard manualNameError == nil else { return nil }
         let base = (filename as NSString).deletingPathExtension as NSString
         guard DocumentFormat.from(fileExtension: base.pathExtension) == .html else { return nil }
         let stem = base.deletingPathExtension
@@ -154,7 +158,7 @@ final class NoteDraft: Identifiable {
 
     func nameWarning(folderName: String? = nil) -> String? {
         if let nameError { return nameError }
-        if hasBlankManualName { return "Type a name or choose Use First Line." }
+        if let manualNameError { return manualNameError }
         if hasManualConflict { return manualConflictMessage(folderName: folderName) }
         return nil
     }
@@ -209,16 +213,6 @@ final class NoteDrafts {
     private var dirty = false
     var needsFlush: Bool { dirty && items.contains { !$0.buffer.untouched } }
     var launchNotice: RecoveryNotice?
-    var launchWarning: String? {
-        get { launchNotice?.message }
-        set {
-            if let newValue {
-                launchNotice = RecoveryNotice(title: "Draft recovery", message: newValue)
-            } else {
-                launchNotice = nil
-            }
-        }
-    }
 
     var active: NoteDraft?
     var history: [UUID] = []
@@ -227,11 +221,11 @@ final class NoteDrafts {
     var previousSidebar: SidebarSelection = .allLibraries
     weak var previousResponder: NSResponder?
     var recoveryError: String?
-    var isRecoveryAccessBlocked: Bool { protectedFile }
     var recoveryDetailPath: String? { protectedFile ? file.path : nil }
     var recent: [NoteLocation] = []
 
     private var restoring = false
+    private static let copyUnavailable = "We can’t keep a copy of your drafts. Save each note or copy its text before quitting."
     private var protectedFile = false
     private var recoveryRead: Task<Recovery, Never>?
     private var cleanupWarningShown = false
@@ -309,7 +303,7 @@ final class NoteDrafts {
                 )
             }
             protectedFile = true
-            recoveryError = "We can’t keep a copy of your drafts right now. Before you quit, save each note to a folder or copy its text somewhere safe."
+            recoveryError = Self.copyUnavailable
         }
     }
 
@@ -409,7 +403,7 @@ final class NoteDrafts {
             cleanupWarningShown = true
         }
         if protectedFile {
-            recoveryError = "We can’t keep a copy of your drafts right now. Before you quit, save each note to a folder or copy its text somewhere safe."
+            recoveryError = Self.copyUnavailable
         } else {
             recoveryError = needsFlush ? "We couldn’t keep a copy of your latest edits. Save your drafts or choose Retry before quitting." : nil
         }
