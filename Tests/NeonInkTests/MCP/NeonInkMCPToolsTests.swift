@@ -90,6 +90,15 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(fake.recordedCalls.listDocuments.last?.limit, 25)
         XCTAssertEqual(fake.recordedCalls.listDocuments.last?.offset, 5)
 
+        let tagsResult = try await client.callTool(name: "list_tags", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString), "prefix": .string("Tra"), "limit": .int(5), "offset": .int(2)
+        ])
+        let tags = try assertSuccessPayloadMatchesStructured(tagsResult)
+        XCTAssertEqual(tags["tags"]?.arrayValue?.first?.objectValue?["document_count"], .int(2))
+        XCTAssertEqual(tags["total_count"], .int(1))
+        XCTAssertEqual(tags["incomplete"], .bool(true))
+        XCTAssertEqual(fake.recordedCalls.listTags.last, .init(libraryID: sampleLibraryID, prefix: "Tra", limit: 5, offset: 2))
+
         // 3. search
         let searchResult = try await client.callTool(name: "search", arguments: [
             "query": .string("rollback"),
@@ -313,6 +322,12 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(fake.recordedCalls.listDocuments.last?.limit, 100)
         XCTAssertEqual(fake.recordedCalls.listDocuments.last?.offset, 0)
 
+        let tagsNullOpts = try await client.callTool(name: "list_tags", arguments: [
+            "library_id": .null, "prefix": .null, "limit": .null, "offset": .null
+        ])
+        XCTAssertFalse(tagsNullOpts.isError)
+        XCTAssertEqual(fake.recordedCalls.listTags.last, MCPListTagsRequest())
+
         let searchNullOpts = try await client.callTool(name: "search", arguments: [
             "query": .string("rollback"),
             "library_id": .null,
@@ -511,7 +526,15 @@ final class NeonInkMCPToolsTests: XCTestCase {
             ("list_libraries", ["unexpected": .bool(true)], "invalid_arguments"),
             // Deeply nested argument exceeding maxJSONDepth
             ("list_libraries", ["deep": deepObject], "invalid_arguments"),
-            // Invalid UUID
+            // Tag filters and discovery bounds
+            ("list_tags", ["prefix": .string(" ")], "invalid_arguments"),
+            ("list_tags", ["prefix": .string(String(repeating: "é", count: 513))], "payload_too_large"),
+            ("list_tags", ["prefix": .int(1)], "invalid_arguments"),
+            ("list_tags", ["library_id": .string("bad")], "invalid_arguments"),
+            ("list_tags", ["limit": .int(51)], "invalid_arguments"),
+            ("list_tags", ["offset": .int(11)], "invalid_arguments"),
+            ("list_tags", ["format": .string("html")], "invalid_arguments"),
+            ("search", ["query": .string("tag:travel"), "path_prefix": .string("../outside")], "invalid_path"),
             ("list_documents", ["library_id": .string("not-a-uuid")], "invalid_arguments"),
             // Limit & offset out of bounds or non-integer float
             ("list_documents", ["library_id": .string(sampleLibraryID.uuidString), "limit": .int(51)], "invalid_arguments"),
@@ -878,6 +901,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
                 MCPToolExecutionError(code: .internalError, message: "Not used in resource test.")
             }
 
+            func listTags(_: MCPListTagsRequest) async throws -> MCPListTagsResponse { throw unimplemented() }
             func listDocuments(_: MCPListDocumentsRequest) async throws -> MCPListDocumentsResponse { throw unimplemented() }
             func search(_: MCPSearchRequest) async throws -> MCPSearchResponse { throw unimplemented() }
             func getMetadata(_: MCPGetMetadataRequest) async throws -> MCPGetMetadataResponse { throw unimplemented() }

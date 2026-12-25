@@ -13,6 +13,7 @@ final class MCPFeedbackJourneyTests: XCTestCase {
     private static let expectedToolNames: Set<String> = [
         "list_libraries",
         "list_documents",
+        "list_tags",
         "search",
         "get_metadata",
         "get_outline",

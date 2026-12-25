@@ -269,6 +269,7 @@ final class MCPServerProtocolTests: XCTestCase {
         XCTAssertEqual(names, [
             "list_libraries",
             "list_documents",
+            "list_tags",
             "search",
             "get_metadata",
             "get_outline",

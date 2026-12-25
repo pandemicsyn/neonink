@@ -8,6 +8,7 @@ import Synchronization
 final class FakeMCPToolHandler: MCPToolHandler, Sendable {
     struct RecordedCalls: Sendable {
         var listLibraries: [MCPListLibrariesRequest] = []
+        var listTags: [MCPListTagsRequest] = []
         var listDocuments: [MCPListDocumentsRequest] = []
         var search: [MCPSearchRequest] = []
         var getMetadata: [MCPGetMetadataRequest] = []
@@ -89,6 +90,11 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
             totalCount: 1,
             truncated: false
         )
+    }
+
+    func listTags(_ request: MCPListTagsRequest) async throws -> MCPListTagsResponse {
+        state.withLock { $0.listTags.append(request) }
+        return MCPListTagsResponse(tags: [.init(path: "travel", documentCount: 2)], totalCount: 1, truncated: false, incomplete: true)
     }
 
     func search(_ request: MCPSearchRequest) async throws -> MCPSearchResponse {

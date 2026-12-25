@@ -76,6 +76,7 @@ final class MCPReadScopeTests: XCTestCase {
         }
 
         try await denied { try await handler.readDocument(.init(libraryID: id, path: path)) }
+        try await denied { try await handler.listTags(.init(libraryID: id)) }
         try await denied { try await handler.listDocuments(.init(libraryID: id)) }
         try await denied { try await handler.getOutline(.init(libraryID: id, path: path)) }
         try await denied { try await handler.readSection(.init(libraryID: id, path: path, sectionID: section)) }
@@ -122,6 +123,38 @@ final class MCPReadScopeTests: XCTestCase {
         let replacement = URL(fileURLWithPath: fixture.primary.rootPath).appendingPathComponent("target.md")
         try Data("# Replacement".utf8).write(to: replacement)
         XCTAssertThrowsError(try MCPReadService.readDocument(library: original, path: "target.md"))
+    }
+
+    func testTagPagesAndSearchDiscardChangedScopesIncludingIncompleteSignals() async throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.workspace) }
+        let primary = URL(fileURLWithPath: fixture.primary.rootPath)
+        let other = URL(fileURLWithPath: fixture.other.rootPath)
+        try Data("#a #shared #z".utf8).write(to: primary.appendingPathComponent("private/source.md"))
+        try Data([0xFF]).write(to: primary.appendingPathComponent("private/bad.md"))
+        try Data("#shared #visible".utf8).write(to: other.appendingPathComponent("target.md"))
+        let baseline = try await fixture.handler.listTags(.init())
+        XCTAssertEqual(baseline.totalCount, 4)
+        XCTAssertTrue(baseline.incomplete)
+        XCTAssertEqual(baseline.tags[1].documentCount, 2)
+        let page = try await fixture.excludingSource.listTags(.init(limit: 1, offset: 1))
+        XCTAssertEqual(page.tags, [.init(path: "visible", documentCount: 1)])
+        XCTAssertEqual(page.totalCount, 2)
+        XCTAssertFalse(page.truncated)
+        XCTAssertFalse(page.incomplete)
+        try fixture.save(fixture.primary)
+        var handler = fixture.handler
+        handler.beforeReadReauthorizationForTesting = {
+            try fixture.store.setAccessLevel(.off, for: fixture.primary.id)
+        }
+        let result = try await handler.search(.init(query: "tag:shared", limit: 1))
+        XCTAssertEqual(result.matches.map(\.libraryID), [fixture.other.id])
+        XCTAssertFalse(result.incomplete)
+        XCTAssertFalse(result.truncated)
+        try fixture.store.setAccessLevel(.readOnly, for: fixture.primary.id)
+        let tags = try await handler.listTags(.init(prefix: "shared"))
+        XCTAssertEqual(tags.tags, [.init(path: "shared", documentCount: 1)])
+        XCTAssertFalse(tags.incomplete)
     }
 
     func testSearchDropsRevokedLibrary() async throws {

@@ -8,6 +8,7 @@ public enum MCPToolCatalog {
         [
             listLibrariesTool(),
             listDocumentsTool(limits: limits),
+            listTagsTool(limits: limits),
             searchTool(limits: limits),
             documentInfoTool(
                 .getMetadata,
@@ -79,6 +80,23 @@ public enum MCPToolCatalog {
         )
     }
 
+    private static func listTagsTool(limits: MCPInputLimits) -> MCP.Tool {
+        MCP.Tool(
+            name: MCPToolName.listTags.rawValue,
+            description: "List nested tags and document counts in local Markdown across shared libraries. Each file counts once per branch. Unavailable files make counts incomplete.",
+            inputSchema: objectSchema(
+                properties: [
+                    "library_id": uuidSchema("Optional shared library identifier."),
+                    "prefix": stringSchema("Case-insensitive tag path prefix, such as travel/.", minLength: 1, maxBytes: limits.maxQueryBytes),
+                    "limit": integerSchema("Maximum tags per page (default \(min(100, limits.maxListLimit))).", minimum: 1, maximum: limits.maxListLimit),
+                    "offset": integerSchema("Zero-based pagination offset (default 0).", minimum: 0, maximum: limits.maxListOffset)
+                ],
+                required: []
+            ),
+            annotations: MCP.Tool.Annotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false)
+        )
+    }
+
     private static func searchTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.search.rawValue,
@@ -86,11 +104,12 @@ public enum MCPToolCatalog {
             inputSchema: objectSchema(
                 properties: [
                     "query": stringSchema(
-                        "Search query string.",
+                        "Combine text with tag:travel, -tag:archived or is:untagged. Parent tags include descendants. Quote operators to search literally.",
                         minLength: 1,
                         maxBytes: limits.maxQueryBytes
                     ),
                     "library_id": uuidSchema("Optional shared library identifier to scope search."),
+                    "path_prefix": stringSchema("Optional relative folder prefix.", maxBytes: limits.maxPathBytes),
                     "format": formatSchema("Optional document format filter ('markdown' or 'html')."),
                     "limit": integerSchema(
                         "Maximum number of matches to return (default 20).",

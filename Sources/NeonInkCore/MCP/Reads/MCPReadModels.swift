@@ -317,17 +317,20 @@ public struct MCPSearchResult: Codable, Equatable, Sendable {
     public let hits: [MCPSearchHit]
     public let totalMatches: Int
     public let truncated: Bool
+    public let incomplete: Bool
 
     public init(
         query: String,
         hits: [MCPSearchHit],
         totalMatches: Int,
-        truncated: Bool
+        truncated: Bool,
+        incomplete: Bool = false
     ) {
         self.query = query
         self.hits = hits
         self.totalMatches = totalMatches
         self.truncated = truncated
+        self.incomplete = incomplete
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -335,6 +338,16 @@ public struct MCPSearchResult: Codable, Equatable, Sendable {
         case hits
         case totalMatches = "total_matches"
         case truncated
+        case incomplete
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(query: container.decode(String.self, forKey: .query),
+                      hits: container.decode([MCPSearchHit].self, forKey: .hits),
+                      totalMatches: container.decode(Int.self, forKey: .totalMatches),
+                      truncated: container.decode(Bool.self, forKey: .truncated),
+                      incomplete: container.decodeIfPresent(Bool.self, forKey: .incomplete) ?? false)
     }
 }
 

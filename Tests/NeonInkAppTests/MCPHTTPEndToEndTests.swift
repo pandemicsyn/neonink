@@ -216,6 +216,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             let expectedTools: Set<String> = [
                 "list_libraries",
                 "list_documents",
+                "list_tags",
                 "search",
                 "get_metadata",
                 "get_outline",
