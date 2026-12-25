@@ -36,8 +36,8 @@ extension AppStore {
         scheduleSave()
     }
 
-    /// Never infer a favorite from a path or content match. A copy can have
-    /// identical bytes. Only a confirmed atomic save may replace the file ID.
+    /// A copy can have identical bytes. A new file ID requires either a
+    /// confirmed save or an iCloud placeholder transition at the same path.
     func reconcileFavorites(_ snapshot: LibrarySnapshot, library: LibraryRecord, renamed: [DocumentID: DocumentID]) {
         guard !favorites.isEmpty else { return }
         // Build from the old keys so a swap or an overwritten destination
@@ -45,7 +45,7 @@ extension AppStore {
         var next = favorites.filter { $0.key.libraryID != library.id }
         for (id, favorite) in favorites where id.libraryID == library.id {
             guard library.rootIdentity?.matches(favorite.root) == true else { continue }
-            if let moved = favorite.movedAt, moved > snapshot.capturedAt {
+            if let moved = favorite.movedAt, moved > snapshot.scanStartedAt {
                 next[id] = favorite
                 continue
             }
@@ -54,13 +54,15 @@ extension AppStore {
                 continue
             }
             let target = renamed[id] ?? id
-            guard let identity = DocumentFavorite(target, library: library, snapshot: snapshot) else {
+            guard var identity = DocumentFavorite(target, library: library, snapshot: snapshot) else {
                 if snapshot.isAwaitingContent(target) || snapshot.unlistedFolders.contains(where: {
                     $0.isEmpty || WorkspaceDocumentList.matchesFolderPrefix($0 + "/", path: target.relativePath)
                 }) { next[target] = favorite }
                 continue
             }
-            if favorite.matches(identity) || favorite.afterSaves(in: library.id).matches(identity.afterSaves(in: library.id)) {
+            if favorite.matches(identity) || (target == id && favorite.isCloudTransition(to: identity)) ||
+                favorite.afterSaves(in: library.id).matches(identity.afterSaves(in: library.id)) {
+                identity.movedAt = favorite.movedAt
                 next[target] = identity
             }
         }

@@ -178,7 +178,16 @@ final class FavoritesTests: XCTestCase {
         store.remapSelection(rename)
         let stale = try XCTUnwrap(store.latestSnapshotsByLibrary[lib.id])
         store.reconcileFavorites(stale, library: lib, renamed: [:])
+        // A scan that discovered A before the move can finish even after
+        // another scan has already confirmed Trail.
+        let late = LibrarySnapshot(
+            libraryID: lib.id, rootPath: stale.rootPath, capturedAt: Date(),
+            scanStartedAt: stale.scanStartedAt, documents: stale.documents,
+            scannedRootIdentity: stale.scannedRootIdentity
+        )
+        store.reconcileFavorites(late, library: lib, renamed: [:])
         try await scan(store, lib)
+        store.reconcileFavorites(late, library: lib, renamed: [:])
         XCTAssertTrue(store.isFavorite(moved))
         let trash = base.appendingPathComponent("Trash")
         try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)

@@ -9,6 +9,7 @@ package struct DocumentFavorite: Codable, Equatable, Sendable {
     private var generation: UInt32?
     package var movedAt: Date?
     private let placeholder: CloudFileIdentity?
+    private let ubiquitous: Bool?
 
     package init?(_ id: DocumentID, library: LibraryRecord, snapshot: LibrarySnapshot) {
         guard let root = library.rootIdentity, id.libraryID == library.id, snapshot.libraryID == library.id else { return nil }
@@ -21,12 +22,21 @@ package struct DocumentFavorite: Codable, Equatable, Sendable {
             fileNumber = file.fileNumber
             device = file.systemNumber
             generation = snapshot.documents[id]?.fileVersion?.inodeGeneration
+            ubiquitous = snapshot.documents[id]?.isUbiquitous
             placeholder = nil
         } else if snapshot.cloudDocuments[id] != nil, let cloud = snapshot.pendingPaths[id.relativePath]?.identity {
             device = cloud.filesystemIdentity.systemNumber
             fileNumber = cloud.inode
+            ubiquitous = true
             placeholder = cloud
         } else { return nil }
+    }
+
+    /// A legacy .icloud placeholder and its downloaded file have distinct inodes.
+    /// Allow only a provider-confirmed change of availability at one logical path.
+    package func isCloudTransition(to other: Self) -> Bool {
+        root.matches(other.root) && ubiquitous == true && other.ubiquitous == true &&
+            (placeholder == nil) != (other.placeholder == nil)
     }
 
     package func afterSaves(in libraryID: UUID) -> Self {
