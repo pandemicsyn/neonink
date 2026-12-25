@@ -325,6 +325,29 @@ final class MoveReview {
         }
     }
 
+    private func invalidate(_ stale: LinkImpact.StalePreview) {
+        error = staleMessage(for: stale.path, hadSelections: !repairs.isEmpty)
+        impact = nil
+        repairs.removeAll()
+    }
+
+    /// A change outside the selected repairs may first surface under the
+    /// mutation lock. Keep the destination, but require a fresh review.
+    func reviewAndCommit(
+        present: () async -> Bool,
+        commit: (LinkImpact, Set<Int>) async throws -> LinkImpact.MoveResult
+    ) async throws -> (impact: LinkImpact, repairs: Set<Int>, outcome: LinkImpact.MoveResult)? {
+        while await present(), let impact {
+            do {
+                let outcome = try await commit(impact, repairs)
+                return (impact, repairs, outcome)
+            } catch let stale as LinkImpact.StalePreview {
+                invalidate(stale)
+            }
+        }
+        return nil
+    }
+
     func confirm(_ finish: @escaping () -> Void) {
         guard let impact, !busy else { return }
         error = nil
@@ -332,17 +355,15 @@ final class MoveReview {
         task = Task {
             defer { busy = false }
             do {
-                let check = Task.detached(priority: .userInitiated) { try impact.validate() }
+                let paths = Set(impact.selected(repairs).keys)
+                let check = Task.detached(priority: .userInitiated) { try impact.preflightRepairs(paths) }
                 try await withTaskCancellationHandler { try await check.value } onCancel: { check.cancel() }
                 try await store.checkHistory(impact.plan)
-                try await store.editorDraftStore.checkLinkRepairs(Set(impact.selected(repairs).keys), in: library.id)
+                try await store.editorDraftStore.checkLinkRepairs(paths, in: library.id)
                 try Task.checkCancellation()
                 finish()
             } catch let stale as LinkImpact.StalePreview {
-                let hadSelections = !repairs.isEmpty
-                self.impact = nil
-                repairs.removeAll()
-                error = staleMessage(for: stale.path, hadSelections: hadSelections)
+                invalidate(stale)
             } catch {
                 self.error = previewError(error)
             }
@@ -426,7 +447,7 @@ struct LinkImpactSheet: View {
         .onChange(of: model.busy) {
             if !model.busy, model.impact == nil { selectName() }
         }
-        .onAppear { if !model.rename { model.review() } }
+        .onAppear { if !model.rename, model.error == nil { model.review() } }
     }
 }
 
@@ -552,8 +573,7 @@ struct LinkImpactList: View {
 }
 
 extension AppStore {
-    func previewMove(_ id: DocumentID, library: LibraryRecord, directory: String, rename: Bool, window: NSWindow) async -> (LinkImpact, Set<Int>)? {
-        let model = MoveReview(store: self, library: library, source: id, directory: directory, rename: rename)
+    func previewMove(_ model: MoveReview, window: NSWindow) async -> Bool {
         let panel = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
         panel.title = model.verb
         let host = NSHostingView(rootView: LinkImpactSheet(model: model) { [weak window, weak panel] accepted in
@@ -562,7 +582,6 @@ extension AppStore {
         host.sizingOptions = [.minSize, .maxSize, .intrinsicContentSize]
         panel.contentView = host
         panel.setContentSize(host.fittingSize)
-        guard await window.beginSheet(panel) == .OK, let impact = model.impact else { return nil }
-        return (impact, model.repairs)
+        return await window.beginSheet(panel) == .OK
     }
 }

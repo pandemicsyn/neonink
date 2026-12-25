@@ -54,6 +54,77 @@ final class LinkImpactTests: XCTestCase {
         XCTAssertEqual(try f.read("Daybreak.md"), original)
     }
 
+    func testBatchOrderAndPreviouslyMissingTargets() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let paths = (0...SearchDocumentBatches.maximumCount).map { "Journal/Note \($0).md" }.sorted()
+        for path in paths.reversed() {
+            try f.write(path, """
+            ---
+            summary: "[ignored](../West/Brief.md)"
+            ---
+            [[Lighthouse]] [Future](../West/Ridge.md) [[Ridge]]
+            """)
+        }
+        let impact = try LinkImpact(plan: f.plan())
+        XCTAssertEqual(impact.rows.map(\.id), Array(impact.rows.indices))
+        let rows = impact.rows.filter { $0.source.hasPrefix("Journal/Note ") }
+        XCTAssertEqual(rows.map(\.source), paths.flatMap { [$0, $0, $0] })
+        XCTAssertEqual(rows.prefix(3).map(\.link), ["[[Lighthouse]]", "../West/Ridge.md", "[[Ridge]]"])
+        XCTAssertTrue(rows.allSatisfy { $0.after == ["West/Ridge.md"] && $0.replacement == nil })
+        XCTAssertTrue(rows.filter { $0.kind == .changed }.allSatisfy { $0.before.isEmpty })
+        XCTAssertEqual(rows.filter { $0.kind == .changed }.count, paths.count * 2)
+    }
+
+    func testLockedValidationRejectsUnselectedReplacementWithIdenticalBytes() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let impact = try LinkImpact(plan: f.plan())
+        let repair = try XCTUnwrap(impact.rows.first { $0.replacement != nil })
+        let path = "East/Brief.md"
+        try Data(contentsOf: f.file(path)).write(to: f.file(path), options: .atomic)
+        try impact.preflightRepairs([repair.source])
+        XCTAssertThrowsError(try impact.execute([repair.id], stateURL: f.state)) { error in
+            XCTAssertEqual((error as? LinkImpact.StalePreview)?.path, path)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: f.file("West/Brief.md").path))
+        XCTAssertTrue(try f.read(repair.source).contains("../West/Brief.md"))
+    }
+
+    func testLockedConflictReopensReviewWithNameAndNoStaleChoices() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let store = AppStore(persistence: PersistenceStore(fileURL: f.state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        let model = MoveReview(
+            store: store, library: f.library,
+            source: DocumentID(libraryID: f.library.id, relativePath: "West/Brief.md"),
+            directory: "West", rename: true
+        )
+        model.stem = "Ridge"
+        model.impact = try LinkImpact(plan: f.plan())
+        try f.write("Another.md", "[[Brief]]")
+        var presentations = 0
+        let result = try await model.reviewAndCommit {
+            presentations += 1
+            guard presentations == 1 else {
+                XCTAssertEqual(model.destination, "West/Ridge.md")
+                XCTAssertNil(model.impact)
+                XCTAssertTrue(model.repairs.isEmpty)
+                XCTAssertEqual(model.error, "“Another.md” changed. Nothing was renamed. Check the links again.")
+                return false
+            }
+            return true
+        } commit: { impact, repairs in
+            try impact.execute(repairs, stateURL: f.state)
+        }
+        XCTAssertNil(result)
+        XCTAssertEqual(presentations, 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: f.file("West/Brief.md").path))
+    }
+
     func testConcurrentEditStopsBeforeMove() throws {
         let f = try Fixture()
         defer { f.cleanup() }

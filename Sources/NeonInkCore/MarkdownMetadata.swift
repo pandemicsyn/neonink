@@ -110,7 +110,7 @@ public struct MarkdownMetadata: Sendable, Equatable {
         parse(source).metadata
     }
 
-    static func parse(_ source: String) -> (metadata: MarkdownMetadata, body: String) {
+    static func parse(_ source: String, includeInlineTags: Bool = true) -> (metadata: MarkdownMetadata, body: String) {
         let header = frontmatter(source)
         let body = header.map { String(source[$0.range.upperBound...]) } ?? source
         var result = MarkdownMetadata()
@@ -136,7 +136,7 @@ public struct MarkdownMetadata: Sendable, Equatable {
                 }
             }
         }
-        inlineTags(in: body, add: addTag)
+        if includeInlineTags { inlineTags(in: body, add: addTag) }
         return (result, body)
     }
 
