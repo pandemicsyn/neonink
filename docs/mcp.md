@@ -59,7 +59,7 @@ Each library starts **Off**. While the server is running, every client with the 
 
 **What you share.** The catalog includes the library name, ID and grant. Document results can include relative paths, titles, sizes, modification dates, revisions, tags, aliases, links and excerpts. A [shared thread](#shared-comments) includes the quoted text, messages and resolution status. Its quote may still contain text removed from the current file. Archived threads stay hidden until you restore them.
 
-**What stays private.** MCP skips hidden files, excluded paths, packages and symbolic links. It does not expose library root paths, private notes, favorites, draft edits, reading history, saved comparisons, approval records, Inbox status, caches or credentials. Anything you put into a shared document or comment can be read by clients with access to that library.
+**What stays private.** MCP skips hidden files and folders, including items hidden in Finder, as well as excluded paths, packages and symbolic links. It does not expose library root paths, private notes, favorites, draft edits, reading history, saved comparisons, approval records, Inbox status, caches or credentials. Anything you put into a shared document or comment can be read by clients with access to that library.
 
 **What you decide.** Only a person can start, reattach, resolve, reopen or restore a thread, mark a submission reviewed, approve a revision or change a library’s grant. Saving changed bytes through MCP sends the document to your **Inbox**. A preview, an unchanged save or a reply leaves the Inbox alone. Even a preview requires **Read & Write**.
 
@@ -140,7 +140,7 @@ For both tools, `incomplete: true` means some files could not be checked. `trunc
 
 Metadata uses the same 2 MiB input limit as a document read. A title can take up to 1,024 UTF-8 bytes. Results include up to 256 tags and 64 aliases. Check `truncated` for shortened results. HTML files have empty tag and alias lists.
 
-**iCloud Drive.** Agent tools never request a download. In the source build, `list_documents` and `get_metadata` report `availability` as `local`, `cloud_only` or `downloading`. Only local files have a revision. For files still in iCloud, `get_metadata` omits content details, including tags and aliases. Trying to read one returns `service_unavailable`. Open it in Neon Ink, let it download and retry. Tag discovery, search and backlinks skip unavailable sources. Sharing a library never gives an agent permission to overwrite an offloaded file.
+**iCloud Drive.** Agent tools never request a download. In the source build, `list_documents` and `get_metadata` report `availability` as `local`, `cloud_only` or `downloading`. Only local files have a revision. For files still in iCloud, `get_metadata` omits content details, including tags and aliases. Reading a cloud-only note, checking or replying to its comments, updating it or requesting a review returns `service_unavailable`. Open it in Neon Ink, let it download and retry. Creating a new file at the same path returns `conflict` without a revision. Tag discovery, search and backlinks skip unavailable sources. Sharing a library never gives an agent permission to overwrite an offloaded file.
 
 ### Write and review tools (`read_write` grant required)
 
@@ -325,7 +325,7 @@ A successful call returns `library_id`, canonical `path`, `format`, the verified
 
 Check the endpoint and port if the connection fails. If authentication fails, check the bearer header and replace any stale token. The protocol version and request metadata must match the current specification.
 
-A failed tool call sets `isError` to `true` and returns a structured error. A conflict includes the current revision so the agent can reread the file.
+A failed tool call sets `isError` to `true` and returns a structured error. A revision conflict includes the current revision so the agent can reread the file. When the file is unavailable or another write is in progress, a conflict can omit `current_revision`.
 
 ```json
 {

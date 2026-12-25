@@ -107,6 +107,60 @@ final class ICloudLocalAccessTests: XCTestCase {
         }
     }
 
+    func testFeedbackReviewAndUpdatesExplainOffloadingOnlyWithCurrentPermission() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let id = fixture.library.id
+        let state = fixture.state
+        try PersistenceStore(fileURL: state).save(AppStateSnapshot(libraries: [fixture.library]))
+        let store = MCPAccessStore(stateURL: state)
+        try store.setAccessLevel(.readWrite, for: id)
+        let handler = MCPLiveToolHandler(stateURL: state)
+        let revision = String(repeating: "0", count: 64)
+        try Data().write(to: fixture.root.appendingPathComponent(".Trip.md.icloud"))
+        func unavailable(_ call: () async throws -> some Any, line: UInt = #line) async throws {
+            do {
+                _ = try await call()
+                XCTFail("Offloaded note was accessible", line: line)
+            } catch let error as MCPToolExecutionError {
+                XCTAssertEqual(error.code, .serviceUnavailable, line: line)
+                XCTAssertTrue(error.message.contains("iCloud"), line: line)
+                XCTAssertNil(error.currentRevision, line: line)
+            }
+        }
+        try await ICloudDrive.$current.withValue(provider(["Cloud.md", ".Trip.md.icloud"])) {
+            for name in ["Cloud.md", "Trip.md"] {
+                try await unavailable { try await handler.getComments(.init(libraryID: id, path: name)) }
+                try await unavailable {
+                    try await handler.replyToComment(.init(libraryID: id, path: name, expectedRevision: revision,
+                                                           threadID: UUID(), body: "Reply"))
+                }
+                try await unavailable {
+                    try await handler.requestReview(.init(libraryID: id, path: name, expectedRevision: revision))
+                }
+                for preview in [true, false] {
+                    try await unavailable {
+                        try await handler.updateSection(.init(libraryID: id, path: name, expectedRevision: revision,
+                                                              sectionID: "trail", content: "Change", preview: preview))
+                    }
+                }
+            }
+            var revoking = handler
+            revoking.beforeReadReauthorizationForTesting = {
+                try MCPAccessStore(stateURL: state).setAccessLevel(.off, for: id)
+            }
+            do {
+                _ = try await revoking.getComments(.init(libraryID: id, path: "Trip.md"))
+                XCTFail("Availability escaped revocation")
+            } catch let error as MCPToolExecutionError {
+                XCTAssertEqual(error.code, .accessDenied)
+                XCTAssertFalse(error.message.contains("iCloud"))
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("Trip.md").path))
+        XCTAssertEqual(try Data(contentsOf: fixture.root.appendingPathComponent("Cloud.md")), fixture.bytes)
+    }
+
     func testMetadataDistinguishesDownloadFromMissingFileAndRechecksReadGrant() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

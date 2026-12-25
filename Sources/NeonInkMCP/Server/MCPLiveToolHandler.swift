@@ -98,12 +98,44 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         switch readError {
         case .documentNotFound(let path), .unreadableDocument(let path), .fileTooLarge(let path, _, _):
             guard MCPReadService.offloadedDocument(in: library, path: path) != nil else { return error }
-            return MCPToolExecutionError(
-                code: .serviceUnavailable,
-                message: "This document is in iCloud. Open it in Neon Ink to download it, then try again."
-            )
+            return Self.downloadRequired
         default:
             return error
+        }
+    }
+
+    private static let downloadRequired = MCPToolExecutionError(
+        code: .serviceUnavailable,
+        message: "This document is in iCloud. Open it in Neon Ink to download it, then try again."
+    )
+
+    /// Feedback and submissions verify documents in their own transactions. Only
+    /// inspect provider metadata on a failed lookup of an existing document. A
+    /// create collision must remain a conflict, and a saved write must never be retried.
+    private func cloudRecovery(
+        _ error: Error, libraryID: UUID?, path: String?, write: Bool
+    ) throws -> MCPToolExecutionError? {
+        guard let libraryID, let path else { return nil }
+        switch error {
+        case MCPFeedbackError.documentNotFound, MCPFeedbackError.documentUnreadable,
+             MCPReadError.documentNotFound, MCPReadError.unreadableDocument, MCPReadError.fileTooLarge,
+             MCPWriteError.fileNotFound, MCPWriteError.ioFailure("read", _), MCPWriteError.ioFailure("openat", _):
+            break
+        default: return nil
+        }
+        func authorize() throws -> LibraryRecord {
+            try write ? accessStore.authorizeWrite(libraryID: libraryID) : accessStore.authorizeRead(libraryID: libraryID)
+        }
+        do {
+            try lifetime?.check()
+            let library = try authorize()
+            guard MCPReadService.offloadedDocument(in: library, path: path) != nil else { return nil }
+            try beforeReadReauthorizationForTesting?()
+            guard try LibraryScopeID(authorize()) == LibraryScopeID(library) else { throw MCPAccessError.accessDenied }
+            try lifetime?.check()
+            return Self.downloadRequired
+        } catch let access as MCPAccessError {
+            return Self.mapAccessError(access)
         }
     }
 
@@ -425,7 +457,8 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         preview: Bool,
         metadata: ReviewSubmissionMetadata?
     ) throws -> MCPWriteResponse {
-        try execute(libraryIDForConflictCheck: libraryID, requireWriteForConflictCheck: true) {
+        try execute(libraryIDForConflictCheck: libraryID, requireWriteForConflictCheck: true,
+                    existingPath: expectedRevision == nil ? nil : path) {
             let (result, review) = try submissions.write(
                 libraryID: libraryID, path: path, expectedRevision: expectedRevision,
                 content: content, sectionID: sectionID, preview: preview, metadata: metadata,
@@ -457,7 +490,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     // MARK: - Review Requests
 
     public func requestReview(_ request: MCPRequestReviewRequest) async throws -> MCPRequestReviewResponse {
-        try execute(libraryIDForConflictCheck: request.libraryID, requireWriteForConflictCheck: true) {
+        try execute(libraryIDForConflictCheck: request.libraryID, requireWriteForConflictCheck: true, existingPath: request.path) {
             let verified = try submissions.requestReview(
                 libraryID: request.libraryID, path: request.path,
                 expectedRevision: request.expectedRevision, metadata: request.meta
@@ -476,14 +509,14 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     // MARK: - Shared Feedback
 
     public func getComments(_ request: MCPGetCommentsRequest) async throws -> MCPGetCommentsResponse {
-        try await executeAsync {
+        try await executeFeedback(libraryID: request.libraryID, path: request.path, write: false) {
             let service = makeFeedbackService()
             return try await service.getComments(request)
         }
     }
 
     public func replyToComment(_ request: MCPReplyToCommentRequest) async throws -> MCPReplyToCommentResponse {
-        try await executeAsync {
+        try await executeFeedback(libraryID: request.libraryID, path: request.path, write: true) {
             let service = makeFeedbackService(onReplyCommitted: onFeedbackChange)
             return try await service.replyToComment(request)
         }
@@ -514,7 +547,8 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
 
     // MARK: - Error Translation & Helpers
 
-    private func executeAsync<T>(
+    private func executeFeedback<T>(
+        libraryID: UUID, path: String, write: Bool,
         _ body: () async throws -> T
     ) async throws -> T {
         do {
@@ -529,6 +563,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         } catch let executionError as MCPToolExecutionError {
             throw executionError
         } catch let feedbackError as MCPFeedbackError {
+            if let recovery = try cloudRecovery(feedbackError, libraryID: libraryID, path: path, write: write) { throw recovery }
             throw feedbackError.toolExecutionError
         } catch let accessError as MCPAccessError {
             throw Self.mapAccessError(accessError)
@@ -543,6 +578,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     private func execute<T>(
         libraryIDForConflictCheck: UUID? = nil,
         requireWriteForConflictCheck: Bool = false,
+        existingPath: String? = nil,
         _ body: () throws -> T
     ) throws -> T {
         do {
@@ -560,12 +596,18 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         } catch let accessError as MCPAccessError {
             throw Self.mapAccessError(accessError)
         } catch let readError as MCPReadError {
+            if let recovery = try cloudRecovery(
+                readError, libraryID: libraryIDForConflictCheck, path: existingPath, write: requireWriteForConflictCheck
+            ) { throw recovery }
             throw mapReadError(
                 readError,
                 libraryID: libraryIDForConflictCheck,
                 requireWrite: requireWriteForConflictCheck
             )
         } catch let writeError as MCPWriteError {
+            if let recovery = try cloudRecovery(
+                writeError, libraryID: libraryIDForConflictCheck, path: existingPath, write: requireWriteForConflictCheck
+            ) { throw recovery }
             throw mapWriteError(
                 writeError,
                 libraryID: libraryIDForConflictCheck,

@@ -436,6 +436,9 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         let archiveID = DocumentID(libraryID: sharedLibraryID, relativePath: "notes/archive.md")
         let secretID = DocumentID(libraryID: privateLibraryID, relativePath: "secret.md")
 
+        store1.toggleFavorite(archiveID)
+        XCTAssertTrue(store1.isFavorite(archiveID))
+        store1.saveImmediately()
         store1.openDocument(planID, userInitiated: true)
         await flushDocumentWork(store1)
         XCTAssertEqual(store1.loadedDocument?.contentRevision, initialPlanRevision)
@@ -570,6 +573,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
             XCTAssertEqual(listedPaths, ["index.md", "notes/archive.md", "plans/migration.md"])
             let localEntries = try XCTUnwrap(listedDocs.payload["documents"]?.arrayValue)
             XCTAssertTrue(localEntries.allSatisfy { $0.objectValue?["availability"]?.stringValue == "local" })
+            XCTAssertFalse(listedDocs.rawText.lowercased().contains("favorite"))
 
             let tags = try await client1.callTool("list_tags", arguments: ["prefix": .string("History/")])
             XCTAssertFalse(tags.isError)
@@ -597,6 +601,16 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
                     XCTAssertEqual(metadata.payload["title"]?.stringValue, "Archive Note")
                     XCTAssertFalse(metadata.rawText.contains("Existing baseline document"))
                     XCTAssertFalse(metadata.rawText.contains(fixture.sharedRoot.path))
+                    XCTAssertFalse(metadata.rawText.lowercased().contains("favorite"))
+                    store1.toggleFavorite(archiveID)
+                    XCTAssertFalse(store1.isFavorite(archiveID))
+                    store1.saveImmediately()
+                    let unstarred = try await client1.callTool("get_metadata", arguments: [
+                        "library_id": .string(sharedIDString), "path": .string(archiveID.relativePath)
+                    ])
+                    XCTAssertEqual(metadata.payload, unstarred.payload)
+                    let relisted = try await client1.callTool("list_documents", arguments: ["library_id": .string(sharedIDString)])
+                    XCTAssertEqual(listedDocs.payload, relisted.payload)
                 }
             }
 
