@@ -421,19 +421,19 @@ public enum MCPReadService {
 
         var allHits: [MCPSearchHit] = []
         let incomplete = try scanDocuments(in: selectedLibraries, libraryID: libraryID, pathPrefix: validatedPrefix,
-                                           format: required.isEmpty ? format : .markdown, maxFileBytes: maxFileBytes) { raw, source in
+                                           format: required.isEmpty ? format : .markdown, maxFileBytes: maxFileBytes) { raw, source -> MCPSearchHit? in
             let metadata = raw.format == .markdown
                 ? MarkdownMetadata.parse(source, includeInlineTags: hasFilters).metadata
                 : MarkdownMetadata()
             if hasFilters {
                 let paths = metadata.tagPaths
                 guard required.isSubset(of: paths), excluded.isDisjoint(with: paths),
-                      !filters.untagged || paths.isEmpty else { return }
+                      !filters.untagged || paths.isEmpty else { return nil }
             }
-            if let hit = try evaluateSearchMatch(raw: raw, source: source, aliases: metadata.aliases,
-                                                 normalizedQuery: normalizedQuery, queryTerms: queryTerms) {
-                allHits.append(hit)
-            }
+            return try evaluateSearchMatch(raw: raw, source: source, aliases: metadata.aliases,
+                                           normalizedQuery: normalizedQuery, queryTerms: queryTerms)
+        } collect: { hit in
+            if let hit { allHits.append(hit) }
         }
 
         allHits.sort { lhs, rhs in
@@ -474,7 +474,9 @@ public enum MCPReadService {
         var counts: [String: Int] = [:]
         let incomplete = try scanDocuments(in: selected, libraryID: libraryID, pathPrefix: nil,
                                            format: .markdown, maxFileBytes: maxFileBytes) { _, source in
-            for path in MarkdownMetadata.extract(from: source).tagPaths where path.hasPrefix(filter) {
+            MarkdownMetadata.extract(from: source).tagPaths
+        } collect: { paths in
+            for path in paths where path.hasPrefix(filter) {
                 // Match tag suggestions. A numeric ancestor of #2024/trip isn't a valid query tag.
                 guard MarkdownMetadata.validTag(path) != nil else { continue }
                 counts[path, default: 0] += 1
@@ -487,10 +489,11 @@ public enum MCPReadService {
     }
 
     /// A failed read or parse leaves the inventory incomplete, independently of pagination.
-    private static func scanDocuments(
+    private static func scanDocuments<Record: Sendable>(
         in selectedLibraries: [LibraryRecord], libraryID: UUID?, pathPrefix validatedPrefix: String?,
         format: DocumentFormat?, maxFileBytes: Int,
-        visit: (MCPRawDocument, String) throws -> Void
+        prepare: @Sendable (MCPRawDocument, String) throws -> Record,
+        collect: (Record) -> Void
     ) throws -> Bool {
         var incomplete = false
         for library in selectedLibraries {
@@ -523,29 +526,42 @@ public enum MCPReadService {
                 continue
             }
 
-            for file in files {
-                try Task.checkCancellation()
-                let components = LibraryFileSystem.pathComponents(file.relativePath)
-                guard let raw = try? MCPFileAccess.readRawUnderPinnedRoot(
-                    pinnedRoot: pinnedRoot,
-                    library: library,
-                    path: file.relativePath,
-                    components: components,
-                    format: file.format,
-                    maxBytes: maxFileBytes
-                ), let source = String(data: raw.data, encoding: .utf8) else {
-                    incomplete = true
-                    continue
+            try scanFiles(files, incomplete: &incomplete) { file in
+                let raw = try MCPFileAccess.readRawUnderPinnedRoot(
+                    pinnedRoot: pinnedRoot, library: library, path: file.relativePath,
+                    components: LibraryFileSystem.pathComponents(file.relativePath),
+                    format: file.format, maxBytes: maxFileBytes
+                )
+                guard let source = String(data: raw.data, encoding: .utf8) else {
+                    throw MCPReadError.invalidUTF8(path: file.relativePath)
                 }
-
-                do {
-                    try visit(raw, source)
-                } catch {
-                    incomplete = true
-                }
+                return try prepare(raw, source)
+            } collect: { _, record in
+                collect(record)
             }
         }
         return incomplete
+    }
+
+    /// Worker failures flag incomplete coverage. Only the calling thread
+    /// combines results, so scheduling never changes a page or a tie-break.
+    private static func scanFiles<Record: Sendable>(
+        _ files: [MCPFileAccess.DiscoveredFile], incomplete: inout Bool,
+        prepare: @Sendable (MCPFileAccess.DiscoveredFile) throws -> Record,
+        collect: (MCPFileAccess.DiscoveredFile, Record) -> Void
+    ) throws {
+        do {
+            try SearchDocumentBatches.process(files, serial: false) { file in
+                Result { try prepare(file) }
+            } write: { file, result in
+                switch result {
+                case .success(let record): collect(file, record)
+                case .failure: incomplete = true
+                }
+            }
+        } catch LibraryScanError.cancelled {
+            throw CancellationError()
+        }
     }
 
     // MARK: - Live Scoped Backlinks
@@ -585,9 +601,9 @@ public enum MCPReadService {
         var paths = Set(files.map(\.relativePath))
         paths.insert(canonicalTargetPath)
 
-        func read(_ file: MCPFileAccess.DiscoveredFile) -> RawDocument? {
+        @Sendable func read(_ file: MCPFileAccess.DiscoveredFile) throws -> RawDocument {
             if file.relativePath == canonicalTargetPath { return targetRaw }
-            return try? MCPFileAccess.readRawUnderPinnedRoot(
+            return try MCPFileAccess.readRawUnderPinnedRoot(
                 pinnedRoot: pinnedRoot, library: library, path: file.relativePath,
                 components: LibraryFileSystem.pathComponents(file.relativePath),
                 format: file.format, maxBytes: maxFileBytes
@@ -596,53 +612,52 @@ public enum MCPReadService {
 
         // Resolve only after seeing aliases from later documents too. Keep the
         // inventory, never a library's worth of bodies or parsed syntax trees.
+        typealias Source = (revision: String, headerBytes: Int)
         var aliases: [String: [String]] = [:]
-        var sources: [String: (revision: String, headerBytes: Int)] = [:]
-        for file in files where file.format == .markdown {
-            try Task.checkCancellation()
-            guard let raw = read(file), let text = String(data: raw.data, encoding: .utf8) else {
-                incomplete = true
-                continue
+        var sources: [String: Source] = [:]
+        try scanFiles(files.filter { $0.format == .markdown }, incomplete: &incomplete) { file -> ([String], Source?) in
+            let raw = try read(file)
+            guard let text = String(data: raw.data, encoding: .utf8) else {
+                throw MCPReadError.invalidUTF8(path: file.relativePath)
             }
             let header = MarkdownMetadata.frontmatterRange(in: text)
-            if let header {
-                aliases[file.relativePath] = MarkdownMetadata.extract(from: String(text[header])).aliases
-            }
+            let names = header.map { MarkdownMetadata.extract(from: String(text[$0])).aliases } ?? []
             // Only possible link sources need a second pinned read.
-            if text.utf8.contains(UInt8(ascii: "[")) || text.utf8.contains(UInt8(ascii: "<")) {
-                sources[file.relativePath] = (raw.revision, header.map { text[$0].utf8.count } ?? 0)
-            }
+            let body = text[(header?.upperBound ?? text.startIndex)...]
+            let hasLinks = body.utf8.contains(UInt8(ascii: "[")) || body.utf8.contains(UInt8(ascii: "<"))
+            return (names, hasLinks ? (raw.revision, header.map { text[$0].utf8.count } ?? 0) : nil)
+        } collect: { file, record in
+            if !record.0.isEmpty { aliases[file.relativePath] = record.0 }
+            if let source = record.1 { sources[file.relativePath] = source }
         }
         let wiki = WikiIndex(paths: paths, aliases: aliases)
-        func pathKey(_ path: String) -> String {
+        @Sendable func pathKey(_ path: String) -> String {
             pinnedRoot.isCaseSensitiveVolume ? path : path.lowercased()
         }
         let inventory = Dictionary(grouping: paths, by: pathKey)
+        let candidates = files.filter {
+            $0.relativePath != canonicalTargetPath && ($0.format == .html || sources[$0.relativePath] != nil)
+        }
         var entries: [MCPBacklinkEntry] = []
+        var partialReferences = false
         var totalCount = 0
-        for file in files where file.relativePath != canonicalTargetPath {
-            try Task.checkCancellation()
+        try scanFiles(candidates, incomplete: &incomplete) { [sources] file -> (entry: MCPBacklinkEntry?, incomplete: Bool) in
             let source = sources[file.relativePath]
-            if file.format == .markdown, source == nil { continue }
-            guard let raw = read(file), file.format == .html || raw.revision == source?.revision else {
-                incomplete = true
-                continue
-            }
+            let raw = try read(file)
+            guard file.format == .html || raw.revision == source?.revision else { return (nil, true) }
             let links: [MCPMarkdownSectionParser.ExtractedLink]
             let title: String
             let fallback = fallbackTitle(forPath: file.relativePath)
             switch file.format {
             case .markdown:
                 guard let extracted = MCPMarkdownSectionParser.extractLinks(from: raw.data, headerBytes: source?.headerBytes ?? 0, fallbackTitle: fallback) else {
-                    incomplete = true
-                    continue
+                    return (nil, true)
                 }
                 title = extracted.title
                 links = extracted.links
             case .html:
                 guard let text = String(data: raw.data, encoding: .utf8) else {
-                    incomplete = true
-                    continue
+                    return (nil, true)
                 }
                 let extracted = MCPHTMLTextExtractor.extract(from: text, fallbackTitle: fallback)
                 title = extracted.title
@@ -651,6 +666,7 @@ public enum MCPReadService {
 
             var references: [MCPBacklinkReference] = []
             var referencesTruncated = false
+            var missingLocation = false
             for link in links {
                 let href: String
                 let fragment: String?
@@ -669,7 +685,7 @@ public enum MCPReadService {
                     referencesTruncated = true
                     break
                 }
-                if link.line == 0 { incomplete = true }
+                if link.line == 0 { missingLocation = true }
                 func bounded(_ string: String) -> String {
                     guard string.utf8.count > 512 else { return string }
                     referencesTruncated = true
@@ -680,15 +696,18 @@ public enum MCPReadService {
                 references.append(MCPBacklinkReference(rawHref: bounded(href), fragment: fragment.map(bounded),
                                                        line: link.line, context: bounded(link.context)))
             }
-            guard !references.isEmpty else { continue }
-            totalCount += 1
-            // Pinned discovery returns paths in sorted order.
-            guard entries.count < limit else { continue }
-            incomplete = incomplete || referencesTruncated
-            entries.append(MCPBacklinkEntry(
+            guard !references.isEmpty else { return (nil, false) }
+            let entry = MCPBacklinkEntry(
                 libraryID: library.id, path: file.relativePath, revision: raw.revision, format: file.format,
                 title: String(title.unicodeScalars.prefix(256)), references: references, referencesTruncated: referencesTruncated
-            ))
+            )
+            return (entry, missingLocation || referencesTruncated)
+        } collect: { _, result in
+            if result.incomplete { partialReferences = true }
+            if let entry = result.entry {
+                totalCount += 1
+                if entries.count < limit { entries.append(entry) }
+            }
         }
 
         return MCPBacklinksResult(
@@ -698,7 +717,7 @@ public enum MCPReadService {
             backlinks: entries,
             totalCount: totalCount,
             truncated: totalCount > entries.count,
-            incomplete: incomplete || totalCount > entries.count
+            incomplete: incomplete || partialReferences || totalCount > entries.count
         )
     }
 

@@ -148,6 +148,42 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         XCTAssertEqual(try MCPReadService.listTags(in: [library], prefix: "travel/").tags, [.init(path: "travel/iceland", documentCount: 1)])
     }
 
+    func testDiscoveryBatchesKeepSearchAndBacklinksInOrderAndUseLateAliases() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        // Cross a 128-file batch with tied scores, mixed file sizes and a target in the last batch.
+        let paths = (0..<140).map { String(format: "Log%03d.md", $0) }
+        for (index, path) in paths.enumerated().reversed() {
+            let body = String(repeating: "Windy. ", count: index % 13)
+            try writeUTF8("# Trip\n\n\(body)[[North light]] and [[North light#Sky]] #sky/dawn", to: path, in: root)
+        }
+        let target = "Station.md"
+        try writeUTF8("---\naliases: [North light]\n---\n# Station\n\n## Sky", to: target, in: root)
+        let tags = try MCPReadService.listTags(in: [library])
+        XCTAssertFalse(tags.incomplete)
+        XCTAssertEqual(tags.tags.map(\.path), ["sky", "sky/dawn"])
+        XCTAssertEqual(tags.tags.map(\.documentCount), [140, 140])
+
+        let query = try MCPReadService.search(query: "tag:sky", in: [library], limit: 130)
+        XCTAssertFalse(query.incomplete)
+        XCTAssertTrue(query.truncated)
+        XCTAssertEqual(query.totalMatches, paths.count)
+        XCTAssertEqual(query.hits.map(\.path), Array(paths.prefix(130)))
+
+        let page = try MCPReadService.backlinks(library: library, path: target, limit: 130)
+        XCTAssertEqual(page.totalCount, paths.count)
+        XCTAssertTrue(page.truncated)
+        XCTAssertTrue(page.incomplete)
+        XCTAssertEqual(page.backlinks.map(\.path), Array(paths.prefix(130)))
+        let all = try MCPReadService.backlinks(library: library, path: target, limit: 200)
+        XCTAssertFalse(all.incomplete)
+        XCTAssertFalse(all.truncated)
+        XCTAssertEqual(all.backlinks.map(\.path), paths)
+        XCTAssertTrue(all.backlinks.allSatisfy { $0.references.map(\.line) == [3, 3] })
+        XCTAssertEqual(Array(all.backlinks.prefix(130)), page.backlinks)
+    }
+
     func testIncompleteIsScopedToRelevantFilesAndIndependentOfPagination() throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
