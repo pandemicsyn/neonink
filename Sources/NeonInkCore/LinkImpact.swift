@@ -386,7 +386,8 @@ package struct LinkImpact: Sendable {
         let paths = repairs.keys.sorted()
         if !paths.isEmpty {
             for path in paths {
-                _ = try edited(path, rows: repairs[path] ?? [])
+                do { _ = try edited(path, rows: repairs[path] ?? []) }
+                catch ItemOperationError.changed { throw StalePreview(path: path) }
                 try drafts.requireNoDraft(DocumentID(libraryID: plan.library.id, relativePath: path))
             }
         }

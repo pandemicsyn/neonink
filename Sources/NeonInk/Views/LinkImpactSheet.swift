@@ -253,10 +253,11 @@ final class MoveReview {
         return "“\(path)” is already taken. Choose another name."
     }
 
-    func staleMessage(for path: String, hadSelections: Bool) -> String {
+    func staleMessage(for path: String?, hadSelections: Bool) -> String {
+        let change = path.map { "“\($0)” changed." } ?? "The library changed."
         let unchanged = rename ? "Nothing was renamed." : "Nothing moved."
         let nextStep = hadSelections ? "Check the links again and reselect any updates." : "Check the links again."
-        return "“\(path)” changed. \(unchanged) \(nextStep)"
+        return "\(change) \(unchanged) \(nextStep)"
     }
 
     private func validateDestinationName() -> String? {
@@ -325,14 +326,15 @@ final class MoveReview {
         }
     }
 
-    private func invalidate(_ stale: LinkImpact.StalePreview) {
-        error = staleMessage(for: stale.path, hadSelections: !repairs.isEmpty)
+    private func invalidate(changedPath: String?) {
+        error = staleMessage(for: changedPath, hadSelections: !repairs.isEmpty)
         impact = nil
         repairs.removeAll()
     }
 
-    /// A change outside the selected repairs may first surface under the
-    /// mutation lock. Keep the destination, but require a fresh review.
+    /// A late change can surface in the ready check, selected edits or locked
+    /// validation. Only pre-move conflicts throw. A committed move reports any
+    /// unfinished repairs in MoveResult instead of reopening the sheet.
     func reviewAndCommit(
         present: () async -> Bool,
         commit: (LinkImpact, Set<Int>) async throws -> LinkImpact.MoveResult
@@ -342,7 +344,9 @@ final class MoveReview {
                 let outcome = try await commit(impact, repairs)
                 return (impact, repairs, outcome)
             } catch let stale as LinkImpact.StalePreview {
-                invalidate(stale)
+                invalidate(changedPath: stale.path)
+            } catch ItemOperationError.changed {
+                invalidate(changedPath: nil)
             }
         }
         return nil
@@ -363,7 +367,7 @@ final class MoveReview {
                 try Task.checkCancellation()
                 finish()
             } catch let stale as LinkImpact.StalePreview {
-                invalidate(stale)
+                invalidate(changedPath: stale.path)
             } catch {
                 self.error = previewError(error)
             }
