@@ -1,6 +1,6 @@
 # Install and try Neon Ink
 
-Neon Ink 1.0 beta 6 requires a Mac with Apple silicon and macOS 27 or later. You can check both in **Apple menu → About This Mac**. You don’t need Xcode or an agent.
+Neon Ink 1.0 beta 7 requires a Mac with Apple silicon and macOS 27 or later. You can check both in **Apple menu → About This Mac**. You don’t need Xcode or an agent.
 
 ## Install the beta
 
