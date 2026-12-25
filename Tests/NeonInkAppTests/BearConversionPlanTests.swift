@@ -249,6 +249,18 @@ import Testing
         #expect(try String(contentsOf: destination.appending(path: "Meadow.md"), encoding: .utf8) == body)
     }
 
+    @Test func `many notes with the same title keep each link warning readable`() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        for index in 1...10 {
+            try put("Note\(index).textbundle/info.json", #"{"net.shinyfrog.bear":{"title":"Shared"}}"#)
+            try put("Note\(index).textbundle/text.md", "Note \(index)")
+        }
+        try put("Index.textbundle/text.md", "[[Shared]] and [[Missing]]")
+        let plan = try await preview(source)
+        #expect(plan.snapshot.warnings == [.ambiguous("Index.textbundle/text.md", "Shared"), .missing("Index.textbundle/text.md", "Missing")])
+        #expect(plan.warnings.first?.details.contains { $0.hasSuffix("and 5 more") } == true)
+    }
+
     @Test func `ambiguous links and repeated bear ids use separate warnings`() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         try put("First.textbundle/info.json", #"{"net.shinyfrog.bear":{"uniqueIdentifier":"dup-id","title":"Shared"}}"#)
@@ -266,6 +278,7 @@ import Testing
         #expect(ambiguous.message == "The link “Shared” in “Index.md” could open more than one note. We’ll leave it unchanged.")
         #expect(ambiguous.details.contains { $0.contains("First.md") && $0.contains("Second.md") })
         #expect(plan.snapshot.notePathsByID["dup-id"] == nil)
+        #expect(plan.snapshot.warnings.contains(.ambiguous("Second.textbundle/text.md", "dup-id")))
 
         let store = makeStore()
         defer { store.shutdownMonitoring() }

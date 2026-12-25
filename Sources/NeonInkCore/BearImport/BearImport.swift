@@ -45,38 +45,46 @@ public enum BearImport {
     }
 
     package enum DetailedWarning: Equatable, Sendable {
-        package struct MissingLink: Equatable, Sendable {
+        package struct Link: Equatable, Sendable {
             package let source: String
             package let output: String
             package let target: String
             package let linkText: String?
             package let kind: LinkTargetKind
             package let isBearID: Bool
-        }
-
-        package struct AmbiguousLink: Equatable, Sendable {
-            package let source: String
-            package let output: String
-            package let target: String
-            package let linkText: String?
-            package let isBearID: Bool
             package let matches: [String]
         }
 
         package struct DuplicateBearID: Equatable, Sendable {
             package let id: String
+            package let reportedSource: String
             package let sources: [String]
             package let outputs: [String]
         }
 
         case checkAttachments(String)
         case omitted(String)
-        case missingLink(MissingLink)
-        case ambiguousLink(AmbiguousLink)
+        case unresolvedLink(Link)
         case duplicateBearID(DuplicateBearID)
         case renamed(String, String)
         case normalized(String, String)
         case collision(String, String)
+
+        /// Keep the original public API and the sheet in the same order without
+        /// accumulating a second list of warnings during conversion.
+        var warning: Warning {
+            switch self {
+            case .checkAttachments(let path): .checkAttachments(path)
+            case .omitted(let path): .omitted(path)
+            case .renamed(let old, let new): .renamed(old, new)
+            case .normalized(let old, let new): .normalized(old, new)
+            case .collision(let first, let second): .collision(first, second)
+            case .unresolvedLink(let link):
+                link.matches.isEmpty ? .missing(link.source, link.target) : .ambiguous(link.source, link.target)
+            case .duplicateBearID(let duplicate):
+                .ambiguous(duplicate.reportedSource, duplicate.id)
+            }
+        }
     }
 
     public struct Note: Sendable {
@@ -91,7 +99,7 @@ public enum BearImport {
         public let destination: URL
         public let notes: [Note]
         public let notePathsByID: [String: String]
-        public let warnings: [Warning]
+        public var warnings: [Warning] { detailedWarnings.map(\.warning) }
         package let detailedWarnings: [DetailedWarning]
         public var paths: [String] { payload.keys.sorted() }
         let parentID: Identity
@@ -106,8 +114,7 @@ public enum BearImport {
 
     struct Plan {
         var notes = [Note]()
-        var warnings = [Warning]()
-        var detailedWarnings = [DetailedWarning]()
+        var warnings = [DetailedWarning]()
         var targets = [String: [String]]()
         var identifiers = [String: [String]]()
         var identifierSources = [String: [String]]()
@@ -119,25 +126,6 @@ public enum BearImport {
         var reserved = Set<String>()
         var suffixes = [String: Int]()
         var budget = maxBytes
-
-        mutating func recordWarning(_ warning: Warning) {
-            warnings.append(warning)
-            switch warning {
-            case .checkAttachments(let path): detailedWarnings.append(.checkAttachments(path))
-            case .omitted(let path): detailedWarnings.append(.omitted(path))
-            case .renamed(let old, let new): detailedWarnings.append(.renamed(old, new))
-            case .normalized(let old, let new): detailedWarnings.append(.normalized(old, new))
-            case .collision(let first, let second): detailedWarnings.append(.collision(first, second))
-            case .missing(let source, let target):
-                detailedWarnings.append(.missingLink(.init(
-                    source: source, output: source, target: target, linkText: nil, kind: .unknown, isBearID: false
-                )))
-            case .ambiguous(let source, let target):
-                detailedWarnings.append(.ambiguousLink(.init(
-                    source: source, output: source, target: target, linkText: nil, isBearID: false, matches: []
-                )))
-            }
-        }
     }
 
     public static func preview(source: URL, destination: URL, includeArchived: Bool = false,
@@ -161,12 +149,12 @@ public enum BearImport {
         var ordinary = [String]()
         for path in files.keys.sorted() {
             let parts = LibraryFileSystem.pathComponents(path)
-            if parts.contains(where: { $0.unicodeScalars.first == "." || $0 == "__MACOSX" }) { plan.recordWarning(.omitted(path)); continue }
+            if parts.contains(where: { $0.unicodeScalars.first == "." || $0 == "__MACOSX" }) { plan.warnings.append(.omitted(path)); continue }
             if let i = parts.firstIndex(where: { $0.lowercased().hasSuffix(".textbundle") }) {
                 bundles[parts[...i].joined(separator: "/"), default: []].append(path)
             } else if !backup {
                 ordinary.append(path)
-            } else if !["backup.json", "tags.json"].contains(parts.last!) { plan.recordWarning(.omitted(path)) }
+            } else if !["backup.json", "tags.json"].contains(parts.last!) { plan.warnings.append(.omitted(path)) }
         }
         for path in ordinary where isMarkdown(path) {
             let name = (path as NSString).deletingPathExtension
@@ -197,7 +185,7 @@ public enum BearImport {
             guard let output = plan.outputs[path] else { continue }
             for asset in entries where asset != path && asset != bundle + "/info.json" {
                 guard let suffix = LibraryFileSystem.pathSuffix(asset, afterFolderPrefix: bundle + "/assets/") else {
-                    plan.recordWarning(.omitted(asset))
+                    plan.warnings.append(.omitted(asset))
                     continue
                 }
                 let target = (output as NSString).deletingPathExtension + "-assets/" + suffix
@@ -221,7 +209,7 @@ public enum BearImport {
             let result = try plan.convert(text, source: note.sourcePath, output: output)
             plan.payload[output] = Data(result.utf8)
         }
-        for path in ordinary where !isMarkdown(path) && !plan.referenced.contains(path) { plan.recordWarning(.omitted(path)); plan.payload[path] = nil }
+        for path in ordinary where !isMarkdown(path) && !plan.referenced.contains(path) { plan.warnings.append(.omitted(path)); plan.payload[path] = nil }
         for path in plan.payload.keys {
             var parent = (path as NSString).deletingLastPathComponent
             while !parent.isEmpty {
@@ -229,10 +217,11 @@ public enum BearImport {
                 parent = (parent as NSString).deletingLastPathComponent
             }
         }
-        let detailedWarnings = plan.detailedWarnings.map { entry -> DetailedWarning in
+        let detailedWarnings = plan.warnings.map { entry -> DetailedWarning in
             if case .duplicateBearID(let info) = entry {
                 return .duplicateBearID(.init(
                     id: info.id,
+                    reportedSource: info.reportedSource,
                     sources: plan.identifierSources[info.id] ?? info.sources,
                     outputs: plan.identifiers[info.id] ?? info.outputs
                 ))
@@ -241,7 +230,7 @@ public enum BearImport {
         }
         return Preview(destination: destination, notes: plan.notes,
                        notePathsByID: plan.identifiers.compactMapValues { $0.count == 1 ? $0.first : nil },
-                       warnings: plan.warnings, detailedWarnings: detailedWarnings,
+                       detailedWarnings: detailedWarnings,
                        parentID: parentID, payload: plan.payload, timestamps: plan.timestamps)
     }
 
@@ -278,7 +267,7 @@ extension BearImport.Plan {
             }
             suffixes[key] = index
             guard BearImport.safe(output) else { throw BearImport.Failure.unsafePath }
-            if output != preferred { recordWarning(.renamed(preferred, output)) }
+            if output != preferred { warnings.append(.renamed(preferred, output)) }
             outputs[path] = output
             let title = ((preferred as NSString).lastPathComponent as NSString).deletingPathExtension
             for key in Set([title, metadata["title"] as? String ?? title].map { $0.lowercased() }) {
@@ -288,13 +277,8 @@ extension BearImport.Plan {
             if let id = ids.first(where: { !$0.isEmpty }) {
                 identifiers[id, default: []].append(output)
                 identifierSources[id, default: []].append(path)
-                if identifiers[id]?.count == 2 {
-                    warnings.append(.ambiguous(path, id))
-                    detailedWarnings.append(.duplicateBearID(.init(
-                        id: id,
-                        sources: identifierSources[id] ?? [path],
-                        outputs: identifiers[id] ?? [output]
-                    )))
+                if let files = identifiers[id], files.count == 2, let sources = identifierSources[id] {
+                    warnings.append(.duplicateBearID(.init(id: id, reportedSource: path, sources: sources, outputs: files)))
                 }
             }
             func date(_ key: String) -> Date? {

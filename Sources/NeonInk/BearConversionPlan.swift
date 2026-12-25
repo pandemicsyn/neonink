@@ -200,58 +200,32 @@ struct BearConversionPlan: Sendable {
 
     private static func formatWarning(_ warning: BearImport.DetailedWarning) -> (message: String, details: [String])? {
         switch warning {
-        case .missingLink(let info):
-            let effectiveLinkText = (info.isBearID && info.linkText == info.target) ? nil : info.linkText
-            let message: String
-            if let linkText = effectiveLinkText {
-                switch info.kind {
-                case .note:
-                    message = "“\(info.output)” links to “\(linkText)”, a note we couldn’t find. We’ll leave the link as it is."
-                case .file:
-                    message = "“\(info.output)” links to “\(linkText)”, a file we couldn’t find. We’ll leave the link as it is."
-                case .unknown:
-                    message = "“\(info.output)” links to “\(linkText)”, which we couldn’t find. We’ll leave the link as it is."
-                }
-            } else {
-                switch info.kind {
-                case .note:
-                    message = "“\(info.output)” links to a note we couldn’t find. We’ll leave the link as it is."
-                case .file:
-                    message = "“\(info.output)” links to a file we couldn’t find. We’ll leave the link as it is."
-                case .unknown:
-                    message = "“\(info.output)” links to an item we couldn’t find. We’ll leave the link as it is."
-                }
-            }
+        case .unresolvedLink(let info):
+            let label = info.isBearID && info.linkText == info.target ? nil : info.linkText
             var details = [String]()
             if info.isBearID {
                 details.append("Bear ID: \(info.target)")
-            } else if !info.target.isEmpty, info.target != effectiveLinkText {
+            } else if !info.target.isEmpty, info.target != label {
                 details.append("Target: \(info.target)")
             }
-            if info.source != info.output {
-                details.append("Source: \(info.source)")
-            }
-            return (message, details)
-        case .ambiguousLink(let info):
-            let effectiveLinkText = (info.isBearID && info.linkText == info.target) ? nil : info.linkText
             let message: String
-            if let linkText = effectiveLinkText {
-                message = "The link “\(linkText)” in “\(info.output)” could open more than one note. We’ll leave it unchanged."
+            if info.matches.isEmpty {
+                let object: String = switch info.kind {
+                case .note: "a note"
+                case .file: "a file"
+                case .unknown: "an item"
+                }
+                let target = label.map { "“\($0)”, " } ?? ""
+                message = "“\(info.output)” links to \(target)\(object) we couldn’t find. We’ll leave the link as it is."
             } else {
-                message = "This link in “\(info.output)” could open more than one note. We’ll leave it unchanged."
+                let link = label.map { "The link “\($0)”" } ?? "This link"
+                message = "\(link) in “\(info.output)” could open more than one note. We’ll leave it unchanged."
+                // Repeated ambiguous links can each have thousands of candidates.
+                let examples = info.matches.prefix(5).joined(separator: ", ")
+                let more = info.matches.count - 5
+                details.append("Possible notes: " + examples + (more > 0 ? " and \(more) more" : ""))
             }
-            var details = [String]()
-            if info.isBearID {
-                details.append("Bear ID: \(info.target)")
-            } else if !info.target.isEmpty, info.target != effectiveLinkText {
-                details.append("Target: \(info.target)")
-            }
-            if !info.matches.isEmpty {
-                details.append("Possible notes: \(info.matches.joined(separator: ", "))")
-            }
-            if info.source != info.output {
-                details.append("Source: \(info.source)")
-            }
+            if info.source != info.output { details.append("Source: \(info.source)") }
             return (message, details)
         case .duplicateBearID(let info):
             let count = max(info.outputs.count, info.sources.count)

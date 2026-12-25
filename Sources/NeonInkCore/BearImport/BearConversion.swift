@@ -36,9 +36,9 @@ extension BearImport.Plan {
                 let raw = String(tag.hasSuffix("#") ? tag.dropLast() : tag[...])
                 var value = raw.split(separator: " ").joined(separator: "-")
                 if tag.hasSuffix("#"), value.allSatisfy(\.isNumber) { value = "tag-" + value }
-                if value != tag { recordWarning(.normalized("#" + tag, "#" + value)) }
+                if value != tag { warnings.append(.normalized("#" + tag, "#" + value)) }
                 if let prior = tags[value.lowercased()], prior != raw {
-                    recordWarning(.collision(prior, raw))
+                    warnings.append(.collision(prior, raw))
                 } else { tags[value.lowercased()] = raw }
                 replacement = "#" + value
             } else if let wiki = group(2) {
@@ -72,7 +72,7 @@ extension BearImport.Plan {
             start = NSMaxRange(range)
         }
         if source.lowercased().contains(".textbundle/"), leftover || original.substring(from: start).contains("assets/") {
-            recordWarning(.checkAttachments(source))
+            warnings.append(.checkAttachments(source))
         }
         budget -= original.substring(from: start).utf8.count
         guard budget >= 0 else { throw BearImport.Failure.invalidEntry(source) }
@@ -85,25 +85,6 @@ extension BearImport.Plan {
         return trimmed
     }
 
-    private mutating func recordMissingLink(
-        source: String,
-        output: String,
-        target: String,
-        linkText: String?,
-        kind: BearImport.LinkTargetKind,
-        isBearID: Bool
-    ) {
-        warnings.append(.missing(source, target))
-        detailedWarnings.append(.missingLink(.init(
-            source: source,
-            output: output,
-            target: target,
-            linkText: linkText,
-            kind: kind,
-            isBearID: isBearID
-        )))
-    }
-
     private mutating func resolve(
         _ paths: [String],
         source: String,
@@ -112,23 +93,10 @@ extension BearImport.Plan {
         linkText: String?,
         isBearID: Bool
     ) -> String? {
-        guard paths.count == 1 else {
-            if paths.isEmpty {
-                recordMissingLink(source: source, output: output, target: target, linkText: linkText, kind: .note, isBearID: isBearID)
-            } else {
-                warnings.append(.ambiguous(source, target))
-                detailedWarnings.append(.ambiguousLink(.init(
-                    source: source,
-                    output: output,
-                    target: target,
-                    linkText: linkText,
-                    isBearID: isBearID,
-                    matches: paths
-                )))
-            }
-            return nil
-        }
-        return paths.first
+        if paths.count == 1 { return paths.first }
+        warnings.append(.unresolvedLink(.init(source: source, output: output, target: target,
+                                              linkText: linkText, kind: .note, isBearID: isBearID, matches: paths)))
+        return nil
     }
 
     private func relativeTargetKind(_ decoded: String, isImage: Bool) -> BearImport.LinkTargetKind {
@@ -167,7 +135,7 @@ extension BearImport.Plan {
             for part in LibraryFileSystem.pathComponents(decoded) where part != "." {
                 if part == ".." {
                     if parts.popLast() == nil {
-                        recordMissingLink(source: source, output: output, target: target, linkText: linkText, kind: kind, isBearID: false)
+                        warnings.append(.unresolvedLink(.init(source: source, output: output, target: target, linkText: linkText, kind: kind, isBearID: false, matches: [])))
                         return nil
                     }
                 } else { parts.append(part) }
@@ -177,7 +145,7 @@ extension BearImport.Plan {
                 return relative(path, from: output) + fragment(raw)
             }
         }
-        recordMissingLink(source: source, output: output, target: target, linkText: linkText, kind: kind, isBearID: false)
+        warnings.append(.unresolvedLink(.init(source: source, output: output, target: target, linkText: linkText, kind: kind, isBearID: false, matches: [])))
         return nil
     }
 
