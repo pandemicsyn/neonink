@@ -66,7 +66,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         let (server, client) = try await connectClient(handler: fake)
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        // 1. list_libraries
+        // list_libraries
         let libsResult = try await client.callTool(name: "list_libraries")
         let libsPayload = try assertSuccessPayloadMatchesStructured(libsResult)
         let libs = try XCTUnwrap(libsPayload["libraries"]?.arrayValue)
@@ -74,7 +74,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertNil(libs[0].objectValue?["root_path"])
         XCTAssertEqual(libs[0].objectValue?["access_level"]?.stringValue, "read_write")
 
-        // 2. list_documents
+        // list_documents
         let docsResult = try await client.callTool(name: "list_documents", arguments: [
             "library_id": .string(sampleLibraryID.uuidString.uppercased()),
             "path_prefix": .string("plans/"),
@@ -99,7 +99,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(tags["incomplete"], .bool(true))
         XCTAssertEqual(fake.recordedCalls.listTags.last, .init(libraryID: sampleLibraryID, prefix: "Tra", limit: 5, offset: 2))
 
-        // 3. search
+        // search
         let searchResult = try await client.callTool(name: "search", arguments: [
             "query": .string("rollback"),
             "limit": .int(10)
@@ -119,7 +119,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(metadata["tags"]?.arrayValue, [.string("planning")])
         XCTAssertEqual(fake.recordedCalls.getMetadata.last?.path, "plans/migration.md")
 
-        // 4. get_outline
+        // get_outline
         let outlineResult = try await client.callTool(name: "get_outline", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md")
@@ -128,7 +128,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(outlinePayload["revision"]?.stringValue, sampleRevision)
         XCTAssertEqual(outlinePayload["sections"]?.arrayValue?.count, 2)
 
-        // 5. read_document
+        // read_document
         let readDocResult = try await client.callTool(name: "read_document", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md"),
@@ -138,7 +138,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(readDocPayload["revision"]?.stringValue, sampleRevision)
         XCTAssertEqual(fake.recordedCalls.readDocument.last?.maxBytes, 4096)
 
-        // 6. read_section
+        // read_section
         let readSecResult = try await client.callTool(name: "read_section", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md"),
@@ -149,7 +149,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(readSecPayload["section_id"]?.stringValue, "sec:\(sampleRevision):1")
         XCTAssertEqual(fake.recordedCalls.readSection.last?.expectedRevision, sampleRevision)
 
-        // 7. get_backlinks
+        // get_backlinks
         let backlinksResult = try await client.callTool(name: "get_backlinks", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md"),
@@ -227,7 +227,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         ])
         XCTAssertEqual(fake.recordedCalls.replaceReport.last?.preview, false)
 
-        // 11. request_review
+        // request_review
         let reviewResult = try await client.callTool(name: "request_review", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("reports/bench.html"),
@@ -274,7 +274,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(fake.recordedCalls.getComments.last?.offset, 2)
         XCTAssertEqual(fake.recordedCalls.getComments.last?.maxMessagesPerThread, 5)
 
-        // 13. reply_to_comment
+        // reply_to_comment
         let replyResult = try await client.callTool(name: "reply_to_comment", arguments: [
             "library_id": .string(sampleLibraryID.uuidString.uppercased()),
             "path": .string("plans/migration.md"),

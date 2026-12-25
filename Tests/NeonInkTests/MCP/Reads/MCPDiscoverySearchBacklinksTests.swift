@@ -354,6 +354,149 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         XCTAssertEqual(reportBacklinks.backlinks.map(\.path), ["index.md"])
     }
 
+    func testWikiBacklinksUseLiveAliasesAndRequireUniqueTargets() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path, exclusions: ["Hidden"])
+        try writeUTF8("---\naliases: [Map, Shared, Cover.png]\n---\n# Plan", to: "Notes/Plan.mkd", in: root)
+        try writeUTF8("---\naliases: Shared\n---\n", to: "Z/Plan.md", in: root)
+        try writeUTF8("---\naliases: Map\n---\n[[Map]]", to: "Hidden/Private.md", in: root)
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("Alias.md"),
+                                                   withDestinationURL: root.appendingPathComponent("Hidden/Private.md"))
+        let source = #"""
+        ---
+        title: "[[Map]]"
+        ---
+        [[Plan]] [[Shared]] ![[Cover.png]] [[#Local]]
+        [[map#Trip|Read]] [[map#Trip|Read]] ![[./Plan#Next]] [[Plan.mkd]]
+        [[/Notes/Plan]] [[../Notes/Plan.mkd]] [same](Plan) <a href="Plan.mkd">open</a>
+        \[[Map]] `[[Map]]` <!-- [[Map]] --> [label [[Map]]](missing.md)
+        `multiline
+        [[Map]] [skip](Plan)`
+
+        <!-- [[Map]] -->
+
+            [[Map]]
+
+        > ```
+        > [[Map]] [skip](Plan)
+        > ```
+
+        [[../../Notes/Plan]] [escape](../../Notes/Plan) [remote](//Notes/Plan.mkd)
+        """#
+        try writeUTF8(source, to: "Notes/A.md", in: root)
+        let result = try MCPReadService.backlinks(library: library, path: "Notes/Plan.mkd")
+        XCTAssertFalse(result.incomplete)
+        XCTAssertEqual(result.backlinks.map(\.path), ["Notes/A.md"])
+        let entry = try XCTUnwrap(result.backlinks.first)
+        XCTAssertEqual(entry.revision, SearchRecord.contentRevision(for: source))
+        XCTAssertEqual(entry.references.map(\.rawHref), ["[[map#Trip|Read]]", "[[map#Trip|Read]]", "![[./Plan#Next]]",
+                                                         "[[Plan.mkd]]", "[[/Notes/Plan]]", "[[../Notes/Plan.mkd]]", "Plan", "Plan.mkd"])
+        XCTAssertEqual(entry.references.map(\.line), [5, 5, 5, 5, 6, 6, 6, 6])
+        XCTAssertEqual(entry.references.compactMap(\.fragment), ["Trip", "Trip", "Next"])
+        XCTAssertTrue(try MCPReadService.backlinks(library: library, path: "Z/Plan.md").backlinks.isEmpty)
+    }
+
+    func testExtensionlessBacklinksIncludeAllFormatsAndRejectAmbiguity() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        for ext in DocumentFormat.markdownExtensions {
+            let path = "Guide." + ext
+            let url = try writeUTF8("# Guide", to: path, in: root)
+            try writeUTF8("[one](Guide) [two][ref]\n\n[ref]: Guide#top", to: "Index.md", in: root)
+            let result = try MCPReadService.backlinks(library: library, path: path)
+            XCTAssertEqual(result.backlinks.first?.references.map(\.rawHref), ["Guide", "Guide#top"])
+            try FileManager.default.removeItem(at: url)
+        }
+        try writeUTF8("# Guide", to: "Guide.md", in: root)
+        try writeUTF8("# Guide", to: "Guide.mdown", in: root)
+        try writeUTF8("[one](Guide) [[Guide]] [[Guide.md]]", to: "Index.md", in: root)
+        XCTAssertTrue(try MCPReadService.backlinks(library: library, path: "Guide.mdown").backlinks.isEmpty)
+        XCTAssertEqual(try MCPReadService.backlinks(library: library, path: "Guide.md").backlinks.first?.references.map(\.rawHref), ["[[Guide.md]]"])
+    }
+
+    func testHTMLCommentsAndLinksInInterruptedParagraphs() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("# Plan", to: "Plan.md", in: root)
+        try writeUTF8("# Meeting", to: "Meeting 10:30.md", in: root)
+        try writeUTF8("""
+        [meeting](Meeting%2010%3A30.md)
+
+          <!-- [[Plan]] -->
+
+          <p><a href="Plan.md">Block</a></p>
+
+        Continued
+          <a href="Plan.md">Inline</a>
+          <!-- [[Plan]] -->
+
+        [one](Plan.md)
+        See [two](Plan.md) <a href="Plan.md">three</a> [[Plan]]
+        | [four](Plan.md) | [[Plan]] |
+        | --- | --- |
+        """, to: "Index.md", in: root)
+        let result = try MCPReadService.backlinks(library: library, path: "Plan.md")
+        XCTAssertEqual(result.backlinks.first?.references.map(\.line), [5, 8, 11, 12, 12, 12, 13, 13])
+        XCTAssertEqual(try MCPReadService.backlinks(library: library, path: "Meeting 10:30.md").backlinks.first?.references.map(\.line), [1])
+    }
+
+    func testMixedCaseCandidatesAndLongUnicodeReferences() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("# Guide", to: "Guide.MD", in: root)
+        try writeUTF8("# Guide", to: "Guide.mkd", in: root)
+        let heading = String(repeating: "🪐", count: 200)
+        try writeUTF8("[short](Guide) [[Guide.mkd#\(heading)]]", to: "Index.md", in: root)
+        let result = try MCPReadService.backlinks(library: library, path: "Guide.mkd")
+        let entry = try XCTUnwrap(result.backlinks.first)
+        if FileManager.default.fileExists(atPath: root.appendingPathComponent("Guide.md").path) {
+            XCTAssertEqual(entry.references.count, 1)
+        }
+        XCTAssertTrue(result.incomplete)
+        XCTAssertFalse(result.truncated)
+        XCTAssertTrue(entry.referencesTruncated)
+        let reference = try XCTUnwrap(entry.references.last)
+        for value in [reference.context, reference.rawHref, try XCTUnwrap(reference.fragment)] {
+            XCTAssertLessThanOrEqual(value.utf8.count, 512)
+            XCTAssertFalse(value.contains("�"))
+        }
+    }
+
+    func testBacklinksBoundDetailsAndReportUnavailableSources() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("# Plan", to: "Plan.md", in: root)
+        try writeUTF8("[[Plan]] [local](Plan.md)", to: "Index.md", in: root)
+        try writeUTF8("[[/Plan]]", to: "Cloud/Plan.md", in: root)
+        try writeUTF8("[[/Plan]]", to: "Offline.html", in: root)
+        let drive = ICloudDrive { url in
+            switch url.lastPathComponent {
+            case "Offline.html": ICloudMetadata(isUbiquitous: false, availability: .unavailable)
+            case "Plan.md" where url.deletingLastPathComponent().lastPathComponent == "Cloud":
+                ICloudMetadata(isUbiquitous: true, availability: .cloudOnly)
+            default: ICloudMetadata(isUbiquitous: false, availability: .local)
+            }
+        }
+        let partial = try ICloudDrive.$current.withValue(drive) {
+            try MCPReadService.backlinks(library: library, path: "Plan.md")
+        }
+        XCTAssertTrue(partial.incomplete)
+        XCTAssertFalse(partial.truncated)
+        XCTAssertEqual(partial.backlinks.map(\.path), ["Index.md"])
+        XCTAssertEqual(partial.backlinks.first?.references.map(\.rawHref), ["Plan.md"])
+        try writeUTF8(String(repeating: "[[/Plan]] ", count: 40), to: "A.md", in: root)
+        let limited = try MCPReadService.backlinks(library: library, path: "Plan.md", limit: 1)
+        XCTAssertTrue(limited.incomplete)
+        XCTAssertTrue(limited.truncated)
+        XCTAssertEqual(limited.backlinks.first?.references.count, 16)
+        XCTAssertEqual(limited.backlinks.first?.referencesTruncated, true)
+    }
+
     func testLongLineUnicodeSnippetAndPercentEncodedUnicodeBacklinks() throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }

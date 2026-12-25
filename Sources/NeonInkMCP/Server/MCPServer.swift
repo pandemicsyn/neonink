@@ -24,7 +24,8 @@ public struct MCPServerConfiguration: Equatable, Sendable {
 
     public static let defaultInstructions = """
     Neon Ink local MCP service for Markdown and standalone HTML documents in explicitly shared libraries. \
-    No libraries are shared by default. Use get_metadata to check the saved revision and availability without returning the document body. \
+    No libraries are shared by default. Use list_tags to discover nested tags, search to filter by tag and folder, \
+    and get_backlinks to find ordinary and wiki links. Use get_metadata to check the saved revision and availability without returning the document body. \
     Only local files can be read. Ask the user to open cloud-only files in Neon Ink. An incomplete result can omit matches. \
     Write tools default to preview: true. Pass preview: false explicitly to commit changes. \
     Committed writes that create or change bytes automatically queue the resulting revision for review. \

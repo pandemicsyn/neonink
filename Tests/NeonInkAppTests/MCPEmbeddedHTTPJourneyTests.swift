@@ -105,7 +105,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
             in: canonicalSharedRoot
         )
         _ = try writeUTF8(
-            "# Workspace Index\n\nSee [Migration Plan](plans/migration.md) for deployment details.\n",
+            "# Workspace Index\n\nSee [Migration Plan](plans/migration.md) for deployment details.\n[[migration#Phase 1|Start]]\n",
             to: "index.md",
             in: canonicalSharedRoot
         )
@@ -568,6 +568,8 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
                     .compactMap { $0.objectValue?["path"]?.stringValue }
             )
             XCTAssertEqual(listedPaths, ["index.md", "notes/archive.md", "plans/migration.md"])
+            let localEntries = try XCTUnwrap(listedDocs.payload["documents"]?.arrayValue)
+            XCTAssertTrue(localEntries.allSatisfy { $0.objectValue?["availability"]?.stringValue == "local" })
 
             let tags = try await client1.callTool("list_tags", arguments: ["prefix": .string("History/")])
             XCTAssertFalse(tags.isError)
@@ -582,6 +584,20 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
                 ])
                 XCTAssertFalse(filtered.isError)
                 XCTAssertEqual(filtered.payload["matches"]?.arrayValue?.count, folder == "notes" ? 1 : 0)
+                if folder == "notes" {
+                    let match = try XCTUnwrap(filtered.payload["matches"]?.arrayValue?.first?.objectValue)
+                    let metadata = try await client1.callTool("get_metadata", arguments: [
+                        "library_id": try XCTUnwrap(match["library_id"]),
+                        "path": try XCTUnwrap(match["path"])
+                    ])
+                    XCTAssertFalse(metadata.isError)
+                    XCTAssertEqual(metadata.payload["tags"]?.arrayValue, [.string("history/archive")])
+                    XCTAssertEqual(metadata.payload["revision"], match["revision"])
+                    XCTAssertEqual(metadata.payload["availability"]?.stringValue, "local")
+                    XCTAssertEqual(metadata.payload["title"]?.stringValue, "Archive Note")
+                    XCTAssertFalse(metadata.rawText.contains("Existing baseline document"))
+                    XCTAssertFalse(metadata.rawText.contains(fixture.sharedRoot.path))
+                }
             }
 
             let backlinks = try await client1.callTool("get_backlinks", arguments: [
@@ -592,6 +608,16 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
             let backlinkSources = try XCTUnwrap(backlinks.payload["backlinks"]?.arrayValue)
                 .compactMap { $0.objectValue?["source_path"]?.stringValue }
             XCTAssertEqual(backlinkSources, ["index.md"])
+            XCTAssertEqual(backlinks.payload["target_revision"]?.stringValue, SearchRecord.contentRevision(for: fixture.initialPlanText))
+            XCTAssertEqual(backlinks.payload["incomplete"]?.boolValue, false)
+            let entry = try XCTUnwrap(backlinks.payload["backlinks"]?.arrayValue?.first?.objectValue)
+            XCTAssertEqual(entry["source_revision"]?.stringValue?.count, 64)
+            XCTAssertEqual(entry["link_text"]?.stringValue, "plans/migration.md")
+            let references = try XCTUnwrap(entry["references"]?.arrayValue)
+            XCTAssertEqual(references.count, 2)
+            XCTAssertEqual(references.last?.objectValue?["line"]?.intValue, 4)
+            XCTAssertEqual(references.last?.objectValue?["fragment"]?.stringValue, "Phase 1")
+            XCTAssertEqual(references.last?.objectValue?["raw_href"]?.stringValue, "[[migration#Phase 1|Start]]")
 
             // 2. Find and revise one Markdown section (default preview -> commit -> stale conflict preservation)
             let planSearch = try await client1.callTool("search", arguments: [

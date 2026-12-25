@@ -81,7 +81,7 @@ struct WikiPlugin: ASTPlugin {
     /// paragraph and counts its bytes as part of the header. Recover only
     /// matching subtrees' coordinates. Keep the original AST (including
     /// references resolved elsewhere in the document) authoritative.
-    private func interruptedRanges(_ nodes: [MarkdownNode]) -> [UUID: SourceRange] {
+    func interruptedRanges(_ nodes: [MarkdownNode], includeOrdinaryLinks: Bool = false) -> [UUID: SourceRange] {
         var ranges: [UUID: SourceRange] = [:]
         func copy(_ original: MarkdownNode, _ parsed: MarkdownNode, offset: Int) {
             guard original.contentFingerprint == parsed.contentFingerprint else { return }
@@ -107,11 +107,11 @@ struct WikiPlugin: ASTPlugin {
             guard header > start, lines.indices.contains(header + 1), remaining == lines[header].utf8.count else { continue }
             let parser = MarkdownSource.parser()
             let prose = lines[start..<header].joined(separator: "\n")
-            if prose.utf8.contains("[[".utf8) || (includeTags && prose.utf8.contains(35)), case .parsed(let doc, _) = parser.parseOutcome(prose),
+            if includeOrdinaryLinks || prose.utf8.contains("[[".utf8) || (includeTags && prose.utf8.contains(35)), case .parsed(let doc, _) = parser.parseOutcome(prose),
                doc.children.count == 1, let first = doc.children.first {
                 copy(paragraph, first, offset: start)
             }
-            if lines[header].utf8.contains("[[".utf8) || (includeTags && lines[header].utf8.contains(35)), case .parsed(let doc, _) = parser.parseOutcome(lines[header...header + 1].joined(separator: "\n")),
+            if includeOrdinaryLinks || lines[header].utf8.contains("[[".utf8) || (includeTags && lines[header].utf8.contains(35)), case .parsed(let doc, _) = parser.parseOutcome(lines[header...header + 1].joined(separator: "\n")),
                let first = doc.children.first as? TableNode, let parsed = first.children.first {
                 copy(head, parsed, offset: header)
             }
@@ -120,7 +120,10 @@ struct WikiPlugin: ASTPlugin {
     }
 
     func visit(_ nodes: [MarkdownNode]) -> [MarkdownNode] {
-        let recovered = interruptedRanges(nodes)
+        visit(nodes, recovered: interruptedRanges(nodes), skipping: [])
+    }
+
+    func visit(_ nodes: [MarkdownNode], recovered: [UUID: SourceRange], skipping: Set<UUID>) -> [MarkdownNode] {
         // AST.transform visits each paragraph before its inline children.
         var paragraph: SourceRange?
         var cell: SourceRange?
@@ -128,7 +131,7 @@ struct WikiPlugin: ASTPlugin {
             let sourceRange = recovered[node.id] ?? node.range
             if node is ParagraphNode { paragraph = sourceRange }
             if node is TableCellNode { cell = sourceRange }
-            if node is LinkNode || node is ImageNode { return .skipChildren(node) }
+            if node is LinkNode || node is ImageNode || skipping.contains(node.id) { return .skipChildren(node) }
             guard let text = node as? TextNode, text.text.utf8.contains("[[".utf8) || (includeTags && text.text.utf8.contains(35)), let range = sourceRange,
                   lines.indices.contains(range.lowerBound.line - 1), range.upperBound.line == range.lowerBound.line else { return .unchanged }
             let bytes = lines[range.lowerBound.line - 1].utf8
