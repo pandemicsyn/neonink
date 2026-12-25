@@ -253,10 +253,11 @@ final class MoveReview {
         return "“\(path)” is already taken. Choose another name."
     }
 
-    func staleMessage(for path: String, hadSelections: Bool) -> String {
+    func staleMessage(for path: String?, hadSelections: Bool) -> String {
+        let change = path.map { "“\($0)” changed." } ?? "The library changed."
         let unchanged = rename ? "Nothing was renamed." : "Nothing moved."
         let nextStep = hadSelections ? "Check the links again and reselect any updates." : "Check the links again."
-        return "“\(path)” changed. \(unchanged) \(nextStep)"
+        return "\(change) \(unchanged) \(nextStep)"
     }
 
     private func validateDestinationName() -> String? {
@@ -325,6 +326,32 @@ final class MoveReview {
         }
     }
 
+    private func invalidate(changedPath: String?) {
+        error = staleMessage(for: changedPath, hadSelections: !repairs.isEmpty)
+        impact = nil
+        repairs.removeAll()
+    }
+
+    /// A late change can surface in the ready check, selected edits or locked
+    /// validation. Only pre-move conflicts throw. A committed move reports any
+    /// unfinished repairs in MoveResult instead of reopening the sheet.
+    func reviewAndCommit(
+        present: () async -> Bool,
+        commit: (LinkImpact, Set<Int>) async throws -> LinkImpact.MoveResult
+    ) async throws -> (impact: LinkImpact, repairs: Set<Int>, outcome: LinkImpact.MoveResult)? {
+        while await present(), let impact {
+            do {
+                let outcome = try await commit(impact, repairs)
+                return (impact, repairs, outcome)
+            } catch let stale as LinkImpact.StalePreview {
+                invalidate(changedPath: stale.path)
+            } catch ItemOperationError.changed {
+                invalidate(changedPath: nil)
+            }
+        }
+        return nil
+    }
+
     func confirm(_ finish: @escaping () -> Void) {
         guard let impact, !busy else { return }
         error = nil
@@ -332,17 +359,15 @@ final class MoveReview {
         task = Task {
             defer { busy = false }
             do {
-                let check = Task.detached(priority: .userInitiated) { try impact.validate() }
+                let paths = Set(impact.selected(repairs).keys)
+                let check = Task.detached(priority: .userInitiated) { try impact.preflightRepairs(paths) }
                 try await withTaskCancellationHandler { try await check.value } onCancel: { check.cancel() }
                 try await store.checkHistory(impact.plan)
-                try await store.editorDraftStore.checkLinkRepairs(Set(impact.selected(repairs).keys), in: library.id)
+                try await store.editorDraftStore.checkLinkRepairs(paths, in: library.id)
                 try Task.checkCancellation()
                 finish()
             } catch let stale as LinkImpact.StalePreview {
-                let hadSelections = !repairs.isEmpty
-                self.impact = nil
-                repairs.removeAll()
-                error = staleMessage(for: stale.path, hadSelections: hadSelections)
+                invalidate(changedPath: stale.path)
             } catch {
                 self.error = previewError(error)
             }
@@ -426,7 +451,7 @@ struct LinkImpactSheet: View {
         .onChange(of: model.busy) {
             if !model.busy, model.impact == nil { selectName() }
         }
-        .onAppear { if !model.rename { model.review() } }
+        .onAppear { if !model.rename, model.error == nil { model.review() } }
     }
 }
 
@@ -465,6 +490,8 @@ private struct LinkDetailsButton: View {
 }
 
 struct LinkImpactList: View {
+    private static let maximumListHeight: CGFloat = 420
+
     let impact: LinkImpact
     let rename: Bool
     @Binding var repairs: Set<Int>
@@ -474,49 +501,15 @@ struct LinkImpactList: View {
             Divider()
             if impact.rows.isEmpty {
                 Label(LinkImpactPresentation.emptyMessage(for: impact), systemImage: impact.skippedItems.isEmpty ? "link" : "exclamationmark.triangle")
+            } else if impact.rows.count <= 3 {
+                // Short lists can still overflow when a long path wraps.
+                ViewThatFits(in: .vertical) {
+                    VStack(alignment: .leading, spacing: 10) { groups }
+                        .fixedSize(horizontal: false, vertical: true)
+                    scrollingGroups
+                }.frame(maxHeight: Self.maximumListHeight)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(LinkImpact.Kind.allCases, id: \.self) { kind in
-                            let rows = impact.rows.filter { $0.kind == kind }
-                            if !rows.isEmpty {
-                                Label {
-                                    Text(LinkImpactPresentation.sectionHeader(for: kind, count: rows.count))
-                                } icon: {
-                                    Image(systemName: symbol(kind))
-                                        .foregroundStyle(kind == .broken ? Color.orange : kind == .changed ? .blue : .green)
-                                }.font(.headline).accessibilityAddTraits(.isHeader)
-                                ForEach(rows) { row in
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        HStack {
-                                            Text(row.source).fontWeight(.medium)
-                                            Spacer()
-                                            LinkDetailsButton(row: row)
-                                        }
-                                        Text(LinkImpactPresentation.rowStatus(for: row, rename: rename))
-                                        if let before = LinkImpactPresentation.beforeDetail(for: row) {
-                                            Text(before).font(.callout).foregroundStyle(.secondary)
-                                        }
-                                        if let after = LinkImpactPresentation.afterDetail(for: row, rename: rename) {
-                                            Text(after).font(.callout)
-                                        }
-                                        if let manualNote = LinkImpactPresentation.manualNote(for: row) {
-                                            Text(manualNote).font(.callout).foregroundStyle(.secondary)
-                                        }
-                                        if let title = LinkImpactPresentation.checkboxTitle(for: row) {
-                                            Toggle(title, isOn: Binding(get: { repairs.contains(row.id) }, set: {
-                                                if $0 { repairs.insert(row.id) } else { repairs.remove(row.id) }
-                                            })).toggleStyle(.checkbox).padding(.top, 2)
-                                                .accessibilityHint(LinkImpactPresentation.checkboxHint(for: row) ?? "")
-                                        }
-                                    }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
-                                        .accessibilityElement(children: .contain)
-                                }
-                            }
-                        }
-                    }.padding(.trailing, 8)
-                }.frame(height: min(420, 36 + CGFloat(impact.rows.count) * 115))
+                scrollingGroups
             }
             if let incomplete = LinkImpactPresentation.incompleteSummary(for: impact, rename: rename) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -542,6 +535,54 @@ struct LinkImpactList: View {
         }
     }
 
+    private var scrollingGroups: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) { groups }
+                .padding(.trailing, 8)
+        }.frame(height: Self.maximumListHeight)
+    }
+
+    private var groups: some View {
+        ForEach(LinkImpact.Kind.allCases, id: \.self) { kind in
+            let rows = impact.rows.filter { $0.kind == kind }
+            if !rows.isEmpty {
+                Label {
+                    Text(LinkImpactPresentation.sectionHeader(for: kind, count: rows.count))
+                } icon: {
+                    Image(systemName: symbol(kind))
+                        .foregroundStyle(kind == .broken ? Color.orange : kind == .changed ? .blue : .green)
+                }.font(.headline).accessibilityAddTraits(.isHeader)
+                ForEach(rows) { row in
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text(row.source).fontWeight(.medium)
+                            Spacer()
+                            LinkDetailsButton(row: row)
+                        }
+                        Text(LinkImpactPresentation.rowStatus(for: row, rename: rename))
+                        if let before = LinkImpactPresentation.beforeDetail(for: row) {
+                            Text(before).font(.callout).foregroundStyle(.secondary)
+                        }
+                        if let after = LinkImpactPresentation.afterDetail(for: row, rename: rename) {
+                            Text(after).font(.callout)
+                        }
+                        if let manualNote = LinkImpactPresentation.manualNote(for: row) {
+                            Text(manualNote).font(.callout).foregroundStyle(.secondary)
+                        }
+                        if let title = LinkImpactPresentation.checkboxTitle(for: row) {
+                            Toggle(title, isOn: Binding(get: { repairs.contains(row.id) }, set: {
+                                if $0 { repairs.insert(row.id) } else { repairs.remove(row.id) }
+                            })).toggleStyle(.checkbox).padding(.top, 2)
+                                .accessibilityHint(LinkImpactPresentation.checkboxHint(for: row) ?? "")
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
+                        .accessibilityElement(children: .contain)
+                }
+            }
+        }
+    }
+
     private func symbol(_ kind: LinkImpact.Kind) -> String {
         switch kind {
         case .broken: "exclamationmark.triangle"
@@ -552,8 +593,7 @@ struct LinkImpactList: View {
 }
 
 extension AppStore {
-    func previewMove(_ id: DocumentID, library: LibraryRecord, directory: String, rename: Bool, window: NSWindow) async -> (LinkImpact, Set<Int>)? {
-        let model = MoveReview(store: self, library: library, source: id, directory: directory, rename: rename)
+    func previewMove(_ model: MoveReview, window: NSWindow) async -> Bool {
         let panel = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
         panel.title = model.verb
         let host = NSHostingView(rootView: LinkImpactSheet(model: model) { [weak window, weak panel] accepted in
@@ -562,7 +602,6 @@ extension AppStore {
         host.sizingOptions = [.minSize, .maxSize, .intrinsicContentSize]
         panel.contentView = host
         panel.setContentSize(host.fittingSize)
-        guard await window.beginSheet(panel) == .OK, let impact = model.impact else { return nil }
-        return (impact, model.repairs)
+        return await window.beginSheet(panel) == .OK
     }
 }

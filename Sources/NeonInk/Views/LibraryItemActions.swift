@@ -632,11 +632,30 @@ extension AppStore {
                 var name = id.fileName
                 let plan: LibraryItemPlan
                 let review: (LinkImpact, Set<Int>)?
+                let remaining: [String]
+                let failureReasons: [String: String]
+                let recovery: TrashRecovery?
                 if action == .move {
+                    recovery = nil
                     guard rename || directory != id.directoryPath else { return }
-                    guard let result = await previewMove(id, library: library, directory: directory, rename: rename, window: window) else { return }
-                    review = result
-                    plan = result.0.plan
+                    let model = MoveReview(store: self, library: library, source: id, directory: directory, rename: rename)
+                    let result = try await model.reviewAndCommit {
+                        await previewMove(model, window: window)
+                    } commit: { impact, repairs in
+                        try checkReady(library)
+                        saveImmediately()
+                        let state = persistence.fileURL
+                        return try await commitReviewedMove(impact.plan) { [self] openNote in
+                            try await performItemWrite(window: window, command: command, name: id.fileName) {
+                                try impact.execute(repairs, stateURL: state, openNote: openNote)
+                            }
+                        }
+                    }
+                    guard let result else { return }
+                    review = (result.impact, result.repairs)
+                    plan = result.impact.plan
+                    remaining = result.outcome.remaining
+                    failureReasons = result.outcome.failureReasons
                 } else {
                     review = nil
                     while true {
@@ -672,23 +691,11 @@ extension AppStore {
                         guard let value = await askName(suggested: suggested, conflict: conflict, window: window) else { return }
                         name = value
                     }
-                }
-                if action == .trash, await confirmationAlert(plan).beginSheetModal(for: window) != .alertFirstButtonReturn { return }
-                try checkReady(library)
-                saveImmediately()
-                let state = persistence.fileURL
-                let recovery = action == .trash ? TrashRecovery(plan: plan, store: self) : nil
-                let remaining: [String]
-                let failureReasons: [String: String]
-                if let (impact, repairs) = review {
-                    let outcome = try await commitReviewedMove(plan) { [self] openNote in
-                        try await performItemWrite(window: window, command: command, name: id.fileName) {
-                            try impact.execute(repairs, stateURL: state, openNote: openNote)
-                        }
-                    }
-                    remaining = outcome.remaining
-                    failureReasons = outcome.failureReasons
-                } else {
+                    if action == .trash, await confirmationAlert(plan).beginSheetModal(for: window) != .alertFirstButtonReturn { return }
+                    try checkReady(library)
+                    saveImmediately()
+                    let state = persistence.fileURL
+                    recovery = action == .trash ? TrashRecovery(plan: plan, store: self) : nil
                     do {
                         let receipt = try await performItemWrite(window: window, command: command, name: id.fileName) {
                             try plan.execute(stateURL: state)

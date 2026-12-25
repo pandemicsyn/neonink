@@ -47,7 +47,12 @@ package struct LinkImpact: Sendable {
         var skippedReasons = [String: SkippedItem.Reason]()
         var caseSensitive = true
 
-        init(_ library: LibraryRecord, collect: (DocumentItem, String) -> Void) throws {
+        private enum ReadResult: Sendable {
+            case checked(revision: String, aliases: [String], links: [String])
+            case skipped(SkippedItem.Reason)
+        }
+
+        init(_ library: LibraryRecord, collect: ((String, [String], [String]) -> Void)? = nil) throws {
             let root = try PinnedFileAccess.openPinnedRoot(for: library)
             defer { root.close() }
             guard PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, pinnedRootFD: root.fd) else { throw ItemOperationError.changed }
@@ -84,25 +89,38 @@ package struct LinkImpact: Sendable {
             attachments = files
             inodes = identities
             skippedReasons = reasons
-            for item in items {
-                try Task.checkCancellation()
+            // The synchronous batches join before the pinned root closes. Workers
+            // retain only parsed references and hashes, never a batch of source text.
+            let preview = collect != nil
+            try SearchDocumentBatches.process(items, serial: false) { item -> ReadResult in
                 let path = item.relativePath
-                documents.insert(path)
                 do {
                     let document = try PinnedFileAccess.readRawUnderPinnedRoot(
                         pinnedRoot: root, library: library, path: path, components: path.unicodeScalars.split(separator: "/").map(String.init),
                         format: item.format, maxBytes: DocumentWriteLimits.default.maxInputBytes
                     )
                     guard document.path == path, let text = String(data: document.data, encoding: .utf8) else {
-                        skippedReasons[path] = .unreadable
-                        continue
+                        return .skipped(.unreadable)
                     }
-                    revisions[path] = document.revision
-                    collect(item, text)
+                    guard preview else { return .checked(revision: document.revision, aliases: [], links: []) }
+                    let markdown = item.format == .markdown
+                    let parsed = markdown ? MarkdownMetadata.parse(text, includeInlineTags: false) : nil
+                    let links = markdown && !text.utf8.contains(91) ? [] : LinkImpact.bodyLinks(parsed?.body ?? text, markdown: markdown)
+                    return .checked(revision: document.revision, aliases: parsed?.metadata.aliases ?? [], links: links)
                 } catch DocumentReadError.fileTooLarge {
-                    skippedReasons[path] = .tooLarge
+                    return .skipped(.tooLarge)
                 } catch {
-                    skippedReasons[path] = .unreadable
+                    return .skipped(.unreadable)
+                }
+            } write: { item, result in
+                let path = item.relativePath
+                documents.insert(path)
+                switch result {
+                case let .checked(revision, aliases, links):
+                    revisions[path] = revision
+                    collect?(path, aliases, links)
+                case .skipped(let reason):
+                    skippedReasons[path] = reason
                 }
             }
         }
@@ -131,21 +149,33 @@ package struct LinkImpact: Sendable {
             attachments = WikiIndex(paths: inventory.attachments.map(moved))
         }
 
-        func targets(_ href: String, _ path: String) -> [String] {
-            if let link = WikiLink.decode(href) {
-                let notes = wiki.targets(link, from: path)
-                return notes.isEmpty ? attachments.targets(link, from: path) : notes
-            }
+        func targets(_ link: WikiLink, _ path: String) -> [String] {
+            let notes = wiki.targets(link, from: path)
+            return notes.isEmpty ? attachments.targets(link, from: path) : notes
+        }
+
+        func candidates(_ href: String, _ path: String) -> [String] {
             let source = DocumentID(libraryID: library.id, relativePath: path)
             return SearchLinkResolver.candidateTargets(forHref: href, from: source, in: library, includeSelf: true, includeAssets: true)
-                .compactMap { documents[caseSensitive ? $0 : $0.lowercased()] }.filter { !$0.isEmpty }.sorted()
+        }
+
+        func document(_ candidate: String) -> String? {
+            documents[caseSensitive ? candidate : candidate.lowercased()]
+        }
+
+        func targets(_ candidates: [String]) -> [String] {
+            candidates.compactMap(document).filter { !$0.isEmpty }.sorted()
         }
     }
 
     private static func links(_ source: String, markdown: Bool) -> [String] {
+        bodyLinks(markdown ? MarkdownMetadata.body(from: source) : source, markdown: markdown)
+    }
+
+    private static func bodyLinks(_ source: String, markdown: Bool) -> [String] {
         var links = [String]()
         if markdown {
-            _ = MarkdownRecordExtractor.extract(source: MarkdownMetadata.body(from: source), fallbackTitle: "", includeImages: true) { links.append($0) }
+            _ = MarkdownRecordExtractor.extract(source: source, fallbackTitle: "", includeImages: true) { links.append($0) }
         } else {
             _ = HTMLRecordExtractor.extract(source: source, fallbackTitle: "", includeImages: true) { links.append($0) }
         }
@@ -157,14 +187,9 @@ package struct LinkImpact: Sendable {
         self.plan = plan
         var aliases = [String: [String]]()
         var references = [String: [String]]()
-        let inventory = try Inventory(plan.library) { item, text in
-            if item.format == .markdown, text.utf8.prefix(6).contains(45) {
-                let names = MarkdownMetadata.parse(text).metadata.aliases
-                if !names.isEmpty { aliases[item.relativePath] = names }
-            }
-            guard text.utf8.contains(91) || item.format == .html else { return }
-            let links = Self.links(text, markdown: item.format == .markdown)
-            if !links.isEmpty { references[item.relativePath] = links }
+        let inventory = try Inventory(plan.library) { path, names, links in
+            if !names.isEmpty { aliases[path] = names }
+            if !links.isEmpty { references[path] = links }
         }
         self.inventory = inventory
         skippedItems = inventory.skippedReasons.map { SkippedItem(path: $0.key, reason: $0.value) }.sorted { $0.path < $1.path }
@@ -176,15 +201,31 @@ package struct LinkImpact: Sendable {
         for source in references.keys.sorted() {
             try Task.checkCancellation()
             let destination = mapping[source] ?? source
+            let sourceID = DocumentID(libraryID: plan.library.id, relativePath: source)
             let links = references[source] ?? []
             var original: String?
             for (order, href) in links.enumerated() {
-                let before = old.targets(href, source)
-                let after = new.targets(href, destination)
+                let wiki = WikiLink.decode(href)
+                let before: [String]
+                let after: [String]
+                if let wiki {
+                    before = old.targets(wiki, source)
+                    after = new.targets(wiki, destination)
+                } else {
+                    // A scanned document has an explicit extension. Skip only
+                    // a single, stationary match in both case-aware inventories.
+                    if source == destination,
+                       let known = SearchLinkResolver.scannedTarget(href, from: sourceID, in: inventory.documents),
+                       mapping[known] == nil, old.document(known) == known, new.document(known) == known { continue }
+                    // Only moving the source can change the candidate paths.
+                    // Always check both inventories, even for missing targets.
+                    let candidates = old.candidates(href, source)
+                    before = old.targets(candidates)
+                    after = new.targets(source == destination ? candidates : new.candidates(href, destination))
+                }
                 let expected = before.map { mapping[$0] ?? $0 }.sorted()
                 let same = expected == after
                 guard !same || expected != before else { continue }
-                let wiki = WikiLink.decode(href)
                 var replacement: String?
                 var targetPath: String?
                 // Replacing a moved file's inode before reconciliation can detach its
@@ -192,14 +233,14 @@ package struct LinkImpact: Sendable {
                 if !same, before.count == 1, after.count <= 1, let target = expected.first,
                    source == destination, skippedItems.isEmpty, wiki == nil, inventory.inodes[source] != nil,
                    mapping[before[0]] == target, inventory.inodes[before[0]] != nil,
-                   case .libraryDocument(let actual, _) = LibraryFileSystem.resolveLink(href: href, from: DocumentID(libraryID: plan.library.id, relativePath: source), in: plan.library),
-                   old.documents[old.caseSensitive ? actual.relativePath : actual.relativePath.lowercased()] == before[0],
+                   case .libraryDocument(let actual, _) = LibraryFileSystem.resolveLink(href: href, from: sourceID, in: plan.library),
+                   old.document(actual.relativePath) == before[0],
                    DocumentFormat.from(fileExtension: (source as NSString).pathExtension) == .markdown,
                    let encoded = (href.hasPrefix("/") ? "/" + target : Self.relativePath(to: target, from: source)).addingPercentEncoding(withAllowedCharacters: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~/"))) {
                     let suffix = href.drop { $0 != "#" && $0 != "?" }
                     let proposed = encoded + String(suffix)
                     if original == nil { original = Self.read(source, plan.library) }
-                    if let original, new.targets(proposed, destination) == expected,
+                    if let original, new.targets(new.candidates(proposed, destination)) == expected,
                        let range = Self.range(href, in: original) {
                         var checked = links
                         checked[order] = proposed
@@ -264,7 +305,10 @@ package struct LinkImpact: Sendable {
         let root = try PinnedFileAccess.openPinnedRoot(for: plan.library, expectedRootIdentity: plan.library.rootIdentity)
         defer { root.close() }
         var info = stat()
-        guard fstatat(root.fd, path, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0,
+        let status = try ICloudDrive.withoutMaterializing {
+            fstatat(root.fd, path, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH)
+        }
+        guard status == 0,
               info.st_ino == inventory.inodes[original], info.st_nlink == 1,
               info.st_flags & UInt32(SF_DATALESS) == 0,
               let text = Self.read(path, plan.library), SearchRecord.contentRevision(for: text) == inventory.revisions[original] else {
@@ -277,8 +321,18 @@ package struct LinkImpact: Sendable {
         package var errorDescription: String? { "“\(path)” changed. Nothing moved. Check the links again and reselect any updates." }
     }
 
+    /// Catch conflicts in selected edits while the sheet is still open. The
+    /// complete inventory is always checked inside the exclusive mutation lock.
+    package func preflightRepairs(_ paths: Set<String>) throws {
+        for path in paths.sorted() {
+            try Task.checkCancellation()
+            do { try verify(path, original: path) }
+            catch { throw StalePreview(path: path) }
+        }
+    }
+
     package func validate() throws {
-        let current = try Inventory(plan.library, collect: { _, _ in })
+        let current = try Inventory(plan.library)
         guard current != inventory else { return }
         let paths = inventory.documents.union(current.documents)
         let changed = paths.first { inventory.revisions[$0] != current.revisions[$0] || inventory.inodes[$0] != current.inodes[$0] }
@@ -332,7 +386,8 @@ package struct LinkImpact: Sendable {
         let paths = repairs.keys.sorted()
         if !paths.isEmpty {
             for path in paths {
-                _ = try edited(path, rows: repairs[path] ?? [])
+                do { _ = try edited(path, rows: repairs[path] ?? []) }
+                catch ItemOperationError.changed { throw StalePreview(path: path) }
                 try drafts.requireNoDraft(DocumentID(libraryID: plan.library.id, relativePath: path))
             }
         }

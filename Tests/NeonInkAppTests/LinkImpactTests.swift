@@ -1,6 +1,7 @@
 import AppKit
 @testable import NeonInk
 @testable import NeonInkCore
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -52,6 +53,189 @@ final class LinkImpactTests: XCTestCase {
         XCTAssertEqual(saved.data, try Data(contentsOf: f.file("Journal/Route.md")))
         XCTAssertEqual(try f.read("Journal/Route.md"), "🌄 [The western plan](../West/Ridge.md#first-light)\r\n")
         XCTAssertEqual(try f.read("Daybreak.md"), original)
+    }
+
+    func testBatchOrderAndPreviouslyMissingTargets() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let paths = (0...SearchDocumentBatches.maximumCount).map { "Journal/Note \($0).md" }.sorted()
+        for path in paths.reversed() {
+            try f.write(path, """
+            ---
+            summary: "[ignored](../West/Brief.md)"
+            ---
+            [[Lighthouse]] [Future](../West/Ridge.md) [[Ridge]]
+            """)
+        }
+        let impact = try LinkImpact(plan: f.plan())
+        XCTAssertEqual(impact.rows.map(\.id), Array(impact.rows.indices))
+        let rows = impact.rows.filter { $0.source.hasPrefix("Journal/Note ") }
+        XCTAssertEqual(rows.map(\.source), paths.flatMap { [$0, $0, $0] })
+        XCTAssertEqual(rows.prefix(3).map(\.link), ["[[Lighthouse]]", "../West/Ridge.md", "[[Ridge]]"])
+        XCTAssertTrue(rows.allSatisfy { $0.after == ["West/Ridge.md"] && $0.replacement == nil })
+        XCTAssertTrue(rows.filter { $0.kind == .changed }.allSatisfy { $0.before.isEmpty })
+        XCTAssertEqual(rows.filter { $0.kind == .changed }.count, paths.count * 2)
+    }
+
+    func testLockedValidationRejectsUnselectedReplacementWithIdenticalBytes() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let impact = try LinkImpact(plan: f.plan())
+        let repair = try XCTUnwrap(impact.rows.first { $0.replacement != nil })
+        let path = "East/Brief.md"
+        try Data(contentsOf: f.file(path)).write(to: f.file(path), options: .atomic)
+        try impact.preflightRepairs([repair.source])
+        XCTAssertThrowsError(try impact.execute([repair.id], stateURL: f.state)) { error in
+            XCTAssertEqual((error as? LinkImpact.StalePreview)?.path, path)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: f.file("West/Brief.md").path))
+        XCTAssertTrue(try f.read(repair.source).contains("../West/Brief.md"))
+    }
+
+    func testPreviewFitsOneLinkAndScrollsFourLinksOrThreeLongPaths() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("Daybreak.md", "No links")
+        let panel = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        defer { panel.close() }
+
+        func listHeight(count: Int) throws -> CGFloat {
+            let impact = try LinkImpact(plan: f.plan())
+            XCTAssertEqual(impact.rows.count, count)
+            let host = NSHostingView(rootView: LinkImpactList(impact: impact, rename: true, repairs: .constant([]))
+                .frame(width: 516).fixedSize(horizontal: false, vertical: true))
+            panel.contentView = host
+            panel.setContentSize(host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            return host.bounds.height
+        }
+
+        let single = try listHeight(count: 1)
+        XCTAssertGreaterThan(single, 100)
+        let label = String(repeating: "Coastal observation station ", count: 7)
+        for number in 1...2 {
+            try f.write("Journal/\(label)\(number).md", "[Plan](../West/Brief.md)")
+        }
+        let wrapped = try listHeight(count: 3)
+        XCTAssertGreaterThan(wrapped, single)
+        try f.write("Journal/Evening.md", "[Evening](../West/Brief.md)")
+        // A blank first candidate would collapse the list to the summary alone.
+        let longer = try listHeight(count: 4)
+        XCTAssertGreaterThan(longer, single)
+        XCTAssertEqual(longer, wrapped, accuracy: 1)
+    }
+
+    func testLockedConflictReopensReviewWithNameAndNoStaleChoices() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let store = AppStore(persistence: PersistenceStore(fileURL: f.state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        let model = MoveReview(
+            store: store, library: f.library,
+            source: DocumentID(libraryID: f.library.id, relativePath: "West/Brief.md"),
+            directory: "West", rename: true
+        )
+        model.stem = "Ridge"
+        model.impact = try LinkImpact(plan: f.plan())
+        try f.write("Another.md", "[[Brief]]")
+        var presentations = 0
+        let result = try await model.reviewAndCommit {
+            presentations += 1
+            guard presentations == 1 else {
+                XCTAssertEqual(model.destination, "West/Ridge.md")
+                XCTAssertNil(model.impact)
+                XCTAssertTrue(model.repairs.isEmpty)
+                XCTAssertEqual(model.error, "“Another.md” changed. Nothing was renamed. Check the links again.")
+                return false
+            }
+            return true
+        } commit: { impact, repairs in
+            try impact.execute(repairs, stateURL: f.state)
+        }
+        XCTAssertNil(result)
+        XCTAssertEqual(presentations, 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: f.file("West/Brief.md").path))
+    }
+
+    func testConfirmedRepairReopensAfterALateEditAndOnlyMovesOnRetry() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let store = AppStore(persistence: PersistenceStore(fileURL: f.state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let scanner = LibrarySnapshotScanner()
+        let snapshot = try await scanner.scanSnapshot(for: f.library).get()
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        let source = DocumentID(libraryID: f.library.id, relativePath: "West/Brief.md")
+        store.toggleFavorite(source)
+        let model = MoveReview(store: store, library: f.library, source: source, directory: "West", rename: true)
+        model.stem = "Ridge"
+        let route = "Journal/Route.md"
+        let revised = try f.read(route) + "New observation.\n"
+        var reviews = 0
+        let result = try await model.reviewAndCommit {
+            reviews += 1
+            guard reviews <= 2 else { return false }
+            if reviews == 2 {
+                XCTAssertEqual(model.stem, "Ridge")
+                XCTAssertNil(model.impact)
+                XCTAssertTrue(model.repairs.isEmpty)
+                XCTAssertEqual(model.error, "“Journal/Route.md” changed. Nothing was renamed. Check the links again and reselect any updates.")
+                XCTAssertTrue(FileManager.default.fileExists(atPath: f.file(source.relativePath).path))
+                XCTAssertEqual(try? f.read(route), revised)
+            }
+            model.review()
+            await model.task?.value
+            guard let preview = model.impact, let update = preview.rows.first(where: { $0.source == route && $0.replacement != nil }) else {
+                XCTFail("Expected a fresh preview with an optional repair.")
+                return false
+            }
+            model.repairs.insert(update.id)
+            var confirmed = false
+            model.confirm { confirmed = true }
+            await model.task?.value
+            return confirmed
+        } commit: { preview, selection in
+            if reviews == 1 { try f.write(route, revised) }
+            return try preview.execute(selection, stateURL: f.state)
+        }
+        let completed = try XCTUnwrap(result)
+        XCTAssertEqual(reviews, 2)
+        XCTAssertEqual(completed.outcome.remaining, [])
+        XCTAssertEqual(try f.read(route), revised.replacingOccurrences(of: "Brief.md", with: "Ridge.md"))
+        store.remapSelection(completed.impact.plan)
+        let latest = try await scanner.scanSnapshot(for: f.library).get()
+        await store.applySuccessfulSnapshot(latest, reconciliation: nil, isInitialBaseline: false)
+        XCTAssertTrue(store.isFavorite(DocumentID(libraryID: f.library.id, relativePath: "West/Ridge.md")))
+    }
+
+    func testLibraryChangeBeforeCommitKeepsMoveDestinationAndCanCancel() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let store = AppStore(persistence: PersistenceStore(fileURL: f.state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        let source = DocumentID(libraryID: f.library.id, relativePath: "West/Brief.md")
+        let model = MoveReview(store: store, library: f.library, source: source, directory: "Journal", rename: false)
+        let preview = try LinkImpact(plan: f.plan(source.relativePath, "Journal/Brief.md"))
+        model.impact = preview
+        model.repairs.insert(try XCTUnwrap(preview.rows.first { $0.replacement != nil }).id)
+        var reviews = 0
+        let result = try await model.reviewAndCommit {
+            reviews += 1
+            return reviews == 1
+        } commit: { _, _ in
+            throw ItemOperationError.changed
+        }
+        XCTAssertNil(result)
+        XCTAssertEqual(reviews, 2)
+        XCTAssertEqual(model.destination, "Journal/Brief.md")
+        XCTAssertNil(model.impact)
+        XCTAssertTrue(model.repairs.isEmpty)
+        XCTAssertEqual(model.error, "The library changed. Nothing moved. Check the links again and reselect any updates.")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: f.file(source.relativePath).path))
     }
 
     func testConcurrentEditStopsBeforeMove() throws {
