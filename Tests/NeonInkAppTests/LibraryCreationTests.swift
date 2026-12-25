@@ -972,8 +972,9 @@ final class LibraryCreationTests: XCTestCase {
         // Unavailable review storage blocks save with clear guidance while keeping draft open.
         let blockedState = base.appendingPathComponent("BlockedReview/state.json")
         let blockedPersistence = PersistenceStore(fileURL: blockedState)
-        try FileManager.default.createDirectory(at: blockedState.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("not a directory".utf8).write(to: blockedPersistence.reviewStorageDirectoryURL)
+        let review = try ReviewInboxStore(storageDirectoryURL: blockedPersistence.reviewStorageDirectoryURL)
+        try FileManager.default.createDirectory(at: review.storageDirectoryURL, withIntermediateDirectories: true)
+        try Data("invalid review data".utf8).write(to: review.stateFileURL)
         let blockedStore = AppStore(persistence: blockedPersistence, autoLaunchRestore: false)
         defer { blockedStore.shutdownMonitoring() }
         XCTAssertNil(blockedStore.reviewInboxStore)

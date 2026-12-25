@@ -133,9 +133,6 @@ import XCTest
             TagBrowser.countFooterNote(failed: false, loaded: true, hasTags: true),
             "The count for #travel includes notes tagged #travel/iceland."
         )
-        XCTAssertEqual(TagBrowser.loadingLabel(isRebuilding: true), "Rebuilding search…")
-        XCTAssertEqual(TagBrowser.findingTagsLabel, "Finding tags…")
-        XCTAssertEqual(TagBrowser.updatingSearchLabel(for: "Harbor"), "Updating search in Harbor…")
         XCTAssertEqual(IndexingProgressView.title(for: "Harbor"), "Updating search in Harbor…")
     }
 

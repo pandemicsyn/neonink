@@ -207,13 +207,13 @@ struct TagBrowser: View {
                     focus = lastFocus == .documents && model.document == nil ? .tags : lastFocus
                 }
             } else {
-                ReaderAurora(accent: colors.accent.swiftUIColor, label: Self.loadingLabel(isRebuilding: store.isRebuildingSearchIndex))
+                ReaderAurora(accent: colors.accent.swiftUIColor, label: store.isRebuildingSearchIndex ? "Rebuilding search…" : "Finding tags…")
             }
             Divider()
             HStack {
                 Group {
                     if let progress = store.indexingProgress(for: nil) {
-                        Text(Self.updatingSearchLabel(for: store.libraryLabel(for: progress.libraryID)))
+                        Text(IndexingProgressView.title(for: store.libraryLabel(for: progress.libraryID)))
                     } else if let note = Self.countFooterNote(
                         failed: model.failed,
                         loaded: key.map { !$0.libraries.isEmpty && model.loaded?.sameScope(as: $0) == true } ?? false,
@@ -339,7 +339,7 @@ struct TagBrowser: View {
                     .focused($focus, equals: .documents)
             }
         } else if store.indexingProgress(for: nil) != nil, model.tree.names.isEmpty {
-            ReaderAurora(accent: colors.accent.swiftUIColor, label: Self.findingTagsLabel)
+            ReaderAurora(accent: colors.accent.swiftUIColor, label: "Finding tags…")
         } else if model.tree.names.isEmpty {
             ContentUnavailableView {
                 Label("No Tags Yet", systemImage: "tag")
@@ -363,15 +363,6 @@ struct TagBrowser: View {
 
     static let emptyLibraryDescription = "Type #travel in a note and save it. Your tag will appear here."
     static let nestedCountExplanation = "The count for #travel includes notes tagged #travel/iceland."
-    static let findingTagsLabel = "Finding tags…"
-
-    static func loadingLabel(isRebuilding: Bool) -> String {
-        isRebuilding ? "Rebuilding search…" : "Loading tags"
-    }
-
-    static func updatingSearchLabel(for libraryName: String) -> String {
-        "Updating search in \(libraryName)…"
-    }
 
     static func countFooterNote(failed: Bool, loaded: Bool, hasTags: Bool) -> String? {
         guard !failed, loaded, hasTags else { return nil }
