@@ -8,12 +8,17 @@ public enum WorkspaceDocumentList {
 
     public static func documents(
         in selectedSidebar: SidebarSelection, filter listFilterQuery: String,
-        libraries: [LibraryRecord], documentsByLibrary: [UUID: [DocumentItem]]
+        libraries: [LibraryRecord], documentsByLibrary: [UUID: [DocumentItem]], favorites: Set<DocumentID> = [],
+        libraryLabels: [UUID: String] = [:]
     ) -> [DocumentItem] {
         let baseItems: [DocumentItem]
         switch selectedSidebar {
         case .allLibraries:
             baseItems = libraries.flatMap { documentsByLibrary[$0.id] ?? [] }
+        case .favorites:
+            baseItems = libraries.flatMap { library in
+                (documentsByLibrary[library.id] ?? []).filter { favorites.contains($0.id) }
+            }
         case .library(let libID):
             baseItems = documentsByLibrary[libID] ?? []
         case .folder(let libID, let relPath):
@@ -28,6 +33,7 @@ public enum WorkspaceDocumentList {
         return baseItems.filter { item in
             item.fileName.lowercased().contains(trimmedFilter) ||
                 item.relativePath.lowercased().contains(trimmedFilter) ||
+                (libraryLabels[item.libraryID]?.lowercased().contains(trimmedFilter) ?? false) ||
                 (libraries.first(where: { $0.id == item.libraryID })?.displayName.lowercased().contains(trimmedFilter) ?? false)
         }
     }

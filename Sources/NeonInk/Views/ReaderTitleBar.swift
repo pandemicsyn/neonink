@@ -26,7 +26,20 @@ struct ReaderTitleBar: ToolbarContent {
             }.sharedBackgroundVisibility(.hidden)
         } else if let id = store.currentDocumentID {
             ToolbarItem(placement: .principal) {
-                titleMenu(id)
+                HStack(spacing: 4) {
+                    titleMenu(id)
+                    if store.activeFavoriteTarget == id {
+                        let favorite = store.isFavorite(id)
+                        let action = favorite ? "Remove from Favorites" : "Add to Favorites"
+                        Button(action, systemImage: favorite ? "star.fill" : "star") { store.toggleFavorite(id) }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(favorite ? store.activeColors.accent.swiftUIColor : Color.secondary)
+                            .help(action + " (⌘D)")
+                            .accessibilityLabel(action)
+                            .accessibilityAddTraits(favorite ? .isSelected : [])
+                    }
+                }
             }
             .sharedBackgroundVisibility(.hidden)
             if store.isDistractionFree {

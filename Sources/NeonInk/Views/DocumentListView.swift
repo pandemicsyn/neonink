@@ -15,6 +15,7 @@ struct DocumentListView: View {
 
     private var scopeTitle: String {
         switch store.documentScope {
+        case .favorites: return "Favorites"
         case .allLibraries:
             return "All Libraries"
         case .library(let id):
@@ -47,7 +48,7 @@ struct DocumentListView: View {
         let selectedID = isFilterFocused && target == nil ? Self.selection(in: documents, preferred: keyboardSelection) : owner
         let accessibilityID = Self.accessibilitySelection(highlighted: selectedID, open: store.noteDrafts.active == nil ? store.currentDocumentID : nil)
         let duplicates = store.duplicateFileNamesInVisibleList
-        let isAllLibraries = (store.documentScope == .allLibraries)
+        let isAllLibraries = (store.documentScope.libraryID == nil)
 
         return VStack(spacing: 0) {
             header(documents: documents, duplicates: duplicates, colors: colors, proxy: proxy)
@@ -63,6 +64,8 @@ struct DocumentListView: View {
                 Spacer()
             } else if store.libraries.isEmpty {
                 noLibrariesEmptyState(colors: colors)
+            } else if documents.isEmpty, store.documentScope == .favorites {
+                favoritesEmptyState(colors: colors)
             } else if documents.isEmpty, let context = store.folderContext {
                 FolderContentsView(store: store, context: context)
                     .id(context.source)
@@ -98,6 +101,7 @@ struct DocumentListView: View {
                             DocumentRowView(
                                 item: item,
                                 libraryName: libraryName,
+                                isFavorite: store.isFavorite(item.id),
                                 isOpen: store.noteDrafts.active == nil && store.currentDocumentID == item.id && (!item.isCloudOnly || store.loadedDocument?.id == item.id),
                                 isKeyboardFocused: selectedID == item.id,
                                 isAccessibilitySelected: accessibilityID == item.id,
@@ -252,7 +256,7 @@ struct DocumentListView: View {
             for: item, from: previous, to: index, count: documents.count,
             libraryName: store.libraryLabel(for: item.libraryID),
             isDuplicate: duplicates.contains(item.fileName.lowercased()),
-            isAllLibraries: store.documentScope == .allLibraries
+            isAllLibraries: store.documentScope.libraryID == nil
         ) {
             AccessibilityNotification.Announcement(message).post()
         }
@@ -333,6 +337,31 @@ struct DocumentListView: View {
     }
 
     // MARK: - Empty States
+
+    private func favoritesEmptyState(colors: ThemePaletteColors) -> some View {
+        let filtered = !store.listFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let offline = store.favorites.keys.contains { store.offlineLibraryIDs.contains($0.libraryID) }
+        let scanning = store.favorites.keys.contains { store.scanningLibraryIDs.contains($0.libraryID) }
+        let hidden = !store.favorites.isEmpty
+        return VStack(spacing: 10) {
+            Image(systemName: "star").font(.system(size: 28, weight: .light)).accessibilityHidden(true)
+            Text(filtered ? "No favorites match" : hidden ? "No favorites available" : "No favorites yet")
+                .font(.headline).foregroundStyle(colors.text.swiftUIColor)
+            if filtered {
+                Button("Clear Filter") { store.listFilterQuery = "" }
+            } else if scanning {
+                ProgressView("Checking libraries…").controlSize(.small)
+            } else {
+                Text(offline ? "Reconnect your libraries to see their favorites." : hidden ? "Check your library exclusions and folder availability." : "Click the star beside a document’s title or press ⌘D to keep it here.")
+                    .font(.callout).frame(maxWidth: 220)
+                Button("Browse All Libraries") { store.selectSidebar(.allLibraries) }
+            }
+        }
+        .multilineTextAlignment(.center)
+        .foregroundStyle(colors.mutedText.swiftUIColor)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(20)
+    }
 
     private func noLibrariesEmptyState(colors: ThemePaletteColors) -> some View {
         VStack(spacing: 12) {
@@ -463,6 +492,7 @@ struct DocumentListView: View {
 private struct DocumentRowView: View {
     let item: DocumentItem
     let libraryName: String
+    let isFavorite: Bool
     let isOpen: Bool
     let isKeyboardFocused: Bool
     let isAccessibilitySelected: Bool
@@ -485,6 +515,11 @@ private struct DocumentRowView: View {
                             .font(.body.weight(.semibold))
                             .lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 0)
+                        if isFavorite {
+                            Image(systemName: "star.fill").font(.caption)
+                                .foregroundStyle(colors.mutedText.swiftUIColor)
+                                .accessibilityHidden(true)
+                        }
                         if item.isCloudOnly {
                             Image(systemName: "icloud.and.arrow.down")
                                 .foregroundStyle(colors.mutedText.swiftUIColor)

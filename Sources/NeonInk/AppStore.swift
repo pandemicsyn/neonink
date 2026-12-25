@@ -119,6 +119,8 @@ public final class AppStore {
     public var offlineLibraryIDs: Set<UUID> = [] { didSet { validateNoteLocations() } }
     public var scanningLibraryIDs: Set<UUID> = []
 
+    var favorites: [DocumentID: DocumentFavorite] = [:]
+    var trashedFavorites: [DocumentID: DocumentFavorite] = [:]
     public var selectedSidebar: SidebarSelection = .allLibraries {
         didSet { if selectedSidebar != oldValue { leaveItemContext() } }
     }
@@ -676,6 +678,7 @@ public final class AppStore {
         )
         self.libraries = snapshot.libraries
         self.selectedSidebar = snapshot.selectedSidebar
+        self.favorites = snapshot.favorites
         self.currentDocumentID = snapshot.currentDocument
         self.appearance = snapshot.appearance
         if let value = snapshot.pinnedInspector, let tab = ReaderInspectorTab(rawValue: value) {
@@ -1161,6 +1164,7 @@ public final class AppStore {
         scanningLibraryIDs.remove(libraryID)
         offlineLibraryIDs.remove(libraryID)
         let previousFolders = latestSnapshotsByLibrary[libraryID]?.folders
+        reconcileFavorites(snapshot, library: libraries[libIndex], renamed: effectiveReconciliation?.renamed ?? [:])
         latestSnapshotsByLibrary[libraryID] = snapshot
         applyingItemScans[libraryID, default: 0] += 1
         defer {
@@ -1434,7 +1438,7 @@ public final class AppStore {
         libraryBaselines: [UUID: LibraryBaseline]
     ) throws {
         persistTask?.cancel()
-        let snapshot = AppStateSnapshot(
+        var snapshot = AppStateSnapshot(
             libraries: libraries,
             selectedSidebar: selectedSidebar,
             currentDocument: currentDocument,
@@ -1445,6 +1449,9 @@ public final class AppStore {
             lastSeenAppVersion: whatsNewUpgradeState.lastSeenAppVersion,
             pendingWhatsNewVersion: whatsNewUpgradeState.pendingWhatsNewVersion
         )
+        for (id, favorite) in favorites where libraries.first(where: { $0.id == id.libraryID })?.rootIdentity?.matches(favorite.root) == true {
+            snapshot.favorites[id] = favorite.afterSaves(in: id.libraryID)
+        }
         try persistence.save(snapshot)
         publishSharedCatalogIfChanged(libraries)
     }
@@ -2590,6 +2597,7 @@ public final class AppStore {
             return
         }
 
+        discardFavorites(in: id)
         libraries = candidateLibraries
         documentsByLibrary[id] = nil
         folderTreesByLibrary[id] = nil
@@ -2747,7 +2755,10 @@ public final class AppStore {
 
     public var visibleDocuments: [DocumentItem] {
         WorkspaceDocumentList.documents(
-            in: documentScope, filter: listFilterQuery, libraries: libraries, documentsByLibrary: documentsByLibrary
+            in: documentScope, filter: listFilterQuery, libraries: libraries, documentsByLibrary: documentsByLibrary,
+            favorites: documentScope == .favorites ? Set(favorites.keys.filter(isFavorite)) : [],
+            libraryLabels: documentScope == .favorites && !listFilterQuery.isEmpty
+                ? Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, libraryLabel(for: $0.id)) }) : [:]
         )
     }
 
