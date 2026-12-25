@@ -131,6 +131,23 @@ final class BearImportTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: image), Data("image".utf8))
     }
 
+    func testTextBundleBodyIgnoresBackupBesideMarkdown() throws {
+        try put("Note.textbundle/text.md", "Keep")
+        try put("Note.textbundle/text.backup.md", "Backup")
+        let plan = try BearImport.preview(source: source, destination: destination)
+        XCTAssertEqual(plan.paths, ["Note.md"])
+        try plan.commit()
+        XCTAssertEqual(try String(contentsOf: destination.appendingPathComponent("Note.md"), encoding: .utf8), "Keep")
+    }
+
+    func testTextBundleBodyAcceptsMkd() throws {
+        try put("Note.textbundle/text.mkd", "Mkd note")
+        let plan = try BearImport.preview(source: source, destination: destination)
+        XCTAssertEqual(plan.paths, ["Note.md"])
+        try plan.commit()
+        XCTAssertEqual(try String(contentsOf: destination.appendingPathComponent("Note.md"), encoding: .utf8), "Mkd note")
+    }
+
     func testBundleRetryAndCleanupFailure() throws {
         try put("A.textbundle/text.markdown", "Hi")
         let plan = try BearImport.preview(source: source.appendingPathComponent("A.textbundle"), destination: destination)

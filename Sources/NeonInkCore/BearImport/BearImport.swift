@@ -87,7 +87,11 @@ public enum BearImport {
                     metadata = values
                 }
             }
-            let bodies = entries.filter { $0 == bundle + "/text.md" || $0 == bundle + "/text.markdown" }
+            let bodies = entries.filter { entry in
+                let path = entry as NSString
+                return path.deletingPathExtension == bundle + "/text"
+                    && DocumentFormat.from(fileExtension: path.pathExtension) == .markdown
+            }
             let path = bodies.first ?? bundle + "/text.md"
             let name = ((backup ? (bundle as NSString).lastPathComponent : bundle) as NSString).deletingPathExtension
             try plan.addNote(path, preferred: name + ".md", metadata: metadata, includeArchived: includeArchived, includeTrashed: includeTrashed)
@@ -134,7 +138,7 @@ public enum BearImport {
     }
 
     static func isMarkdown(_ path: String) -> Bool {
-        ["md", "markdown"].contains((path as NSString).pathExtension.lowercased())
+        DocumentFormat.from(fileExtension: (path as NSString).pathExtension) == .markdown
     }
 }
 
