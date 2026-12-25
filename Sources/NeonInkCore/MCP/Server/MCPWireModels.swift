@@ -4,6 +4,7 @@ public enum MCPToolName: String, CaseIterable, Codable, Equatable, Hashable, Sen
     case listLibraries = "list_libraries"
     case listDocuments = "list_documents"
     case search
+    case getMetadata = "get_metadata"
     case getOutline = "get_outline"
     case readDocument = "read_document"
     case readSection = "read_section"
@@ -309,6 +310,7 @@ public struct MCPWireDocumentSummary: Equatable, Hashable, Sendable {
     public let sizeBytes: Int64
     public let modifiedAt: Date?
     public let revision: String?
+    public let availability: MCPDocumentAvailability?
 
     public init(
         libraryID: UUID,
@@ -317,7 +319,8 @@ public struct MCPWireDocumentSummary: Equatable, Hashable, Sendable {
         format: DocumentFormat,
         sizeBytes: Int64,
         modifiedAt: Date? = nil,
-        revision: String? = nil
+        revision: String? = nil,
+        availability: MCPDocumentAvailability? = nil
     ) {
         self.libraryID = libraryID
         self.path = path
@@ -326,6 +329,7 @@ public struct MCPWireDocumentSummary: Equatable, Hashable, Sendable {
         self.sizeBytes = sizeBytes
         self.modifiedAt = modifiedAt
         self.revision = revision
+        self.availability = availability
     }
 }
 
@@ -338,6 +342,7 @@ extension MCPWireDocumentSummary: Codable {
         case sizeBytes = "size_bytes"
         case modifiedAt = "modified_at"
         case revision
+        case availability
     }
 
     public init(from decoder: Decoder) throws {
@@ -349,6 +354,7 @@ extension MCPWireDocumentSummary: Codable {
         self.sizeBytes = try container.decode(Int64.self, forKey: .sizeBytes)
         self.modifiedAt = try container.decodeIfPresent(Date.self, forKey: .modifiedAt)
         self.revision = try container.decodeIfPresent(String.self, forKey: .revision)
+        self.availability = try container.decodeIfPresent(MCPDocumentAvailability.self, forKey: .availability)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -360,6 +366,7 @@ extension MCPWireDocumentSummary: Codable {
         try container.encode(sizeBytes, forKey: .sizeBytes)
         try container.encodeIfPresent(modifiedAt, forKey: .modifiedAt)
         try container.encodeIfPresent(revision, forKey: .revision)
+        try container.encodeIfPresent(availability, forKey: .availability)
     }
 }
 

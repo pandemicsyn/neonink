@@ -1,5 +1,12 @@
 import Foundation
 
+/// Only confirmed provider states are reported. An unreadable file is not necessarily in iCloud.
+public enum MCPDocumentAvailability: String, Codable, Sendable {
+    case local
+    case cloudOnly = "cloud_only"
+    case downloading
+}
+
 /// Summary metadata for a discovered document in an authorized library.
 public struct MCPDocumentSummary: Codable, Equatable, Hashable, Sendable {
     public let libraryID: UUID
@@ -9,6 +16,8 @@ public struct MCPDocumentSummary: Codable, Equatable, Hashable, Sendable {
     public let byteCount: Int64
     public let modifiedAt: Date?
     public let revision: String?
+    /// Nil when the caller requested an inventory without checking the file.
+    public let availability: MCPDocumentAvailability?
 
     public init(
         libraryID: UUID,
@@ -17,7 +26,8 @@ public struct MCPDocumentSummary: Codable, Equatable, Hashable, Sendable {
         format: DocumentFormat,
         byteCount: Int64,
         modifiedAt: Date? = nil,
-        revision: String? = nil
+        revision: String? = nil,
+        availability: MCPDocumentAvailability? = nil
     ) {
         self.libraryID = libraryID
         self.path = path
@@ -26,6 +36,7 @@ public struct MCPDocumentSummary: Codable, Equatable, Hashable, Sendable {
         self.byteCount = byteCount
         self.modifiedAt = modifiedAt
         self.revision = revision
+        self.availability = availability
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -36,6 +47,7 @@ public struct MCPDocumentSummary: Codable, Equatable, Hashable, Sendable {
         case byteCount = "byte_count"
         case modifiedAt = "modified_at"
         case revision
+        case availability
     }
 }
 

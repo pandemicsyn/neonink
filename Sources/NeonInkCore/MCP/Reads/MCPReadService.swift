@@ -193,6 +193,7 @@ public enum MCPReadService {
 
         for entry in pageSlice {
             var revision: String?
+            var availability: MCPDocumentAvailability?
             if includeRevisions {
                 let pinnedRoot: MCPFileAccess.PinnedRoot
                 if let existing = pinnedByLibrary[entry.library.id] {
@@ -211,7 +212,12 @@ public enum MCPReadService {
                 )
                 // A confirmed offloaded file still occupies its page in the listing. Never
                 // manufacture a revision, or turn an unrelated read failure into a summary.
-                if revision == nil, !ICloudDrive.current.metadata(in: entry.library, relativePath: entry.file.relativePath).needsDownload {
+                if revision != nil {
+                    availability = .local
+                } else if let cloud = offloadedDocument(in: entry.library, path: entry.file.relativePath),
+                          cloud.path == entry.file.relativePath {
+                    availability = cloud.availability
+                } else {
                     incomplete = true
                     continue
                 }
@@ -225,7 +231,8 @@ public enum MCPReadService {
                     format: entry.file.format,
                     byteCount: entry.file.fileSize,
                     modifiedAt: entry.file.modifiedAt,
-                    revision: revision
+                    revision: revision,
+                    availability: availability
                 )
             )
         }
@@ -236,6 +243,32 @@ public enum MCPReadService {
             hasMore: hasMore,
             incomplete: incomplete
         )
+    }
+
+    /// A stub has no local bytes or revision. Check its logical path and provider status
+    /// together under the original library identity and the current exclusions.
+    package static func offloadedDocument(
+        in library: LibraryRecord, path: String
+    ) -> (path: String, format: DocumentFormat, availability: MCPDocumentAvailability)? {
+        guard let (_, format) = try? MCPFileAccess.validateDocumentPath(path, exclusions: library.exclusions),
+              let (item, metadata) = try? ICloudDrive.current.snapshot(library, path),
+              metadata.needsDownload else { return nil }
+        return (item.relativePath, format, metadata.availability == .downloading ? .downloading : .cloudOnly)
+    }
+
+    /// Derive only the recognized public fields from the same pinned bytes used for the revision.
+    package static func metadata(for raw: MCPRawDocument) throws -> (title: String, tags: [String], aliases: [String]) {
+        let fallback = fallbackTitle(forPath: raw.path)
+        guard let source = String(data: raw.data, encoding: .utf8) else {
+            throw MCPReadError.invalidUTF8(path: raw.path)
+        }
+        switch raw.format {
+        case .markdown:
+            let fields = MarkdownMetadata.extract(from: source)
+            return (MCPMarkdownSectionParser.firstTitle(in: raw.data) ?? fallback, fields.tags, fields.aliases)
+        case .html:
+            return (MCPHTMLTextExtractor.extract(from: source, fallbackTitle: fallback).title, [], [])
+        }
     }
 
     // MARK: - Outline

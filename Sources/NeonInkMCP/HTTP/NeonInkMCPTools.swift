@@ -182,21 +182,23 @@ enum NeonInkMCPTools {
             let response = try await handler.search(request)
             return try makeToolSuccessResult(response)
 
-        case .getOutline:
+        case .getMetadata, .getOutline:
             try MCPArgumentValidator.validateAllowedKeys(
                 arguments,
                 allowed: ["library_id", "path"]
             )
-            let request = MCPGetOutlineRequest(
-                libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
-                path: try MCPArgumentValidator.requiredDocumentPath(
-                    "path",
-                    in: arguments,
-                    allowedFormats: .markdownOrHTML,
-                    maxBytes: limits.maxPathBytes
-                )
+            let libraryID = try MCPArgumentValidator.requiredUUID("library_id", in: arguments)
+            let path = try MCPArgumentValidator.requiredDocumentPath(
+                "path",
+                in: arguments,
+                allowedFormats: .markdownOrHTML,
+                maxBytes: limits.maxPathBytes
             )
-            let response = try await handler.getOutline(request)
+            if tool == .getMetadata {
+                let response = try await handler.getMetadata(.init(libraryID: libraryID, path: path))
+                return try makeToolSuccessResult(response)
+            }
+            let response = try await handler.getOutline(.init(libraryID: libraryID, path: path))
             return try makeToolSuccessResult(response)
 
         case .readDocument:

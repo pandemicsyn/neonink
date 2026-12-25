@@ -74,7 +74,26 @@ final class ICloudLocalAccessTests: XCTestCase {
                 XCTAssertEqual(response.truncated, offset < 2)
                 XCTAssertEqual(response.documents.map(\.path), [name])
                 XCTAssertEqual(response.documents.first?.revision != nil, name == "Local.md")
+                XCTAssertEqual(response.documents.first?.availability, name == "Local.md" ? .local : .cloudOnly)
                 guard name != "Local.md" else { continue }
+                let metadata = try await handler.getMetadata(.init(libraryID: id, path: name))
+                XCTAssertEqual(metadata.path, name)
+                XCTAssertEqual(metadata.availability, .cloudOnly)
+                XCTAssertNil(metadata.revision)
+                XCTAssertNil(metadata.title)
+                XCTAssertNil(metadata.sizeBytes)
+                XCTAssertNil(metadata.modifiedAt)
+                XCTAssertNil(metadata.tags)
+                XCTAssertNil(metadata.aliases)
+                XCTAssertNotNil(metadata.noteURL)
+                do {
+                    _ = try await handler.readDocument(.init(libraryID: id, path: name))
+                    XCTFail("Reading a stub must not return document contents")
+                } catch let error as MCPToolExecutionError {
+                    XCTAssertEqual(error.code, .serviceUnavailable)
+                    XCTAssertTrue(error.message.contains("iCloud"))
+                    XCTAssertNil(error.currentRevision)
+                }
                 for preview in [true, false] {
                     do {
                         _ = try await handler.createDocument(.init(libraryID: id, path: name, content: "New", preview: preview))
@@ -84,6 +103,41 @@ final class ICloudLocalAccessTests: XCTestCase {
                         XCTAssertNil(error.currentRevision)
                     }
                 }
+            }
+        }
+    }
+
+    func testMetadataDistinguishesDownloadFromMissingFileAndRechecksReadGrant() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let id = fixture.library.id
+        let state = fixture.state
+        try PersistenceStore(fileURL: state).save(AppStateSnapshot(libraries: [fixture.library]))
+        try MCPAccessStore(stateURL: state).setAccessLevel(.readOnly, for: id)
+        let handler = MCPLiveToolHandler(stateURL: state)
+        let request = MCPGetMetadataRequest(libraryID: id, path: "Cloud.md")
+        try await ICloudDrive.$current.withValue(provider(["Cloud.md", "Missing.md"], availability: .downloading)) {
+            let list = try await handler.listDocuments(.init(libraryID: id))
+            XCTAssertEqual(list.documents.map(\.availability), [.downloading, .local])
+            let metadata = try await handler.getMetadata(request)
+            XCTAssertEqual(metadata.availability, .downloading)
+            XCTAssertNil(metadata.revision)
+            do {
+                _ = try await handler.getMetadata(.init(libraryID: id, path: "Missing.md"))
+                XCTFail("The provider cannot manufacture a document")
+            } catch let error as MCPToolExecutionError {
+                XCTAssertEqual(error.code, .notFound)
+            }
+            var revokingHandler = handler
+            revokingHandler.beforeReadReauthorizationForTesting = {
+                try MCPAccessStore(stateURL: state).setAccessLevel(.off, for: id)
+            }
+            do {
+                _ = try await revokingHandler.getMetadata(request)
+                XCTFail("Revocation must withhold even a stub's availability")
+            } catch let error as MCPToolExecutionError {
+                XCTAssertEqual(error.code, .accessDenied)
+                XCTAssertFalse(error.message.contains("Cloud.md"))
             }
         }
     }

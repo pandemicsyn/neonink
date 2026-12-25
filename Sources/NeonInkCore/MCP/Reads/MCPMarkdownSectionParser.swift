@@ -58,6 +58,11 @@ enum MCPMarkdownSectionParser {
         )
     }
 
+    /// A metadata request already has a revision and needs no byte ranges or section identifiers.
+    static func firstTitle(in data: Data) -> String? {
+        extractHeadings(from: splitUTF8Lines(data: data)).first { $0.level == 1 }?.title
+    }
+
     /// Resolves an opaque, revision-bound `sectionID` to its exact UTF-8 byte range in `data`.
     static func resolveSection(
         in data: Data,

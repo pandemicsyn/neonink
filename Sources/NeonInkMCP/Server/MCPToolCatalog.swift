@@ -9,7 +9,16 @@ public enum MCPToolCatalog {
             listLibrariesTool(),
             listDocumentsTool(limits: limits),
             searchTool(limits: limits),
-            getOutlineTool(limits: limits),
+            documentInfoTool(
+                .getMetadata,
+                description: "Check availability without downloading a file. For local documents get the title, revision, size, modification date, tags and aliases. Markdown notes include a link to open in Neon Ink.",
+                limits: limits
+            ),
+            documentInfoTool(
+                .getOutline,
+                description: "Return the heading outline, revision-bound opaque section identifiers, and current SHA-256 revision of a document.",
+                limits: limits
+            ),
             readDocumentTool(limits: limits),
             readSectionTool(limits: limits),
             getBacklinksTool(limits: limits),
@@ -39,7 +48,7 @@ public enum MCPToolCatalog {
     private static func listDocumentsTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.listDocuments.rawValue,
-            description: "List Markdown and HTML documents in a shared library. Offloaded files can lack a revision. If incomplete is true, some entries were unavailable. Listing never downloads files.",
+            description: "List Markdown and HTML documents and their availability (local, cloud_only or downloading). Only local files have revisions. If incomplete is true, some entries were unavailable. Listing never downloads files.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of an explicitly shared library."),
@@ -100,10 +109,10 @@ public enum MCPToolCatalog {
         )
     }
 
-    private static func getOutlineTool(limits: MCPInputLimits) -> MCP.Tool {
+    private static func documentInfoTool(_ name: MCPToolName, description: String, limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
-            name: MCPToolName.getOutline.rawValue,
-            description: "Return the heading outline, revision-bound opaque section identifiers, and current SHA-256 revision of a document.",
+            name: name.rawValue,
+            description: description,
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of an explicitly shared library."),

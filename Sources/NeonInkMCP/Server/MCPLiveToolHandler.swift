@@ -1,6 +1,7 @@
 import Foundation
 import NeonInkCore
 import struct NeonInkKit.AgentDocumentSubmissions
+import NeonInkLinks
 
 /// Maps MCP requests and responses to authorized reads, agent submissions and shared feedback.
 ///
@@ -84,8 +85,25 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             let library = try accessStore.authorizeRead(libraryID: id)
             // Errors can carry sensitive metadata too, including the current revision.
             let result = Result { try read(library) }
+                .mapError { cloudReadError($0, in: library) }
             _ = try refreshedReadLibrary(library)
             return try result.get()
+        }
+    }
+
+    /// A dataless file and a legacy stub fail differently. Offer the same recovery
+    /// only for a confirmed offloaded document. All results still pass the grant recheck.
+    private func cloudReadError(_ error: Error, in library: LibraryRecord) -> Error {
+        guard let readError = error as? MCPReadError else { return error }
+        switch readError {
+        case .documentNotFound(let path), .unreadableDocument(let path), .fileTooLarge(let path, _, _):
+            guard MCPReadService.offloadedDocument(in: library, path: path) != nil else { return error }
+            return MCPToolExecutionError(
+                code: .serviceUnavailable,
+                message: "This document is in iCloud. Open it in Neon Ink to download it, then try again."
+            )
+        default:
+            return error
         }
     }
 
@@ -108,7 +126,8 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                     format: item.format,
                     sizeBytes: item.byteCount,
                     modifiedAt: item.modifiedAt,
-                    revision: item.revision
+                    revision: item.revision,
+                    availability: item.availability
                 )
             }
             return MCPListDocumentsResponse(
@@ -192,6 +211,31 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             matches: matches,
             truncated: result.truncated
         )
+    }
+
+    public func getMetadata(_ request: MCPGetMetadataRequest) async throws -> MCPGetMetadataResponse {
+        try withReadScope(request.libraryID) { library in
+            func noteURL(_ path: String) -> URL? {
+                NoteLink(library: library.id, path: path, heading: nil).url
+            }
+            if let cloud = MCPReadService.offloadedDocument(in: library, path: request.path) {
+                return MCPGetMetadataResponse(
+                    libraryID: library.id, path: cloud.path, format: cloud.format,
+                    availability: cloud.availability, noteURL: noteURL(cloud.path)
+                )
+            }
+            let raw = try MCPReadService.readRaw(library: library, path: request.path, maxBytes: limits.maxContentBytes)
+            let fields = try MCPReadService.metadata(for: raw)
+            let title = truncateUTF8Scalars(fields.title, maxBytes: 1024)
+            let tags = Array(fields.tags.prefix(256))
+            let aliases = Array(fields.aliases.prefix(64))
+            return MCPGetMetadataResponse(
+                libraryID: raw.libraryID, path: raw.path, format: raw.format, availability: .local,
+                noteURL: noteURL(raw.path), title: title.text, revision: raw.revision,
+                sizeBytes: raw.byteCount, modifiedAt: raw.modifiedAt, tags: tags, aliases: aliases,
+                truncated: title.truncated || fields.tags.count > tags.count || fields.aliases.count > aliases.count
+            )
+        }
     }
 
     public func getOutline(_ request: MCPGetOutlineRequest) async throws -> MCPGetOutlineResponse {

@@ -229,7 +229,8 @@ package struct ICloudDrive: Sendable {
         }
     }
 
-    private func snapshot(_ library: LibraryRecord, _ path: String) throws -> (item: ICloudItem, metadata: ICloudMetadata) {
+    /// Return the path and status of the same verified item, even during a placeholder transition.
+    func snapshot(_ library: LibraryRecord, _ path: String) throws -> (item: ICloudItem, metadata: ICloudMetadata) {
         try Self.withoutMaterializing {
             let item = try ICloudItem(library: library, path: path)
             let metadata = inspectExisting(item.physicalURL)
