@@ -88,9 +88,9 @@ public enum BearImport {
                 }
             }
             let bodies = entries.filter { entry in
-                let prefix = bundle + "/text."
-                guard entry.hasPrefix(prefix), !entry.dropFirst(prefix.count).contains("/") else { return false }
-                return DocumentFormat.from(fileExtension: (entry as NSString).pathExtension) == .markdown
+                let path = entry as NSString
+                return path.deletingPathExtension == bundle + "/text"
+                    && DocumentFormat.from(fileExtension: path.pathExtension) == .markdown
             }
             let path = bodies.first ?? bundle + "/text.md"
             let name = ((backup ? (bundle as NSString).lastPathComponent : bundle) as NSString).deletingPathExtension
