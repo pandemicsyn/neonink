@@ -11,7 +11,7 @@
   <a href="https://neonink.app/">Website</a> ·
   <a href="https://neonink.app/features/">Docs</a> ·
   <a href="https://neonink.app/install/">Installation guide</a><br>
-  <sub>1.0 beta 5 · Apple silicon · macOS 27 or later</sub>
+  <sub>1.0 beta 6 · Apple silicon · macOS 27 or later</sub>
 </p>
 
 **[▶ Watch Second Pour · 25 seconds](https://cdn.jsdelivr.net/gh/pandemicsyn/neonink@main/demo/media/Neon-Ink-Second-Pour.mp4)** — Open a field note, rotate a 3D terrain model (STL), then return to the page and edit it.

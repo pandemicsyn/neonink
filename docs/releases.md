@@ -1,5 +1,27 @@
 # Release notes
 
+## 1.0 beta 6
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 619
+
+Already using Neon Ink? Choose **Neon Ink → Check for Updates…**.
+
+### Open just what you need from iCloud Drive
+
+Add a folder or an Obsidian vault in [iCloud Drive](features.md#icloud-drive). Press **⌘K** to find a note by name, even if it’s still in iCloud. Choose **Download & Open** to read it. You can download an embedded image or file right from the note. Browsing and searching leave the rest in iCloud. Text search covers files already on your Mac.
+
+### Know where your notes will go
+
+**Open Obsidian Vault…** opens your existing files in place. **Import from Bear…** makes Markdown copies in a new folder. If a new note’s name is taken, Neon Ink shows the next available name before you save.
+
+### Catch a link that would open the wrong note
+
+Moving a note can change where a link goes, even when the link still works. For example, a link to `Cove.md` could start opening the copy in Archive instead of the original in Trips. Preview both destinations, then choose which links to update. **Link Details** shows the exact Markdown.
+
+### See which beta you’re running
+
+After installing this update, **About Neon Ink** and **Check for Updates…** show the installed beta number. Earlier versions may still say `1.0.0` while offering this update.
+
 ## 1.0 beta 5
 
 [Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 588
