@@ -2257,16 +2257,30 @@ public final class AppStore {
         case .available(let root):
             canonical = root
         case .unavailable:
-            showBanner("The selected folder could not be opened.", kind: .warning)
+            let rawName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+            let folderName = (rawName.isEmpty || rawName == "/") ? url.path : rawName
+            if folderName.isEmpty {
+                showBanner("We couldn’t open that folder. Check that you can open it in Finder, then try again.", kind: .warning)
+            } else {
+                showBanner("We couldn’t open “\(folderName)”. Check that you can open it in Finder, then try again.", kind: .warning)
+            }
             return nil
         case .overlap(let overlap):
-            showBanner(overlap.explanation, kind: .info)
             switch overlap {
             case .exactDuplicate(let existing):
+                showBanner(overlap.explanation, kind: .info)
                 selectSidebar(.library(existing.id))
             case .insideExisting(let existing, let subpath):
-                selectSidebar(.folder(libraryID: existing.id, relativePath: subpath))
+                let canShow = canShowFolderInSidebar(subpath, in: existing)
+                showBanner(overlap.explanation(canOpenSubpath: canShow), kind: .info)
+                if canShow {
+                    expandDestination(libraryID: existing.id, directory: subpath)
+                    selectSidebar(.folder(libraryID: existing.id, relativePath: subpath))
+                } else {
+                    selectSidebar(.library(existing.id))
+                }
             case .enclosesExisting(let existing):
+                showBanner(overlap.explanation, kind: .info)
                 selectSidebar(.library(existing.id))
             }
             return nil
@@ -2298,6 +2312,23 @@ public final class AppStore {
         return record
     }
 
+    private func canShowFolderInSidebar(_ subpath: String, in library: LibraryRecord) -> Bool {
+        guard !subpath.isEmpty else { return false }
+        var ancestor = ""
+        for part in subpath.unicodeScalars.split(separator: "/") {
+            let component = String(part)
+            if component.hasPrefix(".") { return false }
+            ancestor += (ancestor.isEmpty ? "" : "/") + component
+            if LibraryFileSystem.isPathExcluded(relativePath: ancestor, exclusions: library.exclusions, isDirectory: true) {
+                return false
+            }
+        }
+        if let snapshot = latestSnapshotsByLibrary[library.id] {
+            return snapshot.folders.contains(subpath)
+        }
+        return !offlineLibraryIDs.contains(library.id)
+    }
+
     private func scheduleLibraryMonitoring(_ change: WorkspaceLibraries.MonitoringChange, id: UUID) {
         let generation = monitoringGeneration
         let monitoringReady = ensureMonitoringEventLoopStarted()
@@ -2320,7 +2351,7 @@ public final class AppStore {
             showBanner("Selected folder is unavailable.", kind: .warning)
             return
         case .overlap(let overlap):
-            showBanner(overlap.explanation, kind: .warning)
+            showBanner(overlap.reconnectExplanation, kind: .warning)
             return
         }
 

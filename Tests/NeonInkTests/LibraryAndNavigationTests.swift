@@ -257,6 +257,28 @@ final class LibraryAndNavigationTests: XCTestCase {
             ignoringLibraryID: existingLib.id
         )
         XCTAssertNil(ignoredOverlap)
+
+        // 7. Overlap explanations match plain-language guidance for open and reconnect flows
+        XCTAssertEqual(
+            nestedOverlap?.explanation,
+            "“survey” is already in “MainLib”. We’ve opened it there."
+        )
+        XCTAssertEqual(
+            nestedOverlap?.explanation(canOpenSubpath: false),
+            "This folder is already in “MainLib”. We’ve opened “MainLib”."
+        )
+        XCTAssertEqual(
+            enclosingOverlap?.explanation,
+            "This folder already contains “MainLib”. We opened that library. To add another, choose a separate folder."
+        )
+        XCTAssertEqual(
+            nestedOverlap?.reconnectExplanation,
+            "“survey” is already in “MainLib”. Choose a separate folder to reconnect."
+        )
+        XCTAssertEqual(
+            enclosingOverlap?.reconnectExplanation,
+            "This folder already contains “MainLib”. Choose a separate folder to reconnect."
+        )
     }
 
     // MARK: - Symlink Escape & Path Traversal Rejection

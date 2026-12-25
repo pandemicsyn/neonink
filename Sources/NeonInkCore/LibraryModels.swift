@@ -81,13 +81,31 @@ public enum LibraryOverlap: Equatable, Sendable {
     }
 
     public var explanation: String {
+        explanation(canOpenSubpath: true)
+    }
+
+    public func explanation(canOpenSubpath: Bool) -> String {
         switch self {
         case .exactDuplicate(let existing):
             return "This folder is already added as “\(existing.displayName)”."
         case .insideExisting(let existing, let subpath):
-            return "This folder is already inside “\(existing.displayName)” (\(subpath)). Showing the existing subtree instead."
+            if canOpenSubpath && !subpath.isEmpty {
+                return "“\(subpath)” is already in “\(existing.displayName)”. We’ve opened it there."
+            }
+            return "This folder is already in “\(existing.displayName)”. We’ve opened “\(existing.displayName)”."
         case .enclosesExisting(let existing):
-            return "This folder contains the existing library “\(existing.displayName)”. Showing the existing library instead of indexing it twice."
+            return "This folder already contains “\(existing.displayName)”. We opened that library. To add another, choose a separate folder."
+        }
+    }
+
+    public var reconnectExplanation: String {
+        switch self {
+        case .exactDuplicate(let existing):
+            return "This folder is already added as “\(existing.displayName)”. Choose a separate folder to reconnect."
+        case .insideExisting(let existing, let subpath):
+            return "“\(subpath)” is already in “\(existing.displayName)”. Choose a separate folder to reconnect."
+        case .enclosesExisting(let existing):
+            return "This folder already contains “\(existing.displayName)”. Choose a separate folder to reconnect."
         }
     }
 }

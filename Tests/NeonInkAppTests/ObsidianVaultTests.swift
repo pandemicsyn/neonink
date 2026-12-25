@@ -221,6 +221,165 @@ struct ObsidianVaultTests {
         try fm.moveItem(at: root, to: base.appending(path: "Previous"))
         try fm.createDirectory(at: child, withIntermediateDirectories: true)
         #expect(!nested.open(in: store))
-        #expect(VaultPreview.inspectFolder(child, libraries: [library]).destination == nil)
+        let moved = VaultPreview.inspectFolder(child, libraries: [library])
+        #expect(moved.destination == nil)
+        #expect(moved.isExistingLibrary)
+        #expect(VaultPreview.assurance(for: moved) == "Neon Ink will skip the same files and keep your current agent access settings.")
+        #expect(moved.recovery?.guidance == "Cancel, then choose Reconnect Folder from the library’s sidebar menu.")
+    }
+
+    @Test func `suggestion counts and document summaries use plain singular and plural wording`() throws {
+        // O01: 0, 1, and 2 Obsidian-listed folders.
+        #expect(ObsidianRegistry.suggestionCountLabel(0) == nil)
+        #expect(ObsidianRegistry.suggestionCountLabel(1) == "1 folder listed by Obsidian")
+        #expect(ObsidianRegistry.suggestionCountLabel(2) == "2 folders listed by Obsidian")
+
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // O03: 0 total
+        let empty = VaultPreview.inspectFolder(root, libraries: [])
+        #expect(empty.documentSummary == "No Markdown or HTML files found.")
+        #expect(empty.cloudDocumentsSummary == nil)
+
+        // O03: 1 Markdown note (no 0 HTML noise)
+        try Data("# One".utf8).write(to: root.appending(path: "One.md"))
+        let singleMarkdown = VaultPreview.inspectFolder(root, libraries: [])
+        #expect(singleMarkdown.documentSummary == "1 Markdown note")
+
+        // O03: 4 Markdown notes
+        for index in 2...4 {
+            try Data("# \(index)".utf8).write(to: root.appending(path: "\(index).md"))
+        }
+        let fourMarkdown = VaultPreview.inspectFolder(root, libraries: [])
+        #expect(fourMarkdown.documentSummary == "4 Markdown notes")
+
+        // O03: Mixed Markdown + HTML
+        try Data("<p>Report</p>".utf8).write(to: root.appending(path: "Report.html"))
+        let mixed = VaultPreview.inspectFolder(root, libraries: [])
+        #expect(mixed.documentSummary == "4 Markdown notes · 1 HTML file")
+
+        // O03: HTML-only singular and plural
+        let htmlOnlyRoot = try fixture()
+        defer { try? FileManager.default.removeItem(at: htmlOnlyRoot) }
+        try Data("<p>A</p>".utf8).write(to: htmlOnlyRoot.appending(path: "A.html"))
+        #expect(VaultPreview.inspectFolder(htmlOnlyRoot, libraries: []).documentSummary == "1 HTML file")
+        try Data("<p>B</p>".utf8).write(to: htmlOnlyRoot.appending(path: "B.htm"))
+        #expect(VaultPreview.inspectFolder(htmlOnlyRoot, libraries: []).documentSummary == "2 HTML files")
+    }
+
+    @Test func `optional cloud attachments stay distinct from local unreadable files`() throws {
+        // O05: Only confirmed iCloud files promise a download; neither blocks adding a new vault.
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("# Note".utf8).write(to: root.appending(path: "Note.md"))
+        try Data().write(to: root.appending(path: ".Harbour.jpg.icloud"))
+        try Data("img".utf8).write(to: root.appending(path: "Locked.png"))
+
+        let drive = ICloudDrive { url in
+            let remote = url.pathExtension == "icloud"
+            return ICloudMetadata(isUbiquitous: remote, availability: remote ? .cloudOnly : .local)
+        }
+        let preview = ICloudDrive.$current.withValue(drive) {
+            VaultPreview.inspectFolder(root, libraries: []) { $0.lastPathComponent != "Locked.png" }
+        }
+        #expect(preview.destination != nil)
+        #expect(!preview.isAddingBlocked)
+        #expect(preview.cloudAttachments == ["Harbour.jpg"])
+        #expect(preview.unreadableAttachments == ["Locked.png"])
+        #expect(preview.attachments == ["Harbour.jpg", "Locked.png"])
+        #expect(VaultPreview.unreadableAttachmentNote == "You can open the vault without this file.")
+    }
+
+    @Test func `blocked new vault guidance applies only when adding is blocked`() throws {
+        // O06: Blocked required folder & note vs ordinary cloud note vs existing library.
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appending(path: "Restricted"), withIntermediateDirectories: true)
+        try Data("# Draft".utf8).write(to: root.appending(path: "Draft.md"))
+        try Data().write(to: root.appending(path: ".CloudNote.md.icloud"))
+
+        let blocked = VaultPreview.inspectFolder(root, libraries: []) {
+            $0.lastPathComponent != "Draft.md" && $0.lastPathComponent != "Restricted"
+        }
+        #expect(blocked.destination == nil)
+        #expect(blocked.isAddingBlocked)
+        #expect(blocked.recovery?.headline == "We can’t add this vault yet.")
+        #expect(blocked.recovery?.path == "Draft.md")
+        #expect(
+            blocked.recovery?.guidance
+                == "Open “Draft.md” in Finder and check that it’s downloaded and you can read it. Then choose Check Again."
+        )
+        #expect(blocked.recovery?.additionalPaths == ["Restricted"])
+
+        // An ordinary cloud-only note does not block adding a new vault.
+        let drive = ICloudDrive { url in
+            let remote = url.pathExtension == "icloud"
+            return ICloudMetadata(isUbiquitous: remote, availability: remote ? .cloudOnly : .local)
+        }
+        let cloudOnly = ICloudDrive.$current.withValue(drive) {
+            VaultPreview.inspectFolder(root, libraries: [])
+        }
+        #expect(cloudOnly.destination != nil)
+        #expect(!cloudOnly.isAddingBlocked)
+        #expect(cloudOnly.cloudDocuments == 1)
+        #expect(cloudOnly.cloudDocumentsSummary == "1 in iCloud Drive · Downloads when opened")
+
+        // An existing library with an unreadable item is not blocked from opening.
+        let existingLib = LibraryRecord(displayName: "Field Notes", rootPath: root.path)
+        let existingPreview = VaultPreview.inspectFolder(root, libraries: [existingLib]) {
+            $0.lastPathComponent != "Restricted"
+        }
+        #expect(existingPreview.destination == .existing(.exactDuplicate(existing: existingLib)))
+        #expect(!existingPreview.isAddingBlocked)
+        #expect(existingPreview.recovery?.headline == "1 item couldn’t be read")
+        #expect(
+            existingPreview.recovery?.guidance
+                == "Open “Restricted” in Finder and check that it’s downloaded and you can read it, then choose Check Again. You can still open “Field Notes”."
+        )
+    }
+
+    @Test @MainActor func `enclosing folder aligns guidance with default action and preserves existing sharing settings`() async throws {
+        // O02, O07, O08: New vault assurance vs existing shared library assurance, enclosing advice, and default action.
+        #expect(
+            VaultPreview.assurance(for: nil)
+                == "Opening this vault won’t share it with agents or add requests to your Inbox."
+        )
+
+        let base = try fixture()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let parent = base.appending(path: "Notes Hub")
+        let inner = parent.appending(path: "Field Notes")
+        let skipped = inner.appending(path: "Drafts")
+        try FileManager.default.createDirectory(at: skipped, withIntermediateDirectories: true)
+        try Data("# Keep".utf8).write(to: inner.appending(path: "Keep.md"))
+
+        let store = AppStore(persistence: PersistenceStore(fileURL: base.appending(path: "state.json")), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let library = try #require(store.addLibrary(url: inner))
+        await store.lastMonitoringTask?.value
+        #expect(store.updateLibraryExclusions(id: library.id, exclusions: ["Drafts"]))
+        #expect(store.setMCPAccessLevel(.readWrite, for: library.id))
+
+        let enclosing = VaultPreview.inspectFolder(parent, libraries: store.libraries)
+        #expect(enclosing.destination == .existing(.enclosesExisting(existing: store.libraries[0])))
+        #expect(
+            VaultPreview.assurance(for: enclosing)
+                == "Neon Ink will skip the same files and keep your current agent access settings."
+        )
+        #expect(
+            enclosing.enclosingExplanation(for: store.libraries[0])
+                == "“Notes Hub” contains “Field Notes”. Open “Field Notes” here, or go back to choose a separate folder."
+        )
+        #expect(VaultPreview.openActionTitle(for: store.libraries[0].displayName) == "Open Field Notes")
+        #expect(VaultPreview.openActionTitle(for: "   ") == "Open Existing Library")
+
+        // Opening the enclosing preview opens the existing library and preserves parent, exclusions, and MCP access.
+        #expect(enclosing.open(in: store))
+        #expect(store.libraries.count == 1)
+        #expect(store.libraries.first?.rootPath == inner.path)
+        #expect(store.libraries.first?.exclusions == ["Drafts"])
+        #expect(store.mcpAccessLevel(for: library.id) == .readWrite)
+        #expect(store.selectedSidebar == .library(library.id))
     }
 }

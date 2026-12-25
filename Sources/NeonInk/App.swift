@@ -473,7 +473,7 @@ struct NeonInkCommands: Commands {
             }
             .keyboardShortcut("o", modifiers: [.command, .shift])
 
-            Button("Import Obsidian Vaults…") {
+            Button("Open Obsidian Vault…") {
                 openMainReaderWindow()
                 store.showsVaultImport = true
             }
