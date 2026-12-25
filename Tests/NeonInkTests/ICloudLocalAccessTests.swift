@@ -161,6 +161,37 @@ final class ICloudLocalAccessTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fixture.root.appendingPathComponent("Cloud.md")), fixture.bytes)
     }
 
+    func testCloudRecoveryDoesNotSuggestDownloadingAKnownOversizedFile() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let id = fixture.library.id
+        let path = "Cloud.md"
+        try Data(repeating: 65, count: 4 * 1024 * 1024 + 1).write(to: fixture.root.appendingPathComponent(path))
+        try PersistenceStore(fileURL: fixture.state).save(AppStateSnapshot(libraries: [fixture.library]))
+        try MCPAccessStore(stateURL: fixture.state).setAccessLevel(.readWrite, for: id)
+        let handler = MCPLiveToolHandler(stateURL: fixture.state)
+        try await ICloudDrive.$current.withValue(provider([path])) {
+            let metadata = try await handler.getMetadata(.init(libraryID: id, path: path))
+            XCTAssertEqual(metadata.availability, .cloudOnly)
+            XCTAssertNil(metadata.sizeBytes)
+            for update in [false, true] {
+                do {
+                    if update {
+                        _ = try await handler.updateSection(.init(libraryID: id, path: path,
+                                                                  expectedRevision: String(repeating: "0", count: 64),
+                                                                  sectionID: "trail", content: "Change"))
+                    } else {
+                        _ = try await handler.readDocument(.init(libraryID: id, path: path))
+                    }
+                    XCTFail("Accepted an oversized file")
+                } catch let error as MCPToolExecutionError {
+                    XCTAssertEqual(error.code, .payloadTooLarge)
+                    XCTAssertFalse(error.message.contains("download"))
+                }
+            }
+        }
+    }
+
     func testMetadataDistinguishesDownloadFromMissingFileAndRechecksReadGrant() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

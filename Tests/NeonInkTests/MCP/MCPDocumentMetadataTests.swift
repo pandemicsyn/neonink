@@ -193,9 +193,17 @@ final class MCPDocumentMetadataTests: XCTestCase {
             try await denied { try await handler.readDocument(.init(libraryID: id, path: path)) }
             try await denied { try await handler.getBacklinks(.init(libraryID: id, path: path)) }
             try await denied { try await handler.getComments(.init(libraryID: id, path: path)) }
+            let revision = DocumentRevisionHasher.sha256Hex(data: secret)
+            try await denied {
+                try await handler.replyToComment(.init(libraryID: id, path: path, expectedRevision: revision,
+                                                       threadID: UUID(), body: "Test"))
+            }
+            try await denied {
+                try await handler.requestReview(.init(libraryID: id, path: path, expectedRevision: revision))
+            }
             try await denied { try await handler.createDocument(.init(libraryID: id, path: path, content: "Test")) }
             try await denied {
-                try await handler.updateSection(.init(libraryID: id, path: path, expectedRevision: DocumentRevisionHasher.sha256Hex(data: secret),
+                try await handler.updateSection(.init(libraryID: id, path: path, expectedRevision: revision,
                                                       sectionID: "private", content: "Test", preview: false))
             }
             XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(path)), secret)

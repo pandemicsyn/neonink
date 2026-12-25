@@ -115,7 +115,7 @@ The [folder and vault tests](Tests/NeonInkAppTests/AppStoreReaderAndReviewTests.
 - [x] Let agents browse nested tags, filter by tag and folder, and follow links to notes, headings and aliases in shared libraries.
 - [x] Return saved document metadata and iCloud availability without downloading files. Keep favorites and private notes on this Mac.
 
-The [MCP guide](docs/mcp.md) describes all 15 tools in the source build. [HTTP checks](Tests/NeonInkAppTests/MCPEmbeddedHTTPJourneyTests.swift) verify that starring a note leaves agent results unchanged. Tests also cover [tag counts and backlinks](Tests/NeonInkTests/MCP/Reads/MCPDiscoverySearchBacklinksTests.swift), [hidden files and metadata](Tests/NeonInkTests/MCP/MCPDocumentMetadataTests.swift), [permission changes](Tests/NeonInkTests/MCP/Server/MCPReadScopeTests.swift) and [iCloud recovery](Tests/NeonInkTests/ICloudLocalAccessTests.swift).
+The [MCP guide](docs/mcp.md) describes all 15 tools in the source build. The warnings-as-errors build, Swift suites and release-script tests passed on a Mac mini. [HTTP checks](Tests/NeonInkAppTests/MCPEmbeddedHTTPJourneyTests.swift) verify that starring a note leaves agent results unchanged. Tests also cover [tag counts and backlinks](Tests/NeonInkTests/MCP/Reads/MCPDiscoverySearchBacklinksTests.swift), [hidden files and metadata](Tests/NeonInkTests/MCP/MCPDocumentMetadataTests.swift), [permission changes](Tests/NeonInkTests/MCP/Server/MCPReadScopeTests.swift) and [iCloud recovery](Tests/NeonInkTests/ICloudLocalAccessTests.swift).
 
 **Favorites and collections**
 

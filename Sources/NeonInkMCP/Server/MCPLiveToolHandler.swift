@@ -96,7 +96,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     private func cloudReadError(_ error: Error, in library: LibraryRecord) -> Error {
         guard let readError = error as? MCPReadError else { return error }
         switch readError {
-        case .documentNotFound(let path), .unreadableDocument(let path), .fileTooLarge(let path, _, _):
+        case .documentNotFound(let path), .unreadableDocument(let path):
             guard MCPReadService.offloadedDocument(in: library, path: path) != nil else { return error }
             return Self.downloadRequired
         default:
@@ -118,7 +118,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         guard let libraryID, let path else { return nil }
         switch error {
         case MCPFeedbackError.documentNotFound, MCPFeedbackError.documentUnreadable,
-             MCPReadError.documentNotFound, MCPReadError.unreadableDocument, MCPReadError.fileTooLarge,
+             MCPReadError.documentNotFound, MCPReadError.unreadableDocument,
              MCPWriteError.fileNotFound, MCPWriteError.ioFailure("read", _), MCPWriteError.ioFailure("openat", _):
             break
         default: return nil
