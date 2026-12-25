@@ -1,6 +1,161 @@
 import NeonInkCore
 import SwiftUI
 import Synchronization
+import UniformTypeIdentifiers
+
+enum LibraryCreationMessage {
+    static let maxComponentBytes = 255
+
+    static func forbiddenCharactersMessage(in value: String) -> String? {
+        let scalars = value.unicodeScalars
+        let hasSlashOrColon = scalars.contains("/") || scalars.contains(":")
+        let hasBackslash = scalars.contains("\\")
+        if hasSlashOrColon && hasBackslash {
+            return "Leave out slashes, backslashes, and colons."
+        }
+        if hasSlashOrColon {
+            return "Leave out slashes and colons."
+        }
+        if hasBackslash {
+            return "Leave out backslashes."
+        }
+        return nil
+    }
+
+    static func isParentPathLengthError(reason: String, name: String, directory: String, kind: LibraryCreation) -> Bool {
+        guard !directory.isEmpty else { return false }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let leaf = kind == .note ? NoteBuffer.filename(trimmed) : trimmed
+        guard leaf.utf8.count <= maxComponentBytes else { return false }
+        return reason == "Path component exceeds maximum byte length."
+            || reason == "Path exceeds maximum length."
+            || reason == "Path exceeds maximum directory depth."
+    }
+
+    static func invalidPath(reason: String, name: String, directory: String, kind: LibraryCreation) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return kind == .folder ? "Enter a folder name." : "Type a name or choose Use First Line."
+        }
+        if let forbidden = forbiddenCharactersMessage(in: trimmed) {
+            return forbidden
+        }
+        if reason == "Path must use forward slashes only." {
+            return "Leave out backslashes."
+        }
+        if reason == "Enter one name without / or :." {
+            return "Leave out slashes and colons."
+        }
+        let leaf = kind == .note ? NoteBuffer.filename(trimmed) : trimmed
+        if leaf.utf8.count > maxComponentBytes {
+            return kind == .folder
+                ? "That name is too long. Try a shorter one."
+                : "That file name is too long. Try a shorter one."
+        }
+        if isParentPathLengthError(reason: reason, name: name, directory: directory, kind: kind) {
+            return kind == .folder
+                ? "This folder path is too long. Cancel, then create the folder closer to the top of the library."
+                : "This folder path is too long. Choose a folder closer to the top of the library."
+        }
+        if reason == "Path component exceeds maximum byte length."
+            || reason == "Path exceeds maximum length."
+            || reason == "Path exceeds maximum directory depth." {
+            return kind == .folder
+                ? "That name is too long. Try a shorter one."
+                : "That file name is too long. Try a shorter one."
+        }
+        if reason == "Path must not contain '.' or '..' segments." || trimmed == "." || trimmed == ".." {
+            return kind == .folder ? "Choose a different folder name." : "Choose a different file name."
+        }
+        if reason == "Path must not contain control characters or NUL bytes." {
+            return kind == .folder
+                ? "That name has unsupported characters. Try another name."
+                : "That file name has unsupported characters. Try another name."
+        }
+        return kind == .folder
+            ? "That folder name isn’t valid. Try another name."
+            : "That file name isn’t valid. Try another name."
+    }
+
+    enum ExclusionCause: Equatable {
+        case leadingDot
+        case skippedFolder
+        case skippedName
+    }
+
+    static func exclusionCause(
+        name: String,
+        directory: String,
+        library: LibraryRecord,
+        kind: LibraryCreation
+    ) -> ExclusionCause {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let leaf = kind == .note ? NoteBuffer.filename(trimmed) : trimmed
+        if leaf.unicodeScalars.first == "." {
+            return .leadingDot
+        }
+        if isDirectorySkipped(directory, in: library) {
+            return .skippedFolder
+        }
+        return .skippedName
+    }
+
+    static func excludedPath(
+        name: String,
+        directory: String,
+        library: LibraryRecord,
+        kind: LibraryCreation
+    ) -> (cause: ExclusionCause, message: String) {
+        let cause = exclusionCause(name: name, directory: directory, library: library, kind: kind)
+        switch cause {
+        case .leadingDot:
+            return (cause, "Leave off the period at the start.")
+        case .skippedFolder:
+            return (cause, "Neon Ink skips this folder. Choose another one.")
+        case .skippedName:
+            let message = kind == .folder
+                ? "Neon Ink skips folders with this name. Try another name."
+                : "Neon Ink skips files with this name. Try another name."
+            return (cause, message)
+        }
+    }
+
+    private static func isDirectorySkipped(_ directory: String, in library: LibraryRecord) -> Bool {
+        guard !directory.isEmpty else { return false }
+        let components = directory.unicodeScalars.split(separator: "/").map(String.init)
+        if components.contains(where: { $0.unicodeScalars.first == "." || isPackageComponent($0) }) {
+            return true
+        }
+        var currentURL = library.rootURL
+        for component in components {
+            currentURL = currentURL.appendingPathComponent(component, isDirectory: true)
+            if (try? currentURL.resourceValues(forKeys: [.isPackageKey]))?.isPackage == true {
+                return true
+            }
+        }
+        let draft = LibraryExclusionsDraft(patterns: library.exclusions)
+        let probePath = directory + "/neonink-probe-check"
+        if draft.excludes(relativePath: directory) || draft.excludes(relativePath: probePath) {
+            return true
+        }
+        let isCaseSensitive = (try? library.rootURL.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
+            .volumeSupportsCaseSensitiveNames ?? false
+        if !isCaseSensitive {
+            let lowerDraft = LibraryExclusionsDraft(patterns: library.exclusions.map { $0.lowercased() })
+            if lowerDraft.excludes(relativePath: directory.lowercased())
+                || lowerDraft.excludes(relativePath: probePath.lowercased()) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isPackageComponent(_ component: String) -> Bool {
+        let ext = (component as NSString).pathExtension
+        guard !ext.isEmpty else { return false }
+        return UTType(filenameExtension: ext, conformingTo: .package).map { !$0.isDynamic } ?? false
+    }
+}
 
 /// A write prepared on the main actor can be revoked while it waits for disk
 /// access. The worker checks the captured root again just before publishing.
@@ -37,8 +192,14 @@ final class FolderCreationDraft: Identifiable {
     }
 
     var folderNameError: String? {
-        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter a folder name." }
-        if name.unicodeScalars.contains("/") || name.unicodeScalars.contains(":") { return "Choose a name without / or :." }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "Enter a folder name." }
+        if let forbidden = LibraryCreationMessage.forbiddenCharactersMessage(in: name) { return forbidden }
+        if trimmed == "." || trimmed == ".." { return "Choose a different folder name." }
+        if trimmed.unicodeScalars.first == "." { return "Leave off the period at the start." }
+        if trimmed.utf8.count > LibraryCreationMessage.maxComponentBytes {
+            return "That name is too long. Try a shorter one."
+        }
         return nil
     }
 
@@ -55,7 +216,7 @@ final class FolderCreationDraft: Identifiable {
               current.rootIdentity == library.rootIdentity, current.rootPath == library.rootPath,
               current.exclusions == library.exclusions else {
             permit.revoke()
-            error = "Library changed. Cancel and choose a destination again."
+            error = "This library changed. Cancel, then choose New Folder again where you want it."
             return
         }
     }
@@ -156,11 +317,13 @@ extension AppStore {
         } catch DocumentWriteError.conflict, DocumentWriteError.ioFailure(_, EEXIST), DocumentWriteError.invalidFileType {
             draft.error = "That name is taken. Choose another name."
         } catch DocumentWriteError.invalidPath(let reason) {
-            draft.error = reason
+            draft.error = LibraryCreationMessage.invalidPath(reason: reason, name: draft.name, directory: directory, kind: .folder)
         } catch DocumentWriteError.excludedPath {
-            draft.error = "Choose a name outside hidden folders, packages and library exclusions."
+            draft.error = LibraryCreationMessage.excludedPath(name: draft.name, directory: directory, library: library, kind: .folder).message
+        } catch DocumentWriteError.libraryUnavailable, DocumentWriteError.rootIdentityChanged {
+            draft.error = "This library changed. Cancel, then choose New Folder again where you want it."
         } catch {
-            draft.error = "Couldn’t create here. Check the folder and your write access."
+            draft.error = "We couldn’t create this folder. Check that you can add files here in Finder."
         }
     }
 }

@@ -132,12 +132,26 @@ extension AppStore {
         }
     }
 
+    func noteFolderName(_ location: NoteLocation?) -> String? {
+        guard let location else { return nil }
+        if let folder = location.directory.unicodeScalars.split(separator: "/").last.map(String.init), !folder.isEmpty {
+            return folder
+        }
+        return library(for: location.library.id) == nil ? location.library.displayName : libraryLabel(for: location.library.id)
+    }
+
+    func canReconnectDraftLibrary(_ draft: NoteDraft) -> Bool {
+        guard draft.disconnected, let location = draft.buffer.location else { return false }
+        return NoteDrafts.canReconnect(location, libraries: libraries, offline: offlineLibraryIDs)
+    }
+
     func locate(_ draft: NoteDraft, at location: NoteLocation?, explicit: Bool = true, inferParent: Bool = false) {
         guard !draft.saving else { return }
         let token = UUID()
         draft.probeID = token
         draft.taken = []
         draft.nameError = nil
+        draft.nameErrorBlocksFilename = false
         draft.accessError = nil
         draft.disconnected = false
         draft.buffer.location = location
@@ -149,30 +163,36 @@ extension AppStore {
         guard let location else { return }
         guard creationLibraries.contains(where: location.matches) else {
             draft.disconnected = true
-            draft.accessError = "Folder unavailable. Reconnect or choose a folder."
+            draft.accessError = NoteDrafts.unavailableFolderMessage(for: location, libraries: libraries, offline: offlineLibraryIDs)
             return
         }
         draft.probe = Task {
-            let names = await Task.detached(priority: .userInitiated) {
-                try? LibraryCreation.existingNames(in: location.directory, library: location.library)
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try LibraryCreation.existingNames(in: location.directory, library: location.library) }
             }.value
             guard token == draft.probeID else { return }
             draft.probe = nil
-            guard let names else {
+            let names: (identity: FilesystemIdentity, names: Set<String>)
+            switch result {
+            case .success(let found):
+                names = found
+            case .failure(let error):
                 if inferParent && !draft.disconnected && noteDrafts.active === draft {
                     draft.buffer.location = nil
                     suggestSoleRoot(for: draft, needsConfirmation: true)
                     return
                 }
                 draft.buffer.requiresChoice = true
-                draft.accessError = "Folder changed or unavailable. Choose a folder to continue."
+                draft.accessError = NoteDrafts.probeFailureMessage(
+                    error: error, location: location, libraries: libraries, offline: offlineLibraryIDs
+                )
                 return
             }
             let identity = LibraryRootIdentity(filesystemIdentity: names.identity,
                                                volumeUUID: location.library.rootIdentity?.volumeUUID)
             guard draft.buffer.parent?.matches(identity) != false else {
                 draft.buffer.requiresChoice = true
-                draft.accessError = "Folder changed or unavailable. Choose a folder to continue."
+                draft.accessError = "This folder changed. Check where to save your note and choose the folder again."
                 return
             }
             draft.buffer.parent = identity
@@ -206,15 +226,16 @@ extension AppStore {
         }
         let name = draft.filename
         guard originalLocation == location else {
-            draft.nameError = "Check the suggested folder and save again."
+            draft.accessError = "The folder changed to “\(notePath(location))”. Check it, then save again."
             return
         }
         guard original == name else {
-            draft.nameError = "Filename changed to \(name). Save again to confirm."
+            draft.nameError = "The name changed to “\(name)”. Save again to use it."
+            draft.nameErrorBlocksFilename = false
             return
         }
-        if !draft.buffer.name.isEmpty && (draft.buffer.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.available != name) {
-            draft.nameError = "Choose an unused filename."
+        if draft.hasBlankManualName || draft.hasManualConflict {
+            draft.focusNameRequest += 1
             draft.editingPath = true
             return
         }
@@ -230,7 +251,12 @@ extension AppStore {
             let target = DocumentID(libraryID: library.id, relativePath: location.directory.isEmpty ? name : location.directory + "/" + name)
             guard try await !hasNoteHistory(target, library: library) else {
                 draft.taken.insert(name.lowercased())
-                draft.nameError = "“\(name)” has saved history. Try \(draft.available)."
+                draft.nameError = "“\(name)” has history from an earlier note here. Try “\(draft.available)”."
+                draft.nameErrorBlocksFilename = !draft.buffer.name.isEmpty
+                if !draft.buffer.name.isEmpty {
+                    draft.focusNameRequest += 1
+                    draft.editingPath = true
+                }
                 return
             }
             let path = try await Task.detached(priority: .userInitiated) { [state = persistence.fileURL] in
@@ -241,6 +267,7 @@ extension AppStore {
             guard draft.buffer.text.utf8.elementsEqual(text.utf8) else {
                 draft.taken.insert(name.lowercased())
                 draft.nameError = "Saved \(name). Newer edits remain in this draft."
+                draft.nameErrorBlocksFilename = false
                 return
             }
             noteDrafts.items.removeAll { $0 === draft }
@@ -264,19 +291,51 @@ extension AppStore {
             sourceEditor.newNoteFocus = id
             openDocument(id)
         } catch ItemOperationError.unavailable {
-            draft.accessError = "Can’t check review history. Check review storage before saving."
+            draft.accessError = "Your note is still a draft. We couldn’t check for earlier reviews under this name. Try saving again once reviews are available."
         } catch DocumentWriteError.conflict, DocumentWriteError.ioFailure(_, EEXIST), DocumentWriteError.invalidFileType {
             draft.taken.insert(name.lowercased())
-            draft.nameError = "“\(name)” is taken. Try \(draft.available) and save again."
-        } catch DocumentWriteError.ioFailure(_, ESTALE), DocumentWriteError.fileNotFound {
+            if draft.buffer.name.isEmpty {
+                draft.nameError = "“\(name)” is taken. Save again to use “\(draft.available)”."
+                draft.nameErrorBlocksFilename = false
+            } else {
+                draft.nameError = nil
+                draft.nameErrorBlocksFilename = false
+                draft.focusNameRequest += 1
+                draft.editingPath = true
+            }
+        } catch DocumentWriteError.ioFailure(_, ESTALE), DocumentWriteError.rootIdentityChanged {
             draft.buffer.requiresChoice = true
-            draft.accessError = "Folder changed or unavailable. Choose a folder to continue."
+            draft.accessError = "This folder changed. Check where to save your note and choose the folder again."
+        } catch DocumentWriteError.fileNotFound {
+            draft.buffer.requiresChoice = true
+            draft.accessError = "We can’t reach this folder. Choose another folder."
+        } catch DocumentWriteError.libraryUnavailable {
+            draft.disconnected = true
+            draft.buffer.requiresChoice = true
+            draft.accessError = NoteDrafts.unavailableFolderMessage(for: location, libraries: libraries, offline: offlineLibraryIDs)
         } catch DocumentWriteError.invalidPath(let reason) {
-            draft.nameError = reason
+            let message = LibraryCreationMessage.invalidPath(reason: reason, name: name, directory: location.directory, kind: .note)
+            if LibraryCreationMessage.isParentPathLengthError(reason: reason, name: name, directory: location.directory, kind: .note) {
+                draft.accessError = message
+            } else {
+                draft.nameError = message
+                draft.nameErrorBlocksFilename = true
+                draft.focusNameRequest += 1
+            }
+            draft.editingPath = true
         } catch DocumentWriteError.excludedPath {
-            draft.nameError = "Choose a name and folder outside library exclusions."
+            let result = LibraryCreationMessage.excludedPath(name: name, directory: location.directory, library: library, kind: .note)
+            if result.cause == .skippedFolder {
+                draft.buffer.requiresChoice = true
+                draft.accessError = result.message
+            } else {
+                draft.nameError = result.message
+                draft.nameErrorBlocksFilename = true
+                draft.focusNameRequest += 1
+            }
+            draft.editingPath = true
         } catch {
-            draft.accessError = "Couldn’t save. Check the folder and your write access."
+            draft.accessError = "We couldn’t save this note. Check that you can add files to this folder in Finder."
         }
     }
 }

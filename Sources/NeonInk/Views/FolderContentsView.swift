@@ -43,11 +43,9 @@ struct FolderContentsView: View {
                     Text("Checking files…")
                 } else if inventory == nil {
                     Text("Can’t list files here. Try Finder.")
-                } else if let count = inventory?.count, count > 0 {
-                    Text(count == 1 ? "1 visible file in this folder" : "\(count) visible files in this folder")
+                } else if let inventory, let summary = Self.summaryText(for: inventory) {
+                    Text(summary)
                         .foregroundStyle(colors.mutedText.swiftUIColor)
-                } else if inventory?.count == nil {
-                    Text("Check Finder for all files.").foregroundStyle(colors.mutedText.swiftUIColor)
                 }
                 if !names.isEmpty {
                     VStack(spacing: 0) {
@@ -89,6 +87,18 @@ struct FolderContentsView: View {
                 loaded = context
             }
         }
+    }
+
+    static func summaryText(for inventory: FolderInventory) -> String? {
+        summaryText(count: inventory.count)
+    }
+
+    static func summaryText(count: Int?) -> String? {
+        if let count {
+            guard count > 0 else { return nil }
+            return count == 1 ? "1 other file here" : "\(count) other files here"
+        }
+        return "For a full list, check Finder."
     }
 
     private func reveal(_ name: String?) {

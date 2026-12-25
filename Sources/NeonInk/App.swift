@@ -1058,13 +1058,13 @@ struct MainContentView: View {
         } message: { request in
             Text(verbatim: "This link points outside your libraries. Only this file will open.\n\n\(request.url.path)")
         }
-        .alert("Private draft recovery", isPresented: Binding(
-            get: { store.noteDrafts.launchWarning != nil },
-            set: { if !$0 { store.noteDrafts.launchWarning = nil } }
-        )) {
-            Button("OK") { store.noteDrafts.launchWarning = nil }
-        } message: {
-            Text(store.noteDrafts.launchWarning ?? "")
+        .sheet(item: Binding(
+            get: { store.noteDrafts.launchNotice },
+            set: { if $0 == nil { store.noteDrafts.launchNotice = nil } }
+        )) { notice in
+            DraftRecoveryNoticeSheet(notice: notice) {
+                store.noteDrafts.launchNotice = nil
+            }
         }
         .background(ItemReaderWindow(store: store).frame(width: 0, height: 0))
         .focusedSceneValue(\.libraryTarget, store.focusedLibraryItem)
