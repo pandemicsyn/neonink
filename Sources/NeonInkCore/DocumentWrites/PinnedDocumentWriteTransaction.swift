@@ -327,6 +327,7 @@ enum PinnedDocumentWriteTransaction {
             throw DocumentWriteError.ioFailure(operation: "parent_identity", errno: ESTALE)
         }
 
+        var replacedIdentity: FilesystemIdentity?
         // Revalidate target state/bytes in the freshly verified parent directory immediately before rename.
         if isCreate {
             switch try DocumentWritePathGuard.inspectLeaf(
@@ -364,6 +365,7 @@ enum PinnedDocumentWriteTransaction {
                 expectedFormat: target.format,
                 maxBytes: limits.maxFileBytes
             )
+            replacedIdentity = revalidated.filesystemIdentity
             let revalidatedRevision = DocumentRevisionHasher.sha256Hex(data: revalidated.data)
             if revalidatedRevision != expectedRevision
                 || revalidated.data != prepared.priorBytes
@@ -436,6 +438,9 @@ enum PinnedDocumentWriteTransaction {
             )
         }
         committed = true
+        if let replacedIdentity {
+            DocumentReplacement(libraryID: library.id, previous: replacedIdentity, current: tempToCommit.identity).record()
+        }
 
         return DocumentWriteResult(
             libraryID: library.id,

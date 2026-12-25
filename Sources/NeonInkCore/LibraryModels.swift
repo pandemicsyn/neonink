@@ -112,12 +112,13 @@ public enum LibraryOverlap: Equatable, Sendable {
 
 public enum SidebarSelection: Hashable, Codable, Sendable {
     case allLibraries
+    case favorites
     case library(UUID)
     case folder(libraryID: UUID, relativePath: String)
 
     public var libraryID: UUID? {
         switch self {
-        case .allLibraries: return nil
+        case .allLibraries, .favorites: return nil
         case .library(let id): return id
         case .folder(let id, _): return id
         }
@@ -126,7 +127,7 @@ public enum SidebarSelection: Hashable, Codable, Sendable {
     public var folderPath: String? {
         switch self {
         case .folder(_, let path): return path
-        case .allLibraries, .library: return nil
+        case .allLibraries, .favorites, .library: return nil
         }
     }
 }

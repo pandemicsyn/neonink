@@ -25,6 +25,7 @@ struct TrashRecovery {
     let target: LibraryTarget
     let open: DocumentID?
     let reader: DocumentID?
+    let favorites: [DocumentID: DocumentFavorite]
     let originalScope: SidebarSelection
     let remainingScope: SidebarSelection
     let returnToItem: Bool
@@ -34,6 +35,8 @@ struct TrashRecovery {
         let id = DocumentID(libraryID: plan.library.id, relativePath: plan.source)
         target = LibraryTarget(id: id, folder: plan.isFolder)
         let paths = Set(plan.paths)
+        // Capture before the write. The watcher may see the deletion before Trash returns.
+        favorites = store.favorites.filter { $0.key.libraryID == id.libraryID && paths.contains($0.key.relativePath) }
         open = store.currentDocumentID.flatMap { $0.libraryID == id.libraryID && paths.contains($0.relativePath) ? $0 : nil }
         reader = open == nil ? store.currentDocumentID : nil
         originalScope = store.selectedSidebar
@@ -106,6 +109,7 @@ extension AppStore {
     func itemValue(for target: LibraryTarget) -> String {
         var parts = target.folder ? [target.id.relativePath] : []
         if !target.folder, noteDrafts.active == nil, currentDocumentID == target.id { parts.append("Currently open") }
+        if !target.folder, isFavorite(target.id) { parts.append("Favorite") }
         if focusedLibraryItem == target { parts.append("File commands") }
         return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
