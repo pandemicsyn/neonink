@@ -397,6 +397,10 @@ final class MarkdownEditorSessionTests: XCTestCase {
         XCTAssertEqual(session.comparedDiskRevision, agentRevB)
         XCTAssertEqual(session.text, "# Migration\n\n## Rollout\n\nHuman edited rollout notes.\n")
         XCTAssertEqual(session.conflict?.diskText, "# Migration\n\n## Rollout\n\nAgent added rollback checklist.\n")
+        XCTAssertEqual(
+            session.conflict?.reason,
+            "The saved file changed while you were editing. Compare it with your draft before saving."
+        )
         XCTAssertFalse(session.paneState.isStandardSaveEnabled)
 
         // Ordinary save refuses to overwrite an active conflict.
@@ -418,7 +422,14 @@ final class MarkdownEditorSessionTests: XCTestCase {
         XCTAssertEqual(session.saveState, .conflict)
         XCTAssertEqual(session.comparedDiskRevision, thirdRevC)
         XCTAssertEqual(session.conflict?.diskText, thirdEditText)
-        XCTAssertEqual(session.statusMessage, "The file changed again before we could save. Check the latest changes before saving.")
+        XCTAssertEqual(
+            session.conflict?.reason,
+            "The saved file changed again before we could save. Compare the latest version with your draft before saving."
+        )
+        XCTAssertEqual(
+            session.statusMessage,
+            "The saved file changed again before we could save. Compare the latest version with your draft before saving."
+        )
         XCTAssertEqual(session.text, mergedText)
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), thirdEditText)
 

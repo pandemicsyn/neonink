@@ -172,7 +172,7 @@ struct QuickOpenSheet: View {
                                     resultRow(row, selected: row.id == selected?.id, showLibrary: true)
                                         .id(row.id)
                                 }
-                                Text("Partial path matches in \(searchLocation)").font(.headline).padding(.leading, 10).accessibilityAddTraits(.isHeader)
+                                Text(Self.localMatchesHeader(for: searchLocation)).font(.headline).padding(.leading, 10).accessibilityAddTraits(.isHeader)
                             }
                             ForEach(rows.dropFirst(results.outsideCount)) { row in
                                 resultRow(row, selected: row.id == selected?.id, showLibrary: crossLibrary && sharedLibrary == nil)
@@ -251,7 +251,7 @@ struct QuickOpenSheet: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(row.id.fileName), \(store.displayLocation(row.id)), \(row.id.relativePath)" + (row.item.isCloudOnly ? ", in iCloud" : ""))
-        .accessibilityHint(row.item.isCloudOnly ? "Download from iCloud and open in the reader" : "Open document in the reader")
+        .accessibilityHint(row.item.isCloudOnly ? "Download and open" : "Open document in the reader")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
         .help(row.id.relativePath + (row.item.isCloudOnly ? " · Download from iCloud to open" : ""))
     }
@@ -269,5 +269,9 @@ struct QuickOpenSheet: View {
     private func open(_ id: DocumentID) {
         store.isQuickOpenPresented = false
         store.openDocument(id)
+    }
+
+    static func localMatchesHeader(for location: String) -> String {
+        "More matches in \(location)"
     }
 }

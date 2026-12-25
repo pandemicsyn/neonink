@@ -135,7 +135,7 @@ struct UnlistedFolderNotice: View {
                     Text("Check “\(name)” in Finder, then refresh when it’s available on this Mac.")
                         .foregroundStyle(store.activeColors.mutedText.swiftUIColor)
                     HStack {
-                        Button("Reveal in Finder") { reveal(pending) }
+                        Button("Show in Finder") { reveal(pending) }
                         Button(scanning ? "Checking…" : "Refresh") { store.scanLibrary(id: pending.library.id) }
                             .disabled(scanning)
                     }

@@ -26,7 +26,7 @@ struct InlineImageDownload: View {
         let name = target.fileName
         switch transfer.state {
         case .missing: return "Can’t find “\(name)”. Check its location in Finder."
-        case .inaccessible: return "Can’t access “\(name)”. Check file permissions."
+        case .inaccessible: return "Can’t open “\(name)”. Check its permissions in Finder."
         case .unavailable: return "“\(name)” isn’t available on this Mac. Check its status in Finder."
         case .cloudOnly, .failed: return "Couldn’t download “\(name)”. Check your connection."
         default: return nil
@@ -97,7 +97,7 @@ struct AttachmentPreview: View {
                 case .cloudOnly: Label("This file is in iCloud Drive.", systemImage: "icloud")
                 case .downloading: Label("Downloading from iCloud Drive…", systemImage: "icloud")
                 case .missing: Text("File not found. Check its name and folder.")
-                case .inaccessible: Text("Neon Ink can’t access this file. Check its permissions in Finder.")
+                case .inaccessible: Text("Neon Ink can’t open this file. Check its permissions in Finder.")
                 case .unavailable: Text("This file isn’t available on this Mac. Check its status in Finder.")
                 case .failed: Text("Couldn’t download from iCloud. Check your connection and retry.")
                 }
@@ -131,6 +131,6 @@ struct AttachmentPreview: View {
     }
 
     private var reveal: some View {
-        Button("Reveal in Finder") { store.followLink(target, from: choice, reveal: true) }
+        Button("Show in Finder") { store.followLink(target, from: choice, reveal: true) }
     }
 }

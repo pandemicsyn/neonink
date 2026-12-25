@@ -551,10 +551,16 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         }
     }
 
+    public nonisolated static let missingAssetsMessage =
+        "Some parts of this page couldn’t load. Check that the files it uses are in this library and downloaded to your Mac."
+
+    public nonisolated static let missingAssetsDetail =
+        "Use relative paths, such as images/sky.png."
+
     private func reportMissingAssets(for page: URL) {
         guard page == localPage?.url, !reportedMissingAssets else { return }
         reportedMissingAssets = true
-        onBlockedNavigation?("Some files couldn’t load. Use relative paths to downloaded files inside the library.")
+        onBlockedNavigation?(Self.missingAssetsMessage)
     }
 
     /// Absolute file URLs are blocked before they reach the scheme handler.

@@ -42,6 +42,8 @@ struct TagInput: Equatable {
         isHash = false
     }
 
+    var isNegative: Bool { token.hasPrefix("-") }
+
     var unfinished: Bool { !isHash && (prefix.isEmpty || prefix.hasSuffix("/")) }
 
     func replacing(in query: String, with name: String?) -> (String, String.Index) {
@@ -83,6 +85,54 @@ struct TagInventoryKey: Equatable {
 }
 
 struct TagSuggestions: View {
+    struct Guidance: Equatable {
+        let heading: String
+        let example: String?
+        let moreWays: String
+        let literalActionTitle: String
+        let literalAccessibilityHint: String
+    }
+
+    static let hashSearchHint = "Also finds tags in note properties and tags under this one."
+
+    static func guidance(for input: TagInput, hasMatches: Bool) -> Guidance {
+        let heading: String
+        let example: String?
+        if hasMatches {
+            heading = "Choose a tag"
+            example = nil
+        } else if input.prefix.isEmpty {
+            if input.isNegative {
+                heading = "Try -tag:archived"
+                example = "Exclude notes tagged #archived, including nested tags."
+            } else {
+                heading = "Try tag:travel"
+                example = "Find notes tagged #travel, including #travel/iceland."
+            }
+        } else if input.prefix.hasSuffix("/") {
+            let parent = String(input.prefix.dropLast())
+            heading = "No nested tags under #\(parent)"
+            example = input.isNegative
+                ? "Try -tag:archived to exclude notes tagged #archived, including nested tags."
+                : "Try tag:travel to find notes tagged #travel, including #travel/iceland."
+        } else {
+            heading = "No tags match “\(input.prefix)”"
+            example = input.isNegative
+                ? "Try -tag:archived to exclude notes tagged #archived, including nested tags."
+                : "Try tag:travel to find notes tagged #travel, including #travel/iceland."
+        }
+        let moreWays = input.isNegative
+            ? "Find a tag with tag:travel. Find notes without tags with is:untagged."
+            : "Exclude a tag with -tag:archived. Find notes without tags with is:untagged."
+        return Guidance(
+            heading: heading,
+            example: example,
+            moreWays: moreWays,
+            literalActionTitle: "Search for “\(input.token)” as text",
+            literalAccessibilityHint: "Control Return searches for \(input.token) as text"
+        )
+    }
+
     let input: TagInput
     let options: [TagSuggestion]
     let selected: Int
@@ -95,27 +145,35 @@ struct TagSuggestions: View {
                 VStack(alignment: .leading, spacing: 5) {
                     row(option, index: 0).keyboardShortcut(.return, modifiers: .control)
                         .accessibilityHint("Control Return searches this tag")
-                    Text("Includes YAML properties and nested tags.")
+                    Text(Self.hashSearchHint)
                         .font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
                     Text("Text matches").font(.caption.weight(.semibold)).padding(.top, 6)
                 }.padding(.horizontal, 12).padding(.top, 10)
             }
         } else {
+            let guidance = Self.guidance(for: input, hasMatches: !options.isEmpty)
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(options.isEmpty ? "Enter a tag name" : "Choose a tag")
-                            .font(.headline).padding(.bottom, 5)
+                        Text(guidance.heading)
+                            .font(.headline).padding(.bottom, guidance.example == nil ? 5 : 2)
+                        if let example = guidance.example {
+                            Text(example)
+                                .font(.callout).foregroundStyle(colors.mutedText.swiftUIColor)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.bottom, 4)
+                        }
                         ForEach(Array(options.enumerated()), id: \.element.name) { index, option in
                             row(option, index: index).id(index)
                         }
                         Divider().padding(.vertical, 6)
                         Text("More ways to search").font(.headline)
-                        Text("Exclude a tag with -tag:archived. Find notes without tags with is:untagged.")
+                        Text(guidance.moreWays)
                             .font(.callout).foregroundStyle(colors.mutedText.swiftUIColor)
                             .fixedSize(horizontal: false, vertical: true)
-                        Button("Search for “\(input.token)” as text") { choose(nil) }
+                        Button(guidance.literalActionTitle) { choose(nil) }
                             .buttonStyle(.link).keyboardShortcut(.return, modifiers: .control)
+                            .accessibilityHint(guidance.literalAccessibilityHint)
                             .padding(.vertical, 6)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
                 }.onChange(of: selected) { _, index in proxy.scrollTo(index) }

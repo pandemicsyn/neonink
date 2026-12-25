@@ -108,4 +108,50 @@ final class TagInteractionTests: XCTestCase {
         XCTAssertEqual(store.searchScope, .library(library.id))
         XCTAssertEqual(store.currentDocumentID, id)
     }
+
+    func testTagSuggestionsGuidanceAndLiteralEscapeAlignment() throws {
+        XCTAssertEqual(
+            TagSuggestions.hashSearchHint,
+            "Also finds tags in note properties and tags under this one."
+        )
+
+        let bare = try XCTUnwrap(TagInput("tag:"))
+        let bareGuidance = TagSuggestions.guidance(for: bare, hasMatches: false)
+        XCTAssertEqual(bareGuidance.heading, "Try tag:travel")
+        XCTAssertEqual(bareGuidance.example, "Find notes tagged #travel, including #travel/iceland.")
+        XCTAssertEqual(bareGuidance.literalActionTitle, "Search for “tag:” as text")
+        XCTAssertEqual(bareGuidance.literalAccessibilityHint, "Control Return searches for tag: as text")
+        XCTAssertEqual(
+            FullTextSearchView.queryAccessibilityHint(completing: true, input: bare, hasChoices: false),
+            "Try tag:travel to find a tag. Control Return searches for tag: as text."
+        )
+
+        let negative = try XCTUnwrap(TagInput("-tag:"))
+        let negativeGuidance = TagSuggestions.guidance(for: negative, hasMatches: false)
+        XCTAssertEqual(negativeGuidance.heading, "Try -tag:archived")
+        XCTAssertEqual(negativeGuidance.example, "Exclude notes tagged #archived, including nested tags.")
+        XCTAssertEqual(negativeGuidance.literalActionTitle, "Search for “-tag:” as text")
+        XCTAssertEqual(
+            FullTextSearchView.queryAccessibilityHint(completing: true, input: negative, hasChoices: false),
+            "Try -tag:archived to exclude a tag. Control Return searches for -tag: as text."
+        )
+
+        let missing = try XCTUnwrap(TagInput("tag:unknown"))
+        let missingGuidance = TagSuggestions.guidance(for: missing, hasMatches: false)
+        XCTAssertEqual(missingGuidance.heading, "No tags match “unknown”")
+        XCTAssertEqual(missingGuidance.example, "Try tag:travel to find notes tagged #travel, including #travel/iceland.")
+        XCTAssertEqual(missingGuidance.literalActionTitle, "Search for “tag:unknown” as text")
+
+        let nestedMissing = try XCTUnwrap(TagInput("tag:travel/"))
+        let nestedGuidance = TagSuggestions.guidance(for: nestedMissing, hasMatches: false)
+        XCTAssertEqual(nestedGuidance.heading, "No nested tags under #travel")
+
+        let withMatches = TagSuggestions.guidance(for: bare, hasMatches: true)
+        XCTAssertEqual(withMatches.heading, "Choose a tag")
+        XCTAssertNil(withMatches.example)
+        XCTAssertEqual(
+            FullTextSearchView.queryAccessibilityHint(completing: true, input: bare, hasChoices: true),
+            "Use the arrow keys and Return to insert a tag. Control Return searches for tag: as text."
+        )
+    }
 }

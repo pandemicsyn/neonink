@@ -122,7 +122,12 @@ public actor WikiImages {
             return AttachmentDisplay(title: (path as NSString).lastPathComponent, href: action, status: "Download")
         case .downloading: result.status = "Downloading…"
         case .missing: result.status = "File not found"
-        case .inaccessible: result.status = context.isDirectory(path) ? "File unavailable" : "Access denied"
+        case .inaccessible:
+            if context.isDirectory(path) {
+                result.status = "File unavailable"
+            } else {
+                result.status = preview ? "Can’t open image" : "Can’t open file"
+            }
         case .unavailable: result.status = "File unavailable"
         case .local:
             if preview, let data = context.file(path, readLimit: LivePreviewMedia.maxImageFileBytes)?.data,

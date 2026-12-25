@@ -45,7 +45,7 @@ extension AppSceneCoordinator {
             }.value
             guard !isTerminating, !files.quitting, !Task.isCancelled else { return }
             guard target.url.standardizedFileURL.path == request.url.standardizedFileURL.path else {
-                store.showBanner("This path redirects to a different file. Open the original in Finder.", kind: .warning)
+                store.showBanner("The file location doesn’t match the link. Check the file in Finder before opening it.", kind: .warning)
                 return
             }
             // A new library or a differently spelled volume path can change the
@@ -56,8 +56,13 @@ extension AppSceneCoordinator {
                 guard let url = link.url else { throw FileOpenError("Invalid note link.") }
                 await store.openNoteLink(url)
             } else {
-                guard !store.libraries.contains(where: { LibraryFileSystem.relativePath(from: $0.rootURL, to: target.url) != nil }) else {
-                    throw FileOpenError("Check the library exclusions before opening this link.")
+                let enclosing = store.libraries.filter { LibraryFileSystem.relativePath(from: $0.rootURL, to: target.url) != nil }
+                guard enclosing.isEmpty else {
+                    if enclosing.count == 1, let library = enclosing.first {
+                        let name = store.libraryLabel(for: library.id)
+                        throw FileOpenError("This file is inside “\(name)”. Check which files it skips.")
+                    }
+                    throw FileOpenError("This file is inside a library. Check which files that library skips.")
                 }
                 _ = try await files.openIfStandalone(target, heading: request.heading.map { .init(title: $0) })
             }
@@ -137,12 +142,20 @@ extension AppStore {
         await renderTask?.value
     }
 
+    static func missingHeadingMessage(_ heading: String, hasOutline: Bool) -> String {
+        hasOutline
+            ? "We couldn’t find “\(heading)”. Check the outline for a new title."
+            : "We couldn’t find “\(heading)”. Try Find in Document."
+    }
+
     func resolveLinkHeading(_ target: NoteLink.Heading, in rendered: RenderedMarkdownDocument) -> Int? {
         let matches = rendered.headings.filter { $0.outline.title == target.title }
         guard let index = target.matchIndex(in: matches.count) else {
-            showBanner(matches.isEmpty ? "Heading not found. Check the outline for its new title."
+            let hasOutline = !rendered.headings.isEmpty
+            showBanner(matches.isEmpty
+                ? Self.missingHeadingMessage(target.title, hasOutline: hasOutline)
                 : "This heading repeats or has changed. Choose a section in the outline.", kind: .warning)
-            selectInspector(.outline)
+            if hasOutline { selectInspector(.outline) }
             return nil
         }
         return matches[index].range.location

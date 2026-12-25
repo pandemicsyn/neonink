@@ -2,6 +2,7 @@ import AppKit
 @testable import NeonInk
 import NeonInkCore
 import NeonInkKit
+import NeonInkLinks
 import SwiftUI
 import XCTest
 
@@ -223,5 +224,55 @@ final class MarkdownWindowTests: XCTestCase {
         guard case .rejected = await restricted.open(document: other, in: target.scope) else { return XCTFail("Sibling accepted") }
         XCTAssertEqual(try Data(contentsOf: sibling), Data("Secret".utf8))
         _ = await restored.session.close()
+    }
+
+    func testStandaloneCloseQuitAndReaderNoticesMatchAvailableActions() async throws {
+        XCTAssertEqual(
+            MarkdownWindow.closePromptMessage,
+            "Keep Draft leaves the file unchanged and keeps your edits in Neon Ink. Reopen the file and choose Review Draft to see them."
+        )
+        XCTAssertEqual(
+            MarkdownWindows.quitNotice(canSave: true),
+            "Save your changes, or close this window and choose Keep Draft before quitting."
+        )
+        XCTAssertEqual(
+            MarkdownWindows.quitNotice(canSave: false),
+            "Close this window and choose Keep Draft before quitting."
+        )
+
+        let url = try fixture()
+        let state = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Profile/state.json")
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let owner = MarkdownWindows()
+        owner.present = { _ in }
+        let target = try MarkdownTarget.resolve(url, libraries: [])
+        let window = try MarkdownWindow(target: target, document: target.load(), store: store, owner: owner)
+        owner.windows[target.url] = window
+
+        await window.edit()
+        window.follow(.init(title: "Route"))
+        XCTAssertEqual(window.notice, "Switch to the reader to jump to a heading.")
+
+        window.session.text += "Unsaved\n"
+        window.follow(.init(title: "Route"))
+        XCTAssertEqual(window.notice, "Save your changes to return to the reader.")
+
+        await window.read()
+        XCTAssertEqual(window.notice, "Save your changes to return to the reader.")
+        XCTAssertFalse(owner.canQuit())
+        XCTAssertEqual(
+            window.notice,
+            "Save your changes, or close this window and choose Keep Draft before quitting."
+        )
+
+        try Data("External\n".utf8).write(to: url, options: .atomic)
+        guard case .conflict = await window.session.save() else { return XCTFail("Expected a conflict") }
+        XCTAssertFalse(window.paneState.isStandardSaveEnabled)
+        XCTAssertFalse(owner.canQuit())
+        XCTAssertEqual(window.notice, "Close this window and choose Keep Draft before quitting.")
+
+        _ = await window.session.close()
+        owner.windows.removeAll()
     }
 }

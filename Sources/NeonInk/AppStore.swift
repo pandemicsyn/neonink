@@ -17,10 +17,12 @@ public struct StatusBanner: Identifiable, Equatable {
     public let id = UUID()
     public let kind: Kind
     public let message: String
+    public let detail: String?
 
-    public init(kind: Kind, message: String) {
+    public init(kind: Kind, message: String, detail: String? = nil) {
         self.kind = kind
         self.message = message
+        self.detail = detail
     }
 }
 
@@ -2137,14 +2139,19 @@ public final class AppStore {
 
     // MARK: - Status Banner
 
-    public func showBanner(_ message: String, kind: StatusBanner.Kind = .info) {
-        statusBanner = StatusBanner(kind: kind, message: message)
+    public func showBanner(_ message: String, detail: String? = nil, kind: StatusBanner.Kind = .info) {
+        statusBanner = StatusBanner(kind: kind, message: message, detail: detail)
         bannerDismissTask?.cancel()
         bannerDismissTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
             self?.statusBanner = nil
         }
+    }
+
+    public func keepBannerVisible() {
+        bannerDismissTask?.cancel()
+        bannerDismissTask = nil
     }
 
     public func dismissBanner() {
@@ -3596,7 +3603,10 @@ public final class AppStore {
                 if let heading = rendered.heading(forSlug: check.slug) {
                     self.seedNavigationAnchor(at: heading.range.location, in: rendered)
                 } else {
-                    self.showBanner("Heading “\(check.slug)” was not found in this document.", kind: .warning)
+                    self.showBanner(
+                        Self.missingHeadingMessage(check.slug, hasOutline: !rendered.headings.isEmpty),
+                        kind: .warning
+                    )
                 }
             }
             if let renderDocumentID, let renderRevision {

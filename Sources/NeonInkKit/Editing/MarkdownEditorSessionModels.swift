@@ -448,8 +448,8 @@ package actor MarkdownEditorDiskIO {
             return "Could not save because the document exceeds the \(limitMB) size limit (\(actualMB))."
         case .lockTimeout:
             return "Timed out waiting for another write to finish. Try saving again."
-        case .conflict(let conflict):
-            return "The file changed on disk (revision \(String(conflict.currentRevision.prefix(8)))). Review both versions before saving."
+        case .conflict:
+            return "The saved file has changed. Compare it with your draft before saving."
         case .ioFailure("permissions_changed", _):
             return "Permissions changed while saving. Your edits are still in the editor. Check the file’s permissions and try again."
         case .ioFailure(_, let code) where code == EACCES || code == EPERM:

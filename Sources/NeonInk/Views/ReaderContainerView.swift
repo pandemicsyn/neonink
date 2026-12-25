@@ -13,6 +13,7 @@ struct ReaderContainerView: View {
     @State private var readerContainerWidth: CGFloat = 720
     @State private var passageActionHandlerID: UUID?
     @State private var deferredRecovery: RecoveryKey?
+    @State private var showsBannerDetails = false
 
     private struct RecoveryKey: Equatable {
         let id: DocumentID
@@ -477,7 +478,27 @@ struct ReaderContainerView: View {
 
             Spacer(minLength: 8)
 
+            if let detail = banner.detail {
+                Button("Details") {
+                    showsBannerDetails.toggle()
+                    if showsBannerDetails { store.keepBannerVisible() }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(tint)
+                .help(detail)
+                .popover(isPresented: $showsBannerDetails, arrowEdge: .bottom) {
+                    Text(detail)
+                        .font(.system(size: 12))
+                        .foregroundStyle(colors.text.swiftUIColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 280, alignment: .leading)
+                        .padding(12)
+                }
+            }
+
             Button {
+                showsBannerDetails = false
                 store.dismissBanner()
             } label: {
                 Image(systemName: "xmark")
@@ -492,6 +513,7 @@ struct ReaderContainerView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(tint.opacity(0.12))
+        .onChange(of: banner.id) { _, _ in showsBannerDetails = false }
     }
 
     private func fallbackBanner(
@@ -1059,7 +1081,10 @@ struct ReaderContainerView: View {
                         themeSnapshot: store.activeThemeSnapshot,
                         passageSelectionController: store.passageSelection,
                         onBlockedNavigation: { message in
-                            store.showBanner(message, kind: .warning)
+                            let detail = message == IsolatedHTMLPreviewController.missingAssetsMessage
+                                ? IsolatedHTMLPreviewController.missingAssetsDetail
+                                : nil
+                            store.showBanner(message, detail: detail, kind: .warning)
                         },
                         onViewSource: {
                             store.setShowSourceView(true)

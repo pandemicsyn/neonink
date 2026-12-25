@@ -35,9 +35,14 @@ struct IndexingProgressView: View {
     let libraryName: String
     let colors: ThemePaletteColors
 
+    static func title(for libraryName: String) -> String {
+        "Updating search in \(libraryName)…"
+    }
+
     var body: some View {
+        let heading = Self.title(for: libraryName)
         VStack(spacing: 8) {
-            Text("Indexing \(libraryName)")
+            Text(heading)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(colors.text.swiftUIColor)
                 .lineLimit(2)
@@ -54,7 +59,7 @@ struct IndexingProgressView: View {
         .padding(16)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Indexing \(libraryName)")
+        .accessibilityLabel(heading)
         .accessibilityValue(progress.countLabel)
     }
 }

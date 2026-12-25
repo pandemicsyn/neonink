@@ -292,7 +292,13 @@ final class HTMLInteractionPolicyTests: XCTestCase {
             let result = try await webView.evaluateJavaScript(check, in: nil, contentWorld: .defaultClient) as? String
             XCTAssertEqual(result, "static,21px," + widths, name)
             XCTAssertEqual(messages.count, otherImages.isEmpty ? 0 : 1, name)
-            XCTAssertTrue(messages.allSatisfy { $0.contains("relative paths") && !$0.contains(root.path) })
+            XCTAssertTrue(messages.allSatisfy {
+                $0 == IsolatedHTMLPreviewController.missingAssetsMessage && !$0.contains(root.path)
+            })
+            XCTAssertEqual(
+                IsolatedHTMLPreviewController.missingAssetsDetail,
+                "Use relative paths, such as images/sky.png."
+            )
         }
     }
 

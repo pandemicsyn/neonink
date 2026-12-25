@@ -196,6 +196,15 @@ struct DocumentListView: View {
         return M2KeyboardNavigation.movedIndex(current: current, delta: delta, count: documents.count)
     }
 
+    static func rowAccessibilityLabel(for item: DocumentItem, libraryName: String) -> String {
+        "\(item.fileName), \(M2FormatIcons.accessibleDescription(for: item.format)), in \(libraryName), path \(item.relativePath)"
+            + (item.isCloudOnly ? ", in iCloud" : "")
+    }
+
+    static func rowAccessibilityHint(for item: DocumentItem) -> String {
+        item.isCloudOnly ? "Download and open" : "Open document in the reader"
+    }
+
     static func selectionAnnouncement(
         for item: DocumentItem, from previous: Int, to index: Int, count: Int,
         libraryName: String, isDuplicate: Bool, isAllLibraries: Bool
@@ -506,8 +515,8 @@ private struct DocumentRowView: View {
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .help("\(libraryName) › \(item.relativePath)" + (item.isCloudOnly ? " · Download from iCloud to open" : ""))
-        .accessibilityLabel("\(item.fileName), \(M2FormatIcons.accessibleDescription(for: item.format)), in \(libraryName), path \(item.relativePath)")
-        .accessibilityHint(item.isCloudOnly ? "Download from iCloud and open in the reader" : "Open document in the reader")
+        .accessibilityLabel(DocumentListView.rowAccessibilityLabel(for: item, libraryName: libraryName))
+        .accessibilityHint(DocumentListView.rowAccessibilityHint(for: item))
         .accessibilityAddTraits(isAccessibilitySelected ? .isSelected : [])
     }
 }
