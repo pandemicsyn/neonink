@@ -40,7 +40,7 @@ final class MoveDestination: NSObject, NSOpenSavePanelDelegate {
             }
             let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey, .isHiddenKey])
             guard values.isDirectory == true, values.isSymbolicLink != true, values.isPackage != true, values.isHidden != true else {
-                throw Restriction(reason: "Choose a visible folder outside links and packages.")
+                throw Restriction(reason: "Choose a regular folder that isn’t hidden, a package, or a symbolic link.")
             }
         }
         if committing, samePath(path, source.directoryPath) {

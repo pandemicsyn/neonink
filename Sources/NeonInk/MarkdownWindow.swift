@@ -66,12 +66,15 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
 
     var needsAttention: Bool { busy || session.hasUnsavedChanges || session.needsFlushBeforeQuit }
 
+    static let closePromptMessage =
+        "Keep Draft leaves the file unchanged and keeps your edits in Neon Ink. Reopen the file and choose Review Draft to see them."
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard !busy, endEditing() else { return false }
         guard needsAttention else { return true }
         let alert = NSAlert()
         alert.messageText = "Keep your changes to “\(target.url.lastPathComponent)”?"
-        alert.informativeText = "Keep Draft saves your edits privately. Reopen this file and choose Review Draft to recover them."
+        alert.informativeText = Self.closePromptMessage
         let canSave = paneState.isStandardSaveEnabled
         if canSave { alert.addButton(withTitle: "Save") }
         alert.addButton(withTitle: "Keep Draft")
@@ -120,7 +123,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         guard let heading else { return }
         let matches = document.outline.filter { fragment ? $0.slug == heading : $0.title == heading }
         guard !session.isOpen, matches.count == 1, let match = matches.first else {
-            throw FileOpenError("Choose a unique heading in Read.")
+            throw FileOpenError("Choose a unique heading in the reader.")
         }
         destination = .headingSlug(match.slug)
         revision += 1
@@ -131,15 +134,28 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         else if !store.enqueueNoteLink(target) { store.handleWhatsNewLinkTap(target) }
     }
 
+    private var returnToReaderMessage: String {
+        if session.hasActiveConflict {
+            return "Compare your draft with the saved file before returning to the reader."
+        }
+        if session.hasUnsavedChanges {
+            return paneState.isStandardSaveEnabled
+                ? "Save your changes to return to the reader."
+                : "Finish editing or keep your draft before returning to the reader."
+        }
+        return "Switch to the reader to jump to a heading."
+    }
+
     func follow(_ heading: NoteLink.Heading?) {
         guard let heading else { return }
         if session.isOpen {
-            notice = "Return to Read to jump to a heading."
+            notice = returnToReaderMessage
             return
         }
         let matches = document.outline.filter { $0.title == heading.title }
         guard let index = heading.matchIndex(in: matches.count) else {
-            notice = matches.isEmpty ? "Heading not found. Check the outline for its new title."
+            notice = matches.isEmpty
+                ? AppStore.missingHeadingMessage(heading.title, hasOutline: !document.outline.isEmpty)
                 : "This heading repeats or has changed. Choose a section in the outline."
             return
         }
@@ -174,7 +190,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
     func read() async {
         guard !busy else { return }
         guard !session.hasUnsavedChanges else {
-            notice = "Save changes before returning to Read."
+            notice = returnToReaderMessage
             return
         }
         busy = true

@@ -37,7 +37,7 @@ final class ItemReceiptAnnouncementTests: XCTestCase {
         store.pendingItemScans[library.id] = snapshot
         XCTAssertNil(store.takeReceiptAnnouncement(copied.id))
         store.pendingItemScans[library.id] = nil
-        XCTAssertEqual(store.takeReceiptAnnouncement(copied.id), "Copied Archive to River. \(copied.detail). Reveal is available.")
+        XCTAssertEqual(store.takeReceiptAnnouncement(copied.id), "Copied Archive to River. \(copied.detail). Show in Library is available.")
         XCTAssertNil(store.takeReceiptAnnouncement(copied.id))
 
         store.presentCopy(copy)
@@ -55,7 +55,7 @@ final class ItemReceiptAnnouncementTests: XCTestCase {
         store.lastTrashedItem = undo
         XCTAssertEqual(
             store.takeReceiptAnnouncement(trashed.id),
-            "Moved Archive from River to Trash. Undo restores files this session. Review history may be lost. Undo Move to Trash is available."
+            "Moved Archive from River to Trash. Undo brings back only the last item you moved to Trash. You may lose review history. Undo is available until you quit. Undo Move to Trash is available."
         )
         XCTAssertNil(store.takeReceiptAnnouncement(trashed.id))
         store.presentTrash(try XCTUnwrap(store.itemFeedback.recovery))
@@ -87,5 +87,45 @@ final class ItemReceiptAnnouncementTests: XCTestCase {
         store.itemFeedback.queueAnnouncement(now: .now - .seconds(60))
         XCTAssertNil(store.itemFeedback.consumeAnnouncement(first.id))
         XCTAssertNil(store.takeReceiptAnnouncement(second.id))
+    }
+
+    func testSecondTrashReplacesUndoAndHidesOldReceiptAction() throws {
+        let base = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("Northlight")
+        let trash = base.appendingPathComponent("Trash")
+        for url in [root, trash] {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        try Data("One".utf8).write(to: root.appendingPathComponent("One.md"))
+        try Data("Two".utf8).write(to: root.appendingPathComponent("Two.md"))
+        let state = base.appendingPathComponent("state.json")
+        let library = LibraryRecord(displayName: "Northlight", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
+        let persistence = PersistenceStore(fileURL: state)
+        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .library(library.id), currentDocument: nil, appearance: .default, libraryBaselines: [:]))
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+
+        let firstPlan = try LibraryItemPlan(library: library, source: "One.md", action: .trash)
+        let firstUndo = try XCTUnwrap(firstPlan.commit(stateURL: state, trashDirectory: trash))
+        store.lastTrashedItem = firstUndo
+        store.remapSelection(firstPlan)
+        let firstReceipt = try XCTUnwrap(store.itemFeedback.receipt)
+        XCTAssertTrue(store.hasTrashUndo(for: firstReceipt))
+        XCTAssertEqual(
+            firstReceipt.detail,
+            "Undo brings back only the last item you moved to Trash. You may lose review history. Undo is available until you quit."
+        )
+
+        let secondPlan = try LibraryItemPlan(library: library, source: "Two.md", action: .trash)
+        let secondUndo = try XCTUnwrap(secondPlan.commit(stateURL: state, trashDirectory: trash))
+        store.lastTrashedItem = secondUndo
+        store.remapSelection(secondPlan)
+        let secondReceipt = try XCTUnwrap(store.itemFeedback.receipt)
+        XCTAssertFalse(store.hasTrashUndo(for: firstReceipt))
+        XCTAssertTrue(store.hasTrashUndo(for: secondReceipt))
+
+        store.lastTrashedItem = nil
+        XCTAssertFalse(store.hasTrashUndo(for: secondReceipt))
     }
 }

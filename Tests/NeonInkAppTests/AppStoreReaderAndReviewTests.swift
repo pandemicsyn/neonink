@@ -876,11 +876,16 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
 
         store.openDocument(plan, targetSlug: "missing")
         await flushDocumentWork(store)
-        XCTAssertEqual(store.statusBanner?.message, "Heading “missing” was not found in this document.")
+        XCTAssertEqual(store.statusBanner?.message, "We couldn’t find “missing”. Check the outline for a new title.")
         store.dismissBanner()
         store.reloadCurrentDocumentPreservingAnchor(for: plan, expectedRevision: nil)
         await flushDocumentWork(store)
         XCTAssertNil(store.statusBanner)
+
+        try "Plain paragraph without headings.".write(to: file, atomically: true, encoding: .utf8)
+        store.openDocument(plan, targetSlug: "missing")
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.statusBanner?.message, "We couldn’t find “missing”. Try Find in Document.")
     }
 
     func testWikiExtensionlessAttachmentsAreRevealOnlyAndYieldToNotesAndAliases() async throws {

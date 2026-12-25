@@ -1,20 +1,120 @@
 import Darwin
 import Foundation
 
-public enum ItemOperationError: LocalizedError {
-    case notDownloaded(String), itemUnavailable(String), restrictedCopy, noReceipt, invalid, changed, occupied, unavailable, unsafe, partial(String)
+public enum ItemOperationError: LocalizedError, Sendable {
+    public enum InvalidReason: Equatable, Sendable {
+        case emptyName
+        case containsSlash
+        case leadingDot
+        case forbiddenCharacters
+        case nameTooLong
+        case insideSelf(String)
+        case extensionChanged(String)
+        case other
+    }
+
+    public struct UnsafeDetail: Equatable, Sendable {
+        public enum Reason: Equatable, Sendable {
+            case symbolicLink
+            case hardLink
+            case package
+            case hiddenItem
+            case excludedPath
+            case unsupportedFile
+            case unsupportedName
+        }
+
+        public let sourcePath: String
+        public let offendingPath: String
+        public let isSourceFolder: Bool
+        public let reason: Reason
+
+        public init(sourcePath: String, offendingPath: String, isSourceFolder: Bool, reason: Reason) {
+            self.sourcePath = sourcePath
+            self.offendingPath = offendingPath
+            self.isSourceFolder = isSourceFolder
+            self.reason = reason
+        }
+    }
+
+    public struct PartialCopyDetail: Equatable, Sendable {
+        public let destinationFolder: String
+        public let stagingRelativePath: String
+        public let stagingMayRemain: Bool
+        public let underlyingDescription: String
+        private let stagingURL: URL?
+        private let stagingIdentity: LibraryRootIdentity?
+
+        package init(
+            destinationFolder: String,
+            stagingRelativePath: String,
+            stagingMayRemain: Bool,
+            underlyingDescription: String,
+            stagingURL: URL? = nil,
+            stagingIdentity: LibraryRootIdentity? = nil
+        ) {
+            self.destinationFolder = destinationFolder
+            self.stagingRelativePath = stagingRelativePath
+            self.stagingMayRemain = stagingMayRemain
+            self.underlyingDescription = underlyingDescription
+            self.stagingURL = stagingURL
+            self.stagingIdentity = stagingIdentity
+        }
+
+        /// Check again when the reader chooses Show in Finder. The path may have
+        /// disappeared or been reused while the warning was on screen.
+        package var verifiedStagingURL: URL? {
+            guard stagingMayRemain, let stagingURL, let stagingIdentity else { return nil }
+            let fd = open(stagingURL.path, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY)
+            guard fd >= 0 else { return nil }
+            defer { close(fd) }
+            return PinnedRootIdentityGuard.matchesBoundRootIdentity(stagingIdentity, pinnedRootFD: fd) ? stagingURL : nil
+        }
+    }
+
+    case notDownloaded(String)
+    case itemUnavailable(String)
+    case restrictedCopy
+    case noReceipt
+    case invalid(InvalidReason)
+    case changed
+    case occupied
+    case unavailable
+    case unsafeItem(UnsafeDetail)
+    case partial(PartialCopyDetail)
+
     public var errorDescription: String? {
         switch self {
         case .notDownloaded(let name): "Download “\(name)” in Finder, then try again."
-        case .itemUnavailable(let name): "Can’t access “\(name)”. Check its location and permissions in Finder."
+        case .itemUnavailable(let name): "We can’t open “\(name)”. Check it in Finder and try again."
         case .restrictedCopy: "A locked item or read-only folder prevents copying. Check permissions in Finder."
-        case .noReceipt: "The item is in Trash. Use Finder to restore it."
-        case .invalid: "Choose a visible name in this library. Keep the file extension and choose a folder outside the source."
+        case .noReceipt: "Undo isn’t available here. Open the Trash in Finder to put it back."
+        case .invalid(let reason):
+            switch reason {
+            case .emptyName: "Enter a name."
+            case .containsSlash: "Leave out the slash."
+            case .leadingDot: "Names can’t start with a period."
+            case .forbiddenCharacters: "Remove colons, backslashes, or control characters from the name."
+            case .nameTooLong: "Use a shorter name."
+            case .insideSelf(let folder): "Choose a folder outside “\(folder)”."
+            case .extensionChanged(let ext): "Keep the .\(ext) file extension."
+            case .other: "Try a different name or folder."
+            }
         case .changed: "The library or item changed. Refresh and try again."
-        case .occupied: "That name is already in use. Choose another name."
-        case .unavailable: "Couldn’t move the item. Check folder permissions and Trash availability."
-        case .unsafe: "This item contains a link, package, excluded path or unsupported file. Use Finder to inspect it."
-        case .partial(let path): "Copy stopped. An incomplete copy may remain at \(path)."
+        case .occupied: "That name is already taken. Choose another name."
+        case .unavailable: "Check folder permissions and try again."
+        case .unsafeItem(let detail):
+            if detail.isSourceFolder {
+                "Neon Ink can’t organize everything in “\(detail.sourcePath.itemName)”. Check its contents in Finder."
+            } else {
+                "Neon Ink can’t organize “\(detail.sourcePath.itemName)”. Check it in Finder."
+            }
+        case .partial(let detail):
+            if detail.stagingMayRemain {
+                "Copy stopped. A hidden folder in “\(detail.destinationFolder)” may contain part of the copy. Check it in Finder before trying again."
+            } else {
+                "Copy stopped. No partial copy was left in “\(detail.destinationFolder)”."
+            }
         }
     }
 }
@@ -54,10 +154,21 @@ public struct LibraryItemPlan: Sendable {
     }
 
     private static func validate(_ path: String) throws {
-        guard !path.unicodeScalars.contains(":"), !path.unicodeScalars.contains("\\"), !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              path.itemComponents.allSatisfy({
-                  !$0.isEmpty && $0 != "." && $0 != ".." && $0.utf8.count <= 255
-              }) else { throw ItemOperationError.invalid }
+        if path.unicodeScalars.contains(":") || path.unicodeScalars.contains("\\") || path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
+            throw ItemOperationError.invalid(.forbiddenCharacters)
+        }
+        let components = path.itemComponents
+        for component in components {
+            if component.isEmpty {
+                throw ItemOperationError.invalid(path.isEmpty ? .emptyName : .containsSlash)
+            }
+            if component == "." || component == ".." {
+                throw ItemOperationError.invalid(.leadingDot)
+            }
+            if component.utf8.count > 255 {
+                throw ItemOperationError.invalid(.nameTooLong)
+            }
+        }
     }
 
     private static func root(_ library: LibraryRecord) throws -> PinnedFileAccess.PinnedRoot {
@@ -94,10 +205,12 @@ public struct LibraryItemPlan: Sendable {
         self.source = source
         self.action = action
         self.destination = destination
-        guard (action == .trash) == (destination == nil) else { throw ItemOperationError.invalid }
+        guard (action == .trash) == (destination == nil) else { throw ItemOperationError.invalid(.other) }
         if let destination {
             try Self.validate(destination)
-            guard !Self.isDescendant(destination, of: source, caseSensitive: root.isCaseSensitiveVolume) else { throw ItemOperationError.invalid }
+            guard !Self.isDescendant(destination, of: source, caseSensitive: root.isCaseSensitiveVolume) else {
+                throw ItemOperationError.invalid(.insideSelf(source.itemName))
+            }
             let parent = try Self.directory(destination.parentPath, root: root)
             defer { close(parent) }
             parentIdentity = PinnedRootIdentityGuard.captureIdentity(ofDirectoryFD: parent)
@@ -120,14 +233,26 @@ public struct LibraryItemPlan: Sendable {
             // Descendants come directly from readdir, including Finder's Icon CR.
             // Preserve legal on-disk names in Trash without interpreting them as input.
             if path != source, action != .trash {
-                do { try Self.validate(path) } catch { throw ItemOperationError.unsafe }
+                do { try Self.validate(path) } catch {
+                    throw ItemOperationError.unsafeItem(.init(sourcePath: source, offendingPath: path, isSourceFolder: true, reason: .unsupportedName))
+                }
             }
             var info = stat()
             guard fstatat(parent, path.itemName, &info, AT_SYMLINK_NOFOLLOW) == 0,
                   UInt64(bitPattern: Int64(info.st_dev)) == live.systemNumber else { throw ItemOperationError.changed }
             let entry = Entry(inode: info.st_ino, mode: info.st_mode, size: info.st_size,
                               seconds: info.st_mtimespec.tv_sec, nanos: info.st_mtimespec.tv_nsec)
-            guard entry.folder || (entry.mode & S_IFMT == S_IFREG && info.st_nlink == 1) else { throw ItemOperationError.unsafe }
+            let isSourceFolder = path == source ? entry.folder : (found[source]?.folder ?? false)
+            guard entry.folder || (entry.mode & S_IFMT == S_IFREG && info.st_nlink == 1) else {
+                let reason: ItemOperationError.UnsafeDetail.Reason = if entry.mode & S_IFMT == S_IFLNK {
+                    .symbolicLink
+                } else if entry.mode & S_IFMT == S_IFREG, info.st_nlink > 1 {
+                    .hardLink
+                } else {
+                    .unsupportedFile
+                }
+                throw ItemOperationError.unsafeItem(.init(sourcePath: source, offendingPath: path, isSourceFolder: isSourceFolder, reason: reason))
+            }
             // COPYFILE_STAT preserves restrictive flags and modes. A locked
             // staged item or unwritable directory cannot be renamed into place.
             if action == .copy {
@@ -136,16 +261,31 @@ public struct LibraryItemPlan: Sendable {
                     throw ItemOperationError.restrictedCopy
                 }
             }
-            let targets = [path] + (destination.map { [$0 + path.itemSuffix(after: source)] } ?? [])
+            let mappedDestination = destination.map { $0 + path.itemSuffix(after: source) }
+            let targets = [path] + (mappedDestination.map { [$0] } ?? [])
             let finderMetadata = path != source && !entry.folder && path.itemName == ".DS_Store"
             if !finderMetadata && (action != .trash || path == source) {
-                guard info.st_flags & UInt32(UF_HIDDEN) == 0,
-                      !entry.folder || !PinnedFileAccess.isPackageDirectory(atRealPath: root.realPath + "/" + path), targets.allSatisfy({ target in
-                          !target.itemComponents.contains(where: { $0.unicodeScalars.first == "." }) &&
-                              !PinnedFileAccess.hasPackageAncestorComponent(target.itemComponents, includeLeaf: entry.folder) &&
-                              !PinnedFileAccess.isPathExcluded(relativePath: target, exclusions: library.exclusions,
-                                                               isCaseSensitiveVolume: root.isCaseSensitiveVolume, isDirectory: entry.folder)
-                      }) else { throw ItemOperationError.unsafe }
+                if info.st_flags & UInt32(UF_HIDDEN) != 0 {
+                    throw ItemOperationError.unsafeItem(.init(sourcePath: source, offendingPath: path, isSourceFolder: isSourceFolder, reason: .hiddenItem))
+                }
+                if entry.folder, PinnedFileAccess.isPackageDirectory(atRealPath: root.realPath + "/" + path) {
+                    throw ItemOperationError.unsafeItem(.init(sourcePath: source, offendingPath: path, isSourceFolder: isSourceFolder, reason: .package))
+                }
+                for target in targets {
+                    if target.itemComponents.contains(where: { $0.unicodeScalars.first == "." }) {
+                        if path == source, target == mappedDestination, !path.itemComponents.contains(where: { $0.unicodeScalars.first == "." }) {
+                            throw ItemOperationError.invalid(.leadingDot)
+                        }
+                        throw ItemOperationError.unsafeItem(.init(sourcePath: source, offendingPath: target, isSourceFolder: isSourceFolder, reason: .hiddenItem))
+                    }
+                    if PinnedFileAccess.hasPackageAncestorComponent(target.itemComponents, includeLeaf: entry.folder) {
+                        throw ItemOperationError.unsafeItem(.init(sourcePath: source, offendingPath: target, isSourceFolder: isSourceFolder, reason: .package))
+                    }
+                    if PinnedFileAccess.isPathExcluded(relativePath: target, exclusions: library.exclusions,
+                                                       isCaseSensitiveVolume: root.isCaseSensitiveVolume, isDirectory: entry.folder) {
+                        throw ItemOperationError.unsafeItem(.init(sourcePath: source, offendingPath: target, isSourceFolder: isSourceFolder, reason: .excludedPath))
+                    }
+                }
             }
             // Validate the complete source before creating a staging folder. A copy of a
             // folder must not fetch all its offloaded children or leave a partial tree.
@@ -167,7 +307,9 @@ public struct LibraryItemPlan: Sendable {
                     break
                 }
                 let name = withUnsafeBytes(of: next.pointee.d_name) { String(bytes: $0.prefix(Int(next.pointee.d_namlen)), encoding: .utf8) }
-                guard let name else { throw ItemOperationError.unsafe }
+                guard let name else {
+                    throw ItemOperationError.unsafeItem(.init(sourcePath: source, offendingPath: path, isSourceFolder: true, reason: .unsupportedName))
+                }
                 if name != ".", name != ".." { try visit(path + "/" + name, parent: fd) }
             }
         }
@@ -178,8 +320,10 @@ public struct LibraryItemPlan: Sendable {
         }
         if found[source]?.folder == false {
             let ext = (source as NSString).pathExtension
-            guard DocumentFormat.from(fileExtension: ext) != nil,
-                  destination == nil || (destination! as NSString).pathExtension.lowercased() == ext.lowercased() else { throw ItemOperationError.invalid }
+            guard DocumentFormat.from(fileExtension: ext) != nil else { throw ItemOperationError.invalid(.other) }
+            if let destination, (destination as NSString).pathExtension.lowercased() != ext.lowercased() {
+                throw ItemOperationError.invalid(.extensionChanged(ext))
+            }
         }
         entries = found
     }
@@ -188,7 +332,13 @@ public struct LibraryItemPlan: Sendable {
         try commit(stateURL: stateURL, trashDirectory: nil)
     }
 
-    func commit(stateURL: URL, trashDirectory: URL?, beforeMove: () throws -> Void = {}) throws -> TrashReceipt? {
+    func commit(
+        stateURL: URL,
+        trashDirectory: URL?,
+        beforeMove: () throws -> Void = {},
+        beforeCopyStep: (String) throws -> Void = { _ in },
+        afterCopyFile: (String) throws -> Void = { _ in }
+    ) throws -> TrashReceipt? {
         let lock = try LibraryMutationLock.acquire(root: liveRoot, stateURL: stateURL, exclusive: true, timeout: 1)
         defer { close(lock) }
         let root = try Self.root(library)
@@ -203,7 +353,7 @@ public struct LibraryItemPlan: Sendable {
             defer { close(to) }
             guard PinnedRootIdentityGuard.captureIdentity(ofDirectoryFD: to) == parentIdentity else { throw ItemOperationError.changed }
             if action == .copy {
-                try copyTree(root: root, to: to, name: destination.itemName)
+                try copyTree(root: root, to: to, destination: destination, beforeCopyStep: beforeCopyStep, afterCopyFile: afterCopyFile)
             } else {
                 try Self.rename(from, source.itemName, to, destination.itemName)
             }
@@ -247,14 +397,24 @@ public struct LibraryItemPlan: Sendable {
         }
     }
 
-    private func copyTree(root: PinnedFileAccess.PinnedRoot, to: Int32, name: String) throws {
+    private func copyTree(
+        root: PinnedFileAccess.PinnedRoot,
+        to: Int32,
+        destination: String,
+        beforeCopyStep: (String) throws -> Void,
+        afterCopyFile: (String) throws -> Void
+    ) throws {
         let staging = ".neonink-copy-" + UUID().uuidString
         guard mkdirat(to, staging, 0o700) == 0 else { throw ItemOperationError.unavailable }
         let fd = openat(to, staging, O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC)
-        guard fd >= 0 else { throw ItemOperationError.unavailable }
-        defer { close(fd); unlinkat(to, staging, AT_REMOVEDIR) }
+        guard fd >= 0 else {
+            unlinkat(to, staging, AT_REMOVEDIR)
+            throw ItemOperationError.unavailable
+        }
+        defer { close(fd) }
         do {
             for path in paths {
+                try beforeCopyStep(path)
                 let target = "item" + path.itemSuffix(after: source)
                 if entries[path]?.folder == true {
                     let parent = openat(fd, target.parentPath.isEmpty ? "." : target.parentPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
@@ -276,6 +436,7 @@ public struct LibraryItemPlan: Sendable {
                         throw ItemOperationError.unavailable
                     }
                 }
+                try afterCopyFile(path)
             }
             // Apply folder permissions and Finder metadata only after writing children.
             for path in paths.reversed() where entries[path]?.folder == true {
@@ -288,8 +449,22 @@ public struct LibraryItemPlan: Sendable {
             }
             let current = try Self(library: library, source: source, action: action, destination: destination)
             guard entries == current.entries, parentIdentity == current.parentIdentity else { throw ItemOperationError.changed }
-            try Self.rename(fd, "item", to, name)
-        } catch { throw ItemOperationError.partial((destination!.parentPath as NSString).appendingPathComponent(staging) + " (" + error.localizedDescription + ")") }
+            try Self.rename(fd, "item", to, destination.itemName)
+            unlinkat(to, staging, AT_REMOVEDIR)
+        } catch {
+            let removed = unlinkat(to, staging, AT_REMOVEDIR) == 0
+            let parent = destination.parentPath
+            let stagingRelative = parent.isEmpty ? staging : parent + "/" + staging
+            let destinationFolder = parent.isEmpty ? library.displayName : parent
+            throw ItemOperationError.partial(.init(
+                destinationFolder: destinationFolder,
+                stagingRelativePath: stagingRelative,
+                stagingMayRemain: !removed,
+                underlyingDescription: error.localizedDescription,
+                stagingURL: URL(fileURLWithPath: root.realPath).appendingPathComponent(stagingRelative),
+                stagingIdentity: removed ? nil : PinnedRootIdentityGuard.captureIdentity(ofDirectoryFD: fd)
+            ))
+        }
     }
 
     public struct TrashReceipt: Sendable {

@@ -63,6 +63,7 @@ final class NoteDraft: Identifiable {
         didSet {
             if oldValue.name != buffer.name || oldValue.text != buffer.text {
                 nameError = nil
+                nameErrorBlocksFilename = false
                 proposed = NoteBuffer.filename(buffer.name.isEmpty ? NoteBuffer.suggestion(buffer.text) : buffer.name)
             }
             owner?.schedule()
@@ -73,6 +74,8 @@ final class NoteDraft: Identifiable {
     var proposed: String
     var taken = Set<String>()
     var nameError: String?
+    var nameErrorBlocksFilename = false
+    var focusNameRequest = 0
     var accessError: String?
     var disconnected = false
     var saving = false
@@ -89,26 +92,90 @@ final class NoteDraft: Identifiable {
         proposed = NoteBuffer.filename(buffer.name.isEmpty ? NoteBuffer.suggestion(buffer.text) : buffer.name)
     }
 
-    var available: String {
-        let path = proposed as NSString
+    func nextAvailable(from candidate: String) -> String {
+        let path = candidate as NSString
         var number = 2
-        var candidate = proposed
-        while taken.contains(candidate.lowercased()) {
-            candidate = "\(path.deletingPathExtension) \(number).\(path.pathExtension)"
+        var result = candidate
+        while taken.contains(result.lowercased()) {
+            result = "\(path.deletingPathExtension) \(number).\(path.pathExtension)"
             number += 1
         }
-        return candidate
+        return result
+    }
+
+    var available: String { nextAvailable(from: proposed) }
+
+    var hasBlankManualName: Bool {
+        !buffer.name.isEmpty && buffer.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var manualNameError: String? {
+        buffer.name.isEmpty ? nil : LibraryCreationMessage.nameError(buffer.name, kind: .note)
+    }
+
+    var hasManualConflict: Bool {
+        !buffer.name.isEmpty && manualNameError == nil && available != proposed
+    }
+
+    var isNameBlocked: Bool {
+        manualNameError != nil || hasManualConflict || nameErrorBlocksFilename
     }
 
     var filename: String { buffer.name.isEmpty ? available : proposed }
-    var warning: String? {
-        if let nameError { return nameError }
-        if buffer.requiresChoice { return "Choose a folder to confirm the destination." }
-        if available != proposed {
-            return buffer.name.isEmpty ? "Name in use. Save will create \(available)." : "Name in use. Try \(available)."
+
+    var displayTitle: String { hasBlankManualName ? "Choose a file name" : filename }
+
+    var destinationFolderName: String? {
+        guard let location = buffer.location else { return nil }
+        if let folder = location.directory.unicodeScalars.split(separator: "/").last.map(String.init), !folder.isEmpty {
+            return folder
         }
+        return location.library.displayName
+    }
+
+    func manualConflictMessage(folderName: String? = nil) -> String {
+        let folder = folderName ?? destinationFolderName
+        if let folder, !folder.isEmpty {
+            return "“\(proposed)” is taken in \(folder)."
+        }
+        return "“\(proposed)” is taken."
+    }
+
+    var suggestionNotice: String? {
+        guard nameError == nil, buffer.name.isEmpty, available != proposed else { return nil }
+        return "“\(proposed)” is taken. We’ll use “\(available)”."
+    }
+
+    var markdownExtensionSuggestion: String? {
+        guard manualNameError == nil else { return nil }
+        let base = (filename as NSString).deletingPathExtension as NSString
+        guard DocumentFormat.from(fileExtension: base.pathExtension) == .html else { return nil }
+        let stem = base.deletingPathExtension
+        guard !stem.isEmpty else { return nil }
+        let ext = (filename as NSString).pathExtension
+        return nextAvailable(from: "\(stem).\(ext)")
+    }
+
+    func nameWarning(folderName: String? = nil) -> String? {
+        if let nameError { return nameError }
+        if let manualNameError { return manualNameError }
+        if hasManualConflict { return manualConflictMessage(folderName: folderName) }
         return nil
     }
+
+    var folderWarning: String? {
+        if let accessError { return accessError }
+        if buffer.requiresChoice { return "Choose where to save this note." }
+        return nil
+    }
+
+    func warningMessage(folderName: String? = nil) -> String? {
+        if let warning = nameWarning(folderName: folderName) { return warning }
+        if buffer.requiresChoice { return "Choose where to save this note." }
+        return nil
+    }
+
+    var warning: String? { warningMessage() }
 
     func focus() {
         guard let editor, let window = editor.window else { return }
@@ -126,10 +193,27 @@ final class NoteDrafts {
         didSet { if !restoring { schedule() } }
     }
 
+    struct RecoveryNotice: Identifiable, Equatable, Sendable {
+        let id: UUID
+        let title: String
+        let message: String
+        let detailPath: String?
+        let revealURL: URL?
+
+        init(id: UUID = UUID(), title: String, message: String, detailPath: String? = nil, revealURL: URL? = nil) {
+            self.id = id
+            self.title = title
+            self.message = message
+            self.detailPath = detailPath
+            self.revealURL = revealURL
+        }
+    }
+
     private var generation = UUID()
     private var dirty = false
     var needsFlush: Bool { dirty && items.contains { !$0.buffer.untouched } }
-    var launchWarning: String?
+    var launchNotice: RecoveryNotice?
+
     var active: NoteDraft?
     var history: [UUID] = []
     var savedSelection: (DocumentID, EditorSelection)?
@@ -137,9 +221,11 @@ final class NoteDrafts {
     var previousSidebar: SidebarSelection = .allLibraries
     weak var previousResponder: NSResponder?
     var recoveryError: String?
+    var recoveryDetailPath: String? { protectedFile ? file.path : nil }
     var recent: [NoteLocation] = []
 
     private var restoring = false
+    private static let copyUnavailable = "We can’t keep a copy of your drafts. Save each note or copy its text before quitting."
     private var protectedFile = false
     private var recoveryRead: Task<Recovery, Never>?
     private var cleanupWarningShown = false
@@ -153,6 +239,10 @@ final class NoteDrafts {
         case records([NoteBuffer])
         case preserved(URL)
         case unavailable
+    }
+
+    nonisolated static func isVerifiedRegularFile(_ file: URL) -> Bool {
+        (try? hasRegularFile(file)) == true
     }
 
     /// fileExists also returns false when a parent is inaccessible. Only ENOENT means
@@ -196,13 +286,54 @@ final class NoteDrafts {
             }
         case .preserved(let backup):
             protectedFile = false
-            launchWarning = "Neon Ink couldn’t read your previous drafts. The original recovery file is at \(backup.path)."
+            let verifiedURL = Self.isVerifiedRegularFile(backup) ? backup : nil
+            launchNotice = RecoveryNotice(
+                title: "Draft recovery",
+                message: "We couldn’t reopen your drafts. We kept the original file.",
+                detailPath: backup.path,
+                revealURL: verifiedURL
+            )
         case .unavailable:
             if !protectedFile {
-                launchWarning = "Neon Ink couldn’t open the private drafts at \(file.path). Check access before quitting."
+                launchNotice = RecoveryNotice(
+                    title: "Draft recovery",
+                    message: "We can’t open your saved drafts right now. Before you quit, save each note to a folder or copy its text somewhere safe.",
+                    detailPath: file.path,
+                    revealURL: nil
+                )
             }
             protectedFile = true
-            recoveryError = "Private recovery unavailable. Restore access or save your drafts before quitting."
+            recoveryError = Self.copyUnavailable
+        }
+    }
+
+    static func canReconnect(_ location: NoteLocation, libraries: [LibraryRecord], offline: Set<UUID>) -> Bool {
+        guard let current = libraries.first(where: { $0.id == location.library.id }) else { return false }
+        return offline.contains(current.id) || current.rootIdentity == nil
+    }
+
+    static func unavailableFolderMessage(for location: NoteLocation, libraries: [LibraryRecord], offline: Set<UUID>) -> String {
+        if canReconnect(location, libraries: libraries, offline: offline) {
+            return "We can’t reach this folder. Choose another folder or reconnect the library."
+        }
+        if libraries.contains(where: { $0.id == location.library.id }) {
+            return "This folder changed. Check where to save your note and choose the folder again."
+        }
+        return "Choose a folder for this note."
+    }
+
+    static func probeFailureMessage(error: Error, location: NoteLocation, libraries: [LibraryRecord], offline: Set<UUID>) -> String {
+        switch error {
+        case DocumentWriteError.rootIdentityChanged:
+            return "This folder changed. Check where to save your note and choose the folder again."
+        case DocumentWriteError.libraryUnavailable:
+            return unavailableFolderMessage(for: location, libraries: libraries, offline: offline)
+        case DocumentWriteError.ioFailure(_, let code) where code == EACCES || code == EPERM:
+            return "We can’t reach this folder. Check that you can add files to it in Finder, or choose another folder."
+        case DocumentWriteError.fileNotFound:
+            return "We can’t reach this folder. Choose another folder."
+        default:
+            return "Choose a folder for this note."
         }
     }
 
@@ -212,7 +343,7 @@ final class NoteDrafts {
             if !libraries.contains(where: location.matches) || offline.contains(location.library.id) {
                 item.disconnected = true
                 item.authorization?.revoke()
-                item.accessError = "Folder unavailable. Reconnect or choose a folder."
+                item.accessError = Self.unavailableFolderMessage(for: location, libraries: libraries, offline: offline)
             }
         }
     }
@@ -264,11 +395,18 @@ final class NoteDrafts {
     private func finish(_ token: UUID, success: Bool) {
         guard token == generation else { return }
         dirty = !success
-        if !success, !needsFlush, !protectedFile, !cleanupWarningShown, launchWarning == nil {
-            launchWarning = "Neon Ink couldn’t remove an old recovery copy. A saved or discarded draft may reappear at launch."
+        if !success, !needsFlush, !protectedFile, !cleanupWarningShown, launchNotice == nil {
+            launchNotice = RecoveryNotice(
+                title: "Draft cleanup",
+                message: "We couldn’t remove an old draft. You might see it again the next time you open Neon Ink, even if you saved or discarded it."
+            )
             cleanupWarningShown = true
         }
-        recoveryError = needsFlush ? "Private recovery failed. Save your drafts or retry before quitting." : nil
+        if protectedFile {
+            recoveryError = Self.copyUnavailable
+        } else {
+            recoveryError = needsFlush ? "We couldn’t keep a copy of your latest edits. Save your drafts or choose Retry before quitting." : nil
+        }
     }
 
     @discardableResult

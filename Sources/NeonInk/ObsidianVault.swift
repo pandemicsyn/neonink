@@ -14,6 +14,11 @@ enum ObsidianRegistry {
         return VaultLocation.labels(for: suggestions(from: data))
     }
 
+    static func suggestionCountLabel(_ count: Int) -> String? {
+        guard count > 0 else { return nil }
+        return count == 1 ? "1 folder listed by Obsidian" : "\(count) folders listed by Obsidian"
+    }
+
     /// Paths are hints only. Never resolve or enumerate a hint until the reader chooses it.
     static func suggestions(from data: Data) -> [URL] {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -37,21 +42,50 @@ struct VaultPreview: Sendable {
         case existing(LibraryOverlap)
     }
 
+    struct Recovery: Equatable, Sendable {
+        let headline: String
+        let path: String?
+        let guidance: String
+        let revealURL: URL?
+        let additionalPaths: [String]
+
+        var announcement: String {
+            [headline, path, guidance].compactMap { $0 }.joined(separator: " ")
+        }
+    }
+
     var root: URL?
     var existingRoot: URL?
     var libraryContext: String?
     var existingIdentity: LibraryRootIdentity?
     var childIdentity: FilesystemIdentity?
     var childExcluded = false
-    private(set) var firstRequired: (path: String, reveal: URL)?
+    private var firstRequired: (path: String, reveal: URL)?
     var destination: Destination?
-    var problem: String?
+    private(set) var problem: Recovery?
     var cloudDocuments = 0
     var markdown = 0
     var html = 0
     var excluded: [String] = []
-    var attachments: [String] = []
+    var cloudAttachments: [String] = []
+    var unreadableAttachments: [String] = []
     var unavailable: [String] = []
+
+    static func assurance(for preview: VaultPreview?) -> String {
+        if preview?.existingRoot != nil, preview?.destination == nil {
+            return "Reconnecting a library turns off agent access. You can share it again from the sidebar."
+        }
+        if case .existing = preview?.destination {
+            return "Neon Ink will skip the same files and keep your current agent access settings."
+        }
+        return "Opening this vault won’t share it with agents or add requests to your Inbox."
+    }
+
+    static func openActionTitle(for name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Open Existing Library" }
+        return "Open \(trimmed.prefix(20))\(trimmed.count > 20 ? "…" : "")"
+    }
 
     @concurrent static func inspect(_ url: URL, libraries: [LibraryRecord]) async -> VaultPreview {
         inspectFolder(url, libraries: libraries)
@@ -64,7 +98,10 @@ struct VaultPreview: Sendable {
         let library: LibraryRecord
         switch WorkspaceLibraries.validate(url, among: libraries) {
         case .unavailable:
-            preview.problem = "This folder is unavailable. Check its location or browse to another folder."
+            let name = folderDisplayName(for: url)
+            let headline = name.map { "We couldn’t open “\($0)”." } ?? "We couldn’t open that folder."
+            let guidance = "Check that you can open it in Finder, or choose another folder."
+            preview.setProblem(headline: headline, guidance: guidance)
             return preview
         case .overlap(let overlap):
             preview.destination = .existing(overlap)
@@ -76,20 +113,25 @@ struct VaultPreview: Sendable {
                 preview.libraryContext = VaultLocation.labels(for: roots).first?.context
             }
             guard let live = LibraryRootIdentity.capture(at: library.rootURL), library.rootIdentity?.matches(live) != false else {
-                return VaultPreview(problem: "“\(library.displayName)” is unavailable or has changed. Cancel, then choose Reconnect Folder from the library’s sidebar menu.")
+                preview.destination = nil
+                preview.setProblem(
+                    headline: "“\(library.displayName)” is unavailable or has changed.",
+                    guidance: "Cancel, then choose Reconnect Folder from the library’s sidebar menu."
+                )
+                return preview
             }
             preview.existingIdentity = live
             if case .insideExisting(_, let path) = overlap {
-                var ancestor = ""
-                for part in path.unicodeScalars.split(separator: "/") {
-                    ancestor += (ancestor.isEmpty ? "" : "/") + String(part)
-                    if LibraryFileSystem.isPathExcluded(relativePath: ancestor, exclusions: library.exclusions, isDirectory: true) {
-                        preview.childExcluded = true
-                        return preview
-                    }
+                if LibraryFileSystem.isPathExcluded(relativePath: path, exclusions: library.exclusions, isDirectory: true) {
+                    preview.childExcluded = true
+                    return preview
                 }
                 guard let root = preview.root, isLocal(root), let identity = LibraryFileSystem.filesystemIdentity(of: root) else {
-                    preview.problem = "Make this folder available in Finder, then check again."
+                    let name = folderDisplayName(for: preview.root ?? url) ?? "this folder"
+                    preview.setProblem(
+                        headline: "“\(name)” couldn’t be read.",
+                        guidance: "Open “\(name)” in Finder and check that it’s downloaded and you can read it. Then choose Check Again."
+                    )
                     return preview
                 }
                 preview.childIdentity = identity
@@ -97,12 +139,22 @@ struct VaultPreview: Sendable {
             }
             guard case .exactDuplicate = overlap else { return preview }
             guard isLocal(library.rootURL) else {
-                preview.problem = "Make this folder available in Finder, then check again."
+                let name = folderDisplayName(for: library.rootURL) ?? library.displayName
+                preview.setProblem(
+                    headline: "“\(name)” couldn’t be read.",
+                    guidance: "Open “\(name)” in Finder and check that it’s downloaded and you can read it. Then choose Check Again."
+                )
                 return preview
             }
         case .available(let root):
             guard let identity = LibraryFileSystem.filesystemIdentity(of: root), isLocal(root) else {
-                return VaultPreview(root: root, problem: "Make this folder available in Finder, then check again.")
+                let name = folderDisplayName(for: root) ?? root.path
+                var blocked = VaultPreview(root: root)
+                blocked.setProblem(
+                    headline: "We can’t add this vault yet.",
+                    guidance: "Open “\(name)” in Finder and check that it’s downloaded and you can read it. Then choose Check Again."
+                )
+                return blocked
             }
             preview.root = root
             preview.destination = .add(root, identity)
@@ -117,7 +169,7 @@ struct VaultPreview: Sendable {
             if values.isRegularFile == true,
                ICloudDrive.logicalName(forPlaceholder: file.lastPathComponent) != nil || ICloudDrive.current.metadata(at: file).needsDownload {
                 if DocumentFormat.from(fileExtension: (path as NSString).pathExtension) != nil { return true }
-                preview.attachments.append(path)
+                preview.cloudAttachments.append(path)
                 return false
             }
             guard isLocal(file) else {
@@ -128,7 +180,12 @@ struct VaultPreview: Sendable {
         }
         switch result {
         case .failure(let error):
-            preview.problem = error.localizedDescription
+            if error == .cancelled {
+                preview.setProblem(headline: "We stopped checking this folder.", guidance: "Choose Check Again to try again.")
+            } else {
+                let name = folderDisplayName(for: preview.root) ?? library.displayName
+                preview.setProblem(headline: "We couldn’t read “\(name)”.", guidance: "Check that you can open it in Finder, then choose Check Again.")
+            }
         case .success(let items):
             preview.cloudDocuments = items.count(where: \.isCloudOnly)
             preview.markdown = items.count { $0.format == .markdown }
@@ -137,10 +194,23 @@ struct VaultPreview: Sendable {
         if case .add = preview.destination, preview.problem != nil || !preview.unavailable.isEmpty {
             preview.destination = nil
         }
-        preview.attachments.sort()
+        preview.cloudAttachments.sort()
+        preview.unreadableAttachments.sort()
         preview.excluded.sort()
         preview.unavailable.sort()
         return preview
+    }
+
+    private mutating func setProblem(headline: String, guidance: String) {
+        problem = Recovery(headline: headline, path: nil, guidance: guidance, revealURL: root, additionalPaths: [])
+    }
+
+    private static func folderDisplayName(for url: URL?) -> String? {
+        guard let url else { return nil }
+        let name = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty, name != "/" { return name }
+        let path = url.path.trimmingCharacters(in: .whitespacesAndNewlines)
+        return path.isEmpty ? nil : path
     }
 
     private mutating func recordUnavailable(_ path: String, directory: Bool, reveal: URL) {
@@ -148,7 +218,7 @@ struct VaultPreview: Sendable {
             if firstRequired.map({ path < $0.path }) ?? true { firstRequired = (path, reveal) }
             unavailable.append(path)
         } else {
-            attachments.append(path)
+            unreadableAttachments.append(path)
         }
     }
 
@@ -177,25 +247,73 @@ struct VaultPreview: Sendable {
         }
     }
 
-    var attention: String {
+    var documentSummary: String? {
+        let md = markdown == 1 ? "1 Markdown note" : "\(markdown) Markdown notes"
+        let htmlText = html == 1 ? "1 HTML file" : "\(html) HTML files"
+        switch (markdown > 0, html > 0) {
+        case (false, false):
+            return unavailable.isEmpty && problem == nil ? "No Markdown or HTML files found." : nil
+        case (true, false):
+            return md
+        case (false, true):
+            return htmlText
+        case (true, true):
+            return "\(md) · \(htmlText)"
+        }
+    }
+
+    var cloudDocumentsSummary: String? {
+        guard cloudDocuments > 0 else { return nil }
+        return "\(cloudDocuments) in iCloud Drive · \(cloudDocuments == 1 ? "Downloads" : "Download") when opened"
+    }
+
+    func enclosingExplanation(for library: LibraryRecord, fallbackURL: URL? = nil) -> String {
+        if let folderName = Self.folderDisplayName(for: root ?? fallbackURL) {
+            return "“\(folderName)” contains “\(library.displayName)”. Open “\(library.displayName)” here, or go back to choose a separate folder."
+        }
+        return "This folder contains “\(library.displayName)”. Open “\(library.displayName)” here, or go back to choose a separate folder."
+    }
+
+    private var attention: String {
         if unavailable.count == 1 {
             let ext = (unavailable[0] as NSString).pathExtension
-            return DocumentFormat.from(fileExtension: ext) == .markdown ? "1 note needs attention" : "1 item needs attention"
+            return DocumentFormat.from(fileExtension: ext) == .markdown ? "1 note couldn’t be read" : "1 item couldn’t be read"
         }
-        return "\(unavailable.count) items need attention"
+        return "\(unavailable.count) items couldn’t be read"
+    }
+
+    var recovery: Recovery? {
+        if let problem { return problem }
+        guard let first = firstRequired else { return nil }
+        var headline = "We can’t add this vault yet."
+        var guidance = "In Finder, check that it’s downloaded and you can open it. Then choose Check Again."
+        if case .existing(let overlap) = destination {
+            headline = attention
+            guidance += " You can still open “\(overlap.existingLibrary.displayName)”."
+        }
+        return Recovery(
+            headline: headline,
+            path: first.path,
+            guidance: guidance,
+            revealURL: first.reveal,
+            additionalPaths: Array(unavailable.dropFirst())
+        )
     }
 
     func retryAnnouncement(after previous: VaultPreview) -> String? {
-        if let problem { return problem == previous.problem ? nil : problem }
-        if !unavailable.isEmpty {
-            guard previous.problem != nil || unavailable != previous.unavailable else { return nil }
-            return attention + ". " + unavailable[0]
+        if let recovery {
+            return recovery == previous.recovery ? nil : recovery.announcement
         }
         if previous.problem != nil || !previous.unavailable.isEmpty {
             if case .existing = destination { return "Ready to open the existing library." }
             if case .add = destination { return "Ready to add this library." }
         }
-        return attachments == previous.attachments ? nil : "Optional files pending: \(attachments.count)"
+        guard cloudAttachments != previous.cloudAttachments || unreadableAttachments != previous.unreadableAttachments else {
+            return nil
+        }
+        let count = cloudAttachments.count + unreadableAttachments.count
+        if count == 0 { return "All optional files are ready." }
+        return count == 1 ? "You can open the vault without 1 file." : "You can open the vault without these \(count) files."
     }
 
     @MainActor func selectableChild(in store: AppStore) -> String? {

@@ -4,6 +4,27 @@ import Foundation
 public enum LibraryCreation: Sendable {
     case note, folder
 
+    /// UI hints use the writer's limits. The write still validates the entire path.
+    package static let maximumNameBytes = DocumentWritePathGuard.maxComponentBytes
+
+    package static func pathIsTooLong(directory: String, leaf: String) -> Bool {
+        guard !directory.isEmpty else { return false }
+        let components = LibraryFileSystem.pathComponents(directory)
+        return directory.utf8.count + 1 + leaf.utf8.count > DocumentWritePathGuard.maxPathBytes
+            || components.count >= DocumentWritePathGuard.maxComponentCount
+            || components.contains { $0.utf8.count > maximumNameBytes }
+    }
+
+    /// Distinguish a skipped parent from a rejected name after an excluded-path error.
+    package static func skipsFolder(_ directory: String, in library: LibraryRecord) -> Bool {
+        guard !directory.isEmpty else { return false }
+        let components = LibraryFileSystem.pathComponents(directory)
+        if DocumentPathUtilities.hasPackageAncestorComponent(components, includeLeaf: true) { return true }
+        let caseSensitive = try? library.rootURL.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames
+        return PinnedFileAccess.isPathExcluded(relativePath: directory, exclusions: library.exclusions,
+                                               isCaseSensitiveVolume: caseSensitive ?? false, isDirectory: true)
+    }
+
     public func create(
         name: String, in directory: String, library: LibraryRecord, stateURL: URL, markdown: String = "", expectedParent: FilesystemIdentity? = nil,
         reauthorize: @Sendable () throws -> LibraryRecord

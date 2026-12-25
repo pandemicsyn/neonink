@@ -721,7 +721,7 @@ public final class MarkdownEditorSession {
                 diskText: diskSnapshot.editorText,
                 diskRevisionLabel: Self.shortRevision(diskSnapshot.revision),
                 diskModifiedAt: diskSnapshot.modifiedAt,
-                reason: "The file changed again. Check the latest version before discarding your draft."
+                reason: "The saved file changed again. Compare the latest version with your draft before discarding it."
             )
             saveState = .conflict
             statusMessage = "Your draft is still open. Check the latest changes before discarding it."
@@ -1009,7 +1009,7 @@ public final class MarkdownEditorSession {
                     diskText: disk.editorText,
                     diskRevisionLabel: Self.shortRevision(disk.revision),
                     diskModifiedAt: disk.modifiedAt,
-                    reason: "The file changed since you saved your draft. Compare both versions before saving."
+                    reason: "The saved file has changed since you kept your draft. Compare it with your draft before saving."
                 )
                 saveState = .conflict
                 statusMessage = ownsTargetDraftSlot ? nil : destinationCollisionDetail
@@ -1300,9 +1300,9 @@ public final class MarkdownEditorSession {
                 }
                 let reason: String
                 if conflict != nil {
-                    reason = "The file changed again during review. Check the latest changes before saving."
+                    reason = "The saved file changed again while you were comparing. Compare the latest version with your draft before saving."
                 } else {
-                    reason = "The saved file changed while you were editing. Compare both versions before saving."
+                    reason = "The saved file changed while you were editing. Compare it with your draft before saving."
                 }
                 comparedDiskState = disk
                 comparedDiskRevision = disk.revision
@@ -2043,8 +2043,8 @@ public final class MarkdownEditorSession {
             switch latestDiskRead {
             case .success(let disk):
                 let reason = isConflictReviewSave
-                    ? "The file changed again before we could save. Compare both versions before saving."
-                    : "The saved file changed while you were editing. Compare both versions before saving."
+                    ? "The saved file changed again before we could save. Compare the latest version with your draft before saving."
+                    : "The saved file changed while you were editing. Compare it with your draft before saving."
                 comparedDiskState = disk
                 comparedDiskRevision = disk.revision
                 conflict = EditorConflictState(
@@ -2055,7 +2055,7 @@ public final class MarkdownEditorSession {
                 )
                 saveState = .conflict
                 if isConflictReviewSave {
-                    statusMessage = "The file changed again before we could save. Check the latest changes before saving."
+                    statusMessage = "The saved file changed again before we could save. Compare the latest version with your draft before saving."
                     activeStatusBannerIsDraftError = false
                 }
                 return .conflict(currentDiskRevision: disk.revision)

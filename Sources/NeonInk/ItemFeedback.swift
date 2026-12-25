@@ -15,7 +15,7 @@ struct ItemReceipt: Identifiable {
             return "Moved \(id.fileName)\(origin) to Trash. \(detail) Undo Move to Trash is available."
         }
         let destination = parent.isEmpty ? "" : " to \(parent)"
-        return "Copied \(id.fileName)\(destination). \(detail). Reveal is available."
+        return "Copied \(id.fileName)\(destination). \(detail). Show in Library is available."
     }
 
     var title: String { trash ? "Moved \(target.id.fileName) to Trash" : "Copied \(target.id.fileName)" }
@@ -128,14 +128,24 @@ extension AppStore {
             itemFeedback.focusRequest = recovery.parentTarget
         }
         itemFeedback.recovery = recovery
-        itemFeedback.receipt = ItemReceipt(target: recovery.target, trash: true, detail: "Undo restores files this session. Review history may be lost.")
+        itemFeedback.receipt = ItemReceipt(
+            target: recovery.target,
+            trash: true,
+            detail: "Undo brings back only the last item you moved to Trash. You may lose review history. Undo is available until you quit."
+        )
+    }
+
+    func hasTrashUndo(for receipt: ItemReceipt) -> Bool {
+        guard receipt.trash else { return false }
+        let id = receipt.target.id
+        return lastTrashedItem?.libraryID == id.libraryID && lastTrashedItem?.source == id.relativePath
     }
 
     func receiptActionReady(_ receipt: ItemReceipt) -> Bool {
         let id = receipt.target.id
         guard !organizingItem, creation == nil, pendingItemScans[id.libraryID] == nil,
               applyingItemScans[id.libraryID, default: 0] == 0, !offlineLibraryIDs.contains(id.libraryID) else { return false }
-        if receipt.trash { return lastTrashedItem?.libraryID == id.libraryID && lastTrashedItem?.source == id.relativePath }
+        if receipt.trash { return hasTrashUndo(for: receipt) }
         guard let snapshot = latestSnapshotsByLibrary[id.libraryID] else { return false }
         return receipt.target.folder ? snapshot.folders.contains(id.relativePath) : snapshot.documents[id] != nil
     }
@@ -245,9 +255,11 @@ struct ItemReceiptView: View {
                 .font(.callout).lineLimit(3).truncationMode(.middle).help(id.relativePath)
             Text(receipt.detail).font(.callout).foregroundStyle(store.activeColors.mutedText.swiftUIColor)
             if receipt.trash {
-                Button("Undo Move to Trash") { store.undoTrash() }.disabled(!ready)
+                if store.hasTrashUndo(for: receipt) {
+                    Button("Undo Move to Trash") { store.undoTrash() }.disabled(!ready)
+                }
             } else {
-                Button("Reveal") { store.revealItem(receipt.target) }
+                Button("Show in Library") { store.revealItem(receipt.target) }
                     .disabled(!ready)
             }
         }

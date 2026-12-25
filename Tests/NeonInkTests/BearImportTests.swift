@@ -319,4 +319,13 @@ final class BearImportTests: XCTestCase {
         let text = try XCTUnwrap(String(data: try XCTUnwrap(plan.payload["A.md"]), encoding: .utf8))
         XCTAssertEqual(text.components(separatedBy: "![](A-assets/i.png) [A](A.md)").count, 4)
     }
+
+    func testPublicPreviewMapsSourceIssuesToInvalidSource() throws {
+        XCTAssertThrowsError(try BearImport.preview(source: source, destination: destination)) { error in
+            XCTAssertEqual(error as? BearImport.Failure, .invalidSource)
+        }
+        XCTAssertThrowsError(try BearImport.previewDetailed(source: source, destination: destination)) { error in
+            XCTAssertEqual(error as? BearImport.SourceIssue, .emptyExport)
+        }
+    }
 }

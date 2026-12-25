@@ -153,7 +153,7 @@ extension AppStore {
                 headings.first { $0.index == outline.index && $0.title == outline.title }
             }
             guard let entry = SourceHeadingExtractor.resolve(heading, in: headings) ?? mapped else {
-                showBanner("Heading “\(heading)” was not found.", kind: .warning)
+                showBanner(Self.missingHeadingMessage(heading, hasOutline: !headings.isEmpty), kind: .warning)
                 return
             }
             backHistory.append(navigationEntry(id))
@@ -165,6 +165,8 @@ extension AppStore {
             backHistory.append(navigationEntry(id))
             forwardHistory.removeAll()
             jumpToHeading(match.outline)
-        } else { showBanner("Heading “\(heading)” was not found.", kind: .warning) }
+        } else {
+            showBanner(Self.missingHeadingMessage(heading, hasOutline: !(renderedDocument?.headings.isEmpty ?? true)), kind: .warning)
+        }
     }
 }

@@ -77,7 +77,23 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         // Accessibility
         XCTAssertEqual(textView.accessibilityRole(), .textArea)
         XCTAssertEqual(textView.accessibilityLabel(), "Markdown source editor for Migration Plan")
-        XCTAssertFalse((textView.accessibilityHelp() ?? "").isEmpty)
+        XCTAssertEqual(textView.accessibilityHelp(), MarkdownSourceTextView.sourceAccessibilityHelp)
+
+        let tempRoot = FileManager.default.temporaryDirectory
+        let liveDoc = LivePreviewDocument(
+            fileURL: tempRoot.appendingPathComponent("Plan.md"),
+            libraryRoot: tempRoot
+        )
+        textView.setPresentation(liveDoc, theme: lightTheme)
+        XCTAssertEqual(
+            textView.accessibilityHelp(),
+            "Edit Markdown in Live Preview. Move the insertion point to see formatting. Command-click a link to open it. Option-Command-Return toggles a task or shows image options. Command-S saves."
+        )
+        XCTAssertFalse((textView.accessibilityHelp() ?? "").contains("caret"))
+
+        textView.setPresentation(nil, theme: lightTheme)
+        XCTAssertEqual(textView.accessibilityHelp(), MarkdownSourceTextView.sourceAccessibilityHelp)
+        XCTAssertFalse((textView.accessibilityHelp() ?? "").contains("Option-Command-Return"))
     }
 
     // MARK: - Real Undo Groups

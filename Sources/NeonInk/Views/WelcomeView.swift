@@ -52,24 +52,24 @@ struct WelcomeView: View {
                                 store.presentAddLibraryPanel()
                                 primaryFocused = true
                             }
-                            Text("Read Markdown and HTML right where you keep them.")
+                            Text("Edit Markdown and read HTML. Your files stay in place.")
                         }
                         Divider()
                         VStack(spacing: 7) {
-                            Button("Import Obsidian Vaults…", systemImage: "folder.badge.plus") {
+                            Button("Open Obsidian Vault…", systemImage: "folder.badge.plus") {
                                 store.showsVaultImport = true
                             }
                             .controlSize(.large)
-                            Text("Preview a vault and open the originals without copying.")
+                            Text("Edit the same files you use in Obsidian.")
                         }
                         VStack(spacing: 7) {
                             Button("Import from Bear…", systemImage: "square.and.arrow.down") {
                                 store.showsBearImport = true
                             }
                             .controlSize(.large)
-                            Text("Convert a backup or export to a new Markdown folder.")
+                            Text("Make Markdown copies of your Bear notes in a new folder.")
                         }
-                        Label("New libraries stay private until you share them with agents.", systemImage: "lock")
+                        Label("Adding a library doesn’t give agents access through Neon Ink.", systemImage: "lock")
                             .foregroundStyle(.white.opacity(0.86))
                     }
                     .padding(22)
@@ -150,7 +150,7 @@ struct WelcomeView: View {
                 }
             }
             if flow.step != .folder {
-                Button("Skip setup") {
+                Button("Skip to Folders") {
                     music.stop(fade: true)
                     selection = 0
                     flow.skip()

@@ -207,17 +207,21 @@ struct TagBrowser: View {
                     focus = lastFocus == .documents && model.document == nil ? .tags : lastFocus
                 }
             } else {
-                ReaderAurora(accent: colors.accent.swiftUIColor, label: store.isRebuildingSearchIndex ? "Rebuilding index" : "Loading tags")
+                ReaderAurora(accent: colors.accent.swiftUIColor, label: store.isRebuildingSearchIndex ? "Rebuilding search…" : "Finding tags…")
             }
             Divider()
             HStack {
                 Group {
                     if let progress = store.indexingProgress(for: nil) {
-                        Text("Indexing \(store.libraryLabel(for: progress.libraryID))…")
-                    } else {
-                        Text("Counts include nested tags.")
+                        Text(IndexingProgressView.title(for: store.libraryLabel(for: progress.libraryID)))
+                    } else if let note = Self.countFooterNote(
+                        failed: model.failed,
+                        loaded: key.map { !$0.libraries.isEmpty && model.loaded?.sameScope(as: $0) == true } ?? false,
+                        hasTags: !model.tree.names.isEmpty
+                    ) {
+                        Text(note)
                     }
-                }.foregroundStyle(colors.mutedText.swiftUIColor).font(.callout).lineLimit(1)
+                }.foregroundStyle(colors.mutedText.swiftUIColor).font(.callout).lineLimit(2)
                 Spacer()
                 Button("Cancel") { store.showsTagBrowser = false }.keyboardShortcut(.cancelAction)
                 Button("Open") {
@@ -335,11 +339,33 @@ struct TagBrowser: View {
                     .focused($focus, equals: .documents)
             }
         } else if store.indexingProgress(for: nil) != nil, model.tree.names.isEmpty {
-            ReaderAurora(accent: colors.accent.swiftUIColor, label: "Indexing tags")
+            ReaderAurora(accent: colors.accent.swiftUIColor, label: "Finding tags…")
         } else if model.tree.names.isEmpty {
-            ContentUnavailableView("No Tags Yet", systemImage: "tag", description: Text("Add #travel/iceland in a note or use the tags property in YAML."))
+            ContentUnavailableView {
+                Label("No Tags Yet", systemImage: "tag")
+            } description: {
+                Text(Self.emptyLibraryDescription)
+            } actions: {
+                if !model.filter.isEmpty {
+                    Button("Clear Filter") { model.filter = "" }
+                }
+            }
         } else {
-            ContentUnavailableView.search(text: model.filter)
+            ContentUnavailableView {
+                Label("No Matching Tags", systemImage: "magnifyingglass")
+            } description: {
+                Text("No tags match “\(model.filter)”.")
+            } actions: {
+                Button("Clear Filter") { model.filter = "" }
+            }
         }
+    }
+
+    static let emptyLibraryDescription = "Type #travel in a note and save it. Your tag will appear here."
+    static let nestedCountExplanation = "The count for #travel includes notes tagged #travel/iceland."
+
+    static func countFooterNote(failed: Bool, loaded: Bool, hasTags: Bool) -> String? {
+        guard !failed, loaded, hasTags else { return nil }
+        return nestedCountExplanation
     }
 }

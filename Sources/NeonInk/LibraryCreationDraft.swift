@@ -2,6 +2,49 @@ import NeonInkCore
 import SwiftUI
 import Synchronization
 
+enum LibraryCreationMessage {
+    static func nameError(_ name: String, kind: LibraryCreation) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return kind == .folder ? "Enter a folder name." : "Type a name or choose Use First Line."
+        }
+        let scalar = trimmed.unicodeScalars
+        if scalar.contains("/") || scalar.contains(":") {
+            return scalar.contains("\\") ? "Leave out slashes, backslashes, and colons." : "Leave out slashes and colons."
+        }
+        if scalar.contains("\\") { return "Leave out backslashes." }
+        if scalar.first == "." { return "Leave off the period at the start." }
+        if scalar.contains(where: { $0.value <= 0x1F || $0.value == 0x7F }) {
+            return "That name has unsupported characters. Try another name."
+        }
+        let leaf = kind == .note ? NoteBuffer.filename(trimmed) : trimmed
+        guard leaf.utf8.count <= LibraryCreation.maximumNameBytes else {
+            return kind == .folder ? "That name is too long. Try a shorter one." : "That file name is too long. Try a shorter one."
+        }
+        return nil
+    }
+
+    static func invalidPath(name: String, directory: String, kind: LibraryCreation) -> String {
+        if let error = nameError(name, kind: kind) { return error }
+        let leaf = kind == .note ? NoteBuffer.filename(name) : name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if LibraryCreation.pathIsTooLong(directory: directory, leaf: leaf) {
+            return kind == .folder
+                ? "This folder path is too long. Cancel, then create the folder closer to the top of the library."
+                : "This folder path is too long. Choose a folder closer to the top of the library."
+        }
+        return kind == .folder ? "Try another folder name." : "Try another file name."
+    }
+
+    static func excludedPath(directory: String, library: LibraryRecord, kind: LibraryCreation) -> (skippedFolder: Bool, message: String) {
+        if LibraryCreation.skipsFolder(directory, in: library) {
+            return (true, "Neon Ink skips this folder. Choose another one.")
+        }
+        return (false, kind == .folder
+            ? "Neon Ink skips folders with this name. Try another name."
+            : "Neon Ink skips files with this name. Try another name.")
+    }
+}
+
 /// A write prepared on the main actor can be revoked while it waits for disk
 /// access. The worker checks the captured root again just before publishing.
 final class LibraryCreationPermit: Sendable {
@@ -37,9 +80,7 @@ final class FolderCreationDraft: Identifiable {
     }
 
     var folderNameError: String? {
-        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter a folder name." }
-        if name.unicodeScalars.contains("/") || name.unicodeScalars.contains(":") { return "Choose a name without / or :." }
-        return nil
+        LibraryCreationMessage.nameError(name, kind: .folder)
     }
 
     var error: String?
@@ -55,7 +96,7 @@ final class FolderCreationDraft: Identifiable {
               current.rootIdentity == library.rootIdentity, current.rootPath == library.rootPath,
               current.exclusions == library.exclusions else {
             permit.revoke()
-            error = "Library changed. Cancel and choose a destination again."
+            error = "This library changed. Cancel, then choose New Folder again where you want it."
             return
         }
     }
@@ -155,12 +196,14 @@ extension AppStore {
             scanLibrary(id: library.id, forceFullHash: false)
         } catch DocumentWriteError.conflict, DocumentWriteError.ioFailure(_, EEXIST), DocumentWriteError.invalidFileType {
             draft.error = "That name is taken. Choose another name."
-        } catch DocumentWriteError.invalidPath(let reason) {
-            draft.error = reason
+        } catch DocumentWriteError.invalidPath {
+            draft.error = LibraryCreationMessage.invalidPath(name: draft.name, directory: directory, kind: .folder)
         } catch DocumentWriteError.excludedPath {
-            draft.error = "Choose a name outside hidden folders, packages and library exclusions."
+            draft.error = LibraryCreationMessage.excludedPath(directory: directory, library: library, kind: .folder).message
+        } catch DocumentWriteError.libraryUnavailable, DocumentWriteError.rootIdentityChanged {
+            draft.error = "This library changed. Cancel, then choose New Folder again where you want it."
         } catch {
-            draft.error = "Couldn’t create here. Check the folder and your write access."
+            draft.error = "We couldn’t create this folder. Check that you can add files here in Finder."
         }
     }
 }

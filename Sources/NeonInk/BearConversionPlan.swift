@@ -1,6 +1,64 @@
 import Foundation
 import NeonInkCore
 
+struct BearProblemNotice: Equatable, Sendable {
+    let message: String
+    let details: [String]
+    let highlightSaveIn: Bool
+    let stageLocation: BearImport.StageLocation?
+
+    init(
+        message: String,
+        details: [String] = [],
+        highlightSaveIn: Bool = false,
+        stageLocation: BearImport.StageLocation? = nil
+    ) {
+        self.message = message
+        self.details = details
+        self.highlightSaveIn = highlightSaveIn
+        self.stageLocation = stageLocation
+    }
+}
+
+enum BearImportCopy {
+    static let reassurance = "Convert notes to Markdown in a new folder. Your originals stay untouched."
+    static let attachmentTip = "For Markdown with attachments, choose the whole export folder. You can also open a Bear backup (.bear2bk), a TextBundle or a Markdown file."
+    static let privacyNotice = "Importing won’t share your library with agents or add requests to your Inbox."
+    static let previewNotice = "We’ll import the version you previewed. If you’ve changed the export, go back and preview it again."
+    static let recordMissingDescription = "Your notes are ready. We couldn’t save the list matching Bear notes to their new files."
+    static let recordRetryNote = "This won’t import your notes again."
+    static let recordRetryProblem = "Check free space and permissions for Neon Ink’s app data, then try again."
+
+    static func pickerLabel(selectSource: Bool) -> String {
+        selectSource ? "Import from" : "Save in"
+    }
+
+    static func pickerPlaceholder(selectSource: Bool) -> String {
+        selectSource ? "Bear backup or export" : "Folder for your copies"
+    }
+
+    static func pickerButtonTitle(selectSource: Bool) -> String {
+        selectSource ? "Choose Export…" : "Choose Folder…"
+    }
+
+    static func pickerPanelMessage(selectSource: Bool) -> String {
+        selectSource ? "Choose a Bear backup (.bear2bk), TextBundle, Markdown file or export folder." : "Choose where to save the copies."
+    }
+
+    static func pickerAccessibilityLabel(selectSource: Bool) -> String {
+        selectSource ? "Choose a Bear backup or export" : "Choose where to save the copies"
+    }
+
+    static func pickerAccessibilityValue(for url: URL?) -> String {
+        url?.lastPathComponent ?? ""
+    }
+
+    static func actionTitle(hasImportedLibrary: Bool, hasPendingRegistration: Bool) -> String {
+        if hasImportedLibrary { return "Try Again" }
+        return hasPendingRegistration ? "Retry Adding Library" : "Import"
+    }
+}
+
 struct BearConversionPlan: Sendable {
     struct Item: Identifiable, Sendable {
         let id: String
@@ -16,24 +74,40 @@ struct BearConversionPlan: Sendable {
         }
     }
 
+    struct WarningItem: Identifiable, Equatable, Sendable {
+        let id: Int
+        let message: String
+        let details: [String]
+    }
+
     let source: URL
-    let skipped: String
+    let skipped: String?
+    let emptySelectionMessage: String
     let snapshot: BearImport.Preview
     let items: [Item]
-    let warnings: [String]
+    let warnings: [WarningItem]
     let noteCount: Int
     let attachmentCount: Int
 
-    enum Problem: LocalizedError {
-        case overlap, invalidName, registration(URL, FilesystemIdentity)
+    var summary: String {
+        let notesText = "\(noteCount) \(noteCount == 1 ? "note" : "notes")"
+        guard attachmentCount > 0 else { return notesText }
+        return "\(notesText) · \(attachmentCount) \(attachmentCount == 1 ? "attachment" : "attachments")"
+    }
+
+    enum Problem: LocalizedError, Equatable, Sendable {
+        case overlap
+        case invalidName(BearImport.FolderNameIssue)
+        case registration(URL, FilesystemIdentity)
+        case cleanup(BearImport.StageLocation)
+
         var errorDescription: String? {
-            switch self {
-            case .overlap: "Choose a location outside your existing libraries so the new notes stay private."
-            case .invalidName: "Use a folder name up to 255 bytes without slashes, colons, control characters or a leading period."
-            case .registration(let url, _): "Your notes were saved at \(url.path). Make sure the folder is still there and retry opening it."
-            }
+            BearConversionPlan.notice(for: self).message
         }
     }
+
+    private static let exportLimitsDetail = "Limits: up to 20,000 entries, 256 MiB total and 64 MiB per file."
+    private static let folderNameRulesDetail = "Folder names can be up to 255 UTF-8 bytes and can’t start with a period or contain slashes, colons or control characters."
 
     private static func validate(_ destination: URL, libraries: [LibraryRecord]) throws {
         guard !libraries.isEmpty else { return }
@@ -56,39 +130,143 @@ struct BearConversionPlan: Sendable {
     @concurrent static func prepare(source: URL, parent: URL, name: String, archived: Bool, trashed: Bool,
                                     libraries: [LibraryRecord]) async throws -> Self {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard name.unicodeScalars.first != ".", !name.unicodeScalars.contains("/"), BearImport.safe(name) else { throw Problem.invalidName }
+        if let issue = BearImport.folderNameIssue(name) { throw Problem.invalidName(issue) }
         let destination = parent.appending(path: name, directoryHint: .isDirectory)
         try validate(destination, libraries: libraries)
-        let snapshot = try BearImport.preview(source: source, destination: destination, includeArchived: archived, includeTrashed: trashed)
+        let snapshot = try BearImport.previewDetailed(source: source, destination: destination,
+                                                      includeArchived: archived, includeTrashed: trashed)
         try Task.checkCancellation()
         let paths = snapshot.paths
         let count = snapshot.notes.count(where: { $0.outputPath != nil })
-        var warnings = snapshot.notes.filter(\.locked).map { "Locked · Unlock in Bear and export again — \($0.sourcePath)" }
-        warnings += snapshot.warnings.compactMap { warning -> String? in
-            return switch warning {
-            case .ambiguous(let path, let target): "Multiple matches for \(target) in \(path)"
-            case .missing(let path, let target): "Missing target \(target) in \(path)"
-            case .checkAttachments(let path): "Check attachments in \(path)"
-            case .omitted(let path):
-                LibraryFileSystem.pathComponents(path).contains(where: { $0 == ".DS_Store" || $0.hasPrefix("._") || $0 == "__MACOSX" }) ? nil : "Skipped \(path)"
-            case .renamed(let old, let new): "Renamed \(old) → \(new)"
-            case .normalized(let old, let new): "Changed tag \(old) → \(new)"
-            case .collision(let first, let second): "Tags will merge · \(first) and \(second)"
-            }
+        var warningEntries = snapshot.notes.filter(\.locked).map { note in
+            (message: "Locked · Unlock in Bear and export again — \(note.sourcePath)", details: [String]())
+        }
+        warningEntries += snapshot.detailedWarnings.compactMap(formatWarning)
+        let warnings = warningEntries.enumerated().map { index, entry in
+            WarningItem(id: index, message: entry.message, details: entry.details)
         }
         let locked = snapshot.notes.count(where: \.locked)
-        let trash = snapshot.notes.count { !$0.locked && $0.trashed && !trashed }
-        let archive = snapshot.notes.count - count - locked - trash
-        let skipped = "Skipped \(archive) archived · \(trash) trashed · \(locked) locked"
-        return Self(source: source, skipped: skipped, snapshot: snapshot, items: Item.tree(paths.map(LibraryFileSystem.pathComponents)), warnings: warnings,
-                    noteCount: count, attachmentCount: paths.count - count)
+        let skippedTrash = snapshot.notes.count { !$0.locked && $0.trashed && !trashed }
+        let skippedArchive = snapshot.notes.count - count - locked - skippedTrash
+        let skipped = formatSkipped(archived: skippedArchive, trashed: skippedTrash, locked: locked)
+        let canIncludeArchived = snapshot.notes.contains { !$0.locked && $0.archived && !archived }
+        let canIncludeTrashed = snapshot.notes.contains { !$0.locked && $0.trashed && !trashed }
+        let emptySelectionMessage = formatEmptySelection(
+            canIncludeArchived: canIncludeArchived,
+            canIncludeTrashed: canIncludeTrashed,
+            lockedCount: locked
+        )
+        return Self(
+            source: source,
+            skipped: skipped,
+            emptySelectionMessage: emptySelectionMessage,
+            snapshot: snapshot,
+            items: Item.tree(paths.map(LibraryFileSystem.pathComponents)),
+            warnings: warnings,
+            noteCount: count,
+            attachmentCount: paths.count - count
+        )
+    }
+
+    private static func formatSkipped(archived: Int, trashed: Int, locked: Int) -> String? {
+        var parts = [String]()
+        if archived > 0 { parts.append("\(archived) archived") }
+        if trashed > 0 { parts.append("\(trashed) trashed") }
+        if locked > 0 { parts.append("\(locked) locked") }
+        guard !parts.isEmpty else { return nil }
+        return "Skipped " + parts.joined(separator: " · ")
+    }
+
+    private static func formatEmptySelection(
+        canIncludeArchived: Bool,
+        canIncludeTrashed: Bool,
+        lockedCount: Int
+    ) -> String {
+        switch (canIncludeArchived, canIncludeTrashed) {
+        case (true, true):
+            return "Go back to include archived notes or notes in the Trash, or choose a different export."
+        case (true, false):
+            return "Go back to include archived notes, or choose a different export."
+        case (false, true):
+            return "Go back to include notes in the Trash, or choose a different export."
+        case (false, false):
+            if lockedCount > 0 {
+                let target = lockedCount == 1 ? "this note" : "these notes"
+                return "Unlock \(target) in Bear and export again, or choose a different export."
+            }
+            return "Go back to include archived notes or notes in the Trash, or choose a different export."
+        }
+    }
+
+    private static func formatWarning(_ warning: BearImport.DetailedWarning) -> (message: String, details: [String])? {
+        switch warning {
+        case .unresolvedLink(let info):
+            let label = info.isBearID && info.linkText == info.target ? nil : info.linkText
+            var details = [String]()
+            if info.isBearID {
+                details.append("Bear ID: \(info.target)")
+            } else if !info.target.isEmpty, info.target != label {
+                details.append("Target: \(info.target)")
+            }
+            let message: String
+            if info.matches.isEmpty {
+                let object: String = switch info.kind {
+                case .note: "a note"
+                case .file: "a file"
+                case .unknown: "an item"
+                }
+                let link = label.map { "The link “\($0)” in “\(info.output)” points to" } ?? "“\(info.output)” links to"
+                message = "\(link) \(object) we couldn’t find. We’ll leave the link as it is."
+            } else {
+                let link = label.map { "The link “\($0)”" } ?? "This link"
+                message = "\(link) in “\(info.output)” could open more than one note. We’ll leave it unchanged."
+                // Repeated ambiguous links can each have thousands of candidates.
+                let examples = info.matches.prefix(5).joined(separator: ", ")
+                let more = info.matches.count - 5
+                details.append("Possible notes: " + examples + (more > 0 ? " and \(more) more" : ""))
+            }
+            if info.source != info.output { details.append("Source: \(info.source)") }
+            return (message, details)
+        case .duplicateBearID(let info):
+            let count = max(info.outputs.count, info.sources.count)
+            let message = count == 2 ? "Two notes share the same Bear ID." : "\(count) notes share the same Bear ID."
+            var details = ["Bear ID: \(info.id)"]
+            if info.sources == info.outputs {
+                details.append("Source notes: \(info.sources.joined(separator: ", "))")
+            } else {
+                if !info.outputs.isEmpty {
+                    details.append("Notes: \(info.outputs.joined(separator: ", "))")
+                }
+                if !info.sources.isEmpty {
+                    details.append("Sources: \(info.sources.joined(separator: ", "))")
+                }
+            }
+            return (message, details)
+        case .checkAttachments(let path):
+            return ("Check attachments in \(path)", [])
+        case .omitted(let path):
+            if LibraryFileSystem.pathComponents(path).contains(where: { $0 == ".DS_Store" || $0.hasPrefix("._") || $0 == "__MACOSX" }) {
+                return nil
+            }
+            return ("Skipped \(path)", [])
+        case .renamed(let old, let new):
+            return ("Renamed \(old) → \(new)", [])
+        case .normalized(let old, let new):
+            return ("Changed tag \(old) → \(new)", [])
+        case .collision(let first, let second):
+            return ("Tags will merge · \(first) and \(second)", [])
+        }
     }
 
     @concurrent private func publish(libraries: [LibraryRecord]) async throws -> FilesystemIdentity {
         try Self.validate(snapshot.destination, libraries: libraries)
         try Task.checkCancellation()
-        return try snapshot.publish {
-            try Self.validate(snapshot.destination, libraries: libraries)
+        do {
+            return try snapshot.publishWithStageTracking {
+                try Self.validate(snapshot.destination, libraries: libraries)
+            }
+        } catch let failure as BearImport.CleanupFailure {
+            throw Problem.cleanup(failure.stage)
         }
     }
 
@@ -106,16 +284,136 @@ struct BearConversionPlan: Sendable {
         return library
     }
 
-    static func message(_ error: Error) -> String {
-        guard let failure = error as? BearImport.Failure else { return error.localizedDescription }
+    static func message(_ error: Error, destination: URL? = nil) -> String {
+        notice(for: error, destination: destination).message
+    }
+
+    static func notice(for error: Error, destination: URL? = nil) -> BearProblemNotice {
+        if let problem = error as? Problem {
+            switch problem {
+            case .overlap:
+                return BearProblemNotice(
+                    message: "Choose a separate folder for your Bear notes. It can’t contain another library or sit inside one.",
+                    highlightSaveIn: true
+                )
+            case .invalidName(let reason):
+                return folderNameNotice(for: reason)
+            case .registration(let url, _):
+                return BearProblemNotice(
+                    message: "Your notes are in “\(url.lastPathComponent)”, but we couldn’t add it to Neon Ink. Check the folder in Finder, then try again.",
+                    details: ["Folder: \(url.path)"]
+                )
+            case .cleanup(let stage):
+                return BearProblemNotice(
+                    message: "The import stopped. A hidden folder may still be in “\(stage.parent.lastPathComponent)”. Check it in Finder before trying again.",
+                    details: ["Save location: \(stage.parent.path)", "Hidden folder: \(stage.name)"],
+                    stageLocation: stage
+                )
+            }
+        }
+        if let issue = error as? BearImport.SourceIssue {
+            switch issue {
+            case .emptyExport:
+                return BearProblemNotice(
+                    message: "We didn’t find any Bear notes here. Choose a different export or backup.",
+                    details: [exportLimitsDetail]
+                )
+            case .fileTooLarge(let path):
+                let name = (path as NSString).lastPathComponent
+                return BearProblemNotice(
+                    message: "“\(name)” is larger than the 64 MiB per-file limit. Try a smaller export.",
+                    details: ["File: \(path)", exportLimitsDetail]
+                )
+            case .exportTooLarge:
+                return BearProblemNotice(
+                    message: "This export is larger than the 256 MiB total limit. Try exporting in smaller batches.",
+                    details: [exportLimitsDetail]
+                )
+            case .tooManyEntries:
+                return BearProblemNotice(
+                    message: "This export has more than 20,000 entries. Try exporting in smaller batches.",
+                    details: [exportLimitsDetail]
+                )
+            case .unreadable:
+                return BearProblemNotice(
+                    message: "We couldn’t read this export. Check that it contains Bear notes, or try a smaller export.",
+                    details: [exportLimitsDetail]
+                )
+            }
+        }
+        if let cleanupFailure = error as? BearImport.CleanupFailure {
+            return notice(for: Problem.cleanup(cleanupFailure.stage), destination: destination)
+        }
+        guard let failure = error as? BearImport.Failure else {
+            return BearProblemNotice(message: error.localizedDescription)
+        }
         switch failure {
-        case .invalidEntry(let path): return "Couldn’t read \(path). Check the export and keep each Markdown note under 4 MiB."
-        case .invalidSource: return "Check the export or try smaller batches. Allow up to 20,000 entries, 256 MiB total and 64 MiB per file."
-        case .unsafePath: return "Check permissions and avoid linked files. Choose a location outside the export."
-        case .write: return "Couldn’t save the notes. Check free space and folder permissions."
-        case .conflict(let path): return "“\(path)” already exists. Choose another name or check for conflicting files in the export."
-        case .cleanup(let stage): return "Check the unfinished folder \(stage) in the chosen location before trying again."
-        case .emptySelection: return "No notes selected. Check the inclusion options or choose another export."
+        case .invalidEntry(let path):
+            return BearProblemNotice(message: "Couldn’t read \(path). Check the export and keep each Markdown note under 4 MiB.")
+        case .invalidSource:
+            return BearProblemNotice(
+                message: "We couldn’t read this export. Check that it contains Bear notes, or try a smaller export.",
+                details: [exportLimitsDetail]
+            )
+        case .unsafePath:
+            return BearProblemNotice(message: "Check permissions and avoid linked files. Choose a location outside the export.")
+        case .write:
+            return BearProblemNotice(message: "Couldn’t save the notes. Check free space and folder permissions.")
+        case .conflict(let path):
+            return BearProblemNotice(message: "“\(path)” already exists. Choose another name or check for conflicting files in the export.")
+        case .cleanup(let stage):
+            if let parent = destination?.deletingLastPathComponent() {
+                return BearProblemNotice(
+                    message: "The import stopped. A hidden folder may still be in “\(parent.lastPathComponent)”. Check it in Finder before trying again.",
+                    details: ["Save location: \(parent.path)", "Hidden folder: \(stage)"]
+                )
+            }
+            return BearProblemNotice(
+                message: "The import stopped. A hidden folder may still be in the chosen save folder. Check it in Finder before trying again.",
+                details: ["Hidden folder: \(stage)"]
+            )
+        case .emptySelection:
+            return BearProblemNotice(message: "No notes to import. Go back to include archived notes or notes in the Trash, or choose a different export.")
+        }
+    }
+
+    private static func folderNameNotice(for reason: BearImport.FolderNameIssue) -> BearProblemNotice {
+        switch reason {
+        case .empty:
+            return BearProblemNotice(
+                message: "Enter a folder name like “Bear Notes”.",
+                details: [folderNameRulesDetail]
+            )
+        case .leadingPeriod:
+            return BearProblemNotice(
+                message: "Choose a folder name that doesn’t start with a period, like “Bear Notes”.",
+                details: [folderNameRulesDetail]
+            )
+        case .slash:
+            return BearProblemNotice(
+                message: "Choose a folder name without slashes, like “Bear Notes”.",
+                details: [folderNameRulesDetail]
+            )
+        case .colon:
+            return BearProblemNotice(
+                message: "Choose a folder name without colons, like “Bear Notes”.",
+                details: [folderNameRulesDetail]
+            )
+        case .controlCharacters:
+            return BearProblemNotice(
+                message: "Remove hidden control characters from the folder name, or try “Bear Notes”.",
+                details: [folderNameRulesDetail]
+            )
+        case .tooLong(let byteCount):
+            return BearProblemNotice(
+                message: "Choose a shorter folder name like “Bear Notes”.",
+                details: ["Folder names can be up to 255 UTF-8 bytes (this name is \(byteCount) bytes)."]
+            )
+        case .multiple:
+            return BearProblemNotice(
+                message: "Try a short folder name like “Bear Notes”. Leave out slashes and colons, and don’t start with a period.",
+                details: [folderNameRulesDetail]
+            )
         }
     }
 }

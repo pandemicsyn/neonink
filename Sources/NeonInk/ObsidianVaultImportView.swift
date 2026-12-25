@@ -15,7 +15,7 @@ struct ObsidianVaultImportView: View {
     @State private var expanded: Set<Section> = []
     @FocusState private var focus: Control?
 
-    private enum Section { case required, optional, excluded, paths }
+    private enum Section { case required, cloudOptional, optional, excluded, paths }
     private enum Control { case list, retry, open }
 
     var body: some View {
@@ -34,7 +34,9 @@ struct ObsidianVaultImportView: View {
             } else {
                 picker
             }
-            Label(assurance, systemImage: "lock").foregroundStyle(.secondary)
+            Label(assurance, systemImage: "lock")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Browse…", action: browse).disabled(confirming)
                 Spacer()
@@ -84,19 +86,18 @@ struct ObsidianVaultImportView: View {
     }
 
     private var assurance: String {
-        if case .existing = preview?.destination { return "Existing exclusions and agent permissions stay the same." }
-        return "Opening in place creates no Inbox requests and grants no agent access."
+        VaultPreview.assurance(for: preview)
     }
 
     @ViewBuilder private var picker: some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Import Obsidian Vaults").font(.title2.bold())
-                Text("Only the folder you choose will be checked.").foregroundStyle(.secondary)
+                Text("Open Obsidian Vault").font(.title2.bold())
+                Text("We’ll check the folder you choose.").foregroundStyle(.secondary)
             }
             Spacer()
-            if !locations.isEmpty {
-                Text("\(locations.count) known \(locations.count == 1 ? "location" : "locations")")
+            if let countLabel = ObsidianRegistry.suggestionCountLabel(locations.count) {
+                Text(countLabel)
                     .foregroundStyle(.secondary)
             }
         }
@@ -129,7 +130,7 @@ struct ObsidianVaultImportView: View {
                     focus = .list
                     if let highlighted { proxy.scrollTo(highlighted) }
                 }
-                .accessibilityLabel("Known vault locations")
+                .accessibilityLabel("Folders listed by Obsidian")
             }
         }
     }
@@ -157,37 +158,46 @@ struct ObsidianVaultImportView: View {
 
     private var openTitle: String {
         if let child = preview?.selectableChild(in: store), let leaf = child.unicodeScalars.split(separator: "/").last {
-            let name = String(leaf)
-            return "Open " + name.prefix(20) + (name.count > 20 ? "…" : "")
+            return VaultPreview.openActionTitle(for: String(leaf))
         }
-        if case .existing = preview?.destination { return "Open Existing Library" }
+        if case .existing(let overlap) = preview?.destination {
+            return VaultPreview.openActionTitle(for: overlap.existingLibrary.displayName)
+        }
         return "Add Library"
     }
 
     private func details(_ result: VaultPreview) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if changed { Text("The folder or library changed. Review the preview before opening.").bold() }
-            if let problem = result.problem {
-                recovery(problem, url: result.root)
-            } else if let first = result.firstRequired {
-                recovery(result.attention, url: first.reveal, path: first.path)
-                paths("All required items", result.unavailable, .required, minimum: 2)
+            if let recovery = result.recovery {
+                recoveryBox(recovery)
+                paths("More files to check", recovery.additionalPaths, .required, minimum: 1)
             }
             if case .existing(let overlap) = result.destination {
                 coverage(overlap, result)
             }
             if result.problem == nil, showsCounts(result) {
-                Label("Documents · \(result.markdown) Markdown · \(result.html) HTML", systemImage: "doc.text")
-                if result.cloudDocuments > 0 {
-                    Label("\(result.cloudDocuments) in iCloud Drive · Download when opened", systemImage: "icloud.and.arrow.down")
+                if let summary = result.documentSummary {
+                    Label(summary, systemImage: "doc.text")
                 }
-                if let first = result.attachments.first {
+                if let cloudSummary = result.cloudDocumentsSummary {
+                    Label(cloudSummary, systemImage: "icloud.and.arrow.down")
+                }
+                if let first = result.cloudAttachments.first {
                     HStack {
                         Image(systemName: "icloud")
                         Text(first).lineLimit(1).truncationMode(.middle).help(first)
-                        Text("Optional · can download later").foregroundStyle(.secondary).fixedSize()
+                        Text("In iCloud Drive · Download as needed").foregroundStyle(.secondary).fixedSize()
                     }
-                    paths("All optional files", result.attachments, .optional, minimum: 2)
+                    paths("All iCloud attachments", result.cloudAttachments, .cloudOptional, minimum: 2)
+                }
+                if let first = result.unreadableAttachments.first {
+                    HStack {
+                        Image(systemName: "doc")
+                        Text(first).lineLimit(1).truncationMode(.middle).help(first)
+                        Text("You can open the vault without this file.").foregroundStyle(.secondary).fixedSize()
+                    }
+                    paths("Files we couldn’t read", result.unreadableAttachments, .optional, minimum: 2)
                 }
                 paths("Excluded folders", result.excluded, .excluded)
                 Text("Hidden files and folders are skipped.").foregroundStyle(.secondary)
@@ -195,16 +205,16 @@ struct ObsidianVaultImportView: View {
         }
     }
 
-    private func recovery(_ message: String, url: URL?, path: String? = nil) -> some View {
+    private func recoveryBox(_ recovery: VaultPreview.Recovery) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            Label(message, systemImage: "exclamationmark.triangle").font(.headline)
-            if let path {
+            Label(recovery.headline, systemImage: "exclamationmark.triangle").font(.headline)
+            if let path = recovery.path {
                 Text(path).lineLimit(2).truncationMode(.middle).help(path).textSelection(.enabled)
-                Text("Download in Finder or check permissions.").foregroundStyle(.secondary)
             }
+            Text(recovery.guidance).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
-                if let url {
-                    Button("Reveal in Finder") {
+                if let url = recovery.revealURL {
+                    Button("Show in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([url])
                     }.disabled(checking)
                 }
@@ -241,7 +251,8 @@ struct ObsidianVaultImportView: View {
                     }
                 }
             case .enclosesExisting:
-                Text("The selected folder contains this library. Choose a separate folder to avoid duplicates.")
+                Text(result.enclosingExplanation(for: library, fallbackURL: selection))
+                    .fixedSize(horizontal: false, vertical: true)
             case .exactDuplicate:
                 Text("This folder is already a library.")
             }

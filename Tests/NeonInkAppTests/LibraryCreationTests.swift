@@ -290,12 +290,12 @@ final class LibraryCreationTests: XCTestCase {
         let broken = Data("unreadable".utf8)
         try broken.write(to: state.appendingPathExtension("notes"))
         let drafts = NoteDrafts(state: state)
-        let warning = try XCTUnwrap(drafts.launchWarning)
+        let warning = try XCTUnwrap(drafts.launchNotice?.message)
         drafts.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Fresh"))]
         XCTAssertTrue(drafts.flush())
-        XCTAssertEqual(drafts.launchWarning, warning)
+        XCTAssertEqual(drafts.launchNotice?.message, warning)
         let next = NoteDrafts(state: state)
-        XCTAssertNil(next.launchWarning)
+        XCTAssertNil(next.launchNotice?.message)
         XCTAssertEqual(next.items.first?.buffer.text, "Fresh")
         let files = try FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)
         XCTAssertTrue(files.contains { (try? Data(contentsOf: $0)) == broken })
@@ -357,7 +357,7 @@ final class LibraryCreationTests: XCTestCase {
         defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: profile.path) }
         guard !fm.isExecutableFile(atPath: profile.path) else { throw XCTSkip("Profile remains searchable") }
         let current = NoteDrafts(state: path)
-        XCTAssertNotNil(current.launchWarning)
+        XCTAssertNotNil(current.launchNotice?.message)
         current.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Today"))]
         let blocked = await current.flushBeforeClosing()
         XCTAssertFalse(blocked)
@@ -577,7 +577,11 @@ final class LibraryCreationTests: XCTestCase {
         await store.submitCreation()
         XCTAssertEqual(draft.error, "Enter a folder name.")
         draft.name = "A/B"
-        XCTAssertEqual(draft.error, "Choose a name without / or :.")
+        XCTAssertEqual(draft.error, "Leave out slashes and colons.")
+        draft.name = "A:B"
+        XCTAssertEqual(draft.error, "Leave out slashes and colons.")
+        draft.name = "A\\B"
+        XCTAssertEqual(draft.error, "Leave out backslashes.")
         draft.name = "Negatives"
         XCTAssertNil(draft.error)
         try Data().write(to: parent.appendingPathComponent(draft.name))
@@ -794,5 +798,396 @@ final class LibraryCreationTests: XCTestCase {
         await store.refreshReviewInboxFromStore()
         XCTAssertTrue(store.reviewInboxEntries.isEmpty)
         XCTAssertEqual(store.mcpGrantStatus(for: id), .off)
+    }
+
+    func testDraftNamingDistinguishesSuggestionsConflictsBlankAndHTMLExtensions() async throws {
+        let library = try fixture()
+        let trips = root.appendingPathComponent("Trips")
+        try FileManager.default.createDirectory(at: trips, withIntermediateDirectories: false)
+        try Data("Original cove".utf8).write(to: trips.appendingPathComponent("Cove.md"))
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        store.libraries = [library]
+        store.beginCreation(.note, at: .folder(libraryID: library.id, relativePath: "Trips"))
+        let draft = try XCTUnwrap(store.noteDrafts.active)
+        await draft.probe?.value
+
+        // Automatic suggestion is informational, not a warning.
+        draft.buffer.text = "# Cove\nBody"
+        XCTAssertEqual(draft.filename, "Cove 2.md")
+        XCTAssertNil(draft.warning)
+        XCTAssertFalse(draft.isNameBlocked)
+        XCTAssertEqual(draft.suggestionNotice, "“Cove.md” is taken. We’ll use “Cove 2.md”.")
+
+        // Changing the first line updates the suggestion dynamically.
+        draft.buffer.text = "# Harbor\nBody"
+        XCTAssertEqual(draft.filename, "Harbor.md")
+        XCTAssertNil(draft.suggestionNotice)
+
+        // Manual duplicate conflict blocks preview and keeps the same message after Save.
+        draft.buffer.name = "Cove"
+        XCTAssertTrue(draft.hasManualConflict)
+        XCTAssertTrue(draft.isNameBlocked)
+        XCTAssertNil(draft.suggestionNotice)
+        let folderName = store.noteFolderName(draft.buffer.location)
+        XCTAssertEqual(folderName, "Trips")
+        XCTAssertEqual(draft.nameWarning(folderName: folderName), "“Cove.md” is taken in Trips.")
+        let beforeFocus = draft.focusNameRequest
+        await store.saveNote(draft)
+        XCTAssertTrue(draft.editingPath)
+        XCTAssertGreaterThan(draft.focusNameRequest, beforeFocus)
+        XCTAssertEqual(draft.nameWarning(folderName: folderName), "“Cove.md” is taken in Trips.")
+        XCTAssertEqual(draft.buffer.text, "# Harbor\nBody")
+        XCTAssertEqual(try Data(contentsOf: trips.appendingPathComponent("Cove.md")), Data("Original cove".utf8))
+
+        // Blank whitespace manual names get their own guidance and are never treated as duplicates.
+        for blank in [" ", "\t", "  \n "] {
+            draft.buffer.name = blank
+            XCTAssertTrue(draft.hasBlankManualName)
+            XCTAssertFalse(draft.hasManualConflict)
+            XCTAssertTrue(draft.isNameBlocked)
+            XCTAssertEqual(draft.displayTitle, "Choose a file name")
+            XCTAssertEqual(draft.nameWarning(folderName: folderName), "Type a name or choose Use First Line.")
+            await store.saveNote(draft)
+            XCTAssertTrue(draft.editingPath)
+            XCTAssertEqual(draft.nameWarning(folderName: folderName), "Type a name or choose Use First Line.")
+        }
+
+        for invalid in ["Trips/Cove", "Trips:Cove", "Trips\\Cove", ".hidden", String(repeating: "é", count: 127)] {
+            draft.buffer.name = invalid
+            XCTAssertTrue(draft.isNameBlocked)
+            XCTAssertNotNil(draft.nameWarning())
+            await store.saveNote(draft)
+            XCTAssertTrue(draft.editingPath)
+            XCTAssertEqual(draft.buffer.name, invalid)
+            XCTAssertTrue(store.noteDrafts.active === draft)
+        }
+
+        // Clearing back to empty restores automatic naming (Use First Line).
+        draft.buffer.name = ""
+        XCTAssertFalse(draft.hasBlankManualName)
+        XCTAssertFalse(draft.isNameBlocked)
+        XCTAssertEqual(draft.filename, "Harbor.md")
+
+        // HTML double extensions suggest a concrete Markdown name following duplicate rules.
+        draft.buffer.name = "Sketch.html"
+        XCTAssertEqual(draft.filename, "Sketch.html.md")
+        XCTAssertEqual(draft.markdownExtensionSuggestion, "Sketch.md")
+        draft.buffer.name = "Sketch.htm"
+        XCTAssertEqual(draft.markdownExtensionSuggestion, "Sketch.md")
+        draft.taken.insert("sketch.md")
+        XCTAssertEqual(draft.markdownExtensionSuggestion, "Sketch 2.md")
+        draft.buffer.name = "Sketch.markdown"
+        XCTAssertNil(draft.markdownExtensionSuggestion)
+
+        // Accepting the manual duplicate suggestion restores preview and saves safely.
+        draft.buffer.name = "Cove"
+        XCTAssertEqual(draft.available, "Cove 2.md")
+        draft.buffer.name = draft.available
+        XCTAssertFalse(draft.isNameBlocked)
+        await store.saveNote(draft)
+        XCTAssertEqual(try Data(contentsOf: trips.appendingPathComponent("Cove 2.md")), Data("# Harbor\nBody".utf8))
+        XCTAssertEqual(try Data(contentsOf: trips.appendingPathComponent("Cove.md")), Data("Original cove".utf8))
+    }
+
+    func testDraftFolderHistoryAndAccessMessages() async throws {
+        var library = try fixture()
+        library.readingPositions["Earlier.md"] = .init()
+        let trips = root.appendingPathComponent("Trips")
+        try FileManager.default.createDirectory(at: trips, withIntermediateDirectories: false)
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        store.libraries = [library]
+
+        // Reading position history.
+        store.beginCreation(.note, at: .library(library.id))
+        let draft = try XCTUnwrap(store.noteDrafts.active)
+        await draft.probe?.value
+        draft.buffer.text = "Draft content"
+        draft.buffer.name = "Earlier"
+        await store.saveNote(draft)
+        XCTAssertEqual(draft.nameWarning(), "“Earlier.md” has history from an earlier note here. Try “Earlier 2.md”.")
+        XCTAssertTrue(draft.isNameBlocked)
+        XCTAssertTrue(draft.editingPath)
+
+        // Editor draft history with no file on disk.
+        let draftDoc = DocumentID(libraryID: library.id, relativePath: "Unsaved.md")
+        _ = try await store.editorDraftStore.save(
+            EditorDraft(documentID: draftDoc, baseRawData: Data("Prior".utf8), editedText: "Unsaved edit")
+        )
+        draft.buffer.name = "Unsaved"
+        await store.saveNote(draft)
+        XCTAssertEqual(draft.nameWarning(), "“Unsaved.md” has history from an earlier note here. Try “Unsaved 2.md”.")
+
+        // Review history with no file on disk.
+        let reviewedDoc = DocumentID(libraryID: library.id, relativePath: "Reviewed.md")
+        let anchor = TextQuoteAnchor(
+            quote: "Note", prefix: "", suffix: "",
+            anchoredRevision: DocumentRevisionHasher.sha256Hex(data: Data("Note".utf8)),
+            surface: .markdownSource, utf16Range: NSRange(location: 0, length: 4)
+        )
+        _ = try await store.privateNoteStore.createNote(documentID: reviewedDoc, anchor: anchor)
+        draft.buffer.name = "Reviewed"
+        await store.saveNote(draft)
+        XCTAssertEqual(draft.nameWarning(), "“Reviewed.md” has history from an earlier note here. Try “Reviewed 2.md”.")
+
+        // Unconfirmed folder vs folder changed during Save vs filename changed during Save.
+        draft.buffer.requiresChoice = true
+        XCTAssertEqual(draft.folderWarning, "Choose where to save this note.")
+        draft.buffer.requiresChoice = false
+
+        draft.buffer.name = ""
+        draft.buffer.text = "# Coastal"
+        let rootParent = try XCTUnwrap(draft.buffer.parent)
+        draft.probe = Task { @MainActor in
+            draft.probe = nil
+            draft.buffer.location = NoteLocation(library, "Trips")
+            draft.buffer.parent = rootParent
+        }
+        await store.saveNote(draft)
+        XCTAssertEqual(draft.accessError, "The folder changed to “Journal › Trips”. Check it, then save again.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: trips.appendingPathComponent("Coastal.md").path))
+
+        draft.accessError = nil
+        draft.probe = Task { @MainActor in
+            draft.probe = nil
+            draft.taken.insert("coastal.md")
+        }
+        await store.saveNote(draft)
+        XCTAssertEqual(draft.nameError, "The name changed to “Coastal 2.md”. Save again to use it.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: trips.appendingPathComponent("Coastal 2.md").path))
+        store.locate(draft, at: NoteLocation(library))
+        await draft.probe?.value
+
+        // Disconnected library vs replaced folder vs removed library.
+        store.offlineLibraryIDs.insert(library.id)
+        XCTAssertEqual(draft.accessError, "We can’t reach this folder. Choose another folder or reconnect the library.")
+        XCTAssertTrue(store.canReconnectDraftLibrary(draft))
+
+        store.offlineLibraryIDs.remove(library.id)
+        await draft.probe?.value
+        store.locate(draft, at: NoteLocation(library, "Trips"))
+        await draft.probe?.value
+        try FileManager.default.moveItem(at: trips, to: root.appendingPathComponent("MovedTrips"))
+        try FileManager.default.createDirectory(at: trips, withIntermediateDirectories: false)
+        store.locate(draft, at: NoteLocation(library, "Trips"), explicit: false)
+        await draft.probe?.value
+        XCTAssertEqual(draft.accessError, "This folder changed. Check where to save your note and choose the folder again.")
+        XCTAssertFalse(store.canReconnectDraftLibrary(draft))
+
+        store.libraries = []
+        XCTAssertEqual(draft.accessError, "Choose a folder for this note.")
+        XCTAssertFalse(store.canReconnectDraftLibrary(draft))
+
+        // Unavailable review storage blocks save with clear guidance while keeping draft open.
+        let blockedState = base.appendingPathComponent("BlockedReview/state.json")
+        let blockedPersistence = PersistenceStore(fileURL: blockedState)
+        let review = try ReviewInboxStore(storageDirectoryURL: blockedPersistence.reviewStorageDirectoryURL)
+        try FileManager.default.createDirectory(at: review.storageDirectoryURL, withIntermediateDirectories: true)
+        try Data("invalid review data".utf8).write(to: review.stateFileURL)
+        let blockedStore = AppStore(persistence: blockedPersistence, autoLaunchRestore: false)
+        defer { blockedStore.shutdownMonitoring() }
+        XCTAssertNil(blockedStore.reviewInboxStore)
+        XCTAssertNotNil(blockedStore.reviewStoreErrorMessage)
+        blockedStore.libraries = [library]
+        blockedStore.beginCreation(.note, at: .library(library.id))
+        let blockedDraft = try XCTUnwrap(blockedStore.noteDrafts.active)
+        await blockedDraft.probe?.value
+        blockedDraft.buffer.text = "# Keep me"
+        await blockedStore.saveNote(blockedDraft)
+        XCTAssertEqual(
+            blockedDraft.accessError,
+            "Your note is still a draft. We couldn’t check for earlier reviews under this name. Try saving again once reviews are available."
+        )
+        XCTAssertEqual(blockedDraft.buffer.text, "# Keep me")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Keep me.md").path))
+    }
+
+    func testDraftRecoveryNoticesDetailsAndCleanupOnceOnly() async throws {
+        _ = try fixture()
+        let fm = FileManager.default
+
+        // Corrupt recovery preserves original file with verified revealURL and selectable path.
+        let corruptState = base.appendingPathComponent("Corrupt/state.json")
+        try fm.createDirectory(at: corruptState.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("corrupt".utf8).write(to: corruptState.appendingPathExtension("notes"))
+        let corruptDrafts = NoteDrafts(state: corruptState)
+        let preservedNotice = try XCTUnwrap(corruptDrafts.launchNotice)
+        XCTAssertEqual(preservedNotice.message, "We couldn’t reopen your drafts. We kept the original file.")
+        let revealURL = try XCTUnwrap(preservedNotice.revealURL)
+        XCTAssertEqual(preservedNotice.detailPath, revealURL.path)
+        XCTAssertTrue(NoteDrafts.isVerifiedRegularFile(revealURL))
+
+        // Blocked access offers no Show in Finder, keeps detail path, and survives draft switching.
+        let blockedState = base.appendingPathComponent("Blocked/state.json")
+        let blockedNotes = blockedState.appendingPathExtension("notes")
+        try fm.createDirectory(at: blockedNotes, withIntermediateDirectories: true)
+        let blockedDrafts = NoteDrafts(state: blockedState)
+        let blockedNotice = try XCTUnwrap(blockedDrafts.launchNotice)
+        XCTAssertNil(blockedNotice.revealURL)
+        XCTAssertEqual(blockedNotice.detailPath, blockedNotes.path)
+        XCTAssertEqual(
+            blockedDrafts.recoveryError,
+            "We can’t keep a copy of your drafts. Save each note or copy its text before quitting."
+        )
+        XCTAssertEqual(blockedDrafts.recoveryDetailPath, blockedNotes.path)
+        let first = NoteDraft(NoteBuffer(id: UUID(), text: "First"))
+        first.owner = blockedDrafts
+        blockedDrafts.items = [first]
+        blockedDrafts.active = first
+        blockedDrafts.park()
+        XCTAssertFalse(blockedDrafts.flush())
+        XCTAssertEqual(
+            blockedDrafts.recoveryError,
+            "We can’t keep a copy of your drafts. Save each note or copy its text before quitting."
+        )
+        await blockedDrafts.retryRecovery()
+        XCTAssertTrue(fm.fileExists(atPath: blockedNotes.path))
+        XCTAssertEqual(
+            blockedDrafts.recoveryError,
+            "We can’t keep a copy of your drafts. Save each note or copy its text before quitting."
+        )
+
+        // Normal write failure and once-only cleanup warning after discard.
+        let writeState = base.appendingPathComponent("WriteFail/state.json")
+        try fm.createDirectory(at: writeState.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let writeDrafts = NoteDrafts(state: writeState)
+        let item = NoteDraft(NoteBuffer(id: UUID(), text: "Pending"))
+        item.owner = writeDrafts
+        writeDrafts.items = [item]
+        XCTAssertTrue(writeDrafts.flush())
+        let writeNotes = writeState.appendingPathExtension("notes")
+        try fm.removeItem(at: writeNotes)
+        try fm.createDirectory(at: writeNotes, withIntermediateDirectories: false)
+        item.buffer.text = "Edited"
+        XCTAssertFalse(writeDrafts.flush())
+        XCTAssertEqual(
+            writeDrafts.recoveryError,
+            "We couldn’t keep a copy of your latest edits. Save your drafts or choose Retry before quitting."
+        )
+        writeDrafts.items.removeAll()
+        XCTAssertTrue(writeDrafts.flush())
+        XCTAssertEqual(
+            writeDrafts.launchNotice?.message,
+            "We couldn’t remove an old draft. You might see it again the next time you open Neon Ink, even if you saved or discarded it."
+        )
+        writeDrafts.launchNotice = nil
+        writeDrafts.schedule()
+        XCTAssertTrue(writeDrafts.flush())
+        XCTAssertNil(writeDrafts.launchNotice)
+    }
+
+    func testFolderAndNoteValidationExclusionAndContentsSummaryMessages() async throws {
+        var library = try fixture()
+        library.exclusions += ["Trips/Private/**", "Other.md"]
+        let fm = FileManager.default
+        let trips = root.appendingPathComponent("Trips")
+        let privateDir = trips.appendingPathComponent("Private")
+        try fm.createDirectory(at: privateDir, withIntermediateDirectories: true)
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        store.libraries = [library]
+
+        // F01: long accented and emoji folder/note names and too-long parent path.
+        store.beginCreation(.folder, at: .folder(libraryID: library.id, relativePath: "Trips"))
+        let folder = try XCTUnwrap(store.creation)
+        folder.name = String(repeating: "é🏔️", count: 40)
+        XCTAssertEqual(folder.error, "That name is too long. Try a shorter one.")
+        XCTAssertEqual(
+            LibraryCreationMessage.invalidPath(
+                name: String(repeating: "é🏔️", count: 40),
+                directory: "Trips",
+                kind: .note
+            ),
+            "That file name is too long. Try a shorter one."
+        )
+        XCTAssertEqual(
+            LibraryCreationMessage.invalidPath(
+                name: "Short",
+                directory: "Trips/" + String(repeating: "a", count: 260),
+                kind: .folder
+            ),
+            "This folder path is too long. Cancel, then create the folder closer to the top of the library."
+        )
+        XCTAssertEqual(
+            LibraryCreationMessage.invalidPath(
+                name: "Short",
+                directory: Array(repeating: "Trips", count: 64).joined(separator: "/"),
+                kind: .note
+            ),
+            "This folder path is too long. Choose a folder closer to the top of the library."
+        )
+
+        // F04: leading dot vs excluded name vs skipped parent folder.
+        folder.name = ".Trips"
+        XCTAssertEqual(folder.error, "Leave off the period at the start.")
+        folder.name = "vendor"
+        XCTAssertNil(folder.error)
+        await store.submitCreation()
+        XCTAssertEqual(folder.error, "Neon Ink skips folders with this name. Try another name.")
+        XCTAssertEqual(folder.name, "vendor")
+        XCTAssertEqual(
+            LibraryCreationMessage.excludedPath(directory: "Trips", library: library, kind: .note).message,
+            "Neon Ink skips files with this name. Try another name."
+        )
+        XCTAssertEqual(
+            LibraryCreationMessage.excludedPath(directory: "Trips/Private", library: library, kind: .folder).message,
+            "Neon Ink skips this folder. Choose another one."
+        )
+        XCTAssertEqual(
+            LibraryCreationMessage.excludedPath(directory: "Trips/Private", library: library, kind: .note).message,
+            "Neon Ink skips this folder. Choose another one."
+        )
+
+        // F05: library changed while naming a folder.
+        store.libraries[0].exclusions.append("Extra")
+        XCTAssertEqual(folder.error, "This library changed. Cancel, then choose New Folder again where you want it.")
+        store.cancelFolderCreation()
+
+        // F03: duplicate folder keeps familiar message.
+        let live = try XCTUnwrap(store.libraries.first)
+        store.beginCreation(.folder, at: .library(live.id))
+        let duplicate = try XCTUnwrap(store.creation)
+        duplicate.name = "Trips"
+        await store.submitCreation()
+        XCTAssertEqual(duplicate.error, "That name is taken. Choose another name.")
+        store.cancelFolderCreation()
+
+        // F06, N17 & N19: read-only parent guidance for folders, probes, and notes.
+        let readOnly = root.appendingPathComponent("Locked")
+        try fm.createDirectory(at: readOnly, withIntermediateDirectories: false)
+        store.beginCreation(.note, at: .folder(libraryID: live.id, relativePath: "Locked"))
+        let lockedNote = try XCTUnwrap(store.noteDrafts.active)
+        await lockedNote.probe?.value
+        lockedNote.buffer.text = "# Locked note"
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readOnly.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: readOnly.path) }
+        if !fm.isWritableFile(atPath: readOnly.path) {
+            await store.saveNote(lockedNote)
+            XCTAssertEqual(lockedNote.accessError, "We couldn’t save this note. Check that you can add files to this folder in Finder.")
+            XCTAssertEqual(lockedNote.buffer.text, "# Locked note")
+
+            store.locate(lockedNote, at: NoteLocation(live, "Locked"))
+            await lockedNote.probe?.value
+            XCTAssertEqual(
+                lockedNote.accessError,
+                "We can’t reach this folder. Check that you can add files to it in Finder, or choose another folder."
+            )
+            XCTAssertFalse(store.canReconnectDraftLibrary(lockedNote))
+
+            store.beginCreation(.folder, at: .folder(libraryID: live.id, relativePath: "Locked"))
+            let lockedFolder = try XCTUnwrap(store.creation)
+            lockedFolder.name = "Sub"
+            await store.submitCreation()
+            XCTAssertEqual(lockedFolder.error, "We couldn’t create this folder. Check that you can add files here in Finder.")
+            store.cancelFolderCreation()
+        }
+        store.returnFromDraft()
+
+        // F07: FolderContentsView summary strings.
+        XCTAssertNil(FolderContentsView.summaryText(count: 0))
+        XCTAssertEqual(FolderContentsView.summaryText(count: 1), "1 other file here")
+        XCTAssertEqual(FolderContentsView.summaryText(count: 4), "4 other files here")
+        XCTAssertEqual(FolderContentsView.summaryText(count: nil), "For a full list, check Finder.")
     }
 }

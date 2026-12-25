@@ -438,4 +438,78 @@ final class WorkspaceNavigationTests: XCTestCase {
         store.reviewInboxEntries = []
         XCTAssertNil(store.nextInboxTarget)
     }
+
+    func testQuickOpenHeaderLinkChoiceTopLevelAndCloudRowAccessibility() throws {
+        XCTAssertEqual(QuickOpenSheet.localMatchesHeader(for: "Harbor"), "More matches in Harbor")
+
+        let harbor = LibraryRecord(displayName: "Harbor", rootPath: "/tmp/Harbor")
+        let top = DocumentID(libraryID: harbor.id, relativePath: "Cove.md")
+        let nested = DocumentID(libraryID: harbor.id, relativePath: "Trips/Cove.md")
+        let labels = DocumentLocations(groups: [[top, nested]])
+        let repeated: Set<String> = ["Cove.md"]
+
+        let topRow = LinkChoiceView.rowLabels(
+            for: top,
+            location: labels.location(top),
+            libraryName: harbor.displayName,
+            repeatedNames: repeated
+        )
+        let nestedRow = LinkChoiceView.rowLabels(
+            for: nested,
+            location: labels.location(nested),
+            libraryName: harbor.displayName,
+            repeatedNames: repeated
+        )
+        XCTAssertEqual(topRow.title, "Top level of Harbor")
+        XCTAssertEqual(topRow.accessibilityLabel, "Top level of Harbor, Cove.md")
+        XCTAssertEqual(nestedRow.title, "Trips")
+        XCTAssertEqual(nestedRow.accessibilityLabel, "Trips, Trips/Cove.md")
+        XCTAssertNotEqual(topRow.title, nestedRow.title)
+        XCTAssertNotEqual(topRow.accessibilityLabel, nestedRow.accessibilityLabel)
+
+        let cloudItem = DocumentItem(
+            id: nested,
+            title: "Cove",
+            fileName: nested.fileName,
+            relativePath: nested.relativePath,
+            directoryPath: nested.directoryPath,
+            format: nested.format,
+            fileSize: 0,
+            modifiedAt: nil,
+            isCloudOnly: true
+        )
+        let localItem = DocumentItem(
+            id: top,
+            title: "Cove",
+            fileName: top.fileName,
+            relativePath: top.relativePath,
+            directoryPath: top.directoryPath,
+            format: top.format,
+            fileSize: 0,
+            modifiedAt: nil,
+            isCloudOnly: false
+        )
+
+        let cloudLabel = DocumentListView.rowAccessibilityLabel(for: cloudItem, libraryName: "Harbor")
+        let cloudHint = DocumentListView.rowAccessibilityHint(for: cloudItem)
+        XCTAssertEqual(cloudLabel, "Cove.md, Markdown document, in Harbor, path Trips/Cove.md, in iCloud")
+        XCTAssertEqual(cloudHint, "Download and open")
+        XCTAssertFalse(cloudHint.contains("iCloud"))
+
+        let localLabel = DocumentListView.rowAccessibilityLabel(for: localItem, libraryName: "Harbor")
+        let localHint = DocumentListView.rowAccessibilityHint(for: localItem)
+        XCTAssertEqual(localLabel, "Cove.md, Markdown document, in Harbor, path Cove.md")
+        XCTAssertEqual(localHint, "Open document in the reader")
+
+        let announcement = try XCTUnwrap(DocumentListView.selectionAnnouncement(
+            for: cloudItem,
+            from: 0,
+            to: 1,
+            count: 2,
+            libraryName: "Harbor",
+            isDuplicate: true,
+            isAllLibraries: false
+        ))
+        XCTAssertEqual(announcement.components(separatedBy: "iCloud").count - 1, 1, announcement)
+    }
 }

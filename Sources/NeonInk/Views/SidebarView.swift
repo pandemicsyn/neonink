@@ -51,7 +51,7 @@ struct SidebarView: View {
                             Spacer()
                             Menu {
                                 Button("Choose Folder…", systemImage: "folder") { store.presentAddLibraryPanel() }
-                                Button("Import Obsidian Vaults…", systemImage: "folder.badge.plus") { store.showsVaultImport = true }
+                                Button("Open Obsidian Vault…", systemImage: "folder.badge.plus") { store.showsVaultImport = true }
                                 Button("Import from Bear…", systemImage: "square.and.arrow.down") { store.showsBearImport = true }
                             } label: {
                                 Image(systemName: "plus").frame(width: 22, height: 22).contentShape(Rectangle())
@@ -427,7 +427,7 @@ struct SidebarView: View {
         .accessibilityLabel(
             "Inbox, \(pendingCount) to review, \(counts.unreadNeedsReview) unread, \(counts.readNeedsReview) already opened"
         )
-        .accessibilityHint("Open Inbox for agent submissions awaiting review")
+        .accessibilityHint("See files agents sent for review")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -603,7 +603,7 @@ struct SidebarView: View {
                                     }
                                     .frame(width: 14, height: 14)
                                     .padding(.horizontal, 4)
-                                    .help("Indexing \(progress.countLabel)")
+                                    .help("Updating search · \(progress.countLabel)")
                                     .accessibilityHidden(true)
                             } else if isScanning {
                                 ProgressView()
@@ -651,7 +651,7 @@ struct SidebarView: View {
                     (isOffline
                         ? "\(label), Offline library"
                         : "\(label), \(pending ? "Contents not listed yet" : Self.documentCountLabel(docCount))")
-                        + (cloud ? ", iCloud Drive" : "") + sharingAccessibilitySuffix + (progress.map { ", Indexing \($0.countLabel)" } ?? "")
+                        + (cloud ? ", iCloud Drive" : "") + sharingAccessibilitySuffix + (progress.map { ", Updating search, \($0.countLabel)" } ?? "")
                 )
                 .help(cloud ? "iCloud Drive\n\(library.rootPath)" : library.rootPath)
                 .accessibilityHint(label == library.displayName ? "Select to browse documents in \(label)" : "Browse \(library.rootPath)")

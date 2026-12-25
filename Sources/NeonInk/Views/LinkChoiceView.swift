@@ -82,15 +82,21 @@ struct LinkChoiceView: View {
             Text(sharedName ?? wiki?.raw ?? choice.library.displayName)
                 .lineLimit(2).truncationMode(.middle).help(wiki?.raw ?? choice.href)
             List(choice.candidates, id: \.self, selection: $selected) { target in
-                let location = labels.location(target)
-                let folder = location.isEmpty ? "Library root" : location
-                let title = repeatedNames.contains(target.fileName) ? folder : target.fileName
+                let libraryName = store.library(for: target.libraryID) != nil
+                    ? store.libraryLabel(for: target.libraryID)
+                    : choice.library.displayName
+                let row = Self.rowLabels(
+                    for: target,
+                    location: labels.location(target),
+                    libraryName: libraryName,
+                    repeatedNames: repeatedNames
+                )
                 let detail = sharedName == nil || target.directoryPath.isEmpty ? target.relativePath : target.directoryPath
                 HStack(spacing: 10) {
                     Image(systemName: target.isWikiAttachment ? "paperclip" : "folder")
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
+                        Text(row.title).font(.headline).lineLimit(1).truncationMode(.middle)
                         Text(detail).font(.callout).lineLimit(2).truncationMode(.middle)
                     }
                     Spacer(minLength: 0)
@@ -98,7 +104,7 @@ struct LinkChoiceView: View {
                 }
                 .padding(.vertical, 5).contentShape(Rectangle())
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(title), \(target.relativePath)")
+                .accessibilityLabel(row.accessibilityLabel)
                 .accessibilityAction { store.followLink(target, from: choice) }
                 .help(target.relativePath).tag(target)
             }
@@ -119,5 +125,16 @@ struct LinkChoiceView: View {
             }
         }
         .padding(22).frame(width: 530)
+    }
+
+    static func rowLabels(
+        for target: DocumentID,
+        location: String,
+        libraryName: String,
+        repeatedNames: Set<String>
+    ) -> (title: String, accessibilityLabel: String) {
+        let folder = target.directoryPath.isEmpty || location.isEmpty ? "Top level of \(libraryName)" : location
+        let title = repeatedNames.contains(target.fileName) ? folder : target.fileName
+        return (title, "\(title), \(target.relativePath)")
     }
 }

@@ -7,6 +7,19 @@ package struct LinkImpact: Sendable {
         case broken, changed, unchanged
     }
 
+    package struct SkippedItem: Identifiable, Equatable, Sendable {
+        package enum Reason: Equatable, Sendable {
+            case notDownloaded
+            case tooLarge
+            case unreadable
+            case unavailable
+        }
+
+        package var id: String { path }
+        package let path: String
+        package let reason: Reason
+    }
+
     package struct Row: Identifiable, Sendable {
         package let id: Int
         package let source: String
@@ -15,13 +28,15 @@ package struct LinkImpact: Sendable {
         package let after: [String]
         package let kind: Kind
         package let replacement: String?
+        package let targetPath: String?
         fileprivate let href: String
         fileprivate let order: Int
     }
 
     package let plan: LibraryItemPlan
     package let rows: [Row]
-    package let skipped: [String]
+    package let skippedItems: [SkippedItem]
+    package let checkedDocumentCount: Int
     private let inventory: Inventory
 
     private struct Inventory: Equatable, Sendable {
@@ -29,7 +44,7 @@ package struct LinkImpact: Sendable {
         var documents = Set<String>()
         var inodes = [String: UInt64]()
         var revisions = [String: String]()
-        var unavailable = Set<String>()
+        var skippedReasons = [String: SkippedItem.Reason]()
         var caseSensitive = true
 
         init(_ library: LibraryRecord, collect: (DocumentItem, String) -> Void) throws {
@@ -38,18 +53,26 @@ package struct LinkImpact: Sendable {
             guard PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, pinnedRootFD: root.fd) else { throw ItemOperationError.changed }
             caseSensitive = root.isCaseSensitiveVolume
             var files = Set<String>()
-            var skipped = Set<String>()
+            var reasons = [String: SkippedItem.Reason]()
             var identities = [String: UInt64]()
             let items = try LibraryFileSystem.scanLibrary(library) { url, path, info, excluded in
                 guard !excluded else { return false }
-                guard ICloudDrive.logicalName(forPlaceholder: url.lastPathComponent) == nil, ICloudDrive.current.metadata(at: url).isLocal else {
-                    skipped.insert(path)
+                guard ICloudDrive.logicalName(forPlaceholder: url.lastPathComponent) == nil else {
+                    reasons[path] = .notDownloaded
+                    return false
+                }
+                let cloudMetadata = ICloudDrive.current.metadata(at: url)
+                guard cloudMetadata.isLocal else {
+                    reasons[path] = cloudMetadata.needsDownload ? .notDownloaded : .unavailable
                     return false
                 }
                 var metadata = stat()
-                guard fstatat(root.fd, path, &metadata, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0,
-                      metadata.st_flags & UInt32(SF_DATALESS) == 0 else {
-                    skipped.insert(path)
+                guard fstatat(root.fd, path, &metadata, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0 else {
+                    reasons[path] = .unavailable
+                    return false
+                }
+                guard metadata.st_flags & UInt32(SF_DATALESS) == 0 else {
+                    reasons[path] = .notDownloaded
                     return false
                 }
                 if info.isRegularFile == true {
@@ -60,20 +83,27 @@ package struct LinkImpact: Sendable {
             }.get()
             attachments = files
             inodes = identities
-            unavailable = skipped
+            skippedReasons = reasons
             for item in items {
                 try Task.checkCancellation()
                 let path = item.relativePath
                 documents.insert(path)
-                guard let document = try? PinnedFileAccess.readRawUnderPinnedRoot(
-                    pinnedRoot: root, library: library, path: path, components: path.unicodeScalars.split(separator: "/").map(String.init),
-                    format: item.format, maxBytes: DocumentWriteLimits.default.maxInputBytes
-                ), document.path == path, let text = String(data: document.data, encoding: .utf8) else {
-                    unavailable.insert(path)
-                    continue
+                do {
+                    let document = try PinnedFileAccess.readRawUnderPinnedRoot(
+                        pinnedRoot: root, library: library, path: path, components: path.unicodeScalars.split(separator: "/").map(String.init),
+                        format: item.format, maxBytes: DocumentWriteLimits.default.maxInputBytes
+                    )
+                    guard document.path == path, let text = String(data: document.data, encoding: .utf8) else {
+                        skippedReasons[path] = .unreadable
+                        continue
+                    }
+                    revisions[path] = document.revision
+                    collect(item, text)
+                } catch DocumentReadError.fileTooLarge {
+                    skippedReasons[path] = .tooLarge
+                } catch {
+                    skippedReasons[path] = .unreadable
                 }
-                revisions[path] = document.revision
-                collect(item, text)
             }
         }
     }
@@ -123,7 +153,7 @@ package struct LinkImpact: Sendable {
     }
 
     package init(plan: LibraryItemPlan) throws {
-        guard plan.action == .move else { throw ItemOperationError.invalid }
+        guard plan.action == .move else { throw ItemOperationError.invalid(.other) }
         self.plan = plan
         var aliases = [String: [String]]()
         var references = [String: [String]]()
@@ -137,7 +167,8 @@ package struct LinkImpact: Sendable {
             if !links.isEmpty { references[item.relativePath] = links }
         }
         self.inventory = inventory
-        skipped = inventory.unavailable.sorted()
+        skippedItems = inventory.skippedReasons.map { SkippedItem(path: $0.key, reason: $0.value) }.sorted { $0.path < $1.path }
+        checkedDocumentCount = inventory.revisions.count
         let mapping = plan.mapping
         let old = Resolver(inventory, aliases: aliases, library: plan.library, mapping: [:])
         let new = Resolver(inventory, aliases: aliases, library: plan.library, mapping: mapping)
@@ -155,10 +186,11 @@ package struct LinkImpact: Sendable {
                 guard !same || expected != before else { continue }
                 let wiki = WikiLink.decode(href)
                 var replacement: String?
+                var targetPath: String?
                 // Replacing a moved file's inode before reconciliation can detach its
                 // drafts and review history. Only repair stationary referring notes.
                 if !same, before.count == 1, after.count <= 1, let target = expected.first,
-                   source == destination, skipped.isEmpty, wiki == nil, inventory.inodes[source] != nil,
+                   source == destination, skippedItems.isEmpty, wiki == nil, inventory.inodes[source] != nil,
                    mapping[before[0]] == target, inventory.inodes[before[0]] != nil,
                    case .libraryDocument(let actual, _) = LibraryFileSystem.resolveLink(href: href, from: DocumentID(libraryID: plan.library.id, relativePath: source), in: plan.library),
                    old.documents[old.caseSensitive ? actual.relativePath : actual.relativePath.lowercased()] == before[0],
@@ -173,11 +205,15 @@ package struct LinkImpact: Sendable {
                         checked[order] = proposed
                         let candidate = original.replacingCharacters(in: range, with: proposed)
                         if candidate.utf8.count <= DocumentWriteLimits.default.maxInputBytes,
-                           Self.links(candidate, markdown: true) == checked { replacement = proposed }
+                           Self.links(candidate, markdown: true) == checked {
+                            replacement = proposed
+                            targetPath = target
+                        }
                     }
                 }
                 rows.append(Row(id: rows.count, source: source, link: wiki?.raw ?? href, before: before, after: after,
-                                kind: same ? .unchanged : after.isEmpty ? .broken : .changed, replacement: replacement, href: href, order: order))
+                                kind: same ? .unchanged : after.isEmpty ? .broken : .changed,
+                                replacement: replacement, targetPath: targetPath, href: href, order: order))
             }
         }
         self.rows = rows
@@ -236,9 +272,9 @@ package struct LinkImpact: Sendable {
         }
     }
 
-    package struct StalePreview: LocalizedError {
-        let path: String
-        package var errorDescription: String? { "“\(path)” changed. Continue to check the links again." }
+    package struct StalePreview: LocalizedError, Sendable {
+        package let path: String
+        package var errorDescription: String? { "“\(path)” changed. Nothing moved. Check the links again and reselect any updates." }
     }
 
     package func validate() throws {
@@ -253,7 +289,35 @@ package struct LinkImpact: Sendable {
     /// repair many other files, which the writer hasn't necessarily read.
     package struct MoveResult: Sendable {
         package var remaining: [String] = []
+        package var failureReasons: [String: String] = [:]
         package var openNote: (write: DocumentWriteResult, data: Data)?
+    }
+
+    private static func remainingReason(for error: Error) -> String {
+        if error is EditorDraftStore.RepairDraft {
+            return "Has an unsaved draft"
+        }
+        if case ItemOperationError.changed = error {
+            return "Changed on disk"
+        }
+        if case ItemOperationError.unavailable = error {
+            return "Couldn’t save (check file permissions)"
+        }
+        if let writeError = error as? DocumentWriteError {
+            switch writeError {
+            case .conflict:
+                return "Changed on disk"
+            case .fileNotFound:
+                return "File is no longer at this path"
+            case .inputTooLarge:
+                return "File is too large to update automatically"
+            case .ioFailure(_, let code) where code == EACCES || code == EPERM || code == EROFS:
+                return "Couldn’t save (check file permissions)"
+            default:
+                break
+            }
+        }
+        return error.localizedDescription
     }
 
     /// Once rename succeeds, return remaining paths on failure. Never roll back
@@ -284,7 +348,13 @@ package struct LinkImpact: Sendable {
                 try drafts.requireNoDraft(DocumentID(libraryID: live.id, relativePath: path))
             }
         }
-        do { try afterMove() } catch { return MoveResult(remaining: paths) }
+        do { try afterMove() } catch {
+            let reason = Self.remainingReason(for: error)
+            return MoveResult(
+                remaining: paths,
+                failureReasons: Dictionary(uniqueKeysWithValues: paths.map { ($0, reason) })
+            )
+        }
         var result = MoveResult()
         for path in paths {
             do {
@@ -309,7 +379,10 @@ package struct LinkImpact: Sendable {
                     return live
                 }
                 if path == openNote { result.openNote = (write, data) }
-            } catch { result.remaining.append(path) }
+            } catch {
+                result.remaining.append(path)
+                result.failureReasons[path] = Self.remainingReason(for: error)
+            }
         }
         return result
     }
@@ -336,8 +409,8 @@ package extension EditorDraftStore {
         }
     }
 
-    private struct RepairDraft: LocalizedError {
+    fileprivate struct RepairDraft: LocalizedError {
         let path: String
-        var errorDescription: String? { "Check the draft in “\(path)” before repairing its links, or deselect the repair." }
+        var errorDescription: String? { "Check the draft in “\(path)” before updating its links, or uncheck that link." }
     }
 }

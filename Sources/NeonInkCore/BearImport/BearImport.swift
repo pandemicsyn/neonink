@@ -9,9 +9,82 @@ public enum BearImport {
         case invalidEntry(String), invalidSource, unsafePath, write, conflict(String), cleanup(String), emptySelection
     }
 
+    package enum SourceIssue: Error, Equatable, Sendable {
+        case emptyExport, fileTooLarge(String), exportTooLarge, tooManyEntries, unreadable
+    }
+
+    package enum FolderNameIssue: Equatable, Sendable {
+        case empty, leadingPeriod, slash, colon, controlCharacters, tooLong(Int), multiple
+    }
+
+    package struct StageLocation: Equatable, Sendable {
+        package let parent: URL
+        package let parentIdentity: FilesystemIdentity
+        package let name: String
+        package let identity: FilesystemIdentity?
+
+        package init(parent: URL, parentIdentity: FilesystemIdentity, name: String, identity: FilesystemIdentity?) {
+            self.parent = parent
+            self.parentIdentity = parentIdentity
+            self.name = name
+            self.identity = identity
+        }
+    }
+
+    package struct CleanupFailure: Error, Equatable, Sendable {
+        package let stage: StageLocation
+    }
+
     public enum Warning: Equatable, Sendable {
         case checkAttachments(String), omitted(String), missing(String, String), ambiguous(String, String), renamed(String, String)
         case normalized(String, String), collision(String, String)
+    }
+
+    package enum LinkTargetKind: Equatable, Sendable {
+        case note, file, unknown
+    }
+
+    package enum DetailedWarning: Equatable, Sendable {
+        package struct Link: Equatable, Sendable {
+            package let source: String
+            package let output: String
+            package let target: String
+            package let linkText: String?
+            package let kind: LinkTargetKind
+            package let isBearID: Bool
+            package let matches: [String]
+        }
+
+        package struct DuplicateBearID: Equatable, Sendable {
+            package let id: String
+            package let reportedSource: String
+            package let sources: [String]
+            package let outputs: [String]
+        }
+
+        case checkAttachments(String)
+        case omitted(String)
+        case unresolvedLink(Link)
+        case duplicateBearID(DuplicateBearID)
+        case renamed(String, String)
+        case normalized(String, String)
+        case collision(String, String)
+
+        /// Keep the original public API and the sheet in the same order without
+        /// accumulating a second list of warnings during conversion.
+        var warning: Warning {
+            switch self {
+            case .checkAttachments(let path): .checkAttachments(path)
+            case .omitted(let path): .omitted(path)
+            case .renamed(let old, let new): .renamed(old, new)
+            case .normalized(let old, let new): .normalized(old, new)
+            case .collision(let first, let second): .collision(first, second)
+            case .unresolvedLink(let link):
+                link.matches.isEmpty ? .missing(link.source, link.target) : .ambiguous(link.source, link.target)
+            case .duplicateBearID(let duplicate):
+                .ambiguous(duplicate.reportedSource, duplicate.id)
+            }
+        }
     }
 
     public struct Note: Sendable {
@@ -26,7 +99,8 @@ public enum BearImport {
         public let destination: URL
         public let notes: [Note]
         public let notePathsByID: [String: String]
-        public let warnings: [Warning]
+        public var warnings: [Warning] { detailedWarnings.map(\.warning) }
+        package let detailedWarnings: [DetailedWarning]
         public var paths: [String] { payload.keys.sorted() }
         let parentID: Identity
         let payload: [String: Data]
@@ -40,9 +114,10 @@ public enum BearImport {
 
     struct Plan {
         var notes = [Note]()
-        var warnings = [Warning]()
+        var warnings = [DetailedWarning]()
         var targets = [String: [String]]()
         var identifiers = [String: [String]]()
+        var identifierSources = [String: [String]]()
         var tags = [String: String]()
         var payload = [String: Data]()
         var timestamps = [String: Dates]()
@@ -55,6 +130,16 @@ public enum BearImport {
 
     public static func preview(source: URL, destination: URL, includeArchived: Bool = false,
                                includeTrashed: Bool = false) throws -> Preview {
+        do {
+            return try previewDetailed(source: source, destination: destination,
+                                       includeArchived: includeArchived, includeTrashed: includeTrashed)
+        } catch is SourceIssue {
+            throw Failure.invalidSource
+        }
+    }
+
+    package static func previewDetailed(source: URL, destination: URL, includeArchived: Bool = false,
+                                        includeTrashed: Bool = false) throws -> Preview {
         let parentID = try Identity(info(parent(destination)))
         var dates = [String: Dates]()
         let files = try read(source, excluding: parentID, dates: &dates)
@@ -107,7 +192,7 @@ public enum BearImport {
                 try plan.addAsset(asset, target: target, data: files[asset]!)
             }
         }
-        guard !plan.notes.isEmpty else { throw Failure.invalidSource }
+        guard !plan.notes.isEmpty else { throw SourceIssue.emptyExport }
         for path in ordinary where !isMarkdown(path) {
             try plan.addAsset(path, target: path, data: files[path]!)
         }
@@ -132,9 +217,21 @@ public enum BearImport {
                 parent = (parent as NSString).deletingLastPathComponent
             }
         }
+        let detailedWarnings = plan.warnings.map { entry -> DetailedWarning in
+            if case .duplicateBearID(let info) = entry {
+                return .duplicateBearID(.init(
+                    id: info.id,
+                    reportedSource: info.reportedSource,
+                    sources: plan.identifierSources[info.id] ?? info.sources,
+                    outputs: plan.identifiers[info.id] ?? info.outputs
+                ))
+            }
+            return entry
+        }
         return Preview(destination: destination, notes: plan.notes,
                        notePathsByID: plan.identifiers.compactMapValues { $0.count == 1 ? $0.first : nil },
-                       warnings: plan.warnings, parentID: parentID, payload: plan.payload, timestamps: plan.timestamps)
+                       detailedWarnings: detailedWarnings,
+                       parentID: parentID, payload: plan.payload, timestamps: plan.timestamps)
     }
 
     static func isMarkdown(_ path: String) -> Bool {
@@ -179,7 +276,10 @@ extension BearImport.Plan {
             let ids = ["bear-note-unique-identifier", "uniqueIdentifier"].compactMap { metadata[$0] as? String }
             if let id = ids.first(where: { !$0.isEmpty }) {
                 identifiers[id, default: []].append(output)
-                if identifiers[id]?.count == 2 { warnings.append(.ambiguous(path, id)) }
+                identifierSources[id, default: []].append(path)
+                if let files = identifiers[id], files.count == 2, let sources = identifierSources[id] {
+                    warnings.append(.duplicateBearID(.init(id: id, reportedSource: path, sources: sources, outputs: files)))
+                }
             }
             func date(_ key: String) -> Date? {
                 guard let value = metadata[key] as? String else { return nil }

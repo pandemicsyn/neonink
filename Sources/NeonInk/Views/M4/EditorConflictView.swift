@@ -345,9 +345,12 @@ public struct EditorConflictView: View {
 
     // MARK: - Conflict Header Bar
 
+    private var hasVersionBadge: Bool {
+        conflict.diskModifiedAt != nil || !(conflict.diskRevisionLabel?.isEmpty ?? true)
+    }
+
     private func hasHeaderMetadata(displayedDiff: EditorConflictDiffSnapshot?) -> Bool {
-        let hasRevision = !(conflict.diskRevisionLabel?.isEmpty ?? true)
-        return hasRevision || displayedDiff != nil
+        hasVersionBadge || displayedDiff != nil
     }
 
     private func conflictHeaderBar(
@@ -378,8 +381,8 @@ public struct EditorConflictView: View {
 
                     if hasHeaderMetadata(displayedDiff: displayedDiff) || copiedFeedbackLabel != nil {
                         HStack(alignment: .center, spacing: 6) {
-                            if let rev = conflict.diskRevisionLabel, !rev.isEmpty {
-                                diskRevisionBadge(rev)
+                            if hasVersionBadge {
+                                savedVersionBadge()
                             }
 
                             if let displayedDiff {
@@ -422,8 +425,8 @@ public struct EditorConflictView: View {
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
 
-                            if let rev = conflict.diskRevisionLabel, !rev.isEmpty {
-                                diskRevisionBadge(rev)
+                            if hasVersionBadge {
+                                savedVersionBadge()
                             }
 
                             if let displayedDiff {
@@ -475,12 +478,56 @@ public struct EditorConflictView: View {
         .accessibilityIdentifier("editor.conflict.header")
     }
 
-    private func diskRevisionBadge(_ revision: String) -> some View {
-        Text("Saved \(revision)")
-            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+    static func savedVersionBadgeTitle(
+        modifiedAt: Date?,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        locale: Locale = .current,
+        timeZone: TimeZone = .current
+    ) -> String {
+        guard let modifiedAt else { return "Saved version" }
+        var localCalendar = calendar
+        localCalendar.timeZone = timeZone
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
+        formatter.dateStyle = localCalendar.isDate(modifiedAt, inSameDayAs: now) ? .none : .short
+        formatter.timeStyle = .short
+        return "Saved \(formatter.string(from: modifiedAt))"
+    }
+
+    static func savedVersionDetails(
+        modifiedAt: Date?,
+        revisionLabel: String?,
+        locale: Locale = .current,
+        timeZone: TimeZone = .current
+    ) -> String? {
+        var parts: [String] = []
+        if let modifiedAt {
+            let formatter = DateFormatter()
+            formatter.locale = locale
+            formatter.timeZone = timeZone
+            formatter.dateStyle = .medium
+            formatter.timeStyle = .short
+            parts.append("Saved \(formatter.string(from: modifiedAt))")
+        }
+        if let revisionLabel, !revisionLabel.isEmpty {
+            parts.append("Version \(revisionLabel)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func savedVersionBadge() -> some View {
+        let title = Self.savedVersionBadgeTitle(modifiedAt: conflict.diskModifiedAt)
+        let details = Self.savedVersionDetails(
+            modifiedAt: conflict.diskModifiedAt,
+            revisionLabel: conflict.diskRevisionLabel
+        )
+        return Text(title)
+            .font(.system(size: 10.5, weight: .medium))
             .foregroundStyle(colors.mutedText.swiftUIColor)
             .lineLimit(1)
-            .truncationMode(.middle)
+            .truncationMode(.tail)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .editorChromeSurface(
@@ -488,6 +535,9 @@ public struct EditorConflictView: View {
                 border: colors.border.swiftUIColor,
                 cornerRadius: 4
             )
+            .help(details ?? title)
+            .accessibilityLabel(title)
+            .accessibilityHint(details ?? "")
             .layoutPriority(1)
     }
 

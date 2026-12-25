@@ -50,13 +50,16 @@ extension BearImport.Plan {
                     title = String(title[..<split])
                 }
                 let candidates = targets[title.lowercased()] ?? []
-                if let path = resolve(candidates, source: source, target: title) {
+                let label = normalizedLinkText(pair.last)
+                if let path = resolve(candidates, source: source, output: output, target: title, linkText: label, isBearID: false) {
                     replacement = "[\(pair.last!)](" + relative(path, from: output) + anchor + ")"
                 }
             } else if let prefix = group(3), let target = group(4) {
                 let title = target.range(of: #"\s+(?:"[^"]*"|'[^']*'|\([^()]*\))$"#, options: .regularExpression)
                 let end = title?.lowerBound ?? target.endIndex
-                if let link = link(String(target[..<end]), source: source, output: output) {
+                let isImage = range.location > start && original.character(at: range.location - 1) == 0x21
+                let label = normalizedLinkText(String(prefix.dropFirst().dropLast(2)))
+                if let link = link(String(target[..<end]), source: source, output: output, linkText: label, isImage: isImage) {
                     replacement = prefix + link + target[end...] + ")"
                 }
             }
@@ -77,33 +80,64 @@ extension BearImport.Plan {
         return result
     }
 
-    private mutating func resolve(_ paths: [String], source: String, target: String) -> String? {
-        guard paths.count == 1 else {
-            warnings.append(paths.isEmpty ? .missing(source, target) : .ambiguous(source, target))
-            return nil
-        }
-        return paths.first
+    private func normalizedLinkText(_ text: String?) -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
     }
 
-    private mutating func link(_ target: String, source: String, output: String) -> String? {
+    private mutating func resolve(
+        _ paths: [String],
+        source: String,
+        output: String,
+        target: String,
+        linkText: String?,
+        isBearID: Bool
+    ) -> String? {
+        if paths.count == 1 { return paths.first }
+        warnings.append(.unresolvedLink(.init(source: source, output: output, target: target,
+                                              linkText: linkText, kind: .note, isBearID: isBearID, matches: paths)))
+        return nil
+    }
+
+    private func relativeTargetKind(_ decoded: String, isImage: Bool) -> BearImport.LinkTargetKind {
+        if isImage { return .file }
+        if BearImport.isMarkdown(decoded) { return .note }
+        let ext = (decoded as NSString).pathExtension
+        if !ext.isEmpty || decoded.hasPrefix("assets/") || decoded.contains("/assets/") { return .file }
+        return .unknown
+    }
+
+    private mutating func link(
+        _ target: String,
+        source: String,
+        output: String,
+        linkText: String?,
+        isImage: Bool
+    ) -> String? {
         if target.hasPrefix("bear://"), let url = URLComponents(string: target), url.path == "/open-note" || url.host == "open-note" {
             let query = url.queryItems ?? []
             let anchor = query.first(where: { $0.name == "header" })?.value.map(heading) ?? ""
             if let id = query.first(where: { $0.name == "id" })?.value {
-                return resolve(identifiers[id] ?? [], source: source, target: id).map { relative($0, from: output) + anchor }
+                return resolve(identifiers[id] ?? [], source: source, output: output, target: id, linkText: linkText, isBearID: true)
+                    .map { relative($0, from: output) + anchor }
             }
             if let title = query.first(where: { $0.name == "title" })?.value {
-                return resolve(targets[title.lowercased()] ?? [], source: source, target: title).map { relative($0, from: output) + anchor }
+                return resolve(targets[title.lowercased()] ?? [], source: source, output: output, target: title, linkText: linkText, isBearID: false)
+                    .map { relative($0, from: output) + anchor }
             }
         }
         guard !target.contains(":"), !target.hasPrefix("#") else { return nil }
         let raw = target.trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
         let decoded = raw.components(separatedBy: "#")[0].removingPercentEncoding ?? raw
+        let kind = relativeTargetKind(decoded, isImage: isImage)
         var parts = LibraryFileSystem.pathComponents(source).dropLast()
         if decoded.unicodeScalars.first != "/" {
             for part in LibraryFileSystem.pathComponents(decoded) where part != "." {
                 if part == ".." {
-                    if parts.popLast() == nil { warnings.append(.missing(source, target)); return nil }
+                    if parts.popLast() == nil {
+                        warnings.append(.unresolvedLink(.init(source: source, output: output, target: target, linkText: linkText, kind: kind, isBearID: false, matches: [])))
+                        return nil
+                    }
                 } else { parts.append(part) }
             }
             if let path = outputs[parts.joined(separator: "/")] {
@@ -111,7 +145,7 @@ extension BearImport.Plan {
                 return relative(path, from: output) + fragment(raw)
             }
         }
-        warnings.append(.missing(source, target))
+        warnings.append(.unresolvedLink(.init(source: source, output: output, target: target, linkText: linkText, kind: kind, isBearID: false, matches: [])))
         return nil
     }
 

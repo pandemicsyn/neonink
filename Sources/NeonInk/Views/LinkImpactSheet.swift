@@ -2,6 +2,190 @@ import AppKit
 import NeonInkCore
 import SwiftUI
 
+enum LinkImpactPresentation {
+    static func primaryActionTitle(verb: String, impact: LinkImpact?, repairs: Set<Int>) -> String {
+        guard let impact else { return "Check Links" }
+        let updating = impact.rows.contains { repairs.contains($0.id) && $0.replacement != nil }
+        return updating ? "\(verb) & Update" : verb
+    }
+
+    static func previewAnnouncement(for impact: LinkImpact) -> String {
+        let affectedCount = impact.rows.filter { $0.kind != .unchanged }.count
+        let base = switch affectedCount {
+        case 0: "Link preview ready. No changes found in the links we checked."
+        case 1: "Link preview ready. 1 link would change."
+        default: "Link preview ready. \(affectedCount) links would change."
+        }
+        guard !impact.skippedItems.isEmpty else { return base }
+        let skippedPhrase = impact.skippedItems.count == 1
+            ? "1 file couldn’t be checked"
+            : "\(impact.skippedItems.count) files couldn’t be checked"
+        return "\(base) \(skippedPhrase), so automatic updates are off."
+    }
+
+    static func emptyMessage(for impact: LinkImpact) -> String {
+        if impact.skippedItems.isEmpty {
+            return switch impact.checkedDocumentCount {
+            case 0: "No link changes found."
+            case 1: "No link changes found in the file we checked."
+            default: "No link changes found in the \(impact.checkedDocumentCount) files we checked."
+            }
+        }
+        return switch impact.checkedDocumentCount {
+        case 0: "No files could be checked."
+        case 1: "No link changes found in the one file we could check."
+        default: "No link changes found in the \(impact.checkedDocumentCount) files we could check."
+        }
+    }
+
+    static func incompleteSummary(for impact: LinkImpact, rename: Bool) -> String? {
+        guard !impact.skippedItems.isEmpty else { return nil }
+        let files = impact.skippedItems.count == 1 ? "1 file" : "\(impact.skippedItems.count) files"
+        let action = rename ? "rename" : "move"
+        return "We couldn’t check \(files). You can still \(action) this item, but you’ll need to update links yourself."
+    }
+
+    static func skippedReasonText(_ reason: LinkImpact.SkippedItem.Reason) -> String {
+        switch reason {
+        case .notDownloaded: "Not downloaded from iCloud"
+        case .tooLarge: "Too large to check"
+        case .unreadable: "Couldn’t read file"
+        case .unavailable: "Unavailable on this Mac"
+        }
+    }
+
+    static func sectionHeader(for kind: LinkImpact.Kind, count: Int) -> String {
+        switch kind {
+        case .broken:
+            count == 1
+                ? "Without an update, 1 link would stop working"
+                : "Without updates, \(count) links would stop working"
+        case .changed:
+            count == 1
+                ? "1 link would change"
+                : "\(count) links would change"
+        case .unchanged:
+            count == 1
+                ? "1 link would still work"
+                : "\(count) links would still work"
+        }
+    }
+
+    static func rowStatus(for row: LinkImpact.Row, rename: Bool) -> String {
+        let actionNoun = rename ? "rename" : "move"
+        let gerund = rename ? "renaming" : "moving"
+        switch row.kind {
+        case .broken:
+            if row.before.isEmpty {
+                return "This link is already broken and still won’t open."
+            }
+            if row.replacement != nil {
+                return "Without an update, this link won’t open."
+            }
+            let link = row.link.hasPrefix("[[") || row.link.hasPrefix("![[") ? row.link : "This link"
+            return "\(link) won’t open after the \(actionNoun). You’ll need to update this link yourself."
+        case .changed:
+            if row.before.isEmpty {
+                if row.after.count == 1 {
+                    return "This link is currently broken. After \(gerund), it would open \(row.after[0])."
+                }
+                return "This link is currently broken. After \(gerund), it would match \(row.after.count) files."
+            }
+            if row.before.count == 1, row.after.count == 1 {
+                let isNote = DocumentFormat.from(fileExtension: (row.after[0] as NSString).pathExtension) == .markdown
+                return "This link would open a different \(isNote ? "note" : "file")."
+            }
+            if row.after.count > 1 {
+                if row.before.count == 1 {
+                    return "This link would match \(row.after.count) possible files instead of one."
+                }
+                return "This link would match a different set of \(row.after.count) files."
+            }
+            return "This link currently matches \(row.before.count) files. After \(gerund), it would open only \(row.after[0])."
+        case .unchanged:
+            return "Would still open → \(row.after.joined(separator: " · "))"
+        }
+    }
+
+    static func manualNote(for row: LinkImpact.Row) -> String? {
+        guard row.kind == .changed, row.replacement == nil else { return nil }
+        if row.before.isEmpty {
+            return "Check whether you want this link to open that file."
+        }
+        return "You’ll need to update this link yourself."
+    }
+
+    static func beforeDetail(for row: LinkImpact.Row) -> String? {
+        guard row.kind != .unchanged else { return nil }
+        if row.before.isEmpty {
+            return "Now → No matching file (already broken)"
+        }
+        return "Now → \(row.before.joined(separator: " · "))"
+    }
+
+    static func afterDetail(for row: LinkImpact.Row, rename: Bool) -> String? {
+        guard row.kind == .changed else { return nil }
+        let prefix = rename ? "After renaming" : "After moving"
+        return "\(prefix) → \(row.after.joined(separator: " · "))"
+    }
+
+    static func targetDisplay(for row: LinkImpact.Row) -> String? {
+        guard let replacement = row.replacement else { return nil }
+        guard let resolved = row.targetPath else { return replacement }
+        if let hash = replacement.firstIndex(of: "#") {
+            return resolved + String(replacement[hash...])
+        }
+        return resolved
+    }
+
+    static func checkboxTitle(for row: LinkImpact.Row) -> String? {
+        guard let target = targetDisplay(for: row) else { return nil }
+        return "Update this link in \(row.source) to open \(target)"
+    }
+
+    static func checkboxHint(for row: LinkImpact.Row) -> String? {
+        guard row.replacement != nil else { return nil }
+        return "Edits the saved note. Choose Link Details to see the exact change."
+    }
+
+    static func selectionSummary(for impact: LinkImpact, repairs: Set<Int>) -> String? {
+        let affectedCount = impact.rows.filter { $0.kind != .unchanged }.count
+        let selectedRows = impact.rows.filter { repairs.contains($0.id) && $0.replacement != nil }
+        if selectedRows.isEmpty {
+            if impact.rows.contains(where: { $0.replacement != nil }) {
+                return "No links selected. Updating links clears any approvals on the notes you change. Check your drafts too."
+            }
+            if affectedCount > 0, impact.skippedItems.isEmpty {
+                return "Check these links and any drafts. We’ll leave them as they are."
+            }
+            return nil
+        }
+        let selectedCount = selectedRows.count
+        let distinctNotes = Array(Set(selectedRows.map(\.source))).sorted()
+        let linkPhrase = selectedCount == 1 ? "1 link" : "\(selectedCount) links"
+        let updateSentence: String
+        let approvalSentence: String
+        if distinctNotes.count == 1 {
+            updateSentence = "We’ll update \(linkPhrase) in \(distinctNotes[0])."
+            approvalSentence = "This clears any approval on that note."
+        } else if distinctNotes.count <= 3 {
+            let joined = ListFormatter.localizedString(byJoining: distinctNotes)
+            updateSentence = "We’ll update \(linkPhrase) in \(distinctNotes.count) notes (\(joined))."
+            approvalSentence = "This clears any approval on those notes."
+        } else {
+            updateSentence = "We’ll update \(linkPhrase) in \(distinctNotes.count) notes (including \(distinctNotes[0]) and \(distinctNotes[1]))."
+            approvalSentence = "This clears any approval on those notes."
+        }
+        let unselectedAffected = max(0, affectedCount - selectedCount)
+        let manualSentence = switch unselectedAffected {
+        case 0: "Check your drafts too."
+        case 1: "Check the other link and your drafts."
+        default: "Check the other \(unselectedAffected) links and your drafts."
+        }
+        return "\(updateSentence) \(approvalSentence) \(manualSentence)"
+    }
+}
+
 @MainActor @Observable
 final class MoveReview {
     let store: AppStore
@@ -19,6 +203,7 @@ final class MoveReview {
     var task: Task<Void, Never>?
     var verb: String { rename ? "Rename" : "Move" }
     var destination: String { (directory.isEmpty ? "" : directory + "/") + stem + suffix }
+    var primaryActionTitle: String { LinkImpactPresentation.primaryActionTitle(verb: verb, impact: impact, repairs: repairs) }
 
     init(store: AppStore, library: LibraryRecord, source: DocumentID, directory: String, rename: Bool) {
         self.store = store
@@ -32,6 +217,88 @@ final class MoveReview {
         stem = folder ? source.fileName : (source.fileName as NSString).deletingPathExtension
     }
 
+    func invalidMessage(for reason: ItemOperationError.InvalidReason) -> String {
+        let keepSuffix = !folder && !suffix.isEmpty ? " We’ll keep \(suffix)." : ""
+        switch reason {
+        case .emptyName:
+            return (folder ? "Enter a folder name." : "Enter a file name.") + keepSuffix
+        case .containsSlash:
+            return "Leave out the slash." + keepSuffix
+        case .leadingDot:
+            return "Names can’t start with a period." + keepSuffix
+        case .forbiddenCharacters:
+            return "Remove colons, backslashes, or control characters from the name." + keepSuffix
+        case .nameTooLong:
+            return (folder ? "Use a shorter folder name." : "Use a shorter name.") + keepSuffix
+        case .insideSelf(let folderName):
+            return "Choose a folder outside “\(folderName)”."
+        case .extensionChanged, .other:
+            return "Try a different name or folder."
+        }
+    }
+
+    func conflictMessage(path: String, isHistoryOnly: Bool) -> String {
+        let destLocation = directory.isEmpty ? store.libraryLabel(for: library.id) : directory
+        if isHistoryOnly {
+            if path == destination {
+                let name = (destination as NSString).lastPathComponent
+                return "Earlier review or reading history in Neon Ink still uses “\(name)” in \(destLocation). Choose another name."
+            }
+            return "Earlier review or reading history in Neon Ink still uses “\(path)”. Choose another name."
+        }
+        if path == destination {
+            let name = (destination as NSString).lastPathComponent
+            return "“\(name)” is taken in \(destLocation). Choose another name."
+        }
+        return "“\(path)” is already taken. Choose another name."
+    }
+
+    func staleMessage(for path: String, hadSelections: Bool) -> String {
+        let unchanged = rename ? "Nothing was renamed." : "Nothing moved."
+        let nextStep = hadSelections ? "Check the links again and reselect any updates." : "Check the links again."
+        return "“\(path)” changed. \(unchanged) \(nextStep)"
+    }
+
+    private func validateDestinationName() -> String? {
+        if stem.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return invalidMessage(for: .emptyName)
+        }
+        if stem.unicodeScalars.contains("/") {
+            return invalidMessage(for: .containsSlash)
+        }
+        if stem.unicodeScalars.first == "." {
+            return invalidMessage(for: .leadingDot)
+        }
+        if stem.unicodeScalars.contains(":") || stem.unicodeScalars.contains("\\") ||
+            stem.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
+            return invalidMessage(for: .forbiddenCharacters)
+        }
+        if (stem + suffix).utf8.count > 255 {
+            return invalidMessage(for: .nameTooLong)
+        }
+        if destination == source.relativePath {
+            let keepSuffix = !folder && !suffix.isEmpty ? " We’ll keep \(suffix)." : ""
+            return (folder ? "Enter a different folder name." : "Enter a different name.") + keepSuffix
+        }
+        return nil
+    }
+
+    private func previewError(_ problem: Error) -> String {
+        switch problem {
+        case ItemOperationError.invalid(let reason):
+            invalidMessage(for: reason)
+        case ItemOperationError.occupied:
+            conflictMessage(path: destination, isHistoryOnly: false)
+        case let conflict as ItemHistoryConflict:
+            conflictMessage(path: conflict.path, isHistoryOnly: !conflict.isExistingDocument)
+        default:
+            store.itemErrorPresentation(
+                for: problem, command: rename ? .rename : .move, itemName: source.fileName,
+                destinationFolder: directory.isEmpty ? store.libraryLabel(for: library.id) : directory
+            ).informativeText
+        }
+    }
+
     func review() {
         guard !busy else { return }
         error = nil
@@ -39,8 +306,10 @@ final class MoveReview {
         task = Task {
             defer { busy = false }
             do {
-                guard !stem.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !stem.unicodeScalars.contains("/"),
-                      destination != source.relativePath else { throw ItemOperationError.invalid }
+                if let validationError = validateDestinationName() {
+                    self.error = validationError
+                    return
+                }
                 let work = Task.detached(priority: .userInitiated) { [library, source, destination] in
                     try LibraryItemPlan(library: library, source: source.relativePath, action: .move, destination: destination)
                 }
@@ -50,11 +319,9 @@ final class MoveReview {
                 try Task.checkCancellation()
                 let scan = Task.detached(priority: .userInitiated) { try LinkImpact(plan: plan) }
                 impact = try await withTaskCancellationHandler { try await scan.value } onCancel: { scan.cancel() }
-            } catch ItemOperationError.invalid {
-                error = folder ? "Choose a different visible folder name without slashes." : "Choose a different visible name without slashes. The extension stays the same."
-            } catch ItemOperationError.occupied {
-                error = "An item or its history already uses this name. Choose another name."
-            } catch { self.error = error.localizedDescription }
+            } catch {
+                self.error = previewError(error)
+            }
         }
     }
 
@@ -72,10 +339,13 @@ final class MoveReview {
                 try Task.checkCancellation()
                 finish()
             } catch let stale as LinkImpact.StalePreview {
+                let hadSelections = !repairs.isEmpty
                 self.impact = nil
                 repairs.removeAll()
-                error = stale.localizedDescription
-            } catch { self.error = error.localizedDescription }
+                error = staleMessage(for: stale.path, hadSelections: hadSelections)
+            } catch {
+                self.error = previewError(error)
+            }
         }
     }
 }
@@ -109,11 +379,10 @@ struct LinkImpactSheet: View {
                     // label with an AX label override recurses through AppKit.
                     .font(.headline).accessibilityLabel("New path, " + model.destination)
                     .accessibilityFocused($previewFocus)
-                LinkImpactList(impact: impact, repairs: $model.repairs).disabled(model.busy)
+                LinkImpactList(impact: impact, rename: model.rename, repairs: $model.repairs).disabled(model.busy)
                     .onAppear {
                         previewFocus = true
-                        let count = impact.rows.filter { $0.kind != .unchanged }.count
-                        AccessibilityNotification.Announcement("Link preview ready. Changed links, \(count).").post()
+                        AccessibilityNotification.Announcement(LinkImpactPresentation.previewAnnouncement(for: impact)).post()
                     }
             } else {
                 HStack {
@@ -145,7 +414,7 @@ struct LinkImpactSheet: View {
                 }
                 Spacer()
                 Button("Cancel") { model.task?.cancel(); finish(false) }.keyboardShortcut(.cancelAction)
-                Button(model.impact == nil ? "Continue" : model.verb) {
+                Button(model.primaryActionTitle) {
                     if model.impact == nil { model.review() }
                     else { model.confirm { finish(true) } }
                 }.keyboardShortcut(.defaultAction)
@@ -161,15 +430,50 @@ struct LinkImpactSheet: View {
     }
 }
 
+/// Keep the exact Markdown available without making the reader decode a URL.
+private struct LinkDetailsButton: View {
+    let row: LinkImpact.Row
+    @State private var showingDetails = false
+
+    var body: some View {
+        Button("Link Details") { showingDetails.toggle() }
+            .buttonStyle(.link)
+            .font(.callout)
+            .accessibilityLabel("Link details in \(row.source)")
+            .popover(isPresented: $showingDetails) {
+                ViewThatFits(in: .vertical) {
+                    details.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { details }
+                }
+                .frame(width: 310)
+                .frame(maxHeight: 300)
+                .padding(16)
+            }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Current link").font(.headline)
+            Text(verbatim: row.link).font(.callout.monospaced()).textSelection(.enabled)
+            if let replacement = row.replacement {
+                Text("Proposed link").font(.headline).padding(.top, 4)
+                Text(verbatim: replacement).font(.callout.monospaced()).textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct LinkImpactList: View {
     let impact: LinkImpact
+    let rename: Bool
     @Binding var repairs: Set<Int>
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Divider()
             if impact.rows.isEmpty {
-                Label("No changes found in checked links", systemImage: "link")
+                Label(LinkImpactPresentation.emptyMessage(for: impact), systemImage: impact.skippedItems.isEmpty ? "link" : "exclamationmark.triangle")
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
@@ -177,25 +481,33 @@ struct LinkImpactList: View {
                             let rows = impact.rows.filter { $0.kind == kind }
                             if !rows.isEmpty {
                                 Label {
-                                    Text(title(kind) + "  ·  \(rows.count)")
+                                    Text(LinkImpactPresentation.sectionHeader(for: kind, count: rows.count))
                                 } icon: {
                                     Image(systemName: symbol(kind))
                                         .foregroundStyle(kind == .broken ? Color.orange : kind == .changed ? .blue : .green)
                                 }.font(.headline).accessibilityAddTraits(.isHeader)
                                 ForEach(rows) { row in
                                     VStack(alignment: .leading, spacing: 5) {
-                                        Text(row.source).fontWeight(.medium)
-                                        Text(row.link).font(.callout.monospaced()).textSelection(.enabled)
-                                        if row.kind != .unchanged {
-                                            Text("Before  ·  " + paths(row.before)).foregroundStyle(.secondary)
+                                        HStack {
+                                            Text(row.source).fontWeight(.medium)
+                                            Spacer()
+                                            LinkDetailsButton(row: row)
                                         }
-                                        let outcome = row.kind == .unchanged ? "Still opens" : (row.replacement == nil ? "After" : "Without repair")
-                                        Text(outcome + "  ·  " + paths(row.after))
-                                        if let replacement = row.replacement {
-                                            Toggle("Repair path to \(replacement)", isOn: Binding(get: { repairs.contains(row.id) }, set: {
+                                        Text(LinkImpactPresentation.rowStatus(for: row, rename: rename))
+                                        if let before = LinkImpactPresentation.beforeDetail(for: row) {
+                                            Text(before).font(.callout).foregroundStyle(.secondary)
+                                        }
+                                        if let after = LinkImpactPresentation.afterDetail(for: row, rename: rename) {
+                                            Text(after).font(.callout)
+                                        }
+                                        if let manualNote = LinkImpactPresentation.manualNote(for: row) {
+                                            Text(manualNote).font(.callout).foregroundStyle(.secondary)
+                                        }
+                                        if let title = LinkImpactPresentation.checkboxTitle(for: row) {
+                                            Toggle(title, isOn: Binding(get: { repairs.contains(row.id) }, set: {
                                                 if $0 { repairs.insert(row.id) } else { repairs.remove(row.id) }
                                             })).toggleStyle(.checkbox).padding(.top, 2)
-                                                .accessibilityHint("Updates " + row.source)
+                                                .accessibilityHint(LinkImpactPresentation.checkboxHint(for: row) ?? "")
                                         }
                                     }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
                                         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
@@ -204,27 +516,29 @@ struct LinkImpactList: View {
                             }
                         }
                     }.padding(.trailing, 8)
-                }.frame(height: min(420, CGFloat(impact.rows.count) * 160))
+                }.frame(height: min(420, 36 + CGFloat(impact.rows.count) * 115))
             }
-            if !impact.skipped.isEmpty {
-                Label("Incomplete preview. Skipped \(impact.skipped.count) unavailable, large or unreadable items. Repairs are off.", systemImage: "exclamationmark.triangle")
+            if let incomplete = LinkImpactPresentation.incompleteSummary(for: impact, rename: rename) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(incomplete, systemImage: "exclamationmark.triangle")
+                    if !impact.skippedItems.isEmpty {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 3) {
+                                ForEach(impact.skippedItems) { item in
+                                    Text("\(item.path) — \(LinkImpactPresentation.skippedReasonText(item.reason))")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(height: min(96, CGFloat(impact.skippedItems.count) * 20))
+                    }
+                }
             }
-            if impact.rows.contains(where: { $0.replacement != nil }) {
-                Text("Only checked repairs change saved notes. Repaired notes need fresh approval. Review other links and drafts manually.")
+            if let summary = LinkImpactPresentation.selectionSummary(for: impact, repairs: repairs) {
+                Text(summary)
                     .font(.callout).foregroundStyle(.secondary)
-            } else if impact.rows.contains(where: { $0.kind != .unchanged }) {
-                Text("Review these links and any drafts manually. No links will be edited.")
-                    .font(.callout).foregroundStyle(.secondary)
             }
-        }
-    }
-
-    private func paths(_ paths: [String]) -> String { paths.isEmpty ? "No destination" : paths.joined(separator: "  ·  ") }
-    private func title(_ kind: LinkImpact.Kind) -> String {
-        switch kind {
-        case .broken: "Broken links"
-        case .changed: "Changed destinations"
-        case .unchanged: "Unchanged links and aliases"
         }
     }
 

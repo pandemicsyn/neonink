@@ -13,6 +13,7 @@ struct IsolatedHTMLPreviewView: View {
     private var colors: ThemePaletteColors { themeSnapshot.colors }
     let passageSelectionController: PassageSelectionController?
     let onBlockedNavigation: (String) -> Void
+    let onMissingAssets: ((String, String) -> Void)?
     let onViewSource: () -> Void
     let onStateChange: (IsolatedHTMLPreviewState) -> Void
     let onDocumentNavigationDidFinish: ((URL, String?) -> Void)?
@@ -38,6 +39,7 @@ struct IsolatedHTMLPreviewView: View {
         themeSnapshot: ResolvedThemeSnapshot,
         passageSelectionController: PassageSelectionController? = nil,
         onBlockedNavigation: @escaping (String) -> Void,
+        onMissingAssets: ((String, String) -> Void)? = nil,
         onViewSource: @escaping () -> Void,
         onStateChange: @escaping (IsolatedHTMLPreviewState) -> Void,
         onDocumentNavigationDidFinish: ((URL, String?) -> Void)? = nil
@@ -49,6 +51,7 @@ struct IsolatedHTMLPreviewView: View {
         self.themeSnapshot = themeSnapshot
         self.passageSelectionController = passageSelectionController
         self.onBlockedNavigation = onBlockedNavigation
+        self.onMissingAssets = onMissingAssets
         self.onViewSource = onViewSource
         self.onStateChange = onStateChange
         self.onDocumentNavigationDidFinish = onDocumentNavigationDidFinish
@@ -73,6 +76,7 @@ struct IsolatedHTMLPreviewView: View {
                 policy: HTMLPreviewJavaScriptPolicy(isEnabled: javaScriptEnabled),
                 passageSelectionController: passageSelectionController,
                 onBlockedNavigation: onBlockedNavigation,
+                onMissingAssets: onMissingAssets,
                 onStateChange: { newState in
                     previewState = newState
                     onStateChange(newState)
@@ -257,6 +261,7 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
     let policy: HTMLPreviewJavaScriptPolicy
     let passageSelectionController: PassageSelectionController?
     let onBlockedNavigation: (String) -> Void
+    let onMissingAssets: ((String, String) -> Void)?
     let onStateChange: (IsolatedHTMLPreviewState) -> Void
     let onDocumentNavigationDidFinish: (URL, String?) -> Void
 
@@ -336,6 +341,11 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
 
             self.controller.onBlockedNavigation = { [weak self] message in
                 self?.parent.onBlockedNavigation(message)
+            }
+            self.controller.onMissingAssets = { [weak self] message, detail in
+                guard let self else { return }
+                if let present = self.parent.onMissingAssets { present(message, detail) }
+                else { self.parent.onBlockedNavigation(message) }
             }
             self.controller.onStateChange = { [weak self] newState in
                 guard let self else { return }
@@ -470,6 +480,7 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
             passageBridge = nil
             controller.onStateChange = nil
             controller.onBlockedNavigation = nil
+            controller.onMissingAssets = nil
             controller.onDocumentNavigationDidFinish = nil
             controller.invalidate()
             webView = nil

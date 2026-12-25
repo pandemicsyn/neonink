@@ -17,10 +17,12 @@ public struct StatusBanner: Identifiable, Equatable {
     public let id = UUID()
     public let kind: Kind
     public let message: String
+    public let detail: String?
 
-    public init(kind: Kind, message: String) {
+    public init(kind: Kind, message: String, detail: String? = nil) {
         self.kind = kind
         self.message = message
+        self.detail = detail
     }
 }
 
@@ -138,7 +140,7 @@ public final class AppStore {
     public var listFilterQuery: String = ""
     private(set) var searchOrigin: WorkspaceMiddlePane = .documents
     @ObservationIgnored weak var itemReaderWindow: NSWindow?
-    @ObservationIgnored var pendingMove: (libraryID: UUID, task: Task<[String], Error>)?
+    @ObservationIgnored var pendingMove: (libraryID: UUID, task: Task<LinkImpact.MoveResult, Error>)?
     var applyingItemScans: [UUID: Int] = [:]
     var pendingItemScans: [UUID: LibrarySnapshot] = [:]
     var itemFeedback = ItemFeedback()
@@ -2137,9 +2139,19 @@ public final class AppStore {
 
     // MARK: - Status Banner
 
-    public func showBanner(_ message: String, kind: StatusBanner.Kind = .info) {
-        statusBanner = StatusBanner(kind: kind, message: message)
+    public func showBanner(_ message: String, detail: String? = nil, kind: StatusBanner.Kind = .info) {
+        let banner = StatusBanner(kind: kind, message: message, detail: detail)
+        statusBanner = banner
+        setDetailsVisible(false, forBanner: banner.id)
+    }
+
+    func setDetailsVisible(_ visible: Bool, forBanner id: UUID) {
+        guard statusBanner?.id == id else { return }
         bannerDismissTask?.cancel()
+        if visible {
+            bannerDismissTask = nil
+            return
+        }
         bannerDismissTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
@@ -2257,17 +2269,22 @@ public final class AppStore {
         case .available(let root):
             canonical = root
         case .unavailable:
-            showBanner("The selected folder could not be opened.", kind: .warning)
+            let name = url.lastPathComponent
+            let folder = name.isEmpty || name == "/" ? "that folder" : "“\(name)”"
+            showBanner("We couldn’t open \(folder). Check that you can open it in Finder, then try again.", kind: .warning)
             return nil
         case .overlap(let overlap):
-            showBanner(overlap.explanation, kind: .info)
-            switch overlap {
-            case .exactDuplicate(let existing):
-                selectSidebar(.library(existing.id))
-            case .insideExisting(let existing, let subpath):
+            let existing = overlap.existingLibrary
+            if case .insideExisting(_, let subpath) = overlap,
+               canShowFolderInSidebar(subpath, in: existing) {
+                listFilterQuery = ""
+                expandDestination(libraryID: existing.id, directory: subpath)
                 selectSidebar(.folder(libraryID: existing.id, relativePath: subpath))
-            case .enclosesExisting(let existing):
+                vaultFolderReveal = DocumentID(libraryID: existing.id, relativePath: subpath)
+                showBanner(overlap.explanation, kind: .info)
+            } else {
                 selectSidebar(.library(existing.id))
+                showBanner(overlap.explanation(canOpenSubpath: false), kind: .info)
             }
             return nil
         }
@@ -2298,6 +2315,14 @@ public final class AppStore {
         return record
     }
 
+    private func canShowFolderInSidebar(_ subpath: String, in library: LibraryRecord) -> Bool {
+        guard !subpath.isEmpty, !offlineLibraryIDs.contains(library.id),
+              !LibraryFileSystem.isPathExcluded(relativePath: subpath, exclusions: library.exclusions, isDirectory: true)
+        else { return false }
+        // A first scan can still be in progress when a second folder is chosen.
+        return latestSnapshotsByLibrary[library.id]?.folders.contains(subpath) ?? true
+    }
+
     private func scheduleLibraryMonitoring(_ change: WorkspaceLibraries.MonitoringChange, id: UUID) {
         let generation = monitoringGeneration
         let monitoringReady = ensureMonitoringEventLoopStarted()
@@ -2320,7 +2345,7 @@ public final class AppStore {
             showBanner("Selected folder is unavailable.", kind: .warning)
             return
         case .overlap(let overlap):
-            showBanner(overlap.explanation, kind: .warning)
+            showBanner(overlap.reconnectExplanation, kind: .warning)
             return
         }
 
@@ -3583,7 +3608,10 @@ public final class AppStore {
                 if let heading = rendered.heading(forSlug: check.slug) {
                     self.seedNavigationAnchor(at: heading.range.location, in: rendered)
                 } else {
-                    self.showBanner("Heading “\(check.slug)” was not found in this document.", kind: .warning)
+                    self.showBanner(
+                        Self.missingHeadingMessage(check.slug, hasOutline: !rendered.headings.isEmpty),
+                        kind: .warning
+                    )
                 }
             }
             if let renderDocumentID, let renderRevision {

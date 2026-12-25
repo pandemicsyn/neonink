@@ -34,7 +34,7 @@ final class CloudAttachmentTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let drive = ICloudDrive(metadata: { url in
             let status: ICloudAvailability = switch url.lastPathComponent {
-            case "Locked.png": .inaccessible
+            case "Locked.png", "Locked.pdf": .inaccessible
             case "Waiting.png": .downloading
             case "Other.png": .unavailable
             default: .cloudOnly
@@ -42,9 +42,9 @@ final class CloudAttachmentTests: XCTestCase {
             return ICloudMetadata(isUbiquitous: status == .cloudOnly || status == .downloading, availability: status)
         }, startDownload: { _ in XCTFail("Rendering should never request data") })
         let lines = ["![[Blue hour.png]]", "![View](Blue%20hour.png)", "![[Guide.pdf]]", "![Trail](Trail.png)"]
-        let source = (lines + ["![[Missing.png]]", "![[Locked.png]]", "![[Waiting.png]]", "![[Other.png]]"]).joined(separator: "\n\n")
+        let source = (lines + ["![[Missing.png]]", "![[Locked.png]]", "![[Locked.pdf]]", "![[Waiting.png]]", "![[Other.png]]"]).joined(separator: "\n\n")
         try Data(source.utf8).write(to: root.appendingPathComponent("Start.md"))
-        for name in ["Blue hour.png", "Guide.pdf", ".Trail.png.icloud", "Locked.png", "Waiting.png", "Other.png"] {
+        for name in ["Blue hour.png", "Guide.pdf", ".Trail.png.icloud", "Locked.png", "Locked.pdf", "Waiting.png", "Other.png"] {
             try Data("not local".utf8).write(to: root.appendingPathComponent(name))
         }
         let loaded = try DocumentLoader.load(documentID: context.source, in: context.library)
@@ -54,9 +54,10 @@ final class CloudAttachmentTests: XCTestCase {
             let images = WikiImages(context)
             let rendered = await MarkdownDocumentRenderer.render(document: document, outline: [], snapshot: AppearancePreferences.default.snapshot(for: .light), contentWidth: 640, images: images)
             let text = rendered.attributedString
-            for status in ["File not found", "Access denied", "Downloading…", "File unavailable"] {
+            for status in ["File not found", "Can’t open image", "Can’t open file", "Downloading…", "File unavailable"] {
                 XCTAssertTrue(text.string.contains(status), text.string)
             }
+            XCTAssertFalse(text.string.contains("Access denied"), text.string)
             var paths = [String]()
             text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, _, _ in
                 guard let url = value as? URL, let path = AttachmentAction.target(url.absoluteString, from: context.source) else { return }
@@ -163,7 +164,7 @@ final class CloudAttachmentTests: XCTestCase {
         try Data("![](Unavailable/Secret.png)".utf8).write(to: note)
         let loaded = try DocumentLoader.load(documentID: context.source, in: context.library)
         let rendered = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: [], snapshot: AppearancePreferences.default.snapshot(for: .light), contentWidth: 640, images: WikiImages(context))
-        XCTAssertTrue(rendered.attributedString.string.contains("Access denied"), rendered.attributedString.string)
+        XCTAssertTrue(rendered.attributedString.string.contains("Can’t open image"), rendered.attributedString.string)
         let index = context.attachmentIndex()
         XCTAssertFalse(index.isComplete)
         XCTAssertEqual(index.targets(map, from: "Start.md"), ["Z/Map.png"])

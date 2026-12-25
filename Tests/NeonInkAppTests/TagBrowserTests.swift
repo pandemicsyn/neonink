@@ -121,6 +121,21 @@ import XCTest
         XCTAssertEqual(store.loadedDocument?.id, target)
     }
 
+    func testTagBrowserCopyAndFooterStates() {
+        XCTAssertEqual(
+            TagBrowser.emptyLibraryDescription,
+            "Type #travel in a note and save it. Your tag will appear here."
+        )
+        XCTAssertNil(TagBrowser.countFooterNote(failed: false, loaded: true, hasTags: false))
+        XCTAssertNil(TagBrowser.countFooterNote(failed: true, loaded: true, hasTags: true))
+        XCTAssertNil(TagBrowser.countFooterNote(failed: false, loaded: false, hasTags: true))
+        XCTAssertEqual(
+            TagBrowser.countFooterNote(failed: false, loaded: true, hasTags: true),
+            "The count for #travel includes notes tagged #travel/iceland."
+        )
+        XCTAssertEqual(IndexingProgressView.title(for: "Harbor"), "Updating search in Harbor…")
+    }
+
     private func wait(_ ready: () -> Bool) async throws {
         for _ in 0..<500 {
             if ready() { return }

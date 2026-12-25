@@ -90,10 +90,20 @@ public struct FullTextSearchView: View {
         return input.unfinished || !choices.isEmpty
     }
 
+    static func queryAccessibilityHint(completing: Bool, input: TagInput?, hasChoices: Bool) -> String {
+        guard completing, let input else {
+            return "Search titles, headings and paragraphs. Press Return to open the selected result."
+        }
+        let literal = "Control Return searches for \(input.token) as text."
+        if !hasChoices {
+            let suggestion = input.isNegative ? "Try -tag:archived to exclude a tag." : "Try tag:travel to find a tag."
+            return "\(suggestion) \(literal)"
+        }
+        return "Use the arrow keys and Return to insert a tag. \(literal)"
+    }
+
     private var queryHint: String {
-        guard completing else { return "Search titles, headings and paragraphs. Press Return to open the selected result." }
-        if choices.isEmpty { return "Enter a tag name. Control Return searches as text." }
-        return "Use the arrow keys and Return to insert a tag. Control Return searches as text."
+        Self.queryAccessibilityHint(completing: completing, input: tagInput, hasChoices: !choices.isEmpty)
     }
 
     private func chooseTag(_ name: String?) {

@@ -72,6 +72,12 @@ public final class MarkdownSourceTextView: NSTextView {
     var pendingHistoryRestore: (() -> Void)?
     private(set) var linkPoint = NSPoint.zero
 
+    public nonisolated static let sourceAccessibilityHelp =
+        "Edit Markdown source. Press Command-S to save or Command-Return to return to the rendered paragraph."
+
+    public nonisolated static let livePreviewAccessibilityHelp =
+        "Edit Markdown in Live Preview. Move the insertion point to see formatting. Command-click a link to open it. Option-Command-Return toggles a task or shows image options. Command-S saves."
+
     func setPresentation(_ document: LivePreviewDocument?, theme: ResolvedThemeSnapshot) {
         let position = MarkdownViewport.capture(in: self)
         livePreview?.detach()
@@ -85,9 +91,7 @@ public final class MarkdownSourceTextView: NSTextView {
         }
         applyThemeSnapshot(theme)
         livePreview?.attach(to: self)
-        setAccessibilityHelp(document == nil
-            ? "Edit Markdown source. Press Command-S to save or Command-Return to return to the rendered paragraph."
-            : "Edit Markdown in Live Preview. Move the caret to reveal formatting, or Command-click a link. Press Option-Command-Return to toggle a task or show image options, or Command-S to save.")
+        setAccessibilityHelp(document == nil ? Self.sourceAccessibilityHelp : Self.livePreviewAccessibilityHelp)
         position?.restore(in: self)
     }
 
@@ -173,9 +177,7 @@ public final class MarkdownSourceTextView: NSTextView {
 
         setAccessibilityRole(.textArea)
         setAccessibilityLabel(accessibilityLabel)
-        setAccessibilityHelp(
-            "Edit Markdown source. Press Command-S to save or Command-Return to return to the rendered paragraph."
-        )
+        setAccessibilityHelp(Self.sourceAccessibilityHelp)
     }
 
     /// Computes source-editor attributes matching `MarkdownDocumentRenderer.makeSourceAttributedString`.

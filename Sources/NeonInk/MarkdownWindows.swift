@@ -185,11 +185,17 @@ final class MarkdownWindows {
         return true
     }
 
+    static func quitNotice(canSave: Bool) -> String {
+        canSave
+            ? "Save your changes, or close this window and choose Keep Draft before quitting."
+            : "Close this window and choose Keep Draft before quitting."
+    }
+
     func canQuit() -> Bool {
         guard windows.values.allSatisfy({ $0.endEditing() }) else { return false }
         guard let window = windows.values.first(where: { $0.needsAttention }) else { return true }
         present(window)
-        window.notice = "Save your changes or close this window to keep a recovery draft before quitting."
+        window.notice = Self.quitNotice(canSave: window.paneState.isStandardSaveEnabled)
         return false
     }
 }
@@ -228,7 +234,7 @@ extension AppSceneCoordinator {
             store.cancelPendingOpen()
             store.noteDrafts.park()
             store.closeWhatsNew()
-            if heading != nil { throw FileOpenError("Return to Read to jump to a heading.") }
+            if heading != nil { throw FileOpenError("Switch to the reader to jump to a heading.") }
             return
         }
         let navigation = heading.map {

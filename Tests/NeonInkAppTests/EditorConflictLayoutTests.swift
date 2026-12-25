@@ -188,4 +188,55 @@ final class EditorConflictLayoutTests: XCTestCase {
             )
         }
     }
+
+    func testSavedVersionBadgeUsesLocalTimeOrNeutralLabelAndKeepsVersionInDetails() throws {
+        let timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        let locale = Locale(identifier: "en_US_POSIX")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let reference = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 15, minute: 0)))
+        let sameDay = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 14, minute: 30)))
+
+        XCTAssertEqual(
+            EditorConflictView.savedVersionBadgeTitle(
+                modifiedAt: nil,
+                now: reference,
+                calendar: calendar,
+                locale: locale,
+                timeZone: timeZone
+            ),
+            "Saved version"
+        )
+        let sameDayTitle = EditorConflictView.savedVersionBadgeTitle(
+            modifiedAt: sameDay,
+            now: reference,
+            calendar: calendar,
+            locale: locale,
+            timeZone: timeZone
+        )
+        XCTAssertTrue(sameDayTitle.hasPrefix("Saved "), sameDayTitle)
+        XCTAssertFalse(sameDayTitle.contains("14b68686"), sameDayTitle)
+
+        let unknownTimeDetails = EditorConflictView.savedVersionDetails(
+            modifiedAt: nil,
+            revisionLabel: "14b68686",
+            locale: locale,
+            timeZone: timeZone
+        )
+        XCTAssertEqual(unknownTimeDetails, "Version 14b68686")
+
+        let fullDetails = EditorConflictView.savedVersionDetails(
+            modifiedAt: sameDay,
+            revisionLabel: "14b68686",
+            locale: locale,
+            timeZone: timeZone
+        )
+        XCTAssertTrue(fullDetails?.contains("Version 14b68686") == true)
+
+        let defaultConflict = EditorConflictState(diskText: "Updated")
+        XCTAssertEqual(
+            defaultConflict.reason,
+            "The saved file changed while you were editing. Compare it with your draft before saving."
+        )
+    }
 }
