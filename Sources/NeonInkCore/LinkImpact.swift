@@ -35,7 +35,6 @@ package struct LinkImpact: Sendable {
 
     package let plan: LibraryItemPlan
     package let rows: [Row]
-    package let skipped: [String]
     package let skippedItems: [SkippedItem]
     package let checkedDocumentCount: Int
     private let inventory: Inventory
@@ -45,7 +44,6 @@ package struct LinkImpact: Sendable {
         var documents = Set<String>()
         var inodes = [String: UInt64]()
         var revisions = [String: String]()
-        var unavailable = Set<String>()
         var skippedReasons = [String: SkippedItem.Reason]()
         var caseSensitive = true
 
@@ -55,26 +53,25 @@ package struct LinkImpact: Sendable {
             guard PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, pinnedRootFD: root.fd) else { throw ItemOperationError.changed }
             caseSensitive = root.isCaseSensitiveVolume
             var files = Set<String>()
-            var skipped = Set<String>()
             var reasons = [String: SkippedItem.Reason]()
             var identities = [String: UInt64]()
             let items = try LibraryFileSystem.scanLibrary(library) { url, path, info, excluded in
                 guard !excluded else { return false }
-                let placeholder = ICloudDrive.logicalName(forPlaceholder: url.lastPathComponent) != nil
+                guard ICloudDrive.logicalName(forPlaceholder: url.lastPathComponent) == nil else {
+                    reasons[path] = .notDownloaded
+                    return false
+                }
                 let cloudMetadata = ICloudDrive.current.metadata(at: url)
-                guard !placeholder, cloudMetadata.isLocal else {
-                    skipped.insert(path)
-                    reasons[path] = (placeholder || cloudMetadata.needsDownload) ? .notDownloaded : .unavailable
+                guard cloudMetadata.isLocal else {
+                    reasons[path] = cloudMetadata.needsDownload ? .notDownloaded : .unavailable
                     return false
                 }
                 var metadata = stat()
                 guard fstatat(root.fd, path, &metadata, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0 else {
-                    skipped.insert(path)
                     reasons[path] = .unavailable
                     return false
                 }
                 guard metadata.st_flags & UInt32(SF_DATALESS) == 0 else {
-                    skipped.insert(path)
                     reasons[path] = .notDownloaded
                     return false
                 }
@@ -86,7 +83,6 @@ package struct LinkImpact: Sendable {
             }.get()
             attachments = files
             inodes = identities
-            unavailable = skipped
             skippedReasons = reasons
             for item in items {
                 try Task.checkCancellation()
@@ -98,17 +94,14 @@ package struct LinkImpact: Sendable {
                         format: item.format, maxBytes: DocumentWriteLimits.default.maxInputBytes
                     )
                     guard document.path == path, let text = String(data: document.data, encoding: .utf8) else {
-                        unavailable.insert(path)
                         skippedReasons[path] = .unreadable
                         continue
                     }
                     revisions[path] = document.revision
                     collect(item, text)
                 } catch DocumentReadError.fileTooLarge {
-                    unavailable.insert(path)
                     skippedReasons[path] = .tooLarge
                 } catch {
-                    unavailable.insert(path)
                     skippedReasons[path] = .unreadable
                 }
             }
@@ -174,8 +167,7 @@ package struct LinkImpact: Sendable {
             if !links.isEmpty { references[item.relativePath] = links }
         }
         self.inventory = inventory
-        skipped = inventory.unavailable.sorted()
-        skippedItems = skipped.map { SkippedItem(path: $0, reason: inventory.skippedReasons[$0] ?? .unavailable) }
+        skippedItems = inventory.skippedReasons.map { SkippedItem(path: $0.key, reason: $0.value) }.sorted { $0.path < $1.path }
         checkedDocumentCount = inventory.revisions.count
         let mapping = plan.mapping
         let old = Resolver(inventory, aliases: aliases, library: plan.library, mapping: [:])
@@ -198,7 +190,7 @@ package struct LinkImpact: Sendable {
                 // Replacing a moved file's inode before reconciliation can detach its
                 // drafts and review history. Only repair stationary referring notes.
                 if !same, before.count == 1, after.count <= 1, let target = expected.first,
-                   source == destination, skipped.isEmpty, wiki == nil, inventory.inodes[source] != nil,
+                   source == destination, skippedItems.isEmpty, wiki == nil, inventory.inodes[source] != nil,
                    mapping[before[0]] == target, inventory.inodes[before[0]] != nil,
                    case .libraryDocument(let actual, _) = LibraryFileSystem.resolveLink(href: href, from: DocumentID(libraryID: plan.library.id, relativePath: source), in: plan.library),
                    old.documents[old.caseSensitive ? actual.relativePath : actual.relativePath.lowercased()] == before[0],

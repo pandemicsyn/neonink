@@ -41,7 +41,7 @@ struct BearImportView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Import from Bear").font(.title2.bold())
             if let imported {
                 ContentUnavailableView(
@@ -52,7 +52,13 @@ struct BearImportView: View {
             } else if let plan {
                 review(plan)
             } else {
-                choices.disabled(task != nil)
+                // Keep the action buttons and privacy notice visible when a
+                // longer error or a chosen path needs more room.
+                ScrollView {
+                    choices.padding(3)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .disabled(task != nil)
             }
             if let problem {
                 problemView(problem)
@@ -96,11 +102,11 @@ struct BearImportView: View {
     }
 
     private var choices: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             Text(BearImportCopy.reassurance)
                 .fixedSize(horizontal: false, vertical: true)
             GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     location(source, selectSource: true, highlighted: false)
                     Text(BearImportCopy.attachmentTip)
                         .foregroundStyle(.secondary)
@@ -111,11 +117,13 @@ struct BearImportView: View {
                         Text("New folder").frame(width: 88, alignment: .leading)
                         TextField("Folder name", text: $name).textFieldStyle(.roundedBorder)
                     }
-                }.padding(10)
+                }.padding(8)
             }
-            Toggle("Include archived notes", isOn: $archived)
-            Toggle("Include notes in the Trash", isOn: $trashed)
-            Spacer()
+            HStack(spacing: 18) {
+                Toggle("Include archived notes", isOn: $archived)
+                Toggle("Include notes in the Trash", isOn: $trashed)
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -158,15 +166,14 @@ struct BearImportView: View {
             .accessibilityLabel(BearImportCopy.pickerAccessibilityLabel(selectSource: selectSource))
             .accessibilityValue(BearImportCopy.pickerAccessibilityValue(for: url))
         }
-        .padding(highlighted ? 6 : 0)
-        .background(
-            highlighted ? Color.orange.opacity(0.12) : Color.clear,
-            in: RoundedRectangle(cornerRadius: 8)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(highlighted ? Color.orange.opacity(0.6) : Color.clear, lineWidth: 1)
-        )
+        .background {
+            if highlighted {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.orange.opacity(0.12))
+                    .strokeBorder(Color.orange.opacity(0.6), lineWidth: 1)
+                    .padding(-5)
+            }
+        }
     }
 
     @ViewBuilder private func review(_ plan: BearConversionPlan) -> some View {
@@ -268,7 +275,8 @@ struct BearImportView: View {
                 }
             }
         }
-        .frame(maxHeight: showProblemDetails ? 120 : 68)
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: showProblemDetails ? 92 : 58)
     }
 
     private func setProblem(_ notice: BearProblemNotice?) {

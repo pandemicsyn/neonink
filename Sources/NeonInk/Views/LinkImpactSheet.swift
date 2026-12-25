@@ -16,15 +16,15 @@ enum LinkImpactPresentation {
         case 1: "Link preview ready. 1 link would change."
         default: "Link preview ready. \(affectedCount) links would change."
         }
-        guard !impact.skipped.isEmpty else { return base }
-        let skippedPhrase = impact.skipped.count == 1
+        guard !impact.skippedItems.isEmpty else { return base }
+        let skippedPhrase = impact.skippedItems.count == 1
             ? "1 file couldn’t be checked"
-            : "\(impact.skipped.count) files couldn’t be checked"
+            : "\(impact.skippedItems.count) files couldn’t be checked"
         return "\(base) \(skippedPhrase), so automatic updates are off."
     }
 
     static func emptyMessage(for impact: LinkImpact) -> String {
-        if impact.skipped.isEmpty {
+        if impact.skippedItems.isEmpty {
             return switch impact.checkedDocumentCount {
             case 0: "No link changes found."
             case 1: "No link changes found in the file we checked."
@@ -39,8 +39,8 @@ enum LinkImpactPresentation {
     }
 
     static func incompleteSummary(for impact: LinkImpact, rename: Bool) -> String? {
-        guard !impact.skipped.isEmpty else { return nil }
-        let files = impact.skipped.count == 1 ? "1 file" : "\(impact.skipped.count) files"
+        guard !impact.skippedItems.isEmpty else { return nil }
+        let files = impact.skippedItems.count == 1 ? "1 file" : "\(impact.skippedItems.count) files"
         let action = rename ? "rename" : "move"
         return "We couldn’t check \(files). You can still \(action) this item, but you’ll need to update links yourself."
     }
@@ -62,8 +62,8 @@ enum LinkImpactPresentation {
                 : "Without updates, \(count) links would stop working"
         case .changed:
             count == 1
-                ? "1 link would open a different destination"
-                : "\(count) links would open a different destination"
+                ? "1 link would change"
+                : "\(count) links would change"
         case .unchanged:
             count == 1
                 ? "1 link would still work"
@@ -82,7 +82,8 @@ enum LinkImpactPresentation {
             if row.replacement != nil {
                 return "Without an update, this link won’t open."
             }
-            return "\(row.link) won’t open after the \(actionNoun). You’ll need to update this link yourself."
+            let link = row.link.hasPrefix("[[") || row.link.hasPrefix("![[") ? row.link : "This link"
+            return "\(link) won’t open after the \(actionNoun). You’ll need to update this link yourself."
         case .changed:
             if row.before.isEmpty {
                 if row.after.count == 1 {
@@ -143,19 +144,18 @@ enum LinkImpactPresentation {
     }
 
     static func checkboxHint(for row: LinkImpact.Row) -> String? {
-        guard let replacement = row.replacement else { return nil }
-        return "Writes \(replacement) in \(row.source)"
+        guard row.replacement != nil else { return nil }
+        return "Edits the saved note. Choose Link Details to see the exact change."
     }
 
     static func selectionSummary(for impact: LinkImpact, repairs: Set<Int>) -> String? {
         let affectedCount = impact.rows.filter { $0.kind != .unchanged }.count
-        let repairableCount = impact.rows.filter { $0.replacement != nil }.count
         let selectedRows = impact.rows.filter { repairs.contains($0.id) && $0.replacement != nil }
         if selectedRows.isEmpty {
-            if repairableCount > 0 {
-                return "No links selected. Updating a link clears the approval on that note. Check your drafts too."
+            if impact.rows.contains(where: { $0.replacement != nil }) {
+                return "No links selected. Updating links clears any approvals on the notes you change. Check your drafts too."
             }
-            if affectedCount > 0, impact.skipped.isEmpty {
+            if affectedCount > 0, impact.skippedItems.isEmpty {
                 return "Check these links and any drafts. We’ll leave them as they are."
             }
             return nil
@@ -430,6 +430,40 @@ struct LinkImpactSheet: View {
     }
 }
 
+/// Keep the exact Markdown available without making the reader decode a URL.
+private struct LinkDetailsButton: View {
+    let row: LinkImpact.Row
+    @State private var showingDetails = false
+
+    var body: some View {
+        Button("Link Details") { showingDetails.toggle() }
+            .buttonStyle(.link)
+            .font(.callout)
+            .accessibilityLabel("Link details in \(row.source)")
+            .popover(isPresented: $showingDetails) {
+                ViewThatFits(in: .vertical) {
+                    details.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { details }
+                }
+                .frame(width: 310)
+                .frame(maxHeight: 300)
+                .padding(16)
+            }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Current link").font(.headline)
+            Text(verbatim: row.link).font(.callout.monospaced()).textSelection(.enabled)
+            if let replacement = row.replacement {
+                Text("Proposed link").font(.headline).padding(.top, 4)
+                Text(verbatim: replacement).font(.callout.monospaced()).textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct LinkImpactList: View {
     let impact: LinkImpact
     let rename: Bool
@@ -439,7 +473,7 @@ struct LinkImpactList: View {
         VStack(alignment: .leading, spacing: 10) {
             Divider()
             if impact.rows.isEmpty {
-                Label(LinkImpactPresentation.emptyMessage(for: impact), systemImage: impact.skipped.isEmpty ? "link" : "exclamationmark.triangle")
+                Label(LinkImpactPresentation.emptyMessage(for: impact), systemImage: impact.skippedItems.isEmpty ? "link" : "exclamationmark.triangle")
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
@@ -454,8 +488,11 @@ struct LinkImpactList: View {
                                 }.font(.headline).accessibilityAddTraits(.isHeader)
                                 ForEach(rows) { row in
                                     VStack(alignment: .leading, spacing: 5) {
-                                        Text(row.source).fontWeight(.medium)
-                                        Text(row.link).font(.callout.monospaced()).textSelection(.enabled)
+                                        HStack {
+                                            Text(row.source).fontWeight(.medium)
+                                            Spacer()
+                                            LinkDetailsButton(row: row)
+                                        }
                                         Text(LinkImpactPresentation.rowStatus(for: row, rename: rename))
                                         if let before = LinkImpactPresentation.beforeDetail(for: row) {
                                             Text(before).font(.callout).foregroundStyle(.secondary)
@@ -466,16 +503,11 @@ struct LinkImpactList: View {
                                         if let manualNote = LinkImpactPresentation.manualNote(for: row) {
                                             Text(manualNote).font(.callout).foregroundStyle(.secondary)
                                         }
-                                        if let replacement = row.replacement,
-                                           let title = LinkImpactPresentation.checkboxTitle(for: row) {
+                                        if let title = LinkImpactPresentation.checkboxTitle(for: row) {
                                             Toggle(title, isOn: Binding(get: { repairs.contains(row.id) }, set: {
                                                 if $0 { repairs.insert(row.id) } else { repairs.remove(row.id) }
                                             })).toggleStyle(.checkbox).padding(.top, 2)
                                                 .accessibilityHint(LinkImpactPresentation.checkboxHint(for: row) ?? "")
-                                            Text("Markdown link: \(replacement)")
-                                                .font(.caption.monospaced())
-                                                .foregroundStyle(.secondary)
-                                                .textSelection(.enabled)
                                         }
                                     }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
                                         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
@@ -484,7 +516,7 @@ struct LinkImpactList: View {
                             }
                         }
                     }.padding(.trailing, 8)
-                }.frame(height: min(420, CGFloat(impact.rows.count) * 160))
+                }.frame(height: min(420, 36 + CGFloat(impact.rows.count) * 115))
             }
             if let incomplete = LinkImpactPresentation.incompleteSummary(for: impact, rename: rename) {
                 VStack(alignment: .leading, spacing: 6) {

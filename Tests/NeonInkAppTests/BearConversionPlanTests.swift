@@ -236,7 +236,7 @@ import Testing
         #expect(plan.warnings.count == 4)
         #expect(plan.warnings[0].message == "“Meadow.md” links to a note we couldn’t find. We’ll leave the link as it is.")
         #expect(plan.warnings[0].details == ["Bear ID: 112233"])
-        #expect(plan.warnings[1].message == "“Meadow.md” links to “Trail Plan”, a note we couldn’t find. We’ll leave the link as it is.")
+        #expect(plan.warnings[1].message == "The link “Trail Plan” in “Meadow.md” points to a note we couldn’t find. We’ll leave the link as it is.")
         #expect(plan.warnings[1].details == ["Bear ID: 445566"])
         #expect(plan.warnings[2].message == "“Meadow.md” links to a file we couldn’t find. We’ll leave the link as it is.")
         #expect(plan.warnings[2].details == ["Target: assets/photo.png"])
@@ -360,7 +360,7 @@ import Testing
             Issue.record("Expected empty export error")
         } catch {
             let notice = BearConversionPlan.notice(for: error)
-            #expect(notice.message == "We didn’t find any Bear notes in this export. Check that it contains Bear notes, or choose a different export.")
+            #expect(notice.message == "We didn’t find any Bear notes here. Choose a different export or backup.")
             #expect(notice.details == [expectedLimits])
         }
 

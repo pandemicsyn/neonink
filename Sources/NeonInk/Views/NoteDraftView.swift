@@ -236,7 +236,7 @@ private struct NotePathPicker: View {
             TextField(NoteBuffer.suggestion(draft.buffer.text), text: $draft.buffer.name)
                 .focused($naming).onSubmit { draft.editingPath = false }
                 .accessibilityLabel("File name")
-            if !draft.isNameBlocked {
+            if !draft.isNameBlocked, draft.suggestionNotice == nil {
                 Text("Saves as \(draft.filename)").font(.callout).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
             }
             if let warning = draft.nameWarning(folderName: folderName) {

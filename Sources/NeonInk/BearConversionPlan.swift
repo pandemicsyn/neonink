@@ -215,8 +215,8 @@ struct BearConversionPlan: Sendable {
                 case .file: "a file"
                 case .unknown: "an item"
                 }
-                let target = label.map { "“\($0)”, " } ?? ""
-                message = "“\(info.output)” links to \(target)\(object) we couldn’t find. We’ll leave the link as it is."
+                let link = label.map { "The link “\($0)” in “\(info.output)” points to" } ?? "“\(info.output)” links to"
+                message = "\(link) \(object) we couldn’t find. We’ll leave the link as it is."
             } else {
                 let link = label.map { "The link “\($0)”" } ?? "This link"
                 message = "\(link) in “\(info.output)” could open more than one note. We’ll leave it unchanged."
@@ -315,7 +315,7 @@ struct BearConversionPlan: Sendable {
             switch issue {
             case .emptyExport:
                 return BearProblemNotice(
-                    message: "We didn’t find any Bear notes in this export. Check that it contains Bear notes, or choose a different export.",
+                    message: "We didn’t find any Bear notes here. Choose a different export or backup.",
                     details: [exportLimitsDetail]
                 )
             case .fileTooLarge(let path):

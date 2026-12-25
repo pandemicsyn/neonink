@@ -327,7 +327,7 @@ final class LinkImpactTests: XCTestCase {
         )
         XCTAssertEqual(
             LinkImpactPresentation.checkboxHint(for: introRow),
-            "Writes Archive/100%25%20Caf%C3%A9%20Blue%20Hour.md#intro in Start.md"
+            "Edits the saved note. Choose Link Details to see the exact change."
         )
 
         let outroRow = try XCTUnwrap(impact.rows.first { $0.source == "Start.md" && $0.link.contains("#outro") })
@@ -383,7 +383,6 @@ final class LinkImpactTests: XCTestCase {
         let incompleteImpact = try ICloudDrive.$current.withValue(cloudProvider) {
             try LinkImpact(plan: f.plan())
         }
-        XCTAssertEqual(incompleteImpact.skipped, ["Cloud.md"])
         XCTAssertEqual(incompleteImpact.skippedItems, [.init(path: "Cloud.md", reason: .notDownloaded)])
         XCTAssertGreaterThan(incompleteImpact.checkedDocumentCount, 0)
         XCTAssertTrue(incompleteImpact.rows.allSatisfy { $0.replacement == nil })
