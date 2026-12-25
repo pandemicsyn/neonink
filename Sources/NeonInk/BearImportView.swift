@@ -14,7 +14,9 @@ struct BearImportView: View {
     @State private var stopping = false
     @State private var pendingRegistration: FilesystemIdentity?
     private var published: Bool { pendingRegistration != nil || imported != nil }
-    @State private var problem: String?
+    @State private var problem: BearProblemNotice?
+    @State private var showProblemDetails = false
+    @State private var canRevealStage = false
     @State private var imported: LibraryRecord?
     @State private var showWarnings = false
 
@@ -25,38 +27,51 @@ struct BearImportView: View {
     }
 
     private var importTitle: String {
-        guard task == nil else { return "Import" }
-        if imported != nil { return "Retry Saving Record" }
-        return pendingRegistration != nil ? "Retry Opening" : "Import"
+        BearImportCopy.actionTitle(
+            hasImportedLibrary: imported != nil,
+            hasPendingRegistration: pendingRegistration != nil
+        )
+    }
+
+    private var progressTitle: String {
+        if stopping { return "Stopping…" }
+        if imported != nil { return "Saving list…" }
+        if pendingRegistration != nil { return "Adding library…" }
+        return plan == nil ? "Preparing preview…" : "Importing…"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Import from Bear").font(.title2.bold())
             if let imported {
-                ContentUnavailableView("Imported \(imported.displayName)", systemImage: "folder.badge.checkmark",
-                                       description: Text("Your notes are ready. Neon Ink couldn’t save the local Bear ID record."))
+                ContentUnavailableView(
+                    "Imported \(imported.displayName)",
+                    systemImage: "folder.badge.checkmark",
+                    description: Text(BearImportCopy.recordMissingDescription)
+                )
             } else if let plan {
                 review(plan)
             } else {
                 choices.disabled(task != nil)
             }
             if let problem {
-                ScrollView {
-                    Label(problem, systemImage: "exclamationmark.triangle")
-                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(height: 50)
+                problemView(problem)
             }
-            Label("The new library stays private. No Inbox requests or agent access.", systemImage: "lock")
+            Label(BearImportCopy.privacyNotice, systemImage: "lock")
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 if task != nil {
                     ProgressView().controlSize(.small)
-                    Text(stopping ? "Stopping…" : plan == nil ? "Preparing preview…" : "Importing…")
+                    Text(progressTitle)
+                } else if imported != nil {
+                    Text(BearImportCopy.recordRetryNote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else if plan != nil, !published {
                     Button("Back") {
                         plan = nil
-                        problem = nil
+                        setProblem(nil)
                     }
                 }
                 Spacer()
@@ -74,64 +89,100 @@ struct BearImportView: View {
         }
         .padding(22).frame(width: 620, height: 490)
         .interactiveDismissDisabled(task != nil)
+        .onChange(of: name) {
+            if problem != nil { setProblem(nil) }
+        }
         .onDisappear { task?.cancel() }
     }
 
     private var choices: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Convert notes to Markdown in a new folder. Your originals stay untouched.")
+            Text(BearImportCopy.reassurance)
+                .fixedSize(horizontal: false, vertical: true)
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
-                    location("Source", source, selectSource: true)
-                    Text("Choose a .bear2bk backup, TextBundle, Markdown file or export folder. For Markdown with attachments, choose the whole export folder.")
-                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    location(source, selectSource: true, highlighted: false)
+                    Text(BearImportCopy.attachmentTip)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Divider()
-                    location("Save in", parent, selectSource: false)
+                    location(parent, selectSource: false, highlighted: problem?.highlightSaveIn == true)
                     HStack {
-                        Text("New folder").frame(width: 80, alignment: .leading)
+                        Text("New folder").frame(width: 88, alignment: .leading)
                         TextField("Folder name", text: $name).textFieldStyle(.roundedBorder)
                     }
                 }.padding(10)
             }
             Toggle("Include archived notes", isOn: $archived)
-            Toggle("Include trashed notes", isOn: $trashed)
+            Toggle("Include notes in the Trash", isOn: $trashed)
             Spacer()
         }
     }
 
-    private func location(_ title: String, _ url: URL?, selectSource: Bool) -> some View {
-        HStack {
-            Text(title).frame(width: 80, alignment: .leading)
-            Text(url?.path ?? "Choose a location").foregroundStyle(.secondary)
-                .lineLimit(1).truncationMode(.middle).help(url?.path ?? title)
-            Spacer()
-            Button("Choose…") {
+    private func location(_ url: URL?, selectSource: Bool, highlighted: Bool) -> some View {
+        let label = BearImportCopy.pickerLabel(selectSource: selectSource)
+        let placeholder = BearImportCopy.pickerPlaceholder(selectSource: selectSource)
+        return HStack(alignment: .center, spacing: 8) {
+            Text(label).frame(width: 88, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(url?.lastPathComponent ?? placeholder)
+                    .foregroundStyle(url == nil ? .secondary : .primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(url?.path ?? placeholder)
+                if let url {
+                    Text(url.path)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                        .help(url.path)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button(BearImportCopy.pickerButtonTitle(selectSource: selectSource)) {
                 let panel = NSOpenPanel()
                 panel.canChooseDirectories = true
                 panel.canChooseFiles = selectSource
                 panel.canCreateDirectories = false
                 panel.resolvesAliases = false
                 panel.prompt = "Choose"
-                panel.message = selectSource ? "Choose a Bear backup, TextBundle, Markdown file or export folder." : "Choose where to create the new library."
+                panel.message = BearImportCopy.pickerPanelMessage(selectSource: selectSource)
                 if panel.runModal() == .OK, let url = panel.url {
                     if selectSource { source = url } else { parent = url }
-                    problem = nil
+                    setProblem(nil)
                 }
-            }.accessibilityLabel(selectSource ? "Choose source" : "Choose destination parent folder")
+            }
+            .fixedSize()
+            .accessibilityLabel(BearImportCopy.pickerAccessibilityLabel(selectSource: selectSource))
+            .accessibilityValue(BearImportCopy.pickerAccessibilityValue(for: url))
         }
+        .padding(highlighted ? 6 : 0)
+        .background(
+            highlighted ? Color.orange.opacity(0.12) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 8)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(highlighted ? Color.orange.opacity(0.6) : Color.clear, lineWidth: 1)
+        )
     }
 
     @ViewBuilder private func review(_ plan: BearConversionPlan) -> some View {
         let path = plan.snapshot.destination.path
         VStack(alignment: .leading, spacing: 5) {
             Label(plan.source.lastPathComponent, systemImage: "doc").help(plan.source.path)
-            Label(path, systemImage: "folder.badge.plus").help(path)
+            Label(path, systemImage: "folder.badge.plus").help(path).textSelection(.enabled)
         }.lineLimit(1).truncationMode(.middle)
         VStack(alignment: .leading, spacing: 4) {
-            Text("\(plan.noteCount) \(plan.noteCount == 1 ? "note" : "notes") · \(plan.attachmentCount) \(plan.attachmentCount == 1 ? "attachment" : "attachments")").fontWeight(.medium)
-            Text(plan.skipped).foregroundStyle(.secondary)
-            Text("Import saves this preview. Go back and preview again to include later changes.")
+            Text(plan.summary).fontWeight(.medium)
+            if let skipped = plan.skipped {
+                Text(skipped).foregroundStyle(.secondary)
+            }
+            Text(BearImportCopy.previewNotice)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         Picker("Preview", selection: $showWarnings) {
             Text("New folder").tag(false)
@@ -141,13 +192,13 @@ struct BearImportView: View {
             if plan.warnings.isEmpty {
                 ContentUnavailableView("No warnings", systemImage: "checkmark.circle")
             } else {
-                List(plan.warnings.indices, id: \.self) { index in
-                    Label(plan.warnings[index], systemImage: "exclamationmark.triangle").textSelection(.enabled)
+                List(plan.warnings) { warning in
+                    warningRow(warning)
                 }.listStyle(.bordered)
             }
         } else if plan.items.isEmpty {
             ContentUnavailableView("No notes to import", systemImage: "doc",
-                                   description: Text("Go back to change the inclusion options or choose another export."))
+                                   description: Text(plan.emptySelectionMessage))
         } else {
             List(plan.items, children: \.children) { item in
                 Label(item.name, systemImage: item.children == nil ? "doc" : "folder.fill")
@@ -156,9 +207,81 @@ struct BearImportView: View {
         }
     }
 
+    @ViewBuilder private func warningRow(_ warning: BearConversionPlan.WarningItem) -> some View {
+        if warning.details.isEmpty {
+            Label(warning.message, systemImage: "exclamationmark.triangle")
+                .textSelection(.enabled)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(warning.message, systemImage: "exclamationmark.triangle")
+                    .textSelection(.enabled)
+                DisclosureGroup("Details") {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(warning.details.indices, id: \.self) { index in
+                            Text(warning.details[index])
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 2)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func problemView(_ notice: BearProblemNotice) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(notice.message, systemImage: "exclamationmark.triangle")
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if canRevealStage, let stage = notice.stageLocation {
+                    Button("Show in Finder") {
+                        if let url = BearImport.verifiedStageURL(for: stage) {
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        } else {
+                            canRevealStage = false
+                        }
+                    }
+                    .controlSize(.small)
+                }
+                if !notice.details.isEmpty {
+                    DisclosureGroup("Details", isExpanded: $showProblemDetails) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(notice.details.indices, id: \.self) { index in
+                                Text(notice.details[index])
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 2)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(maxHeight: showProblemDetails ? 120 : 68)
+    }
+
+    private func setProblem(_ notice: BearProblemNotice?) {
+        problem = notice
+        showProblemDetails = false
+        canRevealStage = notice?.stageLocation.flatMap(BearImport.verifiedStageURL(for:)) != nil
+    }
+
     private func preview() {
         guard let source, let parent, task == nil else { return }
-        problem = nil
+        setProblem(nil)
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidateDestination = trimmed.isEmpty ? nil : parent.appending(path: trimmed, directoryHint: .isDirectory)
         task = Task {
             defer { task = nil; stopping = false }
             do {
@@ -168,14 +291,16 @@ struct BearImportView: View {
                 showWarnings = !result.warnings.isEmpty
                 plan = result
             } catch {
-                if !Task.isCancelled { problem = BearConversionPlan.message(error) }
+                if !Task.isCancelled {
+                    setProblem(BearConversionPlan.notice(for: error, destination: candidateDestination))
+                }
             }
         }
     }
 
     private func commit(_ plan: BearConversionPlan) {
         guard task == nil else { return }
-        problem = nil
+        setProblem(nil)
         task = Task {
             defer { task = nil; stopping = false }
             do {
@@ -196,15 +321,16 @@ struct BearImportView: View {
                 dismiss()
             } catch BearConversionPlan.Problem.registration(let url, let identity) {
                 pendingRegistration = identity
-                problem = BearConversionPlan.Problem.registration(url, identity).localizedDescription
+                setProblem(BearConversionPlan.notice(for: BearConversionPlan.Problem.registration(url, identity),
+                                                     destination: plan.snapshot.destination))
             } catch is CancellationError {
                 return
             } catch {
                 if imported == nil {
-                    problem = BearConversionPlan.message(error)
+                    setProblem(BearConversionPlan.notice(for: error, destination: plan.snapshot.destination))
                     self.plan = nil
                 } else {
-                    problem = "Check free space and permissions for Neon Ink’s app data, then retry saving the record."
+                    setProblem(BearProblemNotice(message: BearImportCopy.recordRetryProblem))
                 }
             }
         }

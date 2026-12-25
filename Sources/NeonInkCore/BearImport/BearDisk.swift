@@ -10,6 +10,10 @@ extension BearImport {
             device = info.st_dev
             inode = info.st_ino
         }
+
+        var filesystemIdentity: FilesystemIdentity {
+            FilesystemIdentity(systemNumber: UInt64(bitPattern: Int64(device)), fileNumber: UInt64(inode))
+        }
     }
 
     /// Preserve joiners used in script and emoji sequences while still rejecting
@@ -22,6 +26,40 @@ extension BearImport {
             path.rangeOfCharacter(from: forbidden) == nil &&
             !path.unicodeScalars.contains("\\") && !path.unicodeScalars.contains(":") &&
             parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && $0.utf8.count <= 255 }
+    }
+
+    package static func folderNameIssue(_ name: String) -> FolderNameIssue? {
+        let valid = name.unicodeScalars.first != "." && !name.unicodeScalars.contains("/") && safe(name)
+        guard !valid else { return nil }
+        if name.isEmpty { return .empty }
+        var issues = [FolderNameIssue]()
+        if name.unicodeScalars.first == "." { issues.append(.leadingPeriod) }
+        if name.unicodeScalars.contains("/") || name.unicodeScalars.contains("\\") { issues.append(.slash) }
+        if name.unicodeScalars.contains(":") { issues.append(.colon) }
+        if name.rangeOfCharacter(from: forbidden) != nil { issues.append(.controlCharacters) }
+        if name.utf8.count > 255 { issues.append(.tooLong(name.utf8.count)) }
+        if issues.count == 1, let only = issues.first { return only }
+        return .multiple
+    }
+
+    package static func verifiedStageURL(for location: StageLocation) -> URL? {
+        guard let expectedIdentity = location.identity,
+              location.name.hasPrefix(".bear-"),
+              !location.name.contains("/"),
+              !location.name.contains("\\"),
+              !location.name.contains(":"),
+              !location.name.contains("\0"),
+              location.name != ".", location.name != ".." else { return nil }
+        guard let parentHandle = try? openURL(location.parent),
+              let parentStat = try? info(parentHandle),
+              parentStat.st_mode & S_IFMT == S_IFDIR,
+              Identity(parentStat).filesystemIdentity == location.parentIdentity else { return nil }
+        defer { try? parentHandle.close() }
+        var stageStat = stat()
+        guard fstatat(parentHandle.fileDescriptor, location.name, &stageStat, AT_SYMLINK_NOFOLLOW) == 0,
+              stageStat.st_mode & S_IFMT == S_IFDIR,
+              Identity(stageStat).filesystemIdentity == expectedIdentity else { return nil }
+        return location.parent.appending(path: location.name, directoryHint: .isDirectory)
     }
 
     static func openURL(_ url: URL) throws -> FileHandle {
@@ -59,25 +97,26 @@ extension BearImport {
             try Task.checkCancellation()
             let value = try info(handle)
             count += 1
-            guard count <= maxEntries, value.st_dev == metadata.st_dev,
+            guard count <= maxEntries else { throw SourceIssue.tooManyEntries }
+            guard value.st_dev == metadata.st_dev,
                   Identity(value) != destinationParent else { throw Failure.unsafePath }
             guard path.isEmpty || safe(path) else { throw Failure.invalidEntry(path) }
             if value.st_mode & S_IFMT == S_IFDIR {
                 let copy = dup(handle.fileDescriptor)
                 guard let dir = fdopendir(copy) else {
                     close(copy)
-                    throw Failure.invalidSource
+                    throw SourceIssue.unreadable
                 }
                 defer { closedir(dir) }
                 while true {
                     errno = 0
                     guard let entry = readdir(dir) else {
-                        if errno != 0 { throw Failure.invalidSource }
+                        if errno != 0 { throw SourceIssue.unreadable }
                         break
                     }
                     guard let name = withUnsafeBytes(of: entry.pointee.d_name, {
                         String(bytes: $0.prefix(Int(entry.pointee.d_namlen)), encoding: .utf8)
-                    }) else { throw Failure.invalidSource }
+                    }) else { throw SourceIssue.unreadable }
                     if name == "." || name == ".." || name == "Icon\r" { continue }
                     let fd = openat(handle.fileDescriptor, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
                     guard fd >= 0 else { throw Failure.unsafePath }
@@ -86,11 +125,18 @@ extension BearImport {
                     try visit(child, path: path.isEmpty ? name : path + "/" + name)
                 }
             } else {
-                let limit = min(remaining, path == source.lastPathComponent && source.pathExtension.lowercased() == "bear2bk" ? maxBytes : maxFile)
+                let isBackupFile = path == source.lastPathComponent && source.pathExtension.lowercased() == "bear2bk"
+                let singleLimit = isBackupFile ? maxBytes : maxFile
                 guard value.st_mode & S_IFMT == S_IFREG, value.st_nlink == 1,
-                      let size = Int(exactly: value.st_size), (0...limit).contains(size), files[path] == nil else { throw Failure.invalidSource }
+                      let size = Int(exactly: value.st_size), size >= 0, files[path] == nil else { throw SourceIssue.unreadable }
+                if size > singleLimit {
+                    throw isBackupFile ? SourceIssue.exportTooLarge : SourceIssue.fileTooLarge(path)
+                }
+                if size > remaining {
+                    throw SourceIssue.exportTooLarge
+                }
                 let data = try handle.read(upToCount: size + 1) ?? Data()
-                guard data.count == size else { throw Failure.invalidSource }
+                guard data.count == size else { throw SourceIssue.unreadable }
                 remaining -= data.count
                 files[path] = data
                 dates[path] = Dates(creation: Date(timeIntervalSince1970: Double(value.st_birthtimespec.tv_sec)), modified: Date(timeIntervalSince1970: Double(value.st_mtimespec.tv_sec)))
@@ -111,6 +157,14 @@ extension BearImport.Preview {
     }
 
     package func publish(beforeRename: () throws -> Void) throws -> FilesystemIdentity {
+        do {
+            return try publishWithStageTracking(beforeRename: beforeRename)
+        } catch let failure as BearImport.CleanupFailure {
+            throw BearImport.Failure.cleanup(failure.stage.name)
+        }
+    }
+
+    package func publishWithStageTracking(beforeRename: () throws -> Void) throws -> FilesystemIdentity {
         guard notes.contains(where: { $0.outputPath != nil }) else { throw BearImport.Failure.emptySelection }
         let folder = try BearImport.parent(destination)
         let fd = folder.fileDescriptor
@@ -197,7 +251,14 @@ extension BearImport.Preview {
                 if fstatat(parent.fileDescriptor, leaf, &value, AT_SYMLINK_NOFOLLOW) != 0 || BearImport.Identity(value) != id ||
                     unlinkat(parent.fileDescriptor, leaf, flags) != 0 { failed = true }
             }
-            if failed { throw BearImport.Failure.cleanup(stage) }
+            if failed {
+                throw BearImport.CleanupFailure(stage: .init(
+                    parent: destination.deletingLastPathComponent(),
+                    parentIdentity: parentID.filesystemIdentity,
+                    name: stage,
+                    identity: directories[stage]?.filesystemIdentity
+                ))
+            }
             throw error
         }
     }
