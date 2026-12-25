@@ -2,7 +2,7 @@
 
 The [product vision](../PRODUCT.md) explains who Neon Ink is for. This catalog covers the reader, review and editing workflows, and longer-term ideas. Check the [roadmap](../ROADMAP.md) for delivery and verification status.
 
-This guide covers [Neon Ink 1.0 beta 5](releases.md). The [iCloud Drive](#icloud-drive) changes are in the development build.
+This guide covers [Neon Ink 1.0 beta 5](releases.md). The development build adds [iCloud Drive](#icloud-drive) support and updates some button names below.
 
 Two workflows should feel equally natural. Open years of existing notes and find a paragraph without setting up an agent. Or ask an agent for a draft, review it in Neon Ink and follow the revisions as they arrive.
 
@@ -43,8 +43,8 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 
 - **Find a file by name.** A cloud replaces the folder icon beside an iCloud library. A cloud with a down arrow beside a file means it still needs to download. Browse by folder or use Quick Open (`⌘K`) to find it by name or path. Quick Open shows **Download & Open** for files that need a download. Text search only includes documents on this Mac.
 - **Open one note.** Choose a document to download it. Keep reading while you wait, or choose **Cancel** to stay on the current note. macOS may finish the download in the background. If it fails, reconnect and choose **Retry**. Returning to a previous session, browsing, indexing and agent checks leave other files in iCloud.
-- **Choose attachments individually.** In Read or Live, click **Download** beside an embedded image or file. The image appears in the note as soon as it’s ready. For other files, choose **Open** or **Reveal in Finder** where available. A regular file link shows its options first. If several paths match, choose one. Missing files and permission problems have separate messages.
-- **Work offline.** Local files remain available without a connection. If a folder says **Contents not listed yet**, choose **Reveal in Finder**, make the folder available on this Mac, then choose **Refresh**. To keep an entire folder offline, use [Keep Downloaded in Finder](https://support.apple.com/guide/mac-help/work-with-folders-and-files-in-icloud-drive-mchl1a02d711/mac).
+- **Choose attachments individually.** In Read or Live, click **Download** beside an embedded image or file. The image appears in the note as soon as it’s ready. For other files, choose **Open** or **Show in Finder** where available. A regular file link shows its options first. If several paths match, choose one. Missing files and permission problems have separate messages.
+- **Work offline.** Local files remain available without a connection. If a folder says **Contents not listed yet**, choose **Show in Finder**, make the folder available on this Mac, then choose **Refresh**. To keep an entire folder offline, use [Keep Downloaded in Finder](https://support.apple.com/guide/mac-help/work-with-folders-and-files-in-icloud-drive-mchl1a02d711/mac).
 
 HTML previews use local assets only. Hidden items, excluded paths and symbolic links remain outside the library. Opening a file leaves agent permissions unchanged.
 
@@ -54,7 +54,9 @@ Select a library or folder and choose **File → New Note** (`⌘N`) or **New Fo
 
 Start typing in Live Preview. Return adds a line. The first useful line suggests a filename, and your Markdown stays exactly as written. Click the title to edit the filename or choose a different folder. In All Libraries, check the open document’s folder or choose a destination when you save. Neon Ink keeps a Markdown extension you enter (`.md`, `.markdown`, `.mdown` or `.mkd`) and adds `.md` otherwise.
 
-Press **⌘S** to create the complete file. Check the suggested number if the name is taken. Later edits leave the filename alone. Before that first save, drafts stay in your local profile. Escape or Back drops an empty draft and keeps writing available under **Resume Draft** in the document list, even after relaunch.
+Until you press **⌘S**, the draft stays in Neon Ink. If a note called `Cove.md` already exists, Neon Ink suggests `Cove 2.md`. If you typed the name yourself, choose the suggested name or type another one. **Use First Line** returns to automatic naming. Saving creates the file in the folder you chose. Later edits leave its name alone.
+
+Escape or Back drops an empty draft. You can return to a draft you’ve started under **Resume Draft** in the document list, even after reopening Neon Ink.
 
 If Neon Ink can’t save a private draft, it cancels Quit. Check your storage and try again, or resume the draft and save it to a library. Use **Discard Draft** only if you no longer need the text. If the recovery file is damaged, Neon Ink keeps a copy and shows its location at launch.
 
@@ -66,27 +68,28 @@ Creating an item leaves agent permissions unchanged and keeps your own work out 
 
 To organize saved files, select a document or folder and open **Library**, or right-click the item. Finish active edits and saves first.
 
-- **Copy and Paste** (`⌘C`, `⌘V`) work within one library and app session. Select the destination folder or library before pasting. Check the final path and file counts in the receipt. Choose **Reveal** to focus the copy while keeping the reader in place. Copies start without drafts, annotations, approvals or reading history. If a name is taken or a path already has history, choose another name or cancel.
+- **Copy and Paste** (`⌘C`, `⌘V`) work within one library while Neon Ink is open. Select the folder or library where you want the copy, then paste. If the name is taken or has history from an earlier note, choose a new name or cancel. In the development build, **Copy** confirms the name and creates the copy. **Show in Library** (**Reveal** in beta 5) selects the copy without changing what’s open in the reader. Copies start without drafts, annotations, approvals or reading history.
 - **Move To…** (`⇧⌘J`) and **Rename…** (`⇧⌘E`) keep reading positions, drafts and review history with the original. Drag an item onto a visible folder in the same library, or use **Move To…** for other destinations. The chooser shows the original path and dims excluded folders. When renaming a file, type just the name. The extension stays in place. Press Return to review the new path and links before confirming.
   - The preview checks saved documents for broken paths, changed destinations and links that still reach the moved item. For example, renaming one of two notes called Brief can make `[[Brief]]` open the other one directly. Check aliases and choices before you proceed.
-  - Select **Repair path** for each verified inline Markdown link you want to update. Repairs preserve relative or library-root paths, queries and headings. A repaired note has a new revision and needs fresh approval. If you already read the open note, the repair updates it quietly. Earlier unread changes and edits from another app still appear for comparison. Wiki links, ambiguous references, HTML and links inside moved files stay untouched. Review those and any drafts by hand.
+  - In the development build, **Review Move…** or **Check Links** opens the preview. Check the box beside each Markdown link you want Neon Ink to update (**Repair path** in beta 5). Check which notes will change before confirming. Updating a link in another note clears any approval on that note.
+  - Updates preserve relative or library-root paths, queries and headings. If you already read the open note, it updates quietly. Earlier unread changes and edits from another app still appear for comparison. Wiki links, ambiguous references, HTML and links inside moved files stay untouched. Review those and any drafts by hand.
   - Cancel leaves the files alone. If a referring note changes, refresh and check the preview again. If any repairs fail after the move, the item stays at its new path. Open the first listed note and check the remaining paths manually.
-- **Move to Trash…** (`⌘⌫`) shows what you’re about to remove. Check the contents and resolve any drafts first. Choose **Undo Move to Trash** on the receipt to return to the restored item if you haven’t navigated away. **Library → Undo Move to Trash** restores the last trashed item on disk during this session. Approvals, review baselines and Inbox requests may be lost, and shared comments stay hidden. If the item changed or its old path is occupied, inspect it in Finder.
+- **Move to Trash…** (`⌘⌫`) shows what you’re about to remove. Check the contents and resolve any drafts first. Choose **Undo Move to Trash** on the receipt to return to the restored item if you haven’t navigated away. Until you quit, **Library → Undo Move to Trash** can bring back the last file or folder you moved to the Trash. You may lose approvals, versions saved for comparison and Inbox requests. Shared comments stay hidden. If the item changed or its old path is occupied, inspect it in Finder.
 - **Remove from Neon Ink…** disconnects the entire library and permanently deletes its local drafts, private notes, shared comments and approvals. Save any drafts you need first. Files on disk stay unchanged. **Undo Move to Trash** can’t reverse this.
 
 Folder copies and moves include attachments and Finder’s `.DS_Store`. Use Finder for other hidden or excluded contents, packages, hard links and symbolic links. Check permissions before copying locked files or read-only folders. If copying stops, inspect the hidden partial copy named in the error. Trash requires a writable Trash folder on the same volume.
 
 ### Import Obsidian Vaults
 
-Choose **Import Obsidian Vaults…** during setup, from **+** beside Libraries or from the **File** menu. For an ordinary folder, use **Choose Folder…** or press **⇧⌘O**.
+Choose **Open Obsidian Vault…** (**Import Obsidian Vaults…** in beta 5) during setup, from **+** beside Libraries or from the **File** menu. You’ll edit the same files you use in Obsidian. For an ordinary folder, use **Choose Folder…** or press **⇧⌘O**.
 
 Select a location from Obsidian’s local list and press Return to preview it. Check the parent names beside matching vault names or use **Browse** to find another folder. You can choose any notes folder, even without Obsidian installed. Neon Ink checks only the folder you choose.
 
-Review excluded folders and unavailable files before adding the library. Documents in [iCloud Drive](#icloud-drive) count toward the totals and can download when you open them. Optional attachments can wait, too. If a folder or document still needs attention, choose **Reveal in Finder**, check its availability and permissions, then choose **Check Again** (⌘R).
+Review skipped folders and unavailable files before adding the library. In the development build, documents in [iCloud Drive](#icloud-drive) count toward the totals and can download when you open them. You can open a vault even if an optional attachment is unavailable. If a folder or document blocks setup, choose **Show in Finder** (**Reveal in Finder** in beta 5), check that you can open it, then choose **Check Again** (⌘R).
 
 If the vault is already inside a library, expand **Full paths** to check both locations. Open the selected folder directly if it appears in the sidebar. Excluded folders stay excluded. If the vault contains an existing library, open that library or browse to a separate folder. Your sharing settings stay the same.
 
-**Add Library** opens the original folder in place. You can keep using the same files in both apps. Importing leaves notes, attachments and Obsidian settings untouched. It creates no Inbox requests and grants no agent access.
+**Add Library** leaves notes, attachments and Obsidian settings untouched. It creates no Inbox requests and gives agents no new access through Neon Ink.
 
 Once indexing finishes, follow wiki links by name, alias or path. Choose **Browse tags** and select the vault to [find notes by tag](#tags-and-smart-collections). Before you [rename or move a note](#create-and-organize-files-and-folders), check which links will break or open a different file. The same links and embeds work in other Markdown libraries. When you compare saved revisions, Neon Ink shows the saved reference. Approving a revision covers only that note.
 
@@ -109,7 +112,9 @@ Choose **Import from Bear…** during setup, from **+** beside Libraries or in t
 - **Portable attachments and links.** Copy images and other attachments into the destination, use relative paths and update links between notes once their filenames are known. Preserve dates when the export supplies them.
 - **Review exceptions.** Flag filename conflicts and missing link targets. Skip locked notes and list them so you can unlock them in Bear. Preview changes to tags such as `#meeting notes#` and `#2026#`, including any names that would collide. Let the reader choose whether to include archived or trashed notes when the backup identifies them. Never silently overwrite a file.
 
-Your original backup or export stays untouched. Importing creates no Inbox requests and grants no agent access. Neon Ink saves the mapping from Bear IDs to filenames beside its local app state, outside the library. If saving that record fails, retry it without copying your notes again.
+Your original backup or export stays untouched. Importing creates no Inbox requests and gives agents no access to the new library through Neon Ink. If Neon Ink can’t find the note a link points to, it leaves the link as it is.
+
+If the files are ready but the library didn’t open, check the new folder in Finder and try adding it again. Neon Ink also keeps a list matching Bear notes to their new files outside the library. If saving that list fails, try again without copying your notes a second time.
 
 **For developers.** In `NeonInkCore`, run `BearImport.preview(source:destination:includeArchived:includeTrashed:)` off the main actor with a local export folder, single Markdown file, TextBundle or classic stored/deflated ZIP backup. Choose a **new** folder under an existing real parent outside the source. Show `notes`, `paths` and `warnings`, then rebuild the preview if either inclusion option changes. Both default to false. A single Markdown file has no access to sibling attachments, so select the export folder to include them.
 
@@ -119,7 +124,7 @@ The converter reads Bear’s `net.shinyfrog.bear` metadata in TextBundle `info.j
 
 ### Tags and smart collections
 
-Choose **Browse tags** in the sidebar or **File → Browse Tags…**. Pick a library or browse all connected libraries. Expand a tag to see its branches, or filter by any part of a tag path. Each count includes every document in that branch once, even if several nested tags match.
+Type `#travel` in a note and save it. Choose **Browse tags** in the sidebar or **File → Browse Tags…**. Pick a library or browse all connected libraries. Expand a tag to see its branches, or filter by any part of a tag path. A note tagged both `#travel` and `#travel/iceland` counts once under `#travel`.
 
 Use ↑ and ↓ to select a tag, → to expand it and ← to collapse it. Press Return to move to the matches. Check the library and path, then click a document or use the arrow keys and Return to open it. Escape closes the browser without changing your place.
 
