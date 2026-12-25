@@ -36,6 +36,8 @@ jobs:
         run: script/format.sh --lint
       - name: Check test SHA-256 helpers
         run: python3 -B script/check_test_sha256.py
+      - name: Check extensionless Markdown link candidates
+        run: python3 -B script/check_markdown_link_candidates.py
 
   # Disabled for automatic PR/push runs because hosted xcode-27 runners fail
   # frequently. Build and test run locally via the pre-commit hook and
