@@ -182,6 +182,39 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         XCTAssertEqual(all.backlinks.map(\.path), paths)
         XCTAssertTrue(all.backlinks.allSatisfy { $0.references.map(\.line) == [3, 3] })
         XCTAssertEqual(Array(all.backlinks.prefix(130)), page.backlinks)
+
+        // Both batches must honor the caller's provider, even on worker threads.
+        let drive = ICloudDrive(metadata: { url in
+            let offline = url.lastPathComponent == paths[2] || url.lastPathComponent == paths[134]
+            return ICloudMetadata(isUbiquitous: true, availability: offline ? .cloudOnly : .local)
+        }, startDownload: { _ in XCTFail("Unexpected download") })
+        try ICloudDrive.$current.withValue(drive) {
+            let local = paths.filter { $0 != paths[2] && $0 != paths[134] }
+            let counts = try MCPReadService.listTags(in: [library])
+            XCTAssertTrue(counts.incomplete)
+            XCTAssertEqual(counts.tags.map(\.documentCount), [138, 138])
+            let hits = try MCPReadService.search(query: "tag:sky", in: [library], limit: 200)
+            XCTAssertTrue(hits.incomplete)
+            XCTAssertEqual(hits.hits.map(\.path), local)
+            let links = try MCPReadService.backlinks(library: library, path: target, limit: 200)
+            XCTAssertTrue(links.incomplete)
+            XCTAssertFalse(links.truncated)
+            XCTAssertEqual(links.backlinks.map(\.path), local)
+        }
+    }
+
+    @MainActor
+    func testCancelledDiscoveryThrowsInsteadOfReturningAPartialPage() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("#sky", to: "Morning.md", in: root)
+        let request = Task { @MainActor in try MCPReadService.listTags(in: [library]) }
+        request.cancel()
+        do {
+            _ = try await request.value
+            XCTFail("A cancelled scan should not return results.")
+        } catch is CancellationError {}
     }
 
     func testIncompleteIsScopedToRelevantFilesAndIndependentOfPagination() throws {

@@ -611,6 +611,12 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
                     XCTAssertEqual(metadata.payload, unstarred.payload)
                     let relisted = try await client1.callTool("list_documents", arguments: ["library_id": .string(sharedIDString)])
                     XCTAssertEqual(listedDocs.payload, relisted.payload)
+                    let sameTags = try await client1.callTool("list_tags", arguments: ["prefix": .string("History/")])
+                    XCTAssertEqual(tags.payload, sameTags.payload)
+                    let sameSearch = try await client1.callTool("search", arguments: [
+                        "query": .string("tag:history baseline"), "path_prefix": .string(folder)
+                    ])
+                    XCTAssertEqual(filtered.payload, sameSearch.payload)
                 }
             }
 
@@ -632,6 +638,15 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
             XCTAssertEqual(references.last?.objectValue?["line"]?.intValue, 4)
             XCTAssertEqual(references.last?.objectValue?["fragment"]?.stringValue, "Phase 1")
             XCTAssertEqual(references.last?.objectValue?["raw_href"]?.stringValue, "[[migration#Phase 1|Start]]")
+
+            let indexID = DocumentID(libraryID: sharedLibraryID, relativePath: "index.md")
+            store1.toggleFavorite(indexID)
+            XCTAssertTrue(store1.isFavorite(indexID))
+            store1.saveImmediately()
+            let starredSource = try await client1.callTool("get_backlinks", arguments: [
+                "library_id": .string(sharedIDString), "path": .string(planID.relativePath)
+            ])
+            XCTAssertEqual(backlinks.payload, starredSource.payload)
 
             // 2. Find and revise one Markdown section (default preview -> commit -> stale conflict preservation)
             let planSearch = try await client1.callTool("search", arguments: [
