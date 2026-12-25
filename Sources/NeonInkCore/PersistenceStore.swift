@@ -13,6 +13,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var libraries: [LibraryRecord]
     public var selectedSidebar: SidebarSelection
+    package var favorites: [DocumentID: DocumentFavorite] = [:]
     public var currentDocument: DocumentID?
     public var pinnedInspector: String?
     public var appearance: AppearancePreferences
@@ -53,6 +54,8 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         case schemaVersion
         case libraries
         case selectedSidebar
+        case favorites
+        case favoritesSelected
         case currentDocument
         case pinnedInspector
         case appearance
@@ -67,6 +70,8 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         self.schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
         self.libraries = try container.decodeIfPresent([LibraryRecord].self, forKey: .libraries) ?? []
         self.selectedSidebar = try container.decodeIfPresent(SidebarSelection.self, forKey: .selectedSidebar) ?? .allLibraries
+        if (try? container.decode(Bool.self, forKey: .favoritesSelected)) == true { selectedSidebar = .favorites }
+        favorites = (try? container.decode([DocumentID: DocumentFavorite].self, forKey: .favorites)) ?? [:]
         self.currentDocument = try container.decodeIfPresent(DocumentID.self, forKey: .currentDocument)
         self.pinnedInspector = try container.decodeIfPresent(String.self, forKey: .pinnedInspector)
         self.appearance = try container.decodeIfPresent(AppearancePreferences.self, forKey: .appearance) ?? .default
@@ -94,7 +99,10 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(libraries, forKey: .libraries)
-        try container.encode(selectedSidebar, forKey: .selectedSidebar)
+        // Older readers can still open the workspace with All Libraries selected.
+        try container.encode(selectedSidebar == .favorites ? .allLibraries : selectedSidebar, forKey: .selectedSidebar)
+        if selectedSidebar == .favorites { try container.encode(true, forKey: .favoritesSelected) }
+        if !favorites.isEmpty { try container.encode(favorites, forKey: .favorites) }
         try container.encodeIfPresent(currentDocument, forKey: .currentDocument)
         try container.encodeIfPresent(pinnedInspector, forKey: .pinnedInspector)
         try container.encode(appearance, forKey: .appearance)

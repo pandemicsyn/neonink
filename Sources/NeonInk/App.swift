@@ -418,6 +418,7 @@ struct NeonInkApp: App {
 
 struct NeonInkCommands: Commands {
     @FocusedValue(\.nameFilterActive) private var nameFilterActive
+    @FocusedValue(\.favoriteTarget) private var favoriteTarget
     @FocusedValue(\.libraryTarget) private var itemTarget
     @FocusedValue(\.changeNavigation) private var changes
     let store: AppStore
@@ -574,6 +575,13 @@ struct NeonInkCommands: Commands {
 
         CommandMenu("Library") {
             if coordinator.files.key == nil {
+                let favorite = favoriteTarget.map(store.isFavorite) ?? false
+                Button(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? "star.slash" : "star") {
+                    if let id = favoriteTarget, id == store.activeFavoriteTarget { store.toggleFavorite(id) }
+                }
+                .keyboardShortcut("d", modifiers: .command)
+                .disabled(favoriteTarget == nil)
+                Divider()
                 if let itemTarget, store.noteDrafts.active == nil {
                     LibraryItemActions(store: store, target: itemTarget, requiresFocus: true)
                     Divider()
@@ -1067,6 +1075,7 @@ struct MainContentView: View {
             }
         }
         .background(ItemReaderWindow(store: store).frame(width: 0, height: 0))
+        .focusedSceneValue(\.favoriteTarget, store.activeFavoriteTarget)
         .focusedSceneValue(\.libraryTarget, store.focusedLibraryItem)
         .environment(store)
         .environment(coordinator)

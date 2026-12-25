@@ -28,6 +28,24 @@ struct SidebarView: View {
                         allLibrariesRow(colors: colors)
                             .padding(.top, 8)
 
+                        let favoritesSelected = store.middlePane == .documents && store.documentScope == .favorites
+                        SidebarSelectableRow(isSelected: favoritesSelected, colors: colors, action: { store.selectSidebar(.favorites) }) {
+                            HStack(spacing: 7) {
+                                Image(systemName: favoritesSelected ? "star.fill" : "star")
+                                    .frame(width: 16)
+                                    .foregroundStyle(favoritesSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
+                                    .accessibilityHidden(true)
+                                Text("Favorites").foregroundStyle(colors.text.swiftUIColor)
+                                Spacer()
+                            }
+                            .font(.system(size: 13, weight: favoritesSelected ? .semibold : .medium))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                        }
+                        .accessibilityLabel("Favorites")
+                        .accessibilityHint("Browse starred documents across libraries")
+                        .accessibilityAddTraits(favoritesSelected ? .isSelected : [])
+
                         searchRow(colors: colors)
 
                         SidebarSelectableRow(isSelected: false, colors: colors, action: { store.showsTagBrowser = true }) {

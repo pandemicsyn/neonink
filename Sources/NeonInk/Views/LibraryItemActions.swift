@@ -12,6 +12,7 @@ struct LibraryTarget: Equatable {
 }
 
 extension FocusedValues {
+    @Entry var favoriteTarget: DocumentID?
     @Entry var libraryTarget: LibraryTarget?
 }
 
@@ -131,6 +132,13 @@ extension View {
                 LibraryTransfer.paste(store: store, target: target)
             }
             .contextMenu {
+                if !folder {
+                    let favorite = store.isFavorite(id)
+                    Button(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? "star.slash" : "star") {
+                        store.toggleFavorite(id)
+                    }.disabled(!store.canToggleFavorite(id))
+                    Divider()
+                }
                 if folder, !target.root {
                     CreationActions(store: store, destination: .folder(libraryID: id.libraryID, relativePath: id.relativePath))
                     Divider()
@@ -873,11 +881,13 @@ extension AppStore {
     func remapSelection(_ plan: LibraryItemPlan, beforeTrash: TrashRecovery? = nil, presentUndoReceipt: Bool = true) {
         let mapping = plan.mapping
         let id = plan.library.id
+        if plan.action == .move { remapFavorites(plan, recovery: nil) }
         if plan.isFolder, plan.action == .move {
             remapNoteLocations(for: plan.library, paths: mapping)
         }
         if plan.action == .trash {
             let recovery = beforeTrash ?? TrashRecovery(plan: plan, store: self)
+            remapFavorites(plan, recovery: presentUndoReceipt ? recovery : nil)
             if let open = recovery.open, currentDocumentID == open {
                 clearActiveDocument()
             }
@@ -946,6 +956,7 @@ extension AppStore {
                 guard receipt.matches(library) else { throw ItemOperationError.changed }
                 let state = persistence.fileURL
                 try await performItemWrite(window: window, command: .restore, name: itemName) { try receipt.restore(stateURL: state) }
+                restoreTrashedFavorites()
                 lastTrashedItem = nil
                 itemFeedback.receipt = nil
                 itemFeedback.pendingRestore = itemFeedback.recovery
