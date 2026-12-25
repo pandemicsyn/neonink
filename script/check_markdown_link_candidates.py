@@ -8,7 +8,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CANONICAL = Path("Sources/NeonInkDocuments/LibraryFileSystem.swift")
-PATTERN = re.compile(r'appendingPathExtension\("(md|markdown)"\)')
+MD = re.compile(r'appendingPathExtension\("md"\)')
+MARKDOWN = re.compile(r'appendingPathExtension\("markdown"\)')
+PAIR_WINDOW = 8
 MESSAGE = (
     "use LibraryFileSystem.markdownLinkCandidates(for:); "
     "extensionless Markdown link fallbacks belong in one helper"
@@ -21,9 +23,17 @@ def violations(root: Path = ROOT) -> list[str]:
         relative = path.relative_to(root)
         if relative == CANONICAL:
             continue
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-            if PATTERN.search(line):
-                found.append(f"{relative}:{number}: {MESSAGE}")
+        lines = path.read_text(encoding="utf-8").splitlines()
+        md_lines = [number for number, line in enumerate(lines, start=1) if MD.search(line)]
+        markdown_lines = [number for number, line in enumerate(lines, start=1) if MARKDOWN.search(line)]
+        reported: set[int] = set()
+        for md_line in md_lines:
+            for markdown_line in markdown_lines:
+                if abs(md_line - markdown_line) <= PAIR_WINDOW:
+                    first = min(md_line, markdown_line)
+                    if first not in reported:
+                        found.append(f"{relative}:{first}: {MESSAGE}")
+                        reported.add(first)
     return found
 
 
