@@ -89,7 +89,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
             """
             # Private Vault Notes
 
-            PRIVATE_VAULT_SECRET_TOKEN_42E4304
+            PRIVATE_VAULT_SECRET_TOKEN_42E4304 #history/private
 
             Cross-folder link: [Migration Plan](../SharedWorkspace/plans/migration.md).
 
@@ -100,7 +100,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
 
         // Shared library baseline notes, backlink source, multi-section plan, excluded files, and symlink escape
         _ = try writeUTF8(
-            "# Archive Note\n\nExisting baseline document that must not flood the inbox.\n",
+            "# Archive Note\n\nExisting baseline document that must not flood the inbox. #history/archive\n",
             to: "notes/archive.md",
             in: canonicalSharedRoot
         )
@@ -568,6 +568,21 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
                     .compactMap { $0.objectValue?["path"]?.stringValue }
             )
             XCTAssertEqual(listedPaths, ["index.md", "notes/archive.md", "plans/migration.md"])
+
+            let tags = try await client1.callTool("list_tags", arguments: ["prefix": .string("History/")])
+            XCTAssertFalse(tags.isError)
+            XCTAssertEqual(tags.payload["tags"]?.arrayValue?.first?.objectValue?["path"]?.stringValue, "history/archive")
+            XCTAssertFalse(tags.rawText.contains("history/private"))
+            let deniedTags = try await client1.callTool("list_tags", arguments: ["library_id": .string(privateIDString)])
+            XCTAssertEqual(deniedTags.payload["error"]?.objectValue?["code"]?.stringValue, "access_denied")
+            XCTAssertFalse(deniedTags.rawText.contains(fixture.privateRoot.path))
+            for folder in ["notes", "plans"] {
+                let filtered = try await client1.callTool("search", arguments: [
+                    "query": .string("tag:history baseline"), "path_prefix": .string(folder)
+                ])
+                XCTAssertFalse(filtered.isError)
+                XCTAssertEqual(filtered.payload["matches"]?.arrayValue?.count, folder == "notes" ? 1 : 0)
+            }
 
             let backlinks = try await client1.callTool("get_backlinks", arguments: [
                 "library_id": .string(sharedIDString),

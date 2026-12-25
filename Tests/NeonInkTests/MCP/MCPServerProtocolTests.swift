@@ -247,7 +247,7 @@ final class MCPServerProtocolTests: XCTestCase {
 
     // MARK: - Tool Discovery & Schemas
 
-    func testToolsListExposesAllThirteenToolsWithSchemasAnnotationsAndStatelessMetadata() async throws {
+    func testToolsListExposesAllFourteenToolsWithSchemasAnnotationsAndStatelessMetadata() async throws {
         let server = try await NeonInkMCPTools.makeServer(handler: FakeMCPToolHandler())
         let transport = MCP.StatelessHTTPServerTransport()
         try await server.start(transport: transport)
@@ -269,6 +269,7 @@ final class MCPServerProtocolTests: XCTestCase {
         XCTAssertEqual(names, [
             "list_libraries",
             "list_documents",
+            "list_tags",
             "search",
             "get_outline",
             "read_document",
@@ -281,8 +282,8 @@ final class MCPServerProtocolTests: XCTestCase {
             "get_comments",
             "reply_to_comment"
         ])
-        XCTAssertEqual(names.count, 13)
-        XCTAssertEqual(MCPToolName.allCases.count, 13)
+        XCTAssertEqual(names.count, 14)
+        XCTAssertEqual(MCPToolName.allCases.count, 14)
 
         for catalogTool in MCPToolCatalog.tools() {
             XCTAssertTrue(MCP.Tool.isValidName(catalogTool.name))

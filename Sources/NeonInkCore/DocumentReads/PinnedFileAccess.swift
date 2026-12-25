@@ -746,6 +746,7 @@ enum PinnedFileAccess {
         exclusions: [String],
         pathPrefix: String? = nil,
         formatFilter: DocumentFormat? = nil,
+        skipFinderHidden: Bool = false,
         localPreview: LocalPreview? = nil,
         onIncomplete: () -> Void = {},
         hooks: TestHooks = TestHooks()
@@ -847,8 +848,9 @@ enum PinnedFileAccess {
                     else { continue }
                     var real = stat()
                     guard fstatat(directoryFD, placeholder, &real, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else { continue }
-                } else if case .exclusionInventory = localPreview, st.st_flags & UInt32(UF_HIDDEN) != 0 {
-                    continue
+                } else if st.st_flags & UInt32(UF_HIDDEN) != 0 {
+                    if skipFinderHidden { continue }
+                    if case .exclusionInventory = localPreview { continue }
                 }
 
                 let fileType = st.st_mode & S_IFMT

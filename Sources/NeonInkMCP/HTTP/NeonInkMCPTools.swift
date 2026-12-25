@@ -159,10 +159,28 @@ enum NeonInkMCPTools {
             let response = try await handler.listDocuments(request)
             return try makeToolSuccessResult(response)
 
+        case .listTags:
+            try MCPArgumentValidator.validateAllowedKeys(arguments, allowed: ["library_id", "prefix", "limit", "offset"])
+            var prefix: String?
+            if let value = arguments["prefix"], value != .null {
+                prefix = try MCPArgumentValidator.requiredNonEmptyString("prefix", in: arguments, maxBytes: limits.maxQueryBytes)
+            }
+            let request = MCPListTagsRequest(
+                libraryID: try MCPArgumentValidator.optionalUUID("library_id", in: arguments),
+                prefix: prefix,
+                limit: try MCPArgumentValidator.optionalBoundedInt(
+                    "limit", in: arguments, default: min(100, limits.maxListLimit), range: 1...limits.maxListLimit
+                ),
+                offset: try MCPArgumentValidator.optionalBoundedInt(
+                    "offset", in: arguments, default: 0, range: 0...limits.maxListOffset
+                )
+            )
+            return try await makeToolSuccessResult(handler.listTags(request))
+
         case .search:
             try MCPArgumentValidator.validateAllowedKeys(
                 arguments,
-                allowed: ["query", "library_id", "format", "limit"]
+                allowed: ["query", "library_id", "path_prefix", "format", "limit"]
             )
             let request = MCPSearchRequest(
                 query: try MCPArgumentValidator.requiredNonEmptyString(
@@ -171,11 +189,12 @@ enum NeonInkMCPTools {
                     maxBytes: limits.maxQueryBytes
                 ),
                 libraryID: try MCPArgumentValidator.optionalUUID("library_id", in: arguments),
+                pathPrefix: try MCPArgumentValidator.optionalPathPrefix("path_prefix", in: arguments, maxBytes: limits.maxPathBytes),
                 format: try MCPArgumentValidator.optionalFormat("format", in: arguments),
                 limit: try MCPArgumentValidator.optionalBoundedInt(
                     "limit",
                     in: arguments,
-                    default: 20,
+                    default: min(20, limits.maxSearchLimit),
                     range: 1...limits.maxSearchLimit
                 )
             )

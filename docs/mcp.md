@@ -117,14 +117,21 @@ All wire names and fields use `snake_case`, and every tool schema rejects unknow
 | --- | --- | --- | --- |
 | `list_libraries` | None | None | Lists explicitly shared libraries (`library_id`, `display_name` and `access_level` set to `read_only` or `read_write`). |
 | `list_documents` | `library_id` | `path_prefix`, `format`, `limit`, `offset` | Lists Markdown and HTML documents in one shared library. Files in iCloud can appear without a revision. `incomplete: true` means some entries were unavailable. `truncated` only describes pagination. |
-| `search` | `query` | `library_id`, `format`, `limit` | Searches local document content in one shared library or all shared libraries. |
+| `list_tags` | None | `library_id`, `prefix`, `limit`, `offset` | Lists nested Markdown tags and document counts in one shared library or all shared libraries. |
+| `search` | `query` | `library_id`, `path_prefix`, `format`, `limit` | Searches local documents by text and tags. Use a relative folder such as `Trips/` to narrow the search. |
 | `get_outline` | `library_id`, `path` | None | Returns the document format and current `revision`. Markdown outlines include headings, occurrence counts, byte ranges and revision-bound `section_id` values. HTML has an empty section list. |
 | `read_document` | `library_id`, `path` | `max_bytes` | Reads document text and returns its current `revision`, `byte_count` and `truncated` flag. |
 | `read_section` | `library_id`, `path`, `section_id` | `expected_revision` | Reads one Markdown section (heading through nested content up to the next same-or-higher heading). |
 | `get_backlinks` | `library_id`, `path` | `limit` | Lists locally available documents in the shared library that link to the target document. |
 | `get_comments` | `library_id`, `path` | `include_resolved` (default `true`), `limit` (default `50`), `offset` (default `0`), `max_messages_per_thread` (default `50`) | Lists explicitly shared comment threads anchored to a Markdown or HTML document with current `revision` and bounded messages. |
 
-**iCloud Drive.** Agent tools never start a download. Search and backlinks skip files that aren’t on this Mac, so a result with no matches can mean the relevant notes are still in iCloud. Open the needed document in Neon Ink, then retry. Sharing a library does not grant permission to overwrite an offloaded file.
+**Find notes by tag.** Try `tag:travel -tag:archived blue hour` to find travel notes about blue hour and skip archived ones. A parent matches descendants, so `tag:travel` finds `#Travel/Iceland`. Combine `tag:travel tag:photo` to require both. Use `is:untagged` for documents without tags, including HTML. Search for `"tag:travel"` in double quotes to find those literal words. Tag-only matches have an empty snippet and no line or section target.
+
+`list_tags` reads inline tags and YAML `tags` from saved Markdown. Each row in `tags` has a normalized `path` and a `document_count`. A file tagged with both `#Travel/Iceland` and `#Travel/Norway` counts once under `travel`. Results sort by path. Use a case-insensitive `prefix` such as `tra` or `travel/` (up to 512 UTF-8 bytes). The response includes `total_count` before pagination. Set `limit` from 1 to 500 (default 100) and `offset` from 0 to 100,000 (default 0).
+
+For both tools, `incomplete: true` means some files could not be checked. `truncated: true` means more results matched than the page could show. Both can be true at once.
+
+**iCloud Drive.** Agent tools never start a download. Tag discovery, search and backlinks skip files that aren’t on this Mac, so a result with no matches can mean the relevant notes are still in iCloud. Open the needed document in Neon Ink, then retry. Sharing a library does not grant permission to overwrite an offloaded file.
 
 ### Write and review tools (`read_write` grant required)
 

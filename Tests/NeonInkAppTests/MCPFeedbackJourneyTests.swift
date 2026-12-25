@@ -13,6 +13,7 @@ final class MCPFeedbackJourneyTests: XCTestCase {
     private static let expectedToolNames: Set<String> = [
         "list_libraries",
         "list_documents",
+        "list_tags",
         "search",
         "get_outline",
         "read_document",
@@ -563,11 +564,11 @@ final class MCPFeedbackJourneyTests: XCTestCase {
             let roIDString = env.readOnlyLibraryID.uuidString
 
             try await withEmbeddedService(for: env.store) { _, client in
-                // 1. Discovery through AppStore's live handler exposes exactly 13 tools (no resolve/approve tools).
+                // 1. Discovery through AppStore's live handler exposes the expected tools (no resolve/approve tools).
                 _ = try await client.discover()
                 let listedTools = try await Set(client.listTools())
                 XCTAssertEqual(listedTools, Self.expectedToolNames)
-                XCTAssertEqual(listedTools.count, 13)
+                XCTAssertEqual(listedTools.count, 14)
 
                 // 2. Markdown get_comments on read_write returns only explicitly shared feedback (no prefix/suffix/private data).
                 let mdComments = try await client.callTool("get_comments", arguments: [

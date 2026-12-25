@@ -130,43 +130,42 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         return refreshed
     }
 
-    public func search(_ request: MCPSearchRequest) async throws -> MCPSearchResponse {
+    /// Recompute counts, pages and incomplete flags once if a scope disappears.
+    /// Never add a library that wasn't authorized at the beginning of the scan.
+    private func withDiscoveryScope<T>(
+        _ id: UUID?, read: ([LibraryRecord]) throws -> T
+    ) throws -> (T, [LibraryRecord]) {
         try execute {
-            let libraries = try request.libraryID.map { [try accessStore.authorizeRead(libraryID: $0)] }
+            var libraries = try id.map { [try accessStore.authorizeRead(libraryID: $0)] }
                 ?? accessStore.sharedReadLibraries()
-            return try search(request, libraries: libraries)
+            for _ in 0...1 {
+                let result = Result { try read(libraries) }
+                if id != nil {
+                    let refreshed = try refreshedReadLibrary(libraries[0])
+                    return try (result.get(), [refreshed])
+                }
+                try beforeReadReauthorizationForTesting?()
+                let original = Set(libraries.map(LibraryScopeID.init))
+                let allowed = try accessStore.sharedReadLibraries().filter { original.contains(LibraryScopeID($0)) }
+                if allowed.count == libraries.count { return try (result.get(), allowed) }
+                libraries = allowed
+            }
+            throw MCPAccessError.accessDenied
         }
     }
 
-    private func search(
-        _ request: MCPSearchRequest,
-        libraries: [LibraryRecord],
-        canRetry: Bool = true
-    ) throws -> MCPSearchResponse {
-        guard !libraries.isEmpty else {
-            return MCPSearchResponse(query: request.query, matches: [], truncated: false)
-        }
-        let result = try MCPReadService.search(
-            query: request.query,
-            in: libraries,
-            libraryID: request.libraryID,
-            format: request.format,
-            limit: request.limit,
-            maxFileBytes: limits.maxContentBytes
-        )
+    public func listTags(_ request: MCPListTagsRequest) async throws -> MCPListTagsResponse {
+        try withDiscoveryScope(request.libraryID) { libraries in
+            try MCPReadService.listTags(in: libraries, libraryID: request.libraryID, prefix: request.prefix,
+                                        limit: request.limit, offset: request.offset, maxFileBytes: limits.maxContentBytes)
+        }.0
+    }
 
-        let allowed: [LibraryRecord]
-        if request.libraryID != nil {
-            allowed = [try refreshedReadLibrary(libraries[0])]
-        } else {
-            try beforeReadReauthorizationForTesting?()
-            let original = Set(libraries.map(LibraryScopeID.init))
-            allowed = try accessStore.sharedReadLibraries().filter { original.contains(LibraryScopeID($0)) }
-            // A removed library may have displaced visible hits or set the truncation bit.
-            if result.truncated, allowed.count != libraries.count {
-                guard canRetry else { throw MCPAccessError.accessDenied }
-                return try search(request, libraries: allowed, canRetry: false)
-            }
+    public func search(_ request: MCPSearchRequest) async throws -> MCPSearchResponse {
+        let (result, allowed) = try withDiscoveryScope(request.libraryID) { libraries in
+            try MCPReadService.search(query: request.query, in: libraries, libraryID: request.libraryID,
+                                      pathPrefix: request.pathPrefix, format: request.format,
+                                      limit: request.limit, maxFileBytes: limits.maxContentBytes)
         }
 
         let names = Dictionary(uniqueKeysWithValues: allowed.map { ($0.id, $0.displayName) })
@@ -190,7 +189,8 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         return MCPSearchResponse(
             query: result.query,
             matches: matches,
-            truncated: result.truncated
+            truncated: result.truncated,
+            incomplete: result.incomplete
         )
     }
 

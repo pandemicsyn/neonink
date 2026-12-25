@@ -3,6 +3,7 @@ import Foundation
 public enum MCPToolName: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
     case listLibraries = "list_libraries"
     case listDocuments = "list_documents"
+    case listTags = "list_tags"
     case search
     case getOutline = "get_outline"
     case readDocument = "read_document"
@@ -413,22 +414,77 @@ extension MCPListDocumentsResponse: Codable {
     }
 }
 
+// MARK: - list_tags
+
+public struct MCPListTagsRequest: Equatable, Sendable {
+    public let libraryID: UUID?
+    public let prefix: String?
+    public let limit: Int
+    public let offset: Int
+
+    public init(libraryID: UUID? = nil, prefix: String? = nil, limit: Int = 100, offset: Int = 0) {
+        self.libraryID = libraryID
+        self.prefix = prefix
+        self.limit = limit
+        self.offset = offset
+    }
+}
+
+public struct MCPTagSummary: Codable, Equatable, Sendable {
+    public let path: String
+    public let documentCount: Int
+
+    public init(path: String, documentCount: Int) {
+        self.path = path
+        self.documentCount = documentCount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path
+        case documentCount = "document_count"
+    }
+}
+
+public struct MCPListTagsResponse: Codable, Equatable, Sendable {
+    public let tags: [MCPTagSummary]
+    public let totalCount: Int
+    public let truncated: Bool
+    public let incomplete: Bool
+
+    public init(tags: [MCPTagSummary], totalCount: Int, truncated: Bool, incomplete: Bool) {
+        self.tags = tags
+        self.totalCount = totalCount
+        self.truncated = truncated
+        self.incomplete = incomplete
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case tags
+        case totalCount = "total_count"
+        case truncated
+        case incomplete
+    }
+}
+
 // MARK: - search
 
 public struct MCPSearchRequest: Equatable, Sendable {
     public let query: String
     public let libraryID: UUID?
+    public let pathPrefix: String?
     public let format: DocumentFormat?
     public let limit: Int
 
     public init(
         query: String,
         libraryID: UUID? = nil,
+        pathPrefix: String? = nil,
         format: DocumentFormat? = nil,
         limit: Int = 20
     ) {
         self.query = query
         self.libraryID = libraryID
+        self.pathPrefix = pathPrefix
         self.format = format
         self.limit = limit
     }
@@ -524,11 +580,21 @@ public struct MCPSearchResponse: Codable, Equatable, Sendable {
     public let query: String
     public let matches: [MCPSearchMatch]
     public let truncated: Bool
+    public let incomplete: Bool
 
-    public init(query: String, matches: [MCPSearchMatch], truncated: Bool) {
+    public init(query: String, matches: [MCPSearchMatch], truncated: Bool, incomplete: Bool = false) {
+        self.incomplete = incomplete
         self.query = query
         self.matches = matches
         self.truncated = truncated
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(query: container.decode(String.self, forKey: .query),
+                      matches: container.decode([MCPSearchMatch].self, forKey: .matches),
+                      truncated: container.decode(Bool.self, forKey: .truncated),
+                      incomplete: container.decodeIfPresent(Bool.self, forKey: .incomplete) ?? false)
     }
 }
 
