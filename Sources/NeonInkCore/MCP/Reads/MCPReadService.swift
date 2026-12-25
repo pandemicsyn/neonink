@@ -481,108 +481,127 @@ public enum MCPReadService {
 
         let canonicalTargetPath = targetRaw.path
 
-        let discoveredFiles = try MCPFileAccess.discoverDocuments(
-            under: pinnedRoot,
-            exclusions: library.exclusions
+        var incomplete = false
+        let files = try MCPFileAccess.discoverDocuments(
+            under: pinnedRoot, exclusions: library.exclusions, onIncomplete: { incomplete = true }
         )
-        var validPaths = Set<String>(discoveredFiles.map(\.relativePath))
-        validPaths.insert(canonicalTargetPath)
+        var paths = Set(files.map(\.relativePath))
+        paths.insert(canonicalTargetPath)
 
-        var entries: [MCPBacklinkEntry] = []
-
-        for file in discoveredFiles where file.relativePath != canonicalTargetPath {
-            let sourceComponents = LibraryFileSystem.pathComponents(file.relativePath)
-            guard let sourceRaw = try? MCPFileAccess.readRawUnderPinnedRoot(
-                pinnedRoot: pinnedRoot,
-                library: library,
-                path: file.relativePath,
-                components: sourceComponents,
-                format: file.format,
-                maxBytes: maxFileBytes
-            ) else {
-                continue
-            }
-
-            let extractedLinks: [MCPMarkdownSectionParser.ExtractedLink]
-            let sourceTitle: String
-
-            switch file.format {
-            case .markdown:
-                guard let parsed = try? MCPMarkdownSectionParser.parse(
-                    data: sourceRaw.data,
-                    fallbackTitle: fallbackTitle(forPath: file.relativePath),
-                    pathForError: file.relativePath
-                ) else {
-                    continue
-                }
-                sourceTitle = parsed.title
-                extractedLinks = MCPMarkdownSectionParser.extractLinks(from: parsed.lines)
-            case .html:
-                guard let sourceText = String(data: sourceRaw.data, encoding: .utf8) else {
-                    continue
-                }
-                let extracted = MCPHTMLTextExtractor.extract(
-                    from: sourceText,
-                    fallbackTitle: fallbackTitle(forPath: file.relativePath)
-                )
-                sourceTitle = extracted.title
-                extractedLinks = extracted.links
-            }
-
-            var matchedReferences: [MCPBacklinkReference] = []
-            var seenRefKeys = Set<String>()
-
-            for link in extractedLinks {
-                guard let resolved = resolveInLibraryLink(
-                    rawHref: link.rawHref,
-                    fromPath: file.relativePath,
-                    validLibraryPaths: validPaths
-                ) else {
-                    continue
-                }
-                guard resolved.targetPath == canonicalTargetPath else { continue }
-
-                let dedupeKey = "\(link.line)|\(link.rawHref)"
-                if seenRefKeys.insert(dedupeKey).inserted {
-                    matchedReferences.append(
-                        MCPBacklinkReference(
-                            rawHref: link.rawHref,
-                            fragment: resolved.fragment,
-                            line: link.line,
-                            context: link.context
-                        )
-                    )
-                }
-            }
-
-            if !matchedReferences.isEmpty {
-                entries.append(
-                    MCPBacklinkEntry(
-                        libraryID: library.id,
-                        path: file.relativePath,
-                        revision: sourceRaw.revision,
-                        format: file.format,
-                        title: sourceTitle,
-                        references: matchedReferences
-                    )
-                )
-            }
+        func read(_ file: MCPFileAccess.DiscoveredFile) -> RawDocument? {
+            if file.relativePath == canonicalTargetPath { return targetRaw }
+            return try? MCPFileAccess.readRawUnderPinnedRoot(
+                pinnedRoot: pinnedRoot, library: library, path: file.relativePath,
+                components: LibraryFileSystem.pathComponents(file.relativePath),
+                format: file.format, maxBytes: maxFileBytes
+            )
         }
 
-        entries.sort { $0.path < $1.path }
+        // Resolve only after seeing aliases from later documents too. Keep the
+        // inventory, never a library's worth of bodies or parsed syntax trees.
+        var aliases: [String: [String]] = [:]
+        var sources: [String: (revision: String, headerBytes: Int)] = [:]
+        for file in files where file.format == .markdown {
+            try Task.checkCancellation()
+            guard let raw = read(file), let text = String(data: raw.data, encoding: .utf8) else {
+                incomplete = true
+                continue
+            }
+            let header = MarkdownMetadata.frontmatterRange(in: text)
+            if let header {
+                aliases[file.relativePath] = MarkdownMetadata.extract(from: String(text[header])).aliases
+            }
+            // Only possible link sources need a second pinned read.
+            if text.utf8.contains(UInt8(ascii: "[")) || text.utf8.contains(UInt8(ascii: "<")) {
+                sources[file.relativePath] = (raw.revision, header.map { text[$0].utf8.count } ?? 0)
+            }
+        }
+        let wiki = WikiIndex(paths: paths, aliases: aliases)
+        func pathKey(_ path: String) -> String {
+            pinnedRoot.isCaseSensitiveVolume ? path : path.lowercased()
+        }
+        let inventory = Dictionary(grouping: paths, by: pathKey)
+        var entries: [MCPBacklinkEntry] = []
+        var totalCount = 0
+        for file in files where file.relativePath != canonicalTargetPath {
+            try Task.checkCancellation()
+            let source = sources[file.relativePath]
+            if file.format == .markdown, source == nil { continue }
+            guard let raw = read(file), file.format == .html || raw.revision == source?.revision else {
+                incomplete = true
+                continue
+            }
+            let links: [MCPMarkdownSectionParser.ExtractedLink]
+            let title: String
+            let fallback = fallbackTitle(forPath: file.relativePath)
+            switch file.format {
+            case .markdown:
+                guard let extracted = MCPMarkdownSectionParser.extractLinks(from: raw.data, headerBytes: source?.headerBytes ?? 0, fallbackTitle: fallback) else {
+                    incomplete = true
+                    continue
+                }
+                title = extracted.title
+                links = extracted.links
+            case .html:
+                guard let text = String(data: raw.data, encoding: .utf8) else {
+                    incomplete = true
+                    continue
+                }
+                let extracted = MCPHTMLTextExtractor.extract(from: text, fallbackTitle: fallback)
+                title = extracted.title
+                links = extracted.links
+            }
 
-        let totalCount = entries.count
-        let clampedLimit = max(0, limit)
-        let truncated = totalCount > clampedLimit
-        let returned = Array(entries.prefix(clampedLimit))
+            var references: [MCPBacklinkReference] = []
+            var referencesTruncated = false
+            for link in links {
+                let href: String
+                let fragment: String?
+                if link.isWiki, let note = WikiLink.decode(link.rawHref) {
+                    guard !note.isAttachmentEmbed, wiki.targets(note, from: file.relativePath) == [canonicalTargetPath] else { continue }
+                    href = note.raw
+                    fragment = note.heading
+                } else {
+                    guard let resolved = resolveInLibraryLink(rawHref: link.rawHref, fromPath: file.relativePath,
+                                                              matches: { inventory[pathKey($0)] ?? [] }),
+                        resolved.targetPath == canonicalTargetPath else { continue }
+                    href = link.rawHref
+                    fragment = resolved.fragment
+                }
+                guard references.count < 16 else {
+                    referencesTruncated = true
+                    break
+                }
+                if link.line == 0 { incomplete = true }
+                func bounded(_ string: String) -> String {
+                    guard string.utf8.count > 512 else { return string }
+                    referencesTruncated = true
+                    var end = string.utf8.index(string.startIndex, offsetBy: 509)
+                    while end.samePosition(in: string.unicodeScalars) == nil { string.utf8.formIndex(before: &end) }
+                    return String(string.unicodeScalars[..<end]) + "…"
+                }
+                references.append(MCPBacklinkReference(rawHref: bounded(href), fragment: fragment.map(bounded),
+                                                       line: link.line, context: bounded(link.context)))
+            }
+            guard !references.isEmpty else { continue }
+            totalCount += 1
+            // Pinned discovery returns paths in sorted order.
+            guard entries.count < limit else { continue }
+            incomplete = incomplete || referencesTruncated
+            entries.append(MCPBacklinkEntry(
+                libraryID: library.id, path: file.relativePath, revision: raw.revision, format: file.format,
+                title: String(title.unicodeScalars.prefix(256)), references: references, referencesTruncated: referencesTruncated
+            ))
+        }
 
         return MCPBacklinksResult(
             libraryID: library.id,
             path: canonicalTargetPath,
             revision: targetRaw.revision,
-            backlinks: returned,
+            backlinks: entries,
             totalCount: totalCount,
-            truncated: truncated
+            truncated: totalCount > entries.count,
+            incomplete: incomplete || totalCount > entries.count
         )
     }
 
@@ -947,7 +966,7 @@ public enum MCPReadService {
     private static func resolveInLibraryLink(
         rawHref: String,
         fromPath sourcePath: String,
-        validLibraryPaths: Set<String>
+        matches lookup: (String) -> [String]
     ) -> (targetPath: String, fragment: String?)? {
         let trimmed = rawHref.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else {
@@ -976,7 +995,7 @@ public enum MCPReadService {
             .first
             .map(String.init) ?? beforeFragment
         let decodedPath = pathWithoutQuery.removingPercentEncoding ?? pathWithoutQuery
-        guard !decodedPath.isEmpty, !decodedPath.utf8.contains(0) else {
+        guard !decodedPath.isEmpty, !decodedPath.utf8.contains(0), !decodedPath.utf8.starts(with: "//".utf8) else {
             return nil
         }
 
@@ -1010,23 +1029,19 @@ public enum MCPReadService {
         }
 
         guard !stack.isEmpty else { return nil }
-        let normalized = stack.joined(separator: "/")
 
-        let candidates: [String]
-        let ext = (normalized as NSString).pathExtension
-        if ext.isEmpty {
-            candidates = [normalized, "\(normalized).md", "\(normalized).markdown"]
-        } else if DocumentFormat.from(fileExtension: ext) != nil {
-            candidates = [normalized]
-        } else {
-            return nil
+        // Expand only the leaf, after strict lexical containment checks. Never
+        // ask Foundation to resolve or probe a link supplied by a document.
+        let leaf = URL(fileURLWithPath: "/" + stack.removeLast(), isDirectory: false)
+        var candidates = LibraryFileSystem.markdownLinkCandidates(for: leaf)
+        if leaf.pathExtension.isEmpty {
+            // The reader's preferred candidates can be a subset of the formats
+            // in the authorized inventory. Include the rest before testing uniqueness.
+            let remaining = DocumentFormat.markdownExtensions.subtracting(candidates.map(\.pathExtension))
+            candidates += remaining.map { leaf.appendingPathExtension($0) }
         }
-
-        for candidate in candidates {
-            if candidate != sourcePath && validLibraryPaths.contains(candidate) {
-                return (candidate, fragment)
-            }
-        }
-        return nil
+        let matches = candidates.flatMap { lookup((stack + [$0.lastPathComponent]).joined(separator: "/")) }
+        guard matches.count == 1, let target = matches.first, target != sourcePath else { return nil }
+        return (target, fragment)
     }
 }

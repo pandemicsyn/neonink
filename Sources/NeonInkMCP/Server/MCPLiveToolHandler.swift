@@ -299,7 +299,10 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                     sourcePath: entry.path,
                     sourceTitle: entry.title,
                     linkText: entry.references.first?.rawHref,
-                    context: entry.references.first?.context
+                    context: entry.references.first?.context,
+                    sourceRevision: entry.revision,
+                    references: entry.references,
+                    referencesTruncated: entry.referencesTruncated
                 )
             }
 
@@ -307,7 +310,9 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 libraryID: result.libraryID,
                 path: result.path,
                 backlinks: items,
-                truncated: result.truncated
+                truncated: result.truncated,
+                targetRevision: result.revision,
+                incomplete: result.incomplete
             )
         }
     }

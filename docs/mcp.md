@@ -124,6 +124,8 @@ All wire names and fields use `snake_case`, and every tool schema rejects unknow
 | `get_backlinks` | `library_id`, `path` | `limit` | Lists locally available documents in the shared library that link to the target document. |
 | `get_comments` | `library_id`, `path` | `include_resolved` (default `true`), `limit` (default `50`), `offset` (default `0`), `max_messages_per_thread` (default `50`) | Lists explicitly shared comment threads anchored to a Markdown or HTML document with current `revision` and bounded messages. |
 
+**Backlinks.** `get_backlinks` checks Markdown and HTML links, wiki links, aliases and note embeds. It skips ambiguous targets. A Markdown link without an extension can match `.md`, `.markdown`, `.mdown` or `.mkd`. The response includes `target_revision` and each source’s `source_revision`. The first match still supplies `link_text` and `context`. Each source lists up to 16 occurrences in `references`, with `raw_href`, a one-based `line` (zero if unknown), nearby text and any `fragment`. Check `references_truncated` for shortened details and `truncated` for omitted documents. Either limit or a skipped, unavailable source sets `incomplete`. Aliases are available only from readable notes.
+
 **iCloud Drive.** Agent tools never start a download. Search and backlinks skip files that aren’t on this Mac, so a result with no matches can mean the relevant notes are still in iCloud. Open the needed document in Neon Ink, then retry. Sharing a library does not grant permission to overwrite an offloaded file.
 
 ### Write and review tools (`read_write` grant required)

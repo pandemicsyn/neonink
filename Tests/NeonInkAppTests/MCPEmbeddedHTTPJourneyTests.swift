@@ -105,7 +105,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
             in: canonicalSharedRoot
         )
         _ = try writeUTF8(
-            "# Workspace Index\n\nSee [Migration Plan](plans/migration.md) for deployment details.\n",
+            "# Workspace Index\n\nSee [Migration Plan](plans/migration.md) for deployment details.\n[[migration#Phase 1|Start]]\n",
             to: "index.md",
             in: canonicalSharedRoot
         )
@@ -577,6 +577,16 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
             let backlinkSources = try XCTUnwrap(backlinks.payload["backlinks"]?.arrayValue)
                 .compactMap { $0.objectValue?["source_path"]?.stringValue }
             XCTAssertEqual(backlinkSources, ["index.md"])
+            XCTAssertEqual(backlinks.payload["target_revision"]?.stringValue, SearchRecord.contentRevision(for: fixture.initialPlanText))
+            XCTAssertEqual(backlinks.payload["incomplete"]?.boolValue, false)
+            let entry = try XCTUnwrap(backlinks.payload["backlinks"]?.arrayValue?.first?.objectValue)
+            XCTAssertEqual(entry["source_revision"]?.stringValue?.count, 64)
+            XCTAssertEqual(entry["link_text"]?.stringValue, "plans/migration.md")
+            let references = try XCTUnwrap(entry["references"]?.arrayValue)
+            XCTAssertEqual(references.count, 2)
+            XCTAssertEqual(references.last?.objectValue?["line"]?.intValue, 4)
+            XCTAssertEqual(references.last?.objectValue?["fragment"]?.stringValue, "Phase 1")
+            XCTAssertEqual(references.last?.objectValue?["raw_href"]?.stringValue, "[[migration#Phase 1|Start]]")
 
             // 2. Find and revise one Markdown section (default preview -> commit -> stale conflict preservation)
             let planSearch = try await client1.callTool("search", arguments: [
