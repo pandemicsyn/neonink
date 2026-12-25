@@ -1,6 +1,7 @@
 import Foundation
 import NeonInkCore
 import struct NeonInkKit.AgentDocumentSubmissions
+import NeonInkLinks
 
 /// Maps MCP requests and responses to authorized reads, agent submissions and shared feedback.
 ///
@@ -84,8 +85,57 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             let library = try accessStore.authorizeRead(libraryID: id)
             // Errors can carry sensitive metadata too, including the current revision.
             let result = Result { try read(library) }
+                .mapError { cloudReadError($0, in: library) }
             _ = try refreshedReadLibrary(library)
             return try result.get()
+        }
+    }
+
+    /// A dataless file and a legacy stub fail differently. Offer the same recovery
+    /// only for a confirmed offloaded document. All results still pass the grant recheck.
+    private func cloudReadError(_ error: Error, in library: LibraryRecord) -> Error {
+        guard let readError = error as? MCPReadError else { return error }
+        switch readError {
+        case .documentNotFound(let path), .unreadableDocument(let path):
+            guard MCPReadService.offloadedDocument(in: library, path: path) != nil else { return error }
+            return Self.downloadRequired
+        default:
+            return error
+        }
+    }
+
+    private static let downloadRequired = MCPToolExecutionError(
+        code: .serviceUnavailable,
+        message: "This document is in iCloud. Open it in Neon Ink to download it, then try again."
+    )
+
+    /// Feedback and submissions verify documents in their own transactions. Only
+    /// inspect provider metadata on a failed lookup of an existing document. A
+    /// create collision must remain a conflict, and a saved write must never be retried.
+    private func cloudRecovery(
+        _ error: Error, libraryID: UUID?, path: String?, write: Bool
+    ) throws -> MCPToolExecutionError? {
+        guard let libraryID, let path else { return nil }
+        switch error {
+        case MCPFeedbackError.documentNotFound, MCPFeedbackError.documentUnreadable,
+             MCPReadError.documentNotFound, MCPReadError.unreadableDocument,
+             MCPWriteError.fileNotFound, MCPWriteError.ioFailure("read", _), MCPWriteError.ioFailure("openat", _):
+            break
+        default: return nil
+        }
+        func authorize() throws -> LibraryRecord {
+            try write ? accessStore.authorizeWrite(libraryID: libraryID) : accessStore.authorizeRead(libraryID: libraryID)
+        }
+        do {
+            try lifetime?.check()
+            let library = try authorize()
+            guard MCPReadService.offloadedDocument(in: library, path: path) != nil else { return nil }
+            try beforeReadReauthorizationForTesting?()
+            guard try LibraryScopeID(authorize()) == LibraryScopeID(library) else { throw MCPAccessError.accessDenied }
+            try lifetime?.check()
+            return Self.downloadRequired
+        } catch let access as MCPAccessError {
+            return Self.mapAccessError(access)
         }
     }
 
@@ -108,7 +158,8 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                     format: item.format,
                     sizeBytes: item.byteCount,
                     modifiedAt: item.modifiedAt,
-                    revision: item.revision
+                    revision: item.revision,
+                    availability: item.availability
                 )
             }
             return MCPListDocumentsResponse(
@@ -130,43 +181,48 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         return refreshed
     }
 
-    public func search(_ request: MCPSearchRequest) async throws -> MCPSearchResponse {
+    /// Recompute counts, pages and incomplete flags once after a scope change.
+    /// Only revisit roots authorized at the beginning, with their current exclusions.
+    private func withDiscoveryScope<T>(
+        _ id: UUID?, read: ([LibraryRecord]) throws -> T
+    ) throws -> (T, [LibraryRecord]) {
         try execute {
-            let libraries = try request.libraryID.map { [try accessStore.authorizeRead(libraryID: $0)] }
+            var libraries = try id.map { [try accessStore.authorizeRead(libraryID: $0)] }
                 ?? accessStore.sharedReadLibraries()
-            return try search(request, libraries: libraries)
+            for _ in 0...1 {
+                let result = Result { try read(libraries) }
+                if id != nil {
+                    let refreshed = try refreshedReadLibrary(libraries[0])
+                    return try (result.get(), [refreshed])
+                }
+                try beforeReadReauthorizationForTesting?()
+                let original = Dictionary(grouping: libraries, by: \.id)
+                let allowed = try accessStore.sharedReadLibraries().filter { current in
+                    original[current.id]?.contains {
+                        $0.rootIdentity == current.rootIdentity && $0.rootPath == current.rootPath
+                    } == true
+                }
+                if Set(libraries.map(LibraryScopeID.init)) == Set(allowed.map(LibraryScopeID.init)) {
+                    return try (result.get(), allowed)
+                }
+                libraries = allowed
+            }
+            throw MCPAccessError.accessDenied
         }
     }
 
-    private func search(
-        _ request: MCPSearchRequest,
-        libraries: [LibraryRecord],
-        canRetry: Bool = true
-    ) throws -> MCPSearchResponse {
-        guard !libraries.isEmpty else {
-            return MCPSearchResponse(query: request.query, matches: [], truncated: false)
-        }
-        let result = try MCPReadService.search(
-            query: request.query,
-            in: libraries,
-            libraryID: request.libraryID,
-            format: request.format,
-            limit: request.limit,
-            maxFileBytes: limits.maxContentBytes
-        )
+    public func listTags(_ request: MCPListTagsRequest) async throws -> MCPListTagsResponse {
+        try withDiscoveryScope(request.libraryID) { libraries in
+            try MCPReadService.listTags(in: libraries, libraryID: request.libraryID, prefix: request.prefix,
+                                        limit: request.limit, offset: request.offset, maxFileBytes: limits.maxContentBytes)
+        }.0
+    }
 
-        let allowed: [LibraryRecord]
-        if request.libraryID != nil {
-            allowed = [try refreshedReadLibrary(libraries[0])]
-        } else {
-            try beforeReadReauthorizationForTesting?()
-            let original = Set(libraries.map(LibraryScopeID.init))
-            allowed = try accessStore.sharedReadLibraries().filter { original.contains(LibraryScopeID($0)) }
-            // A removed library may have displaced visible hits or set the truncation bit.
-            if result.truncated, allowed.count != libraries.count {
-                guard canRetry else { throw MCPAccessError.accessDenied }
-                return try search(request, libraries: allowed, canRetry: false)
-            }
+    public func search(_ request: MCPSearchRequest) async throws -> MCPSearchResponse {
+        let (result, allowed) = try withDiscoveryScope(request.libraryID) { libraries in
+            try MCPReadService.search(query: request.query, in: libraries, libraryID: request.libraryID,
+                                      pathPrefix: request.pathPrefix, format: request.format,
+                                      limit: request.limit, maxFileBytes: limits.maxContentBytes)
         }
 
         let names = Dictionary(uniqueKeysWithValues: allowed.map { ($0.id, $0.displayName) })
@@ -190,8 +246,34 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         return MCPSearchResponse(
             query: result.query,
             matches: matches,
-            truncated: result.truncated
+            truncated: result.truncated,
+            incomplete: result.incomplete
         )
+    }
+
+    public func getMetadata(_ request: MCPGetMetadataRequest) async throws -> MCPGetMetadataResponse {
+        try withReadScope(request.libraryID) { library in
+            func noteURL(_ path: String) -> URL? {
+                NoteLink(library: library.id, path: path, heading: nil).url
+            }
+            if let cloud = MCPReadService.offloadedDocument(in: library, path: request.path) {
+                return MCPGetMetadataResponse(
+                    libraryID: library.id, path: cloud.path, format: cloud.format,
+                    availability: cloud.availability, noteURL: noteURL(cloud.path)
+                )
+            }
+            let raw = try MCPReadService.readRaw(library: library, path: request.path, maxBytes: limits.maxContentBytes)
+            let fields = try MCPReadService.metadata(for: raw)
+            let title = truncateUTF8Scalars(fields.title, maxBytes: 1024)
+            let tags = Array(fields.tags.prefix(256))
+            let aliases = Array(fields.aliases.prefix(64))
+            return MCPGetMetadataResponse(
+                libraryID: raw.libraryID, path: raw.path, format: raw.format, availability: .local,
+                noteURL: noteURL(raw.path), title: title.text, revision: raw.revision,
+                sizeBytes: raw.byteCount, modifiedAt: raw.modifiedAt, tags: tags, aliases: aliases,
+                truncated: title.truncated || fields.tags.count > tags.count || fields.aliases.count > aliases.count
+            )
+        }
     }
 
     public func getOutline(_ request: MCPGetOutlineRequest) async throws -> MCPGetOutlineResponse {
@@ -299,7 +381,10 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                     sourcePath: entry.path,
                     sourceTitle: entry.title,
                     linkText: entry.references.first?.rawHref,
-                    context: entry.references.first?.context
+                    context: entry.references.first?.context,
+                    sourceRevision: entry.revision,
+                    references: entry.references,
+                    referencesTruncated: entry.referencesTruncated
                 )
             }
 
@@ -307,7 +392,9 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 libraryID: result.libraryID,
                 path: result.path,
                 backlinks: items,
-                truncated: result.truncated
+                truncated: result.truncated,
+                targetRevision: result.revision,
+                incomplete: result.incomplete
             )
         }
     }
@@ -370,7 +457,8 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         preview: Bool,
         metadata: ReviewSubmissionMetadata?
     ) throws -> MCPWriteResponse {
-        try execute(libraryIDForConflictCheck: libraryID, requireWriteForConflictCheck: true) {
+        try execute(libraryIDForConflictCheck: libraryID, requireWriteForConflictCheck: true,
+                    existingPath: expectedRevision == nil ? nil : path) {
             let (result, review) = try submissions.write(
                 libraryID: libraryID, path: path, expectedRevision: expectedRevision,
                 content: content, sectionID: sectionID, preview: preview, metadata: metadata,
@@ -402,7 +490,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     // MARK: - Review Requests
 
     public func requestReview(_ request: MCPRequestReviewRequest) async throws -> MCPRequestReviewResponse {
-        try execute(libraryIDForConflictCheck: request.libraryID, requireWriteForConflictCheck: true) {
+        try execute(libraryIDForConflictCheck: request.libraryID, requireWriteForConflictCheck: true, existingPath: request.path) {
             let verified = try submissions.requestReview(
                 libraryID: request.libraryID, path: request.path,
                 expectedRevision: request.expectedRevision, metadata: request.meta
@@ -421,14 +509,14 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     // MARK: - Shared Feedback
 
     public func getComments(_ request: MCPGetCommentsRequest) async throws -> MCPGetCommentsResponse {
-        try await executeAsync {
+        try await executeFeedback(libraryID: request.libraryID, path: request.path, write: false) {
             let service = makeFeedbackService()
             return try await service.getComments(request)
         }
     }
 
     public func replyToComment(_ request: MCPReplyToCommentRequest) async throws -> MCPReplyToCommentResponse {
-        try await executeAsync {
+        try await executeFeedback(libraryID: request.libraryID, path: request.path, write: true) {
             let service = makeFeedbackService(onReplyCommitted: onFeedbackChange)
             return try await service.replyToComment(request)
         }
@@ -459,7 +547,8 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
 
     // MARK: - Error Translation & Helpers
 
-    private func executeAsync<T>(
+    private func executeFeedback<T>(
+        libraryID: UUID, path: String, write: Bool,
         _ body: () async throws -> T
     ) async throws -> T {
         do {
@@ -474,6 +563,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         } catch let executionError as MCPToolExecutionError {
             throw executionError
         } catch let feedbackError as MCPFeedbackError {
+            if let recovery = try cloudRecovery(feedbackError, libraryID: libraryID, path: path, write: write) { throw recovery }
             throw feedbackError.toolExecutionError
         } catch let accessError as MCPAccessError {
             throw Self.mapAccessError(accessError)
@@ -488,6 +578,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     private func execute<T>(
         libraryIDForConflictCheck: UUID? = nil,
         requireWriteForConflictCheck: Bool = false,
+        existingPath: String? = nil,
         _ body: () throws -> T
     ) throws -> T {
         do {
@@ -505,12 +596,18 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         } catch let accessError as MCPAccessError {
             throw Self.mapAccessError(accessError)
         } catch let readError as MCPReadError {
+            if let recovery = try cloudRecovery(
+                readError, libraryID: libraryIDForConflictCheck, path: existingPath, write: requireWriteForConflictCheck
+            ) { throw recovery }
             throw mapReadError(
                 readError,
                 libraryID: libraryIDForConflictCheck,
                 requireWrite: requireWriteForConflictCheck
             )
         } catch let writeError as MCPWriteError {
+            if let recovery = try cloudRecovery(
+                writeError, libraryID: libraryIDForConflictCheck, path: existingPath, write: requireWriteForConflictCheck
+            ) { throw recovery }
             throw mapWriteError(
                 writeError,
                 libraryID: libraryIDForConflictCheck,

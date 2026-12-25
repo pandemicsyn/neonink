@@ -212,11 +212,13 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             let serverName = discovery["_meta"]?.objectValue?["io.modelcontextprotocol/serverInfo"]?.objectValue?["name"]?.stringValue
             XCTAssertFalse((serverName ?? "").isEmpty)
 
-            // 3. Tool catalog lists all 13 MCP tools (M3 + M4 feedback).
+            // 3. Tool discovery covers reads, writes and review tools.
             let expectedTools: Set<String> = [
                 "list_libraries",
                 "list_documents",
+                "list_tags",
                 "search",
+                "get_metadata",
                 "get_outline",
                 "read_document",
                 "read_section",
@@ -329,6 +331,12 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             XCTAssertTrue(privateRead.isError)
             XCTAssertTrue(unknownRead.isError)
             XCTAssertEqual(privateRead.payload, unknownRead.payload)
+            let privateMetadata = try await client.callTool("get_metadata", arguments: [
+                "library_id": .string(workspace.privateLibrary.id.uuidString),
+                "path": .string("secret.md")
+            ])
+            XCTAssertTrue(privateMetadata.isError)
+            XCTAssertEqual(privateMetadata.payload, unknownRead.payload)
             XCTAssertEqual(privateRead.payload["error"]?.objectValue?["code"]?.stringValue, "access_denied")
             XCTAssertFalse(privateRead.rawText.contains("PrivateVaultFolder"))
 
@@ -423,6 +431,21 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             let migrationURL = workspace.readWriteRoot.appendingPathComponent("plans/migration.md")
             let initialDiskBytes = try Data(contentsOf: migrationURL)
             let initialDiskRevision = DocumentRevisionHasher.sha256Hex(data: initialDiskBytes)
+
+            let metadata = try await client.callTool("get_metadata", arguments: [
+                "library_id": .string(rwID),
+                "path": .string("plans/migration.md")
+            ])
+            XCTAssertFalse(metadata.isError)
+            XCTAssertEqual(metadata.payload["library_id"]?.stringValue, rwID.lowercased())
+            XCTAssertEqual(metadata.payload["availability"]?.stringValue, "local")
+            XCTAssertEqual(metadata.payload["revision"]?.stringValue, initialDiskRevision)
+            XCTAssertEqual(metadata.payload["title"]?.stringValue, "Migration Plan")
+            XCTAssertEqual(metadata.payload["tags"]?.arrayValue, [])
+            XCTAssertEqual(metadata.payload["aliases"]?.arrayValue, [])
+            XCTAssertTrue(metadata.payload["note_url"]?.stringValue?.hasPrefix("neonink://open?") == true)
+            XCTAssertFalse(metadata.rawText.contains("Preserve these exact bytes"))
+            XCTAssertFalse(metadata.rawText.contains(workspace.readWriteRoot.path))
 
             // 1. Backlinks stay strictly scoped to the shared library (index.md only, not private secret.md)
             let backlinks = try await client.callTool("get_backlinks", arguments: [

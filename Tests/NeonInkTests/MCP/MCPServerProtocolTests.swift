@@ -8,6 +8,23 @@ import XCTest
 /// strictly the latest stateless MCP specification (`2026-07-28`) via the official Swift MCP SDK,
 /// rejects legacy handshake/session flows, and exposes complete tool schemas and metadata.
 final class MCPServerProtocolTests: XCTestCase {
+    func testBacklinksDecodeLegacyResponsesAndRoundTripOccurrences() throws {
+        let id = UUID()
+        let old = """
+        {"library_id":"\(id.uuidString.lowercased())","path":"Plan.md","truncated":false,
+         "backlinks":[{"library_id":"\(id.uuidString.lowercased())","source_path":"Index.md","source_title":"Index","link_text":"Plan.md"}]}
+        """
+        let legacy = try JSONDecoder().decode(MCPGetBacklinksResponse.self, from: Data(old.utf8))
+        XCTAssertNil(legacy.targetRevision)
+        XCTAssertFalse(legacy.incomplete)
+        XCTAssertEqual(legacy.backlinks.first?.references, [])
+        let item = MCPBacklinkItem(libraryID: id, sourcePath: "Index.md", sourceTitle: "Index", sourceRevision: "source",
+                                   references: [.init(rawHref: "[[Plan]]", fragment: nil, line: 7, context: "See [[Plan]]")], referencesTruncated: true)
+        let response = MCPGetBacklinksResponse(libraryID: id, path: "Plan.md", backlinks: [item], truncated: false,
+                                               targetRevision: "target", incomplete: true)
+        XCTAssertEqual(try JSONDecoder().decode(MCPGetBacklinksResponse.self, from: JSONEncoder().encode(response)), response)
+    }
+
     // MARK: - Helpers
 
     private func connectStatelessClient(
@@ -247,7 +264,7 @@ final class MCPServerProtocolTests: XCTestCase {
 
     // MARK: - Tool Discovery & Schemas
 
-    func testToolsListExposesAllThirteenToolsWithSchemasAnnotationsAndStatelessMetadata() async throws {
+    func testToolsListExposesAllToolsWithSchemasAnnotationsAndStatelessMetadata() async throws {
         let server = try await NeonInkMCPTools.makeServer(handler: FakeMCPToolHandler())
         let transport = MCP.StatelessHTTPServerTransport()
         try await server.start(transport: transport)
@@ -269,7 +286,9 @@ final class MCPServerProtocolTests: XCTestCase {
         XCTAssertEqual(names, [
             "list_libraries",
             "list_documents",
+            "list_tags",
             "search",
+            "get_metadata",
             "get_outline",
             "read_document",
             "read_section",
@@ -281,8 +300,7 @@ final class MCPServerProtocolTests: XCTestCase {
             "get_comments",
             "reply_to_comment"
         ])
-        XCTAssertEqual(names.count, 13)
-        XCTAssertEqual(MCPToolName.allCases.count, 13)
+        XCTAssertEqual(names, MCPToolName.allCases.map(\.rawValue))
 
         for catalogTool in MCPToolCatalog.tools() {
             XCTAssertTrue(MCP.Tool.isValidName(catalogTool.name))

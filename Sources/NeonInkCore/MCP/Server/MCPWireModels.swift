@@ -3,7 +3,9 @@ import Foundation
 public enum MCPToolName: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
     case listLibraries = "list_libraries"
     case listDocuments = "list_documents"
+    case listTags = "list_tags"
     case search
+    case getMetadata = "get_metadata"
     case getOutline = "get_outline"
     case readDocument = "read_document"
     case readSection = "read_section"
@@ -309,6 +311,7 @@ public struct MCPWireDocumentSummary: Equatable, Hashable, Sendable {
     public let sizeBytes: Int64
     public let modifiedAt: Date?
     public let revision: String?
+    public let availability: MCPDocumentAvailability?
 
     public init(
         libraryID: UUID,
@@ -317,7 +320,8 @@ public struct MCPWireDocumentSummary: Equatable, Hashable, Sendable {
         format: DocumentFormat,
         sizeBytes: Int64,
         modifiedAt: Date? = nil,
-        revision: String? = nil
+        revision: String? = nil,
+        availability: MCPDocumentAvailability? = nil
     ) {
         self.libraryID = libraryID
         self.path = path
@@ -326,6 +330,7 @@ public struct MCPWireDocumentSummary: Equatable, Hashable, Sendable {
         self.sizeBytes = sizeBytes
         self.modifiedAt = modifiedAt
         self.revision = revision
+        self.availability = availability
     }
 }
 
@@ -338,6 +343,7 @@ extension MCPWireDocumentSummary: Codable {
         case sizeBytes = "size_bytes"
         case modifiedAt = "modified_at"
         case revision
+        case availability
     }
 
     public init(from decoder: Decoder) throws {
@@ -349,6 +355,7 @@ extension MCPWireDocumentSummary: Codable {
         self.sizeBytes = try container.decode(Int64.self, forKey: .sizeBytes)
         self.modifiedAt = try container.decodeIfPresent(Date.self, forKey: .modifiedAt)
         self.revision = try container.decodeIfPresent(String.self, forKey: .revision)
+        self.availability = try container.decodeIfPresent(MCPDocumentAvailability.self, forKey: .availability)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -360,6 +367,7 @@ extension MCPWireDocumentSummary: Codable {
         try container.encode(sizeBytes, forKey: .sizeBytes)
         try container.encodeIfPresent(modifiedAt, forKey: .modifiedAt)
         try container.encodeIfPresent(revision, forKey: .revision)
+        try container.encodeIfPresent(availability, forKey: .availability)
     }
 }
 
@@ -413,22 +421,77 @@ extension MCPListDocumentsResponse: Codable {
     }
 }
 
+// MARK: - list_tags
+
+public struct MCPListTagsRequest: Equatable, Sendable {
+    public let libraryID: UUID?
+    public let prefix: String?
+    public let limit: Int
+    public let offset: Int
+
+    public init(libraryID: UUID? = nil, prefix: String? = nil, limit: Int = 100, offset: Int = 0) {
+        self.libraryID = libraryID
+        self.prefix = prefix
+        self.limit = limit
+        self.offset = offset
+    }
+}
+
+public struct MCPTagSummary: Codable, Equatable, Sendable {
+    public let path: String
+    public let documentCount: Int
+
+    public init(path: String, documentCount: Int) {
+        self.path = path
+        self.documentCount = documentCount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path
+        case documentCount = "document_count"
+    }
+}
+
+public struct MCPListTagsResponse: Codable, Equatable, Sendable {
+    public let tags: [MCPTagSummary]
+    public let totalCount: Int
+    public let truncated: Bool
+    public let incomplete: Bool
+
+    public init(tags: [MCPTagSummary], totalCount: Int, truncated: Bool, incomplete: Bool) {
+        self.tags = tags
+        self.totalCount = totalCount
+        self.truncated = truncated
+        self.incomplete = incomplete
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case tags
+        case totalCount = "total_count"
+        case truncated
+        case incomplete
+    }
+}
+
 // MARK: - search
 
 public struct MCPSearchRequest: Equatable, Sendable {
     public let query: String
     public let libraryID: UUID?
+    public let pathPrefix: String?
     public let format: DocumentFormat?
     public let limit: Int
 
     public init(
         query: String,
         libraryID: UUID? = nil,
+        pathPrefix: String? = nil,
         format: DocumentFormat? = nil,
         limit: Int = 20
     ) {
         self.query = query
         self.libraryID = libraryID
+        self.pathPrefix = pathPrefix
         self.format = format
         self.limit = limit
     }
@@ -524,11 +587,21 @@ public struct MCPSearchResponse: Codable, Equatable, Sendable {
     public let query: String
     public let matches: [MCPSearchMatch]
     public let truncated: Bool
+    public let incomplete: Bool
 
-    public init(query: String, matches: [MCPSearchMatch], truncated: Bool) {
+    public init(query: String, matches: [MCPSearchMatch], truncated: Bool, incomplete: Bool = false) {
+        self.incomplete = incomplete
         self.query = query
         self.matches = matches
         self.truncated = truncated
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(query: container.decode(String.self, forKey: .query),
+                      matches: container.decode([MCPSearchMatch].self, forKey: .matches),
+                      truncated: container.decode(Bool.self, forKey: .truncated),
+                      incomplete: container.decodeIfPresent(Bool.self, forKey: .incomplete) ?? false)
     }
 }
 
@@ -837,19 +910,28 @@ public struct MCPBacklinkItem: Equatable, Hashable, Sendable {
     public let sourceTitle: String
     public let linkText: String?
     public let context: String?
+    public let sourceRevision: String?
+    public let references: [MCPBacklinkReference]
+    public let referencesTruncated: Bool
 
     public init(
         libraryID: UUID,
         sourcePath: String,
         sourceTitle: String,
         linkText: String? = nil,
-        context: String? = nil
+        context: String? = nil,
+        sourceRevision: String? = nil,
+        references: [MCPBacklinkReference] = [],
+        referencesTruncated: Bool = false
     ) {
         self.libraryID = libraryID
         self.sourcePath = sourcePath
         self.sourceTitle = sourceTitle
         self.linkText = linkText
         self.context = context
+        self.sourceRevision = sourceRevision
+        self.references = references
+        self.referencesTruncated = referencesTruncated
     }
 }
 
@@ -860,6 +942,9 @@ extension MCPBacklinkItem: Codable {
         case sourceTitle = "source_title"
         case linkText = "link_text"
         case context
+        case sourceRevision = "source_revision"
+        case references
+        case referencesTruncated = "references_truncated"
     }
 
     public init(from decoder: Decoder) throws {
@@ -869,6 +954,9 @@ extension MCPBacklinkItem: Codable {
         self.sourceTitle = try container.decode(String.self, forKey: .sourceTitle)
         self.linkText = try container.decodeIfPresent(String.self, forKey: .linkText)
         self.context = try container.decodeIfPresent(String.self, forKey: .context)
+        self.sourceRevision = try container.decodeIfPresent(String.self, forKey: .sourceRevision)
+        self.references = try container.decodeIfPresent([MCPBacklinkReference].self, forKey: .references) ?? []
+        self.referencesTruncated = try container.decodeIfPresent(Bool.self, forKey: .referencesTruncated) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -878,6 +966,9 @@ extension MCPBacklinkItem: Codable {
         try container.encode(sourceTitle, forKey: .sourceTitle)
         try container.encodeIfPresent(linkText, forKey: .linkText)
         try container.encodeIfPresent(context, forKey: .context)
+        try container.encodeIfPresent(sourceRevision, forKey: .sourceRevision)
+        try container.encode(references, forKey: .references)
+        try container.encode(referencesTruncated, forKey: .referencesTruncated)
     }
 }
 
@@ -886,17 +977,23 @@ public struct MCPGetBacklinksResponse: Equatable, Sendable {
     public let path: String
     public let backlinks: [MCPBacklinkItem]
     public let truncated: Bool
+    public let targetRevision: String?
+    public let incomplete: Bool
 
     public init(
         libraryID: UUID,
         path: String,
         backlinks: [MCPBacklinkItem],
-        truncated: Bool
+        truncated: Bool,
+        targetRevision: String? = nil,
+        incomplete: Bool = false
     ) {
         self.libraryID = libraryID
         self.path = path
         self.backlinks = backlinks
         self.truncated = truncated
+        self.targetRevision = targetRevision
+        self.incomplete = incomplete
     }
 }
 
@@ -906,6 +1003,8 @@ extension MCPGetBacklinksResponse: Codable {
         case path
         case backlinks
         case truncated
+        case targetRevision = "target_revision"
+        case incomplete
     }
 
     public init(from decoder: Decoder) throws {
@@ -914,6 +1013,8 @@ extension MCPGetBacklinksResponse: Codable {
         self.path = try container.decode(String.self, forKey: .path)
         self.backlinks = try container.decode([MCPBacklinkItem].self, forKey: .backlinks)
         self.truncated = try container.decode(Bool.self, forKey: .truncated)
+        self.targetRevision = try container.decodeIfPresent(String.self, forKey: .targetRevision)
+        self.incomplete = try container.decodeIfPresent(Bool.self, forKey: .incomplete) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -922,6 +1023,8 @@ extension MCPGetBacklinksResponse: Codable {
         try container.encode(path, forKey: .path)
         try container.encode(backlinks, forKey: .backlinks)
         try container.encode(truncated, forKey: .truncated)
+        try container.encodeIfPresent(targetRevision, forKey: .targetRevision)
+        try container.encode(incomplete, forKey: .incomplete)
     }
 }
 

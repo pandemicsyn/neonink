@@ -89,7 +89,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
             """
             # Private Vault Notes
 
-            PRIVATE_VAULT_SECRET_TOKEN_42E4304
+            PRIVATE_VAULT_SECRET_TOKEN_42E4304 #history/private
 
             Cross-folder link: [Migration Plan](../SharedWorkspace/plans/migration.md).
 
@@ -100,12 +100,12 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
 
         // Shared library baseline notes, backlink source, multi-section plan, excluded files, and symlink escape
         _ = try writeUTF8(
-            "# Archive Note\n\nExisting baseline document that must not flood the inbox.\n",
+            "# Archive Note\n\nExisting baseline document that must not flood the inbox. #history/archive\n",
             to: "notes/archive.md",
             in: canonicalSharedRoot
         )
         _ = try writeUTF8(
-            "# Workspace Index\n\nSee [Migration Plan](plans/migration.md) for deployment details.\n",
+            "# Workspace Index\n\nSee [Migration Plan](plans/migration.md) for deployment details.\n[[migration#Phase 1|Start]]\n",
             to: "index.md",
             in: canonicalSharedRoot
         )
@@ -436,6 +436,9 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         let archiveID = DocumentID(libraryID: sharedLibraryID, relativePath: "notes/archive.md")
         let secretID = DocumentID(libraryID: privateLibraryID, relativePath: "secret.md")
 
+        store1.toggleFavorite(archiveID)
+        XCTAssertTrue(store1.isFavorite(archiveID))
+        store1.saveImmediately()
         store1.openDocument(planID, userInitiated: true)
         await flushDocumentWork(store1)
         XCTAssertEqual(store1.loadedDocument?.contentRevision, initialPlanRevision)
@@ -568,6 +571,54 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
                     .compactMap { $0.objectValue?["path"]?.stringValue }
             )
             XCTAssertEqual(listedPaths, ["index.md", "notes/archive.md", "plans/migration.md"])
+            let localEntries = try XCTUnwrap(listedDocs.payload["documents"]?.arrayValue)
+            XCTAssertTrue(localEntries.allSatisfy { $0.objectValue?["availability"]?.stringValue == "local" })
+            XCTAssertFalse(listedDocs.rawText.lowercased().contains("favorite"))
+
+            let tags = try await client1.callTool("list_tags", arguments: ["prefix": .string("History/")])
+            XCTAssertFalse(tags.isError)
+            XCTAssertEqual(tags.payload["tags"]?.arrayValue?.first?.objectValue?["path"]?.stringValue, "history/archive")
+            XCTAssertFalse(tags.rawText.contains("history/private"))
+            let deniedTags = try await client1.callTool("list_tags", arguments: ["library_id": .string(privateIDString)])
+            XCTAssertEqual(deniedTags.payload["error"]?.objectValue?["code"]?.stringValue, "access_denied")
+            XCTAssertFalse(deniedTags.rawText.contains(fixture.privateRoot.path))
+            for folder in ["notes", "plans"] {
+                let filtered = try await client1.callTool("search", arguments: [
+                    "query": .string("tag:history baseline"), "path_prefix": .string(folder)
+                ])
+                XCTAssertFalse(filtered.isError)
+                XCTAssertEqual(filtered.payload["matches"]?.arrayValue?.count, folder == "notes" ? 1 : 0)
+                if folder == "notes" {
+                    let match = try XCTUnwrap(filtered.payload["matches"]?.arrayValue?.first?.objectValue)
+                    let metadata = try await client1.callTool("get_metadata", arguments: [
+                        "library_id": try XCTUnwrap(match["library_id"]),
+                        "path": try XCTUnwrap(match["path"])
+                    ])
+                    XCTAssertFalse(metadata.isError)
+                    XCTAssertEqual(metadata.payload["tags"]?.arrayValue, [.string("history/archive")])
+                    XCTAssertEqual(metadata.payload["revision"], match["revision"])
+                    XCTAssertEqual(metadata.payload["availability"]?.stringValue, "local")
+                    XCTAssertEqual(metadata.payload["title"]?.stringValue, "Archive Note")
+                    XCTAssertFalse(metadata.rawText.contains("Existing baseline document"))
+                    XCTAssertFalse(metadata.rawText.contains(fixture.sharedRoot.path))
+                    XCTAssertFalse(metadata.rawText.lowercased().contains("favorite"))
+                    store1.toggleFavorite(archiveID)
+                    XCTAssertFalse(store1.isFavorite(archiveID))
+                    store1.saveImmediately()
+                    let unstarred = try await client1.callTool("get_metadata", arguments: [
+                        "library_id": .string(sharedIDString), "path": .string(archiveID.relativePath)
+                    ])
+                    XCTAssertEqual(metadata.payload, unstarred.payload)
+                    let relisted = try await client1.callTool("list_documents", arguments: ["library_id": .string(sharedIDString)])
+                    XCTAssertEqual(listedDocs.payload, relisted.payload)
+                    let sameTags = try await client1.callTool("list_tags", arguments: ["prefix": .string("History/")])
+                    XCTAssertEqual(tags.payload, sameTags.payload)
+                    let sameSearch = try await client1.callTool("search", arguments: [
+                        "query": .string("tag:history baseline"), "path_prefix": .string(folder)
+                    ])
+                    XCTAssertEqual(filtered.payload, sameSearch.payload)
+                }
+            }
 
             let backlinks = try await client1.callTool("get_backlinks", arguments: [
                 "library_id": .string(sharedIDString),
@@ -577,6 +628,25 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
             let backlinkSources = try XCTUnwrap(backlinks.payload["backlinks"]?.arrayValue)
                 .compactMap { $0.objectValue?["source_path"]?.stringValue }
             XCTAssertEqual(backlinkSources, ["index.md"])
+            XCTAssertEqual(backlinks.payload["target_revision"]?.stringValue, SearchRecord.contentRevision(for: fixture.initialPlanText))
+            XCTAssertEqual(backlinks.payload["incomplete"]?.boolValue, false)
+            let entry = try XCTUnwrap(backlinks.payload["backlinks"]?.arrayValue?.first?.objectValue)
+            XCTAssertEqual(entry["source_revision"]?.stringValue?.count, 64)
+            XCTAssertEqual(entry["link_text"]?.stringValue, "plans/migration.md")
+            let references = try XCTUnwrap(entry["references"]?.arrayValue)
+            XCTAssertEqual(references.count, 2)
+            XCTAssertEqual(references.last?.objectValue?["line"]?.intValue, 4)
+            XCTAssertEqual(references.last?.objectValue?["fragment"]?.stringValue, "Phase 1")
+            XCTAssertEqual(references.last?.objectValue?["raw_href"]?.stringValue, "[[migration#Phase 1|Start]]")
+
+            let indexID = DocumentID(libraryID: sharedLibraryID, relativePath: "index.md")
+            store1.toggleFavorite(indexID)
+            XCTAssertTrue(store1.isFavorite(indexID))
+            store1.saveImmediately()
+            let starredSource = try await client1.callTool("get_backlinks", arguments: [
+                "library_id": .string(sharedIDString), "path": .string(planID.relativePath)
+            ])
+            XCTAssertEqual(backlinks.payload, starredSource.payload)
 
             // 2. Find and revise one Markdown section (default preview -> commit -> stale conflict preservation)
             let planSearch = try await client1.callTool("search", arguments: [

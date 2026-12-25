@@ -328,25 +328,9 @@ enum PinnedFileAccess {
         path: String,
         hooks: TestHooks = TestHooks()
     ) throws -> String {
-        let (components, _) = try validateDocumentPath(path, exclusions: library.exclusions)
         let pinnedRoot = try openPinnedRoot(for: library, hooks: hooks)
         defer { pinnedRoot.close() }
-
-        if isPathExcluded(
-            relativePath: path,
-            exclusions: library.exclusions,
-            isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
-            isDirectory: false
-        ) {
-            throw DocumentReadError.excludedPath(path: path)
-        }
-
-        let opened = try openRegularFile(
-            components: components,
-            relativePath: path,
-            underRootFD: pinnedRoot.fd,
-            hooks: hooks
-        )
+        let opened = try openDocument(pinnedRoot: pinnedRoot, library: library, path: path, hooks: hooks)
         defer { _ = Darwin.close(opened.fd) }
 
         hooks.afterOpenFile?(path)
@@ -500,22 +484,7 @@ enum PinnedFileAccess {
         path: String,
         hooks: TestHooks = TestHooks()
     ) throws -> FileRevisionIdentity {
-        let (components, _) = try validateDocumentPath(path, exclusions: library.exclusions)
-        if isPathExcluded(
-            relativePath: path,
-            exclusions: library.exclusions,
-            isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
-            isDirectory: false
-        ) {
-            throw DocumentReadError.excludedPath(path: path)
-        }
-
-        let opened = try openRegularFile(
-            components: components,
-            relativePath: path,
-            underRootFD: pinnedRoot.fd,
-            hooks: hooks
-        )
+        let opened = try openDocument(pinnedRoot: pinnedRoot, library: library, path: path, hooks: hooks)
         defer { _ = Darwin.close(opened.fd) }
 
         hooks.afterOpenFile?(path)
@@ -644,7 +613,7 @@ enum PinnedFileAccess {
         }
     }
 
-    private static func verifyOpenedFileWithinRoot(
+    static func verifyOpenedFileWithinRoot(
         fd: Int32,
         requestedPath: String,
         pinnedRoot: PinnedRoot,
@@ -847,7 +816,7 @@ enum PinnedFileAccess {
                     else { continue }
                     var real = stat()
                     guard fstatat(directoryFD, placeholder, &real, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else { continue }
-                } else if case .exclusionInventory = localPreview, st.st_flags & UInt32(UF_HIDDEN) != 0 {
+                } else if st.st_flags & UInt32(UF_HIDDEN) != 0 {
                     continue
                 }
 
@@ -966,10 +935,32 @@ enum PinnedFileAccess {
 
     // MARK: - Low-Level POSIX Helpers
 
-    private struct OpenedFile {
+    struct OpenedFile {
         let fd: Int32
         let fileSize: Int64
         let modifiedAt: Date?
+    }
+
+    /// The caller owns the descriptor and must verify its path before and after reading.
+    static func openDocument(
+        pinnedRoot: PinnedRoot, library: LibraryRecord, path: String, hooks: TestHooks
+    ) throws -> OpenedFile {
+        let (components, _) = try validateDocumentPath(path, exclusions: library.exclusions)
+        if isPathExcluded(
+            relativePath: path,
+            exclusions: library.exclusions,
+            isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
+            isDirectory: false
+        ) {
+            throw DocumentReadError.excludedPath(path: path)
+        }
+
+        return try openRegularFile(
+            components: components,
+            relativePath: path,
+            underRootFD: pinnedRoot.fd,
+            hooks: hooks
+        )
     }
 
     private static func openRegularFile(
@@ -1004,8 +995,13 @@ enum PinnedFileAccess {
                 }
                 throw DocumentReadError.unreadableDocument(path: relativePath)
             }
-            if let dirRealPath = resolveRealPath(forFD: nextDirFD, hooks: hooks),
-               isPackageDirectory(atRealPath: dirRealPath) {
+            guard let dirRealPath = resolveRealPath(forFD: nextDirFD, hooks: hooks) else {
+                _ = Darwin.close(nextDirFD)
+                if ownsCurrentDirFD { _ = Darwin.close(currentDirFD) }
+                throw DocumentReadError.unreadableDocument(path: relativePath)
+            }
+            guard DocumentPathUtilities.isFinderVisible(directoryFD: nextDirFD),
+                  !isPackageDirectory(atRealPath: dirRealPath) else {
                 _ = Darwin.close(nextDirFD)
                 if ownsCurrentDirFD {
                     _ = Darwin.close(currentDirFD)
@@ -1060,6 +1056,10 @@ enum PinnedFileAccess {
         guard (st.st_mode & S_IFMT) == S_IFREG else {
             _ = Darwin.close(fileFD)
             throw DocumentReadError.notRegularFile(path: relativePath)
+        }
+        guard st.st_flags & UInt32(UF_HIDDEN) == 0 else {
+            _ = Darwin.close(fileFD)
+            throw DocumentReadError.excludedPath(path: relativePath)
         }
 
         return OpenedFile(

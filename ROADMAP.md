@@ -112,6 +112,13 @@ The [import tests](Tests/NeonInkAppTests/BearConversionPlanTests.swift) cover pr
 
 The [folder and vault tests](Tests/NeonInkAppTests/AppStoreReaderAndReviewTests.swift) open a note from Quick Open, download one image and reopen both offline without requesting other files. Tests also cover [incomplete folders](Tests/NeonInkTests/Changes/CloudLibraryTests.swift), [cancellation and retry](Tests/NeonInkAppTests/ICloudDocumentOpenTests.swift), [attachments](Tests/NeonInkTests/CloudAttachmentTests.swift), [HTML assets](Tests/NeonInkTests/HTMLInteractionPolicyTests.swift) and [agent access](Tests/NeonInkTests/ICloudLocalAccessTests.swift). The full build and test suite passed on a Mac mini. We also ran 45 file and library tests on case-sensitive APFS. The Mac walkthrough used sample notes and simulated downloads. A live iCloud Drive sync check is still outstanding.
 
+**Agent access to the workspace**
+
+- [x] Let agents browse nested tags, filter by tag and folder, and follow links to notes, headings and aliases in shared libraries.
+- [x] Return saved document metadata and iCloud availability without downloading files. Keep favorites and private notes on this Mac.
+
+The [MCP guide](docs/mcp.md) describes all 15 tools in the source build. The warnings-as-errors build, Swift suites and release-script tests passed on a Mac mini. [HTTP checks](Tests/NeonInkAppTests/MCPEmbeddedHTTPJourneyTests.swift) verify that starring a note leaves agent results unchanged. Tests also cover [tag counts and backlinks](Tests/NeonInkTests/MCP/Reads/MCPDiscoverySearchBacklinksTests.swift), [hidden files and metadata](Tests/NeonInkTests/MCP/MCPDocumentMetadataTests.swift), [permission changes](Tests/NeonInkTests/MCP/Server/MCPReadScopeTests.swift) and [iCloud recovery](Tests/NeonInkTests/ICloudLocalAccessTests.swift).
+
 **Favorites and collections**
 
 - [x] Star a Markdown note or HTML file and find it in Favorites across libraries. Keep stars in local app data, private from agents.

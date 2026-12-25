@@ -1,5 +1,6 @@
 import Foundation
 import Markdown
+import MarkdownKit
 
 /// Byte-accurate UTF-8 Markdown section parser, revision-bound section ID codec,
 /// and code-aware Markdown link extractor for `MCPReadService`.
@@ -24,6 +25,7 @@ enum MCPMarkdownSectionParser {
         let rawHref: String
         let line: Int
         let context: String
+        var isWiki = false
     }
 
     // MARK: - Public Internal Entry Points
@@ -58,6 +60,11 @@ enum MCPMarkdownSectionParser {
         )
     }
 
+    /// A metadata request already has a revision and needs no byte ranges or section identifiers.
+    static func firstTitle(in data: Data) -> String? {
+        extractHeadings(from: splitUTF8Lines(data: data)).first { $0.level == 1 }?.title
+    }
+
     /// Resolves an opaque, revision-bound `sectionID` to its exact UTF-8 byte range in `data`.
     static func resolveSection(
         in data: Data,
@@ -89,46 +96,70 @@ enum MCPMarkdownSectionParser {
         return (section, actualRevision)
     }
 
-    /// Extracts local link targets from Markdown source while ignoring code fences,
-    /// indented code blocks, inline code spans, YAML frontmatter, and HTML comments.
-    static func extractLinks(from lines: [UTF8Line]) -> [ExtractedLink] {
-        guard !lines.isEmpty else { return [] }
+    /// Use the reader's Markdown and wiki parsing so reference definitions,
+    /// escaped examples and code spans (including multiline spans) agree.
+    static func extractLinks(from data: Data, headerBytes: Int, fallbackTitle: String) -> (title: String, links: [ExtractedLink])? {
+        let lines = splitUTF8Lines(data: data)
+        let offset = headerBytes > 0 ? lines.prefix { $0.startByte < headerBytes }.count : (yamlFrontmatterEndIndex(in: lines).map { $0 + 1 } ?? 0)
+        let body = lines.dropFirst(offset).map(\.text).joined(separator: "\n")
+        guard case .parsed(let document, let diagnostics) = MarkdownSource.parser().parseOutcome(body), diagnostics.isEmpty else { return nil }
 
-        let activeLines = nonCodeLines(from: lines)
-
-        // Pass 1: collect reference link definitions `[label]: destination`
-        var refDefinitions: [String: String] = [:]
-        var refDefLineNumbers = Set<Int>()
-        for line in activeLines {
-            if let (label, dest) = parseReferenceLinkDefinition(line.text) {
-                let normalizedLabel = normalizeReferenceLabel(label)
-                if !normalizedLabel.isEmpty && refDefinitions[normalizedLabel] == nil {
-                    refDefinitions[normalizedLabel] = dest
-                    refDefLineNumbers.insert(line.lineNumber)
-                }
-            }
+        // MarkdownKit maps raw HTML, including comments, to text leaves.
+        // Identify these in the original CommonMark tree, before wiki rewriting.
+        let markdown = Document(parsing: body, options: [.disableSmartOpts])
+        let heading = markdown.children.compactMap { $0 as? Heading }.first { $0.level == 1 }
+        let title = heading.map(extractHeadingTitle) ?? fallbackTitle
+        var html: [SourceRange?: Set<String>] = [:]
+        func collectHTML(_ node: any Markup) {
+            if let block = node as? HTMLBlock { html[node.range, default: []].insert(block.rawHTML) }
+            else if let inline = node as? InlineHTML { html[node.range, default: []].insert(inline.rawHTML) }
+            else { for child in node.children { collectHTML(child) } }
         }
-
-        // Pass 2: extract inline links, reference links, and inline HTML anchor tags.
+        if body.utf8.contains(60) { collectHTML(markdown) }
+        var rawNodes = Set<UUID>()
+        func identifyHTML(_ node: MarkdownNode) {
+            if let text = node as? TextNode, html[text.range]?.contains(text.text) == true { rawNodes.insert(text.id) }
+            for child in node.children { identifyHTML(child) }
+        }
+        if !html.isEmpty { identifyHTML(document) }
+        let plugin = WikiPlugin(body)
+        let recovered = plugin.interruptedRanges(document.children, includeOrdinaryLinks: true)
+        let content = plugin.visit(document.children, recovered: recovered, skipping: rawNodes)
         var results: [ExtractedLink] = []
-        for line in activeLines {
-            if refDefLineNumbers.contains(line.lineNumber) {
-                continue
+        func visit(_ node: MarkdownNode) {
+            let position = (recovered[node.id] ?? node.range)?.lowerBound
+            if let text = node as? TextNode, rawNodes.contains(node.id) {
+                for anchor in MCPHTMLTextExtractor.extractLinks(from: text.text) {
+                    let line = position.map { $0.line + offset + anchor.line - 1 } ?? 0
+                    results.append(ExtractedLink(rawHref: anchor.rawHref, line: line, context: anchor.context))
+                }
+                return
             }
-            let context = makeContextSnippet(from: line.text)
-            let stripped = maskInlineCodeAndHTMLComments(in: line.text)
-            let hrefs = extractLinksFromLine(stripped, refDefinitions: refDefinitions)
-            for href in hrefs {
-                results.append(
-                    ExtractedLink(
-                        rawHref: href,
-                        line: line.lineNumber,
-                        context: context
-                    )
-                )
+            if let link = node as? LinkNode, let href = link.destination {
+                guard let start = position, lines.indices.contains(start.line + offset - 1) else {
+                    results.append(ExtractedLink(rawHref: href, line: 0, context: href))
+                    return
+                }
+                let line = start.line + offset
+                let text = lines[line - 1].text
+                var anchor = text.utf8.index(text.startIndex, offsetBy: max(0, start.column - 1), limitedBy: text.endIndex) ?? text.endIndex
+                while anchor.samePosition(in: text.unicodeScalars) == nil {
+                    text.utf8.formIndex(before: &anchor)
+                }
+                let scalars = text.unicodeScalars
+                let excerpt = String(scalars[..<anchor].suffix(40)) + String(scalars[anchor...].prefix(120))
+                let context = excerpt.trimmingCharacters(in: .whitespaces)
+                // Only the plugin creates a link at the opening wiki brackets.
+                let isWiki = link.title.map { title in
+                    (title.hasPrefix("[[") || title.hasPrefix("![[")) && text.utf8[anchor...].starts(with: title.utf8)
+                } ?? false
+                results.append(ExtractedLink(rawHref: href, line: line, context: context, isWiki: isWiki))
+                return
             }
+            for child in node.children { visit(child) }
         }
-        return results
+        for node in content { visit(node) }
+        return (title, results)
     }
 
     // MARK: - Section ID Codec (Opaque & Revision-Bound)
@@ -1219,10 +1250,6 @@ enum MCPMarkdownSectionParser {
         return (count, text[idx...])
     }
 
-    private static func isIndentedCodeLine(_ text: String) -> Bool {
-        leadingASCIIPoolSpaces(text) == nil
-    }
-
     private static func parseFenceOpening(_ text: String) -> (char: Character, length: Int)? {
         guard let (_, remainder) = leadingASCIIPoolSpaces(text),
               let first = remainder.first,
@@ -1237,27 +1264,6 @@ enum MCPMarkdownSectionParser {
             return nil
         }
         return (first, runLength)
-    }
-
-    private static func isFenceClosing(_ text: String, activeChar: Character, activeLength: Int) -> Bool {
-        guard let (_, remainder) = leadingASCIIPoolSpaces(text),
-              remainder.first == activeChar else {
-            return false
-        }
-        let runLength = remainder.prefix(while: { $0 == activeChar }).count
-        guard runLength >= activeLength else { return false }
-        let trailing = remainder.dropFirst(runLength)
-        return trailing.allSatisfy { $0 == " " || $0 == "\t" }
-    }
-
-    private static func startsHTMLCommentBlock(_ text: String) -> Bool {
-        guard let (_, remainder) = leadingASCIIPoolSpaces(text) else { return false }
-        return remainder.hasPrefix("<!--")
-    }
-
-    private static func closesHTMLCommentOnSameLine(_ text: String) -> Bool {
-        guard let openRange = text.range(of: "<!--") else { return true }
-        return text[openRange.upperBound...].contains("-->")
     }
 
     private static func isThematicBreak(_ text: String) -> Bool {
@@ -1275,406 +1281,5 @@ enum MCPMarkdownSectionParser {
             }
         }
         return markerCount >= 3
-    }
-
-    private static func unescapeMarkdownPunctuation(_ text: String) -> String {
-        let chars = Array(text)
-        var out = ""
-        out.reserveCapacity(chars.count)
-        var i = 0
-        while i < chars.count {
-            if chars[i] == "\\" && i + 1 < chars.count && isASCIIPunctuation(chars[i + 1]) {
-                out.append(chars[i + 1])
-                i += 2
-            } else {
-                out.append(chars[i])
-                i += 1
-            }
-        }
-        return out
-    }
-
-    private static func isASCIIPunctuation(_ ch: Character) -> Bool {
-        guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else { return false }
-        let v = scalar.value
-        return (v >= 0x21 && v <= 0x2F)
-            || (v >= 0x3A && v <= 0x40)
-            || (v >= 0x5B && v <= 0x60)
-            || (v >= 0x7B && v <= 0x7E)
-    }
-
-    // MARK: - Link Extraction Helpers
-
-    private static func nonCodeLines(from lines: [UTF8Line]) -> [UTF8Line] {
-        let startIndex = yamlFrontmatterEndIndex(in: lines).map { $0 + 1 } ?? 0
-        var active: [UTF8Line] = []
-        active.reserveCapacity(lines.count)
-
-        var activeFenceChar: Character?
-        var activeFenceLength = 0
-        var inHTMLCommentBlock = false
-        var previousLineWasBlank = true
-
-        for idx in startIndex..<lines.count {
-            let line = lines[idx]
-
-            if let fenceChar = activeFenceChar {
-                if isFenceClosing(line.text, activeChar: fenceChar, activeLength: activeFenceLength) {
-                    activeFenceChar = nil
-                    activeFenceLength = 0
-                }
-                previousLineWasBlank = false
-                continue
-            }
-
-            if inHTMLCommentBlock {
-                if line.text.contains("-->") {
-                    inHTMLCommentBlock = false
-                }
-                previousLineWasBlank = false
-                continue
-            }
-
-            if line.text.trimmingCharacters(in: .whitespaces).isEmpty {
-                previousLineWasBlank = true
-                continue
-            }
-
-            if let opening = parseFenceOpening(line.text) {
-                activeFenceChar = opening.char
-                activeFenceLength = opening.length
-                previousLineWasBlank = false
-                continue
-            }
-
-            if startsHTMLCommentBlock(line.text) {
-                if !closesHTMLCommentOnSameLine(line.text) {
-                    inHTMLCommentBlock = true
-                }
-                previousLineWasBlank = false
-                continue
-            }
-
-            // Indented code blocks occur after a blank line (or start of doc) with 4+ spaces or leading tab.
-            if previousLineWasBlank && isIndentedCodeLine(line.text) {
-                continue
-            }
-
-            previousLineWasBlank = false
-            active.append(line)
-        }
-
-        return active
-    }
-
-    private static func maskInlineCodeAndHTMLComments(in text: String) -> String {
-        let chars = Array(text)
-        var out = ""
-        out.reserveCapacity(chars.count)
-        var i = 0
-
-        while i < chars.count {
-            // Backslash escape: preserve next character outside code
-            if chars[i] == "\\" && i + 1 < chars.count {
-                out.append(chars[i])
-                out.append(chars[i + 1])
-                i += 2
-                continue
-            }
-
-            // Inline HTML comment `<!-- ... -->`
-            if chars[i] == "<"
-                && i + 3 < chars.count
-                && chars[i + 1] == "!"
-                && chars[i + 2] == "-"
-                && chars[i + 3] == "-" {
-                var j = i + 4
-                var foundEnd = false
-                while j + 2 < chars.count {
-                    if chars[j] == "-" && chars[j + 1] == "-" && chars[j + 2] == ">" {
-                        j += 3
-                        foundEnd = true
-                        break
-                    }
-                    j += 1
-                }
-                out.append(" ")
-                i = foundEnd ? j : chars.count
-                continue
-            }
-
-            // Inline code span (matching run of backticks)
-            if chars[i] == "`" {
-                var tickCount = 0
-                while i + tickCount < chars.count && chars[i + tickCount] == "`" {
-                    tickCount += 1
-                }
-                var search = i + tickCount
-                var closeStart: Int?
-                while search < chars.count {
-                    if chars[search] == "`" {
-                        var run = 0
-                        while search + run < chars.count && chars[search + run] == "`" {
-                            run += 1
-                        }
-                        if run == tickCount {
-                            closeStart = search
-                            break
-                        }
-                        search += run
-                    } else {
-                        search += 1
-                    }
-                }
-                if let closeStart {
-                    out.append(" ")
-                    i = closeStart + tickCount
-                } else {
-                    for _ in 0..<tickCount {
-                        out.append("`")
-                    }
-                    i += tickCount
-                }
-                continue
-            }
-
-            out.append(chars[i])
-            i += 1
-        }
-
-        return out
-    }
-
-    private static func parseReferenceLinkDefinition(_ line: String) -> (label: String, destination: String)? {
-        guard let (_, remainder) = leadingASCIIPoolSpaces(line),
-              remainder.first == "[" else {
-            return nil
-        }
-        let chars = Array(remainder)
-        guard let closeBracket = findMatchingBracket(in: chars, from: 0),
-              closeBracket + 1 < chars.count,
-              chars[closeBracket + 1] == ":" else {
-            return nil
-        }
-        let label = String(chars[1..<closeBracket])
-        guard !label.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-
-        let afterColon = String(chars[(closeBracket + 2)...]).trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
-        guard let destination = extractLinkDestination(from: afterColon), !destination.isEmpty else {
-            return nil
-        }
-        return (label, destination)
-    }
-
-    private static func normalizeReferenceLabel(_ label: String) -> String {
-        label
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: { $0.isWhitespace })
-            .joined(separator: " ")
-            .lowercased()
-    }
-
-    private static func extractLinksFromLine(
-        _ text: String,
-        refDefinitions: [String: String]
-    ) -> [String] {
-        var hrefs: [String] = []
-        let chars = Array(text)
-        var i = 0
-
-        while i < chars.count {
-            if chars[i] == "\\" && i + 1 < chars.count {
-                i += 2
-                continue
-            }
-
-            // Skip image links `![alt](...)` or `![alt][ref]`
-            if chars[i] == "!" && i + 1 < chars.count && chars[i + 1] == "[" {
-                if let closeBracket = findMatchingBracket(in: chars, from: i + 1) {
-                    if closeBracket + 1 < chars.count && chars[closeBracket + 1] == "(",
-                       let closeParen = findMatchingParen(in: chars, from: closeBracket + 1) {
-                        i = closeParen + 1
-                        continue
-                    }
-                    if closeBracket + 1 < chars.count && chars[closeBracket + 1] == "[",
-                       let closeRef = findMatchingBracket(in: chars, from: closeBracket + 1) {
-                        i = closeRef + 1
-                        continue
-                    }
-                }
-                i += 2
-                continue
-            }
-
-            if chars[i] == "[" {
-                if let closeBracket = findMatchingBracket(in: chars, from: i) {
-                    let linkText = String(chars[(i + 1)..<closeBracket])
-
-                    // Inline link `[text](dest "title")`
-                    if closeBracket + 1 < chars.count && chars[closeBracket + 1] == "(",
-                       let closeParen = findMatchingParen(in: chars, from: closeBracket + 1) {
-                        let rawInside = String(chars[(closeBracket + 2)..<closeParen])
-                        if let dest = extractLinkDestination(from: rawInside), !dest.isEmpty {
-                            hrefs.append(dest)
-                        }
-                        i = closeParen + 1
-                        continue
-                    }
-
-                    // Full or collapsed reference link `[text][ref]` / `[text][]`
-                    if closeBracket + 1 < chars.count && chars[closeBracket + 1] == "[",
-                       let closeRef = findMatchingBracket(in: chars, from: closeBracket + 1) {
-                        let refRaw = String(chars[(closeBracket + 2)..<closeRef])
-                        let lookupKey = normalizeReferenceLabel(refRaw.isEmpty ? linkText : refRaw)
-                        if let dest = refDefinitions[lookupKey] {
-                            hrefs.append(dest)
-                        }
-                        i = closeRef + 1
-                        continue
-                    }
-
-                    // Shortcut reference link `[label]`
-                    if !refDefinitions.isEmpty {
-                        let lookupKey = normalizeReferenceLabel(linkText)
-                        if let dest = refDefinitions[lookupKey] {
-                            hrefs.append(dest)
-                            i = closeBracket + 1
-                            continue
-                        }
-                    }
-                }
-            }
-
-            // Inline HTML `<a href="...">` inside Markdown
-            if chars[i] == "<",
-               i + 2 < chars.count,
-               chars[i + 1] == "a" || chars[i + 1] == "A",
-               chars[i + 2].isWhitespace {
-                let slice = String(chars[i...])
-                if let (href, consumedChars) = extractHTMLAnchorHref(from: slice) {
-                    hrefs.append(href)
-                    i += max(1, consumedChars)
-                    continue
-                }
-            }
-
-            i += 1
-        }
-
-        return hrefs
-    }
-
-    private static func extractLinkDestination(from raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        if trimmed.hasPrefix("<") {
-            guard let closeAngle = trimmed.dropFirst().firstIndex(of: ">") else {
-                return nil
-            }
-            let dest = String(trimmed[trimmed.index(after: trimmed.startIndex)..<closeAngle])
-            return unescapeMarkdownPunctuation(dest).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
-        // Destination ends at first whitespace (optional title follows).
-        var endIdx = trimmed.startIndex
-        var parenDepth = 0
-        var escaped = false
-        while endIdx < trimmed.endIndex {
-            let ch = trimmed[endIdx]
-            if escaped {
-                escaped = false
-            } else if ch == "\\" {
-                escaped = true
-            } else if ch == "(" {
-                parenDepth += 1
-            } else if ch == ")" {
-                if parenDepth == 0 { break }
-                parenDepth -= 1
-            } else if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
-                break
-            }
-            endIdx = trimmed.index(after: endIdx)
-        }
-
-        let dest = String(trimmed[..<endIdx])
-        return dest.isEmpty ? nil : unescapeMarkdownPunctuation(dest)
-    }
-
-    private static func extractHTMLAnchorHref(from slice: String) -> (href: String, consumed: Int)? {
-        let extracted = MCPHTMLTextExtractor.extractLinks(from: slice)
-        guard let closeIdx = slice.firstIndex(of: ">") else { return nil }
-        let consumed = slice.distance(from: slice.startIndex, to: slice.index(after: closeIdx))
-        guard let first = extracted.first else { return nil }
-        return (first.rawHref, consumed)
-    }
-
-    private static func findMatchingBracket(in chars: [Character], from openIndex: Int) -> Int? {
-        var depth = 0
-        var i = openIndex
-        while i < chars.count {
-            if chars[i] == "\\" && i + 1 < chars.count {
-                i += 2
-                continue
-            }
-            if chars[i] == "[" {
-                depth += 1
-            } else if chars[i] == "]" {
-                depth -= 1
-                if depth == 0 {
-                    return i
-                }
-            }
-            i += 1
-        }
-        return nil
-    }
-
-    private static func findMatchingParen(in chars: [Character], from openIndex: Int) -> Int? {
-        var depth = 0
-        var inAngle = false
-        var quoteChar: Character?
-        var i = openIndex
-
-        while i < chars.count {
-            let ch = chars[i]
-            if ch == "\\" && i + 1 < chars.count {
-                i += 2
-                continue
-            }
-            if let q = quoteChar {
-                if ch == q {
-                    quoteChar = nil
-                }
-                i += 1
-                continue
-            }
-            if inAngle {
-                if ch == ">" {
-                    inAngle = false
-                }
-                i += 1
-                continue
-            }
-            if ch == "<" && depth == 1 {
-                inAngle = true
-            } else if (ch == "\"" || ch == "'") && depth == 1 {
-                quoteChar = ch
-            } else if ch == "(" {
-                depth += 1
-            } else if ch == ")" {
-                depth -= 1
-                if depth == 0 {
-                    return i
-                }
-            }
-            i += 1
-        }
-        return nil
-    }
-
-    private static func makeContextSnippet(from lineText: String) -> String {
-        let trimmed = lineText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return String(trimmed.prefix(160))
     }
 }

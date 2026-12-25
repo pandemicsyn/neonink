@@ -5,6 +5,12 @@ import Foundation
 #endif
 
 enum DocumentPathUtilities {
+    /// Check the pinned directory itself. A path lookup can race with a rename.
+    static func isFinderVisible(directoryFD: Int32) -> Bool {
+        var info = stat()
+        return fstat(directoryFD, &info) == 0 && info.st_flags & UInt32(UF_HIDDEN) == 0
+    }
+
     /// Returns `true` when `component` uses a macOS package directory extension (such as `.bundle`,
     /// `.app`, `.rtfd`, `.xcodeproj`, `.xcworkspace`, `.pages`), matching `FileManager`'s
     /// `.skipsPackageDescendants` behavior even before the directory exists on disk.

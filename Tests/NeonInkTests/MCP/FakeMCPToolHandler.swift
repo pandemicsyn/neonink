@@ -8,8 +8,10 @@ import Synchronization
 final class FakeMCPToolHandler: MCPToolHandler, Sendable {
     struct RecordedCalls: Sendable {
         var listLibraries: [MCPListLibrariesRequest] = []
+        var listTags: [MCPListTagsRequest] = []
         var listDocuments: [MCPListDocumentsRequest] = []
         var search: [MCPSearchRequest] = []
+        var getMetadata: [MCPGetMetadataRequest] = []
         var getOutline: [MCPGetOutlineRequest] = []
         var readDocument: [MCPReadDocumentRequest] = []
         var readSection: [MCPReadSectionRequest] = []
@@ -90,6 +92,11 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
         )
     }
 
+    func listTags(_ request: MCPListTagsRequest) async throws -> MCPListTagsResponse {
+        state.withLock { $0.listTags.append(request) }
+        return MCPListTagsResponse(tags: [.init(path: "travel", documentCount: 2)], totalCount: 1, truncated: false, incomplete: true)
+    }
+
     func search(_ request: MCPSearchRequest) async throws -> MCPSearchResponse {
         state.withLock { $0.search.append(request) }
         try throwIfInjected()
@@ -109,6 +116,15 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
                 )
             ],
             truncated: false
+        )
+    }
+
+    func getMetadata(_ request: MCPGetMetadataRequest) async throws -> MCPGetMetadataResponse {
+        state.withLock { $0.getMetadata.append(request) }
+        try throwIfInjected()
+        return MCPGetMetadataResponse(
+            libraryID: request.libraryID, path: request.path, format: .markdown, availability: .local,
+            title: "Migration Plan", revision: Self.sampleRevisionA, sizeBytes: 120, tags: ["planning"], aliases: []
         )
     }
 
