@@ -101,7 +101,7 @@ struct DocumentListView: View {
                             DocumentRowView(
                                 item: item,
                                 libraryName: libraryName,
-                                isFavorite: store.isFavorite(item.id),
+                                showsFavorite: store.documentScope != .favorites && store.isFavorite(item.id),
                                 isOpen: store.noteDrafts.active == nil && store.currentDocumentID == item.id && (!item.isCloudOnly || store.loadedDocument?.id == item.id),
                                 isKeyboardFocused: selectedID == item.id,
                                 isAccessibilitySelected: accessibilityID == item.id,
@@ -492,7 +492,7 @@ struct DocumentListView: View {
 private struct DocumentRowView: View {
     let item: DocumentItem
     let libraryName: String
-    let isFavorite: Bool
+    let showsFavorite: Bool
     let isOpen: Bool
     let isKeyboardFocused: Bool
     let isAccessibilitySelected: Bool
@@ -515,7 +515,7 @@ private struct DocumentRowView: View {
                             .font(.body.weight(.semibold))
                             .lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 0)
-                        if isFavorite {
+                        if showsFavorite {
                             Image(systemName: "star.fill").font(.caption)
                                 .foregroundStyle(colors.mutedText.swiftUIColor)
                                 .accessibilityHidden(true)

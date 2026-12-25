@@ -26,20 +26,29 @@ struct ReaderTitleBar: ToolbarContent {
             }.sharedBackgroundVisibility(.hidden)
         } else if let id = store.currentDocumentID {
             ToolbarItem(placement: .principal) {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     titleMenu(id)
                     if store.activeFavoriteTarget == id {
                         let favorite = store.isFavorite(id)
                         let action = favorite ? "Remove from Favorites" : "Add to Favorites"
-                        Button(action, systemImage: favorite ? "star.fill" : "star") { store.toggleFavorite(id) }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(favorite ? store.activeColors.accent.swiftUIColor : Color.secondary)
-                            .help(action + " (⌘D)")
-                            .accessibilityLabel(action)
-                            .accessibilityAddTraits(favorite ? .isSelected : [])
+                        Button {
+                            store.toggleFavorite(id)
+                        } label: {
+                            Image(systemName: favorite ? "star.fill" : "star")
+                                .foregroundStyle(favorite ? store.activeColors.accent.swiftUIColor : Color.secondary)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .help(action + " (⌘D)")
+                        .accessibilityLabel(action)
+                        .accessibilityAddTraits(favorite ? .isSelected : [])
+                        .accessibilityIdentifier("reader.toolbar.favorite")
                     }
                 }
+                .frame(minWidth: 120, idealWidth: 245, maxWidth: 340)
+                .accessibilityElement(children: .contain)
             }
             .sharedBackgroundVisibility(.hidden)
             if store.isDistractionFree {
@@ -130,7 +139,7 @@ struct ReaderTitleBar: ToolbarContent {
                 }
                 Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
             }
-            .lineLimit(1).frame(minWidth: 120, idealWidth: 245, maxWidth: 340, alignment: .leading)
+            .lineLimit(1)
         }
         .buttonStyle(.plain)
         .popover(isPresented: $showDocumentMenu, arrowEdge: .bottom) {
@@ -139,6 +148,7 @@ struct ReaderTitleBar: ToolbarContent {
         .onHover { titleHovered = $0 }.focused($titleFocused)
         .onChange(of: store.currentDocumentID) { _, _ in showDocumentMenu = false }
         .help(path).accessibilityLabel("\(id.fileName), \(location), document actions and headings")
+        .accessibilityIdentifier("reader.toolbar.title")
     }
 }
 
