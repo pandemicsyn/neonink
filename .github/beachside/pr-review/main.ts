@@ -1,10 +1,125 @@
 import { appendFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { createCredentialBroker, githubActionsOidc } from "@beachside/credential-client";
-import { SandboxCleanupError } from "beachside";
+import {
+  createCredentialBroker,
+  CredentialBrokerError,
+  githubActionsOidc,
+} from "@beachside/credential-client";
+import { BeachsideError, SandboxCleanupError } from "beachside";
 import { z } from "zod";
-import { cleanup, connect, draft, type Broker } from "./sandbox";
-import { reviewer, reviewLimit, targetFor, UnknownPublication, type Target } from "./review";
+import {
+  cleanup,
+  connect,
+  draft,
+  GuestCommandError,
+  SandboxStateError,
+  type Broker,
+} from "./sandbox";
+import {
+  DraftValidationError,
+  GitHubApiError,
+  reviewer,
+  ReviewLimitError,
+  reviewLimit,
+  targetFor,
+  UnknownPublication,
+  type Target,
+} from "./review";
+
+export class PollFailureError extends Error {
+  override readonly cause: unknown;
+
+  constructor(cause: unknown) {
+    super("PR head polling failed");
+    this.name = "PollFailureError";
+    this.cause = cause;
+  }
+}
+
+export class RunnerConfigError extends Error {
+  readonly reason: "missing_event" | "missing_provider_access" | "invalid_github_connection";
+
+  constructor(
+    reason: "missing_event" | "missing_provider_access" | "invalid_github_connection",
+    message: string,
+  ) {
+    super(message);
+    this.name = "RunnerConfigError";
+    this.reason = reason;
+  }
+}
+
+export function describeFailure(error: unknown, depth = 0): Record<string, unknown> {
+  if (error instanceof UnknownPublication) return { failure: "unknown_publication" };
+
+  if (error instanceof SandboxCleanupError)
+    return {
+      failure: "sandbox_cleanup_failed",
+      code: error.code,
+      retryable: error.retryable,
+      ...(depth < 2 && !error.callbackOutcome.ok
+        ? { cause: describeFailure(error.callbackOutcome.error, depth + 1) }
+        : {}),
+    };
+
+  if (error instanceof GuestCommandError)
+    return {
+      failure: "guest_command_failed",
+      stage: error.stage,
+      exitCode: error.exitCode,
+      truncated: error.truncated,
+    };
+
+  if (error instanceof SandboxStateError) return { failure: error.reason };
+
+  if (error instanceof DraftValidationError)
+    return {
+      failure: error.reason === "invalid_json" ? "invalid_draft_json" : "invalid_draft_schema",
+      ...(error.issues.length ? { issues: error.issues } : {}),
+    };
+
+  if (error instanceof GitHubApiError)
+    return {
+      failure: "github_api_error",
+      action: error.action,
+      status: error.status,
+      ...(error.invalidResponse ? { invalidResponse: true } : {}),
+    };
+
+  if (error instanceof ReviewLimitError) return { failure: "too_many_review_pages" };
+
+  if (error instanceof PollFailureError)
+    return {
+      failure: "poll_failed",
+      ...(depth < 2 ? { cause: describeFailure(error.cause, depth + 1) } : {}),
+    };
+
+  if (error instanceof RunnerConfigError) return { failure: error.reason };
+
+  if (error instanceof CredentialBrokerError)
+    return {
+      failure: "broker_error",
+      code: error.code,
+      ...(error.reason ? { reason: error.reason } : {}),
+      ...(error.integrations?.length ? { integrations: error.integrations } : {}),
+    };
+
+  if (error instanceof BeachsideError)
+    return {
+      failure: "sandbox_error",
+      code: error.code,
+      ...(error.outcome ? { outcome: error.outcome } : {}),
+      retryable: error.retryable,
+    };
+
+  if (error instanceof z.ZodError)
+    return { failure: "invalid_configuration", issueCount: error.issues.length };
+
+  return {
+    failure: "unexpected_error",
+    name: error instanceof Error ? error.name : typeof error,
+  };
+}
 
 const runtime = z.object({
   BEACHSIDE_BROKER_URL: z
@@ -62,7 +177,8 @@ export async function run(
   );
 
   try {
-    if (publisher.kinds?.[target.github] !== "github") throw new Error("Invalid GitHub connection");
+    if (publisher.kinds?.[target.github] !== "github")
+      throw new RunnerConfigError("invalid_github_connection", "Invalid GitHub connection");
 
     const request = (path: string, init: RequestInit) =>
       transport(new URL(path, url), {
@@ -80,6 +196,7 @@ export async function run(
     const work = AbortSignal.any([signal, superseded.signal]);
     const review = reviewer(target, request, work);
     let stale = false;
+    let pollError: unknown;
 
     try {
       return await review.run(async () => {
@@ -109,8 +226,11 @@ export async function run(
           }
         }
 
-        const watcher = watch().catch(() => {
-          if (!done.signal.aborted) superseded.abort();
+        const watcher = watch().catch((error) => {
+          if (!done.signal.aborted) {
+            pollError = error;
+            superseded.abort();
+          }
         });
 
         try {
@@ -128,6 +248,9 @@ export async function run(
       if (stale && !signal.aborted && !(error instanceof SandboxCleanupError))
         return { status: "superseded" };
 
+      if (pollError !== undefined && !signal.aborted && !(error instanceof SandboxCleanupError))
+        throw new PollFailureError(pollError);
+
       throw error;
     }
   } finally {
@@ -142,7 +265,7 @@ async function main() {
   const env = process.env;
   const file = env.GITHUB_EVENT_PATH;
 
-  if (!file) throw new Error("Missing GitHub event");
+  if (!file) throw new RunnerConfigError("missing_event", "Missing GitHub event");
 
   const target = targetFor(await Bun.file(file).text(), env);
 
@@ -155,7 +278,7 @@ async function main() {
 
   if (!env.FREESTYLE_API_KEY?.trim()) {
     console.error("FREESTYLE_API_KEY is missing from this Actions job.");
-    throw new Error("Missing provider access");
+    throw new RunnerConfigError("missing_provider_access", "Missing provider access");
   }
 
   const config = runtime.parse(env);
@@ -194,6 +317,7 @@ if (import.meta.main) {
   try {
     console.log(JSON.stringify(await main()));
   } catch (error) {
+    console.error(JSON.stringify(describeFailure(error)));
     console.error(
       error instanceof UnknownPublication
         ? "Review publication is unknown. Inspect the PR reviews before rerunning."

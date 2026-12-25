@@ -3,11 +3,21 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
-import { createCredentialBroker, githubActionsOidc } from "@beachside/credential-client";
-import type { ExecOutput, SandboxHandle } from "beachside";
-import { run } from "./main";
-import { reviewer, targetFor, UnknownPublication } from "./review";
-import { draft, fxSettings, reviewPrompt, runFx } from "./sandbox";
+import {
+  createCredentialBroker,
+  CredentialBrokerError,
+  githubActionsOidc,
+} from "@beachside/credential-client";
+import { BeachsideError, SandboxCleanupError, type ExecOutput, type SandboxHandle } from "beachside";
+import { describeFailure, PollFailureError, run } from "./main";
+import {
+  DraftValidationError,
+  GitHubApiError,
+  reviewer,
+  targetFor,
+  UnknownPublication,
+} from "./review";
+import { draft, fxSettings, GuestCommandError, install, reviewPrompt, runFx } from "./sandbox";
 
 const url = "https://broker.example.invalid";
 const repo = { full_name: "acme/web", default_branch: "trunk" };
@@ -589,6 +599,7 @@ test("oversized PRs skip before provider access and explain why", async () => {
       });
       if (deletions === 1000) {
         expect(child.stderr.toString()).toContain("FREESTYLE_API_KEY is missing");
+        expect(child.stderr.toString()).toContain('"failure":"missing_provider_access"');
       } else {
         expect(child.exitCode).toBe(0);
         expect(JSON.parse(child.stdout.toString()).status).toBe("skipped");
@@ -600,4 +611,172 @@ test("oversized PRs skip before provider access and explain why", async () => {
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
+});
+
+test("prepare waits for dpkg locks and retries transient apt and fx downloads", () => {
+  expect(install).toContain("apt-get -o DPkg::Lock::Timeout=60 -o Acquire::Retries=3 update");
+  expect(install).toContain(
+    "apt-get -o DPkg::Lock::Timeout=60 -o Acquire::Retries=3 install -y -qq --no-install-recommends",
+  );
+  expect(install).toContain("curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors");
+});
+
+test("sandbox failures report the stage, exit code and truncation without leaking guest output", async () => {
+  const { broker } = brokerFixture();
+  const secret = `sk-${"x".repeat(32)}`;
+  const fail = (exitCode: number | null, truncated = false): ExecOutput => ({
+    exitCode,
+    stdout: new TextEncoder().encode(secret),
+    stderr: new TextEncoder().encode(secret),
+    truncated,
+    stdoutText: () => secret,
+    stderrText: () => secret,
+    stdoutPreview: () => ({ text: secret, shortened: false }),
+    stderrPreview: () => ({ text: secret, shortened: false }),
+  });
+
+  const prepareBox: Pick<SandboxHandle, "exec"> = {
+    async exec() {
+      return fail(100, false);
+    },
+  };
+  await expect(draft(prepareBox, broker, target, signal)).rejects.toMatchObject({
+    name: "GuestCommandError",
+    stage: "prepare",
+    exitCode: 100,
+    truncated: false,
+  });
+
+  const fxBox: Pick<SandboxHandle, "exec"> = {
+    async exec(input) {
+      if (!("command" in input) || input.command.kind !== "argv") throw new Error("Expected argv");
+      if (input.env?.GH_ENTERPRISE_TOKEN) return result(head);
+      if (input.env?.OPENROUTER_API_KEY) return fail(0, true);
+      return result("");
+    },
+  };
+  const caught = await draft(fxBox, broker, target, signal).catch((error: unknown) => error);
+  expect(caught).toBeInstanceOf(GuestCommandError);
+  const summary = describeFailure(caught);
+  expect(summary).toEqual({
+    failure: "guest_command_failed",
+    stage: "fx",
+    exitCode: 0,
+    truncated: true,
+  });
+  expect(JSON.stringify(summary)).not.toContain(secret);
+});
+
+test("describeFailure classifies draft, GitHub, broker, sandbox and poll errors without leaking secrets", async () => {
+  const api = github();
+  const review = reviewer(target, api.request, signal);
+  const secretKey = `secret_key_${"z".repeat(16)}`;
+
+  const badJson = await review.run(async () => "```json\n{}\n```").catch((error: unknown) => error);
+  expect(badJson).toBeInstanceOf(DraftValidationError);
+  expect(describeFailure(badJson)).toEqual({ failure: "invalid_draft_json" });
+
+  const badSchema = await review
+    .run(async () => JSON.stringify({ body, comments: [], [secretKey]: "leaked" }))
+    .catch((error: unknown) => error);
+  expect(badSchema).toBeInstanceOf(DraftValidationError);
+  const schemaSummary = describeFailure(badSchema);
+  expect(schemaSummary).toEqual({
+    failure: "invalid_draft_schema",
+    issues: [{ path: "", code: "unrecognized_keys" }],
+  });
+  expect(JSON.stringify(schemaSummary)).not.toContain(secretKey);
+  expect(JSON.stringify(schemaSummary)).not.toContain("leaked");
+
+  const rejected = await reviewer(
+    target,
+    async (route, init) => {
+      if (init.method === "POST") return new Response("Line could not be resolved", { status: 422 });
+      return api.request(route, init);
+    },
+    signal,
+  )
+    .run(async () => output)
+    .catch((error: unknown) => error);
+  expect(rejected).toBeInstanceOf(GitHubApiError);
+  expect(describeFailure(rejected)).toEqual({
+    failure: "github_api_error",
+    action: "post_review",
+    status: 422,
+  });
+
+  const { broker } = brokerFixture();
+  let checks = 0;
+  const pollFailed = await run(
+    target,
+    broker,
+    url,
+    signal,
+    async (work) => {
+      await new Promise<void>((resolve) =>
+        work.addEventListener("abort", () => resolve(), { once: true }),
+      );
+      return output;
+    },
+    async (endpoint, init) => {
+      if (endpoint.pathname === path && ++checks > 1) return new Response(null, { status: 502 });
+      return api.request(endpoint.pathname + endpoint.search, init);
+    },
+    1,
+  ).catch((error: unknown) => error);
+  expect(pollFailed).toBeInstanceOf(PollFailureError);
+  expect(describeFailure(pollFailed)).toEqual({
+    failure: "poll_failed",
+    cause: { failure: "github_api_error", action: "get_pull", status: 502 },
+  });
+
+  expect(
+    describeFailure(
+      new CredentialBrokerError("FORBIDDEN", "secret token bsg_123", "disabled", ["openrouter"]),
+    ),
+  ).toEqual({
+    failure: "broker_error",
+    code: "FORBIDDEN",
+    reason: "disabled",
+    integrations: ["openrouter"],
+  });
+
+  expect(
+    describeFailure(new BeachsideError("TIMEOUT", "private detail", "none", "unknown")),
+  ).toEqual({
+    failure: "sandbox_error",
+    code: "TIMEOUT",
+    outcome: "unknown",
+    retryable: true,
+  });
+
+  const cleanupSandbox = { id: "vm-1", reference: null } as unknown as SandboxHandle<true>;
+  expect(
+    describeFailure(
+      new SandboxCleanupError(
+        cleanupSandbox,
+        { ok: false, error: new GuestCommandError("prepare", 100, false) },
+        new BeachsideError("UNAVAILABLE", "destroy failed", "possible", "unknown"),
+      ),
+    ),
+  ).toEqual({
+    failure: "sandbox_cleanup_failed",
+    code: "SANDBOX_CLEANUP_FAILED",
+    retryable: false,
+    cause: {
+      failure: "guest_command_failed",
+      stage: "prepare",
+      exitCode: 100,
+      truncated: false,
+    },
+  });
+
+  expect(describeFailure(new UnknownPublication("private"))).toEqual({
+    failure: "unknown_publication",
+  });
+
+  expect(describeFailure(new Error(`sensitive ${secretKey}`))).toEqual({
+    failure: "unexpected_error",
+    name: "Error",
+  });
 });

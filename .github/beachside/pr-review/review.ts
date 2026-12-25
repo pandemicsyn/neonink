@@ -130,6 +130,89 @@ type Request = (path: string, init: RequestInit) => Promise<Response>;
 
 export class UnknownPublication extends Error {}
 
+export type GitHubApiAction = "get_pull" | "list_reviews" | "post_review";
+
+export class GitHubApiError extends Error {
+  readonly action: GitHubApiAction;
+  readonly status: number;
+  readonly invalidResponse: boolean;
+
+  constructor(action: GitHubApiAction, status: number, invalidResponse = false) {
+    super(
+      action === "post_review"
+        ? `GitHub rejected the review (${status})`
+        : invalidResponse
+          ? `GitHub returned an unexpected response (${action}: ${status})`
+          : `Could not verify GitHub state (${action}: ${status})`,
+    );
+    this.name = "GitHubApiError";
+    this.action = action;
+    this.status = status;
+    this.invalidResponse = invalidResponse;
+  }
+}
+
+const safeDraftPathKeys = new Set(["body", "comments", "path", "line"]);
+
+export type DraftValidationIssue = { path: string; code: string };
+
+export class DraftValidationError extends Error {
+  readonly reason: "invalid_json" | "invalid_schema";
+  readonly issues: readonly DraftValidationIssue[];
+
+  constructor(
+    reason: "invalid_json" | "invalid_schema",
+    issues: readonly DraftValidationIssue[] = [],
+  ) {
+    super(
+      reason === "invalid_json"
+        ? "Review output is not valid JSON"
+        : "Review output failed schema validation",
+    );
+    this.name = "DraftValidationError";
+    this.reason = reason;
+    this.issues = issues;
+  }
+}
+
+export class ReviewLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ReviewLimitError";
+  }
+}
+
+function parseDraft(output: string) {
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(output);
+  } catch {
+    throw new DraftValidationError("invalid_json");
+  }
+
+  const checked = draft.safeParse(parsed);
+
+  if (!checked.success) {
+    const issues = checked.error.issues.slice(0, 5).map((issue) => ({
+      path: issue.path
+        .map((segment) =>
+          typeof segment === "number"
+            ? String(segment)
+            : safeDraftPathKeys.has(String(segment))
+              ? String(segment)
+              : "<other>",
+        )
+        .join("."),
+      code: issue.code,
+    }));
+
+    throw new DraftValidationError("invalid_schema", issues);
+  }
+
+  return checked.data;
+}
+
 export function reviewer(target: Target, transport: Request, signal: AbortSignal) {
   const path = `/api/v3/repos/${target.repository}/pulls/${target.number}`;
   const marker = `<!-- beachside:pr-review:${target.number}:${target.head} -->`;
@@ -141,21 +224,31 @@ export function reviewer(target: Target, transport: Request, signal: AbortSignal
     });
   }
 
-  async function get<T>(url: string, schema: z.ZodType<T>, scope: AbortSignal) {
+  async function get<T>(
+    action: Exclude<GitHubApiAction, "post_review">,
+    url: string,
+    schema: z.ZodType<T>,
+    scope: AbortSignal,
+  ) {
     const response = await request(url, { signal: scope });
 
-    if (response.status !== 200) throw new Error("Could not verify GitHub state");
+    if (response.status !== 200) throw new GitHubApiError(action, response.status);
 
-    return schema.parse(await response.json());
+    const parsed = schema.safeParse(await response.json().catch(() => null));
+
+    if (!parsed.success) throw new GitHubApiError(action, response.status, true);
+
+    return parsed.data;
   }
 
   async function current(scope = signal) {
-    return eligible(target, await get(path, pull, scope));
+    return eligible(target, await get("get_pull", path, pull, scope));
   }
 
   async function find(scope = signal) {
     for (let page = 1; page <= 50; page++) {
       const reviews = await get(
+        "list_reviews",
         `${path}/reviews?per_page=100&page=${page}`,
         z.array(review),
         scope,
@@ -180,7 +273,7 @@ export function reviewer(target: Target, transport: Request, signal: AbortSignal
       if (reviews.length < 100) return null;
     }
 
-    throw new Error("Could not check every review");
+    throw new ReviewLimitError("Could not check every review");
   }
 
   async function run(produce: () => Promise<string>) {
@@ -192,7 +285,7 @@ export function reviewer(target: Target, transport: Request, signal: AbortSignal
 
     const output = await produce();
     signal.throwIfAborted();
-    const result = draft.parse(JSON.parse(output));
+    const result = parseDraft(output);
     const duplicate = await find();
 
     if (duplicate) return { status: "existing", ...duplicate };
@@ -214,7 +307,7 @@ export function reviewer(target: Target, transport: Request, signal: AbortSignal
     }).catch(() => null);
 
     if (response && response.status >= 400 && response.status < 500 && response.status !== 408)
-      throw new Error(`GitHub rejected the review (${response.status})`);
+      throw new GitHubApiError("post_review", response.status);
 
     const receipt = response?.ok
       ? z.object({ id: z.int().positive() }).safeParse(await response.json().catch(() => null)).data

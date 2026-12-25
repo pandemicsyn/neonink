@@ -20,22 +20,53 @@ export async function cleanup(action: () => Promise<void>, warning: string) {
 
 type Box = Pick<SandboxHandle, "exec">;
 
+export type SandboxStage = "prepare" | "checkout" | "fx";
+
+export class GuestCommandError extends Error {
+  readonly stage: SandboxStage;
+  readonly exitCode: number | null;
+  readonly truncated: boolean;
+
+  constructor(stage: SandboxStage, exitCode: number | null, truncated: boolean) {
+    super(`Guest command failed during ${stage}`);
+    this.name = "GuestCommandError";
+    this.stage = stage;
+    this.exitCode = exitCode;
+    this.truncated = truncated;
+  }
+}
+
+export type SandboxStateFailure =
+  | "checkout_mismatch"
+  | "checkout_grant_unconfirmed"
+  | "openrouter_grant_unavailable";
+
+export class SandboxStateError extends Error {
+  readonly reason: SandboxStateFailure;
+
+  constructor(reason: SandboxStateFailure, message: string) {
+    super(message);
+    this.name = "SandboxStateError";
+    this.reason = reason;
+  }
+}
+
 const home = "/home/ubuntu";
 const path = `${home}/tools/bin:/usr/local/bin:/usr/bin:/bin`;
 const lifetime = 1800;
 const delegationThreshold = 10_000;
 
-const install = `set -eu
+export const install = `set -eu
 export DEBIAN_FRONTEND=noninteractive
-sudo -n apt-get update -qq
-sudo -n apt-get install -y -qq ca-certificates curl git jq ripgrep >/dev/null
+sudo -n apt-get -o DPkg::Lock::Timeout=60 -o Acquire::Retries=3 update -qq
+sudo -n apt-get -o DPkg::Lock::Timeout=60 -o Acquire::Retries=3 install -y -qq --no-install-recommends ca-certificates curl git jq ripgrep >/dev/null
 case "$(uname -m)" in
   x86_64) arch=x86_64; sum=60aed37d851e524c262187e4b7a3403ed6a85581f0dbf735a1f71b01467a22b1 ;;
   aarch64) arch=aarch64; sum=4577b9ee7bdd052a4ff77301b7205ddf39fad1ad7060a1535e9a9b18ef015bfa ;;
   *) exit 1 ;;
 esac
 mkdir -p tools/bin work
-curl -fsSL "https://github.com/vercel-labs/fx/releases/download/v0.0.21/fx-linux-$arch.tar.gz" -o fx.tar.gz
+curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors "https://github.com/vercel-labs/fx/releases/download/v0.0.21/fx-linux-$arch.tar.gz" -o fx.tar.gz
 echo "$sum  fx.tar.gz" | sha256sum -c - >/dev/null
 tar -xzf fx.tar.gz -C tools/bin fx
 fx --version`;
@@ -54,6 +85,7 @@ export function connect(apiKey: string, signal: AbortSignal) {
 
 async function exec(
   box: Box,
+  stage: SandboxStage,
   argv: string[],
   signal: AbortSignal,
   env: Record<string, string> = {},
@@ -69,13 +101,14 @@ async function exec(
 
   const output = await box.exec(input, { signal });
 
-  if (output.truncated || output.exitCode !== 0) throw new Error("Guest command failed");
+  if (output.truncated || output.exitCode !== 0)
+    throw new GuestCommandError(stage, output.exitCode, output.truncated);
 
   return output.stdoutText({ full: true }).trim();
 }
 
 export async function prepare(box: Box, signal: AbortSignal) {
-  await exec(box, ["/bin/sh", "-c", install], signal);
+  await exec(box, "prepare", ["/bin/sh", "-c", install], signal);
 }
 
 // Grant variables are scoped to this command. Finish all Git network access before starting fx.
@@ -146,23 +179,51 @@ cd work
 fx ask --ask --provider review --model "$1" --json "$2" > "$HOME/result.json" 2>"$HOME/fx.log"
 jq -er '.final_output | select(type == "string" and length > 0)' "$HOME/result.json"`;
 
-export async function draft(box: Box, broker: Broker, target: Target, signal: AbortSignal) {
-  await prepare(box, signal);
+async function timed<T>(
+  stage: SandboxStage | "checkout_grant" | "model_grant",
+  action: () => Promise<T>,
+  onlyOnFailure = false,
+): Promise<T> {
+  const start = Date.now();
+  let ok = false;
 
-  const git = await broker.sandbox({ github: target.github, ttlSeconds: 300 }).acquire(signal);
+  try {
+    const value = await action();
+    ok = true;
+
+    return value;
+  } finally {
+    if (!onlyOnFailure || !ok)
+      console.log(
+        JSON.stringify({ stage, ok, seconds: Math.ceil((Date.now() - start) / 1000) }),
+      );
+  }
+}
+
+export async function draft(box: Box, broker: Broker, target: Target, signal: AbortSignal) {
+  await timed("prepare", () => prepare(box, signal));
+
+  const git = await timed(
+    "checkout_grant",
+    () => broker.sandbox({ github: target.github, ttlSeconds: 300 }).acquire(signal),
+    true,
+  );
 
   let revoked = false;
   const { lines } = target;
 
   try {
-    const sha = await exec(box, ["/bin/sh", "-c", checkout], signal, {
-      ...git.env,
-      REPOSITORY: target.repository,
-      BASE_SHA: target.base,
-      HEAD_SHA: target.head,
-    });
+    const sha = await timed("checkout", () =>
+      exec(box, "checkout", ["/bin/sh", "-c", checkout], signal, {
+        ...git.env,
+        REPOSITORY: target.repository,
+        BASE_SHA: target.base,
+        HEAD_SHA: target.head,
+      }),
+    );
 
-    if (sha !== target.head) throw new Error("Checkout did not match the event");
+    if (sha !== target.head)
+      throw new SandboxStateError("checkout_mismatch", "Checkout did not match the event");
   } finally {
     revoked = await cleanup(
       () => git.revoke(AbortSignal.timeout(10_000)),
@@ -170,27 +231,36 @@ export async function draft(box: Box, broker: Broker, target: Target, signal: Ab
     );
   }
 
-  if (!revoked) throw new Error("Checkout grant is still unconfirmed");
+  if (!revoked)
+    throw new SandboxStateError(
+      "checkout_grant_unconfirmed",
+      "Checkout grant is still unconfirmed",
+    );
 
-  const model = await broker
-    .sandbox({ integrations: [target.openrouter], ttlSeconds: 1200 })
-    .acquire(signal);
+  const model = await timed(
+    "model_grant",
+    () => broker.sandbox({ integrations: [target.openrouter], ttlSeconds: 1200 }).acquire(signal),
+    true,
+  );
 
   try {
     const { OPENROUTER_BASE_URL, OPENROUTER_API_KEY } = model.env;
 
     if (!OPENROUTER_BASE_URL || !OPENROUTER_API_KEY)
-      throw new Error("OpenRouter grant unavailable");
+      throw new SandboxStateError("openrouter_grant_unavailable", "OpenRouter grant unavailable");
 
-    return await exec(
-      box,
-      ["/bin/sh", "-c", runFx, "review", target.model, reviewPrompt(lines)],
-      signal,
-      {
-        OPENROUTER_API_KEY,
-        FX_SETTINGS: JSON.stringify(fxSettings(target, OPENROUTER_BASE_URL, lines)),
-      },
-      1100,
+    return await timed("fx", () =>
+      exec(
+        box,
+        "fx",
+        ["/bin/sh", "-c", runFx, "review", target.model, reviewPrompt(lines)],
+        signal,
+        {
+          OPENROUTER_API_KEY,
+          FX_SETTINGS: JSON.stringify(fxSettings(target, OPENROUTER_BASE_URL, lines)),
+        },
+        1100,
+      ),
     );
   } finally {
     await cleanup(
