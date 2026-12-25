@@ -490,6 +490,8 @@ private struct LinkDetailsButton: View {
 }
 
 struct LinkImpactList: View {
+    private static let maximumListHeight: CGFloat = 420
+
     let impact: LinkImpact
     let rename: Bool
     @Binding var repairs: Set<Int>
@@ -499,19 +501,15 @@ struct LinkImpactList: View {
             Divider()
             if impact.rows.isEmpty {
                 Label(LinkImpactPresentation.emptyMessage(for: impact), systemImage: impact.skippedItems.isEmpty ? "link" : "exclamationmark.triangle")
-            } else {
-                // Let short previews fit their actual labels. Large sets must stay
-                // lazy and long names must never push the action buttons out of view.
+            } else if impact.rows.count <= 3 {
+                // Short lists can still overflow when a long path wraps.
                 ViewThatFits(in: .vertical) {
-                    if impact.rows.count <= 3 {
-                        VStack(alignment: .leading, spacing: 10) { groups }
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) { groups }
-                            .padding(.trailing, 8)
-                    }.frame(height: 420)
-                }.frame(maxHeight: 420)
+                    VStack(alignment: .leading, spacing: 10) { groups }
+                        .fixedSize(horizontal: false, vertical: true)
+                    scrollingGroups
+                }.frame(maxHeight: Self.maximumListHeight)
+            } else {
+                scrollingGroups
             }
             if let incomplete = LinkImpactPresentation.incompleteSummary(for: impact, rename: rename) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -535,6 +533,13 @@ struct LinkImpactList: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var scrollingGroups: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) { groups }
+                .padding(.trailing, 8)
+        }.frame(height: Self.maximumListHeight)
     }
 
     private var groups: some View {

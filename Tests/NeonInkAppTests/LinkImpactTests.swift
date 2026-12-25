@@ -1,6 +1,7 @@
 import AppKit
 @testable import NeonInk
 @testable import NeonInkCore
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -89,6 +90,39 @@ final class LinkImpactTests: XCTestCase {
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: f.file("West/Brief.md").path))
         XCTAssertTrue(try f.read(repair.source).contains("../West/Brief.md"))
+    }
+
+    func testPreviewFitsOneLinkAndScrollsFourLinksOrThreeLongPaths() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("Daybreak.md", "No links")
+        let panel = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        defer { panel.close() }
+
+        func listHeight(count: Int) throws -> CGFloat {
+            let impact = try LinkImpact(plan: f.plan())
+            XCTAssertEqual(impact.rows.count, count)
+            let host = NSHostingView(rootView: LinkImpactList(impact: impact, rename: true, repairs: .constant([]))
+                .frame(width: 516).fixedSize(horizontal: false, vertical: true))
+            panel.contentView = host
+            panel.setContentSize(host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            return host.bounds.height
+        }
+
+        let single = try listHeight(count: 1)
+        XCTAssertGreaterThan(single, 100)
+        let label = String(repeating: "Coastal observation station ", count: 7)
+        for number in 1...2 {
+            try f.write("Journal/\(label)\(number).md", "[Plan](../West/Brief.md)")
+        }
+        let wrapped = try listHeight(count: 3)
+        XCTAssertGreaterThan(wrapped, single)
+        try f.write("Journal/Evening.md", "[Evening](../West/Brief.md)")
+        // A blank first candidate would collapse the list to the summary alone.
+        let longer = try listHeight(count: 4)
+        XCTAssertGreaterThan(longer, single)
+        XCTAssertEqual(longer, wrapped, accuracy: 1)
     }
 
     func testLockedConflictReopensReviewWithNameAndNoStaleChoices() async throws {
