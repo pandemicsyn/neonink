@@ -481,7 +481,6 @@ struct ReaderContainerView: View {
             if let detail = banner.detail {
                 Button("Details") {
                     showsBannerDetails.toggle()
-                    if showsBannerDetails { store.keepBannerVisible() }
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 11.5, weight: .semibold))
@@ -494,6 +493,9 @@ struct ReaderContainerView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: 280, alignment: .leading)
                         .padding(12)
+                        .textSelection(.enabled)
+                        .onAppear { store.setDetailsVisible(true, forBanner: banner.id) }
+                        .onDisappear { store.setDetailsVisible(false, forBanner: banner.id) }
                 }
             }
 
@@ -1080,12 +1082,8 @@ struct ReaderContainerView: View {
                         contentRevision: loaded.contentRevision,
                         themeSnapshot: store.activeThemeSnapshot,
                         passageSelectionController: store.passageSelection,
-                        onBlockedNavigation: { message in
-                            let detail = message == IsolatedHTMLPreviewController.missingAssetsMessage
-                                ? IsolatedHTMLPreviewController.missingAssetsDetail
-                                : nil
-                            store.showBanner(message, detail: detail, kind: .warning)
-                        },
+                        onBlockedNavigation: { store.showBanner($0, kind: .warning) },
+                        onMissingAssets: { store.showBanner($0, detail: $1, kind: .warning) },
                         onViewSource: {
                             store.setShowSourceView(true)
                         },

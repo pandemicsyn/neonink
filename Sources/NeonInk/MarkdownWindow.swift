@@ -134,14 +134,22 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         else if !store.enqueueNoteLink(target) { store.handleWhatsNewLinkTap(target) }
     }
 
+    private var returnToReaderMessage: String {
+        if session.hasActiveConflict {
+            return "Compare your draft with the saved file before returning to the reader."
+        }
+        if session.hasUnsavedChanges {
+            return paneState.isStandardSaveEnabled
+                ? "Save your changes to return to the reader."
+                : "Finish editing or keep your draft before returning to the reader."
+        }
+        return "Switch to the reader to jump to a heading."
+    }
+
     func follow(_ heading: NoteLink.Heading?) {
         guard let heading else { return }
         if session.isOpen {
-            notice = session.hasUnsavedChanges
-                ? (paneState.isStandardSaveEnabled
-                    ? "Save your changes to return to the reader."
-                    : "Switch to the reader to jump to a heading.")
-                : "Switch to the reader to jump to a heading."
+            notice = returnToReaderMessage
             return
         }
         let matches = document.outline.filter { $0.title == heading.title }
@@ -182,7 +190,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
     func read() async {
         guard !busy else { return }
         guard !session.hasUnsavedChanges else {
-            notice = "Save your changes to return to the reader."
+            notice = returnToReaderMessage
             return
         }
         busy = true

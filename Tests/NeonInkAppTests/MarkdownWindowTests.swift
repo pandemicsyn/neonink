@@ -269,6 +269,10 @@ final class MarkdownWindowTests: XCTestCase {
         try Data("External\n".utf8).write(to: url, options: .atomic)
         guard case .conflict = await window.session.save() else { return XCTFail("Expected a conflict") }
         XCTAssertFalse(window.paneState.isStandardSaveEnabled)
+        window.follow(.init(title: "Route"))
+        XCTAssertEqual(window.notice, "Compare your draft with the saved file before returning to the reader.")
+        await window.read()
+        XCTAssertEqual(window.notice, "Compare your draft with the saved file before returning to the reader.")
         XCTAssertFalse(owner.canQuit())
         XCTAssertEqual(window.notice, "Close this window and choose Keep Draft before quitting.")
 

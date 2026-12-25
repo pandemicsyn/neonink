@@ -153,6 +153,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
 
     public var onStateChange: (@MainActor (IsolatedHTMLPreviewState) -> Void)?
     public var onBlockedNavigation: (@MainActor (String) -> Void)?
+    package var onMissingAssets: (@MainActor (String, String) -> Void)?
     public var onNavigationDidFinish: (@MainActor (URL?) -> Void)?
     /// Fires ONLY when the active `WKNavigation` actually finishes loading the active document URL
     /// with content rules installed (never before navigation starts, never on failure, never for stale navigations).
@@ -560,13 +561,17 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     private func reportMissingAssets(for page: URL) {
         guard page == localPage?.url, !reportedMissingAssets else { return }
         reportedMissingAssets = true
-        onBlockedNavigation?(Self.missingAssetsMessage)
+        if let onMissingAssets {
+            onMissingAssets(Self.missingAssetsMessage, Self.missingAssetsDetail)
+        } else {
+            onBlockedNavigation?(Self.missingAssetsMessage)
+        }
     }
 
     /// Absolute file URLs are blocked before they reach the scheme handler.
     /// Query the isolated DOM for a single bit, never a path or any page text.
     private func checkFileReferences(in webView: WKWebView, page: URL) {
-        guard !reportedMissingAssets, onBlockedNavigation != nil else { return }
+        guard !reportedMissingAssets, onMissingAssets != nil || onBlockedNavigation != nil else { return }
         let check = """
         document.querySelector('base[href^="file:" i], link[href^="file:" i], [src^="file:" i], [poster^="file:" i], [srcset*="file:" i]') !== null
         """

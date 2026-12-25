@@ -109,14 +109,10 @@ struct TagSuggestions: View {
                 heading = "Try tag:travel"
                 example = "Find notes tagged #travel, including #travel/iceland."
             }
-        } else if input.prefix.hasSuffix("/") {
-            let parent = String(input.prefix.dropLast())
-            heading = "No nested tags under #\(parent)"
-            example = input.isNegative
-                ? "Try -tag:archived to exclude notes tagged #archived, including nested tags."
-                : "Try tag:travel to find notes tagged #travel, including #travel/iceland."
         } else {
-            heading = "No tags match “\(input.prefix)”"
+            heading = input.prefix.hasSuffix("/")
+                ? "No nested tags under #\(input.prefix.dropLast())"
+                : "No tags match “\(input.prefix)”"
             example = input.isNegative
                 ? "Try -tag:archived to exclude notes tagged #archived, including nested tags."
                 : "Try tag:travel to find notes tagged #travel, including #travel/iceland."

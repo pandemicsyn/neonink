@@ -281,6 +281,14 @@ final class HTMLInteractionPolicyTests: XCTestCase {
             <img src="pixel">\(otherImages)<p id="out">static</p>
             <script>document.getElementById("out").textContent="ran"</script>
             """, to: name + ".html", in: root)
+            // Exercise both the legacy notification and the reader’s separate author tip.
+            var tips: [String] = []
+            if name != "cloud" {
+                controller.onMissingAssets = { message, detail in
+                    messages.append(message)
+                    tips.append(detail)
+                }
+            }
             messages.removeAll()
             _ = ICloudDrive.$current.withValue(drive) { controller.load(documentURL: file, libraryRootURL: root) }
             let loaded = await waitUntil { finished == file && (otherImages.isEmpty || !messages.isEmpty) }
@@ -295,10 +303,8 @@ final class HTMLInteractionPolicyTests: XCTestCase {
             XCTAssertTrue(messages.allSatisfy {
                 $0 == IsolatedHTMLPreviewController.missingAssetsMessage && !$0.contains(root.path)
             })
-            XCTAssertEqual(
-                IsolatedHTMLPreviewController.missingAssetsDetail,
-                "Use relative paths, such as images/sky.png."
-            )
+            let expectsTip = !otherImages.isEmpty && name != "cloud"
+            XCTAssertEqual(tips, expectsTip ? ["Use relative paths, such as images/sky.png."] : [])
         }
     }
 

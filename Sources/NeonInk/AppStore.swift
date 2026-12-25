@@ -2140,18 +2140,23 @@ public final class AppStore {
     // MARK: - Status Banner
 
     public func showBanner(_ message: String, detail: String? = nil, kind: StatusBanner.Kind = .info) {
-        statusBanner = StatusBanner(kind: kind, message: message, detail: detail)
+        let banner = StatusBanner(kind: kind, message: message, detail: detail)
+        statusBanner = banner
+        setDetailsVisible(false, forBanner: banner.id)
+    }
+
+    func setDetailsVisible(_ visible: Bool, forBanner id: UUID) {
+        guard statusBanner?.id == id else { return }
         bannerDismissTask?.cancel()
+        if visible {
+            bannerDismissTask = nil
+            return
+        }
         bannerDismissTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
             self?.statusBanner = nil
         }
-    }
-
-    public func keepBannerVisible() {
-        bannerDismissTask?.cancel()
-        bannerDismissTask = nil
     }
 
     public func dismissBanner() {
