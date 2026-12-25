@@ -338,7 +338,7 @@ final class LinkImpactTests: XCTestCase {
         XCTAssertEqual(LinkImpactPresentation.primaryActionTitle(verb: "Rename", impact: impact, repairs: [introRow.id]), "Rename & Update")
 
         let zeroSummary = try XCTUnwrap(LinkImpactPresentation.selectionSummary(for: impact, repairs: []))
-        XCTAssertTrue(zeroSummary.contains("No links are selected to update."))
+        XCTAssertTrue(zeroSummary.contains("No links selected."))
         XCTAssertTrue(zeroSummary.contains("approval"))
 
         let oneSummary = try XCTUnwrap(LinkImpactPresentation.selectionSummary(for: impact, repairs: [introRow.id]))

@@ -196,7 +196,8 @@ final class LibraryItemOperationTests: XCTestCase {
                 return XCTFail("Expected partial copy detail, got \(error)")
             }
             XCTAssertEqual(detail.destinationFolder, "Archive")
-            XCTAssertFalse(detail.stagingExists)
+            XCTAssertFalse(detail.stagingMayRemain)
+            XCTAssertNil(detail.verifiedStagingURL)
             XCTAssertEqual(detail.underlyingDescription, "Disk write interrupted")
             XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(detail.stagingRelativePath).path))
         }
@@ -210,7 +211,11 @@ final class LibraryItemOperationTests: XCTestCase {
                 return XCTFail("Expected partial copy detail, got \(error)")
             }
             XCTAssertEqual(detail.destinationFolder, "Archive")
-            XCTAssertTrue(detail.stagingExists)
+            XCTAssertTrue(detail.stagingMayRemain)
+            let expected = root.appendingPathComponent(detail.stagingRelativePath)
+            guard let url = detail.verifiedStagingURL else { return XCTFail("Expected the original staging folder") }
+            XCTAssertEqual(url.lastPathComponent, expected.lastPathComponent)
+            XCTAssertEqual(LibraryRootIdentity.capture(at: url), LibraryRootIdentity.capture(at: expected))
             XCTAssertEqual(detail.underlyingDescription, "Disk write interrupted")
             XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(detail.stagingRelativePath).path))
             remainingStagingPath = detail.stagingRelativePath

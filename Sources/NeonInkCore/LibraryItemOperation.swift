@@ -40,19 +40,35 @@ public enum ItemOperationError: LocalizedError, Sendable {
     public struct PartialCopyDetail: Equatable, Sendable {
         public let destinationFolder: String
         public let stagingRelativePath: String
-        public let stagingExists: Bool
+        public let stagingMayRemain: Bool
         public let underlyingDescription: String
+        private let stagingURL: URL?
+        private let stagingIdentity: LibraryRootIdentity?
 
-        public init(
+        package init(
             destinationFolder: String,
             stagingRelativePath: String,
-            stagingExists: Bool,
-            underlyingDescription: String
+            stagingMayRemain: Bool,
+            underlyingDescription: String,
+            stagingURL: URL? = nil,
+            stagingIdentity: LibraryRootIdentity? = nil
         ) {
             self.destinationFolder = destinationFolder
             self.stagingRelativePath = stagingRelativePath
-            self.stagingExists = stagingExists
+            self.stagingMayRemain = stagingMayRemain
             self.underlyingDescription = underlyingDescription
+            self.stagingURL = stagingURL
+            self.stagingIdentity = stagingIdentity
+        }
+
+        /// Check again when the reader chooses Show in Finder. The path may have
+        /// disappeared or been reused while the warning was on screen.
+        package var verifiedStagingURL: URL? {
+            guard stagingMayRemain, let stagingURL, let stagingIdentity else { return nil }
+            let fd = open(stagingURL.path, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY)
+            guard fd >= 0 else { return nil }
+            defer { close(fd) }
+            return PinnedRootIdentityGuard.matchesBoundRootIdentity(stagingIdentity, pinnedRootFD: fd) ? stagingURL : nil
         }
     }
 
@@ -94,7 +110,7 @@ public enum ItemOperationError: LocalizedError, Sendable {
                 "Neon Ink can’t organize “\(detail.sourcePath.itemName)”. Check it in Finder."
             }
         case .partial(let detail):
-            if detail.stagingExists {
+            if detail.stagingMayRemain {
                 "Copy stopped. A hidden folder in “\(detail.destinationFolder)” may contain part of the copy. Check it in Finder before trying again."
             } else {
                 "Copy stopped. No partial copy was left in “\(detail.destinationFolder)”."
@@ -337,7 +353,7 @@ public struct LibraryItemPlan: Sendable {
             defer { close(to) }
             guard PinnedRootIdentityGuard.captureIdentity(ofDirectoryFD: to) == parentIdentity else { throw ItemOperationError.changed }
             if action == .copy {
-                try copyTree(root: root, to: to, name: destination.itemName, beforeCopyStep: beforeCopyStep, afterCopyFile: afterCopyFile)
+                try copyTree(root: root, to: to, destination: destination, beforeCopyStep: beforeCopyStep, afterCopyFile: afterCopyFile)
             } else {
                 try Self.rename(from, source.itemName, to, destination.itemName)
             }
@@ -384,7 +400,7 @@ public struct LibraryItemPlan: Sendable {
     private func copyTree(
         root: PinnedFileAccess.PinnedRoot,
         to: Int32,
-        name: String,
+        destination: String,
         beforeCopyStep: (String) throws -> Void,
         afterCopyFile: (String) throws -> Void
     ) throws {
@@ -395,13 +411,7 @@ public struct LibraryItemPlan: Sendable {
             unlinkat(to, staging, AT_REMOVEDIR)
             throw ItemOperationError.unavailable
         }
-        var fdOpen = true
-        defer {
-            if fdOpen {
-                close(fd)
-                unlinkat(to, staging, AT_REMOVEDIR)
-            }
-        }
+        defer { close(fd) }
         do {
             for path in paths {
                 try beforeCopyStep(path)
@@ -439,19 +449,20 @@ public struct LibraryItemPlan: Sendable {
             }
             let current = try Self(library: library, source: source, action: action, destination: destination)
             guard entries == current.entries, parentIdentity == current.parentIdentity else { throw ItemOperationError.changed }
-            try Self.rename(fd, "item", to, name)
+            try Self.rename(fd, "item", to, destination.itemName)
+            unlinkat(to, staging, AT_REMOVEDIR)
         } catch {
-            close(fd)
-            fdOpen = false
-            let removed = unlinkat(to, staging, AT_REMOVEDIR) == 0 || errno == ENOENT
-            let parent = destination!.parentPath
+            let removed = unlinkat(to, staging, AT_REMOVEDIR) == 0
+            let parent = destination.parentPath
             let stagingRelative = parent.isEmpty ? staging : parent + "/" + staging
             let destinationFolder = parent.isEmpty ? library.displayName : parent
             throw ItemOperationError.partial(.init(
                 destinationFolder: destinationFolder,
                 stagingRelativePath: stagingRelative,
-                stagingExists: !removed,
-                underlyingDescription: error.localizedDescription
+                stagingMayRemain: !removed,
+                underlyingDescription: error.localizedDescription,
+                stagingURL: URL(fileURLWithPath: root.realPath).appendingPathComponent(stagingRelative),
+                stagingIdentity: removed ? nil : PinnedRootIdentityGuard.captureIdentity(ofDirectoryFD: fd)
             ))
         }
     }

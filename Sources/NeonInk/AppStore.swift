@@ -140,7 +140,7 @@ public final class AppStore {
     public var listFilterQuery: String = ""
     private(set) var searchOrigin: WorkspaceMiddlePane = .documents
     @ObservationIgnored weak var itemReaderWindow: NSWindow?
-    @ObservationIgnored var pendingMove: (libraryID: UUID, task: Task<[String], Error>)?
+    @ObservationIgnored var pendingMove: (libraryID: UUID, task: Task<LinkImpact.MoveResult, Error>)?
     var applyingItemScans: [UUID: Int] = [:]
     var pendingItemScans: [UUID: LibrarySnapshot] = [:]
     var itemFeedback = ItemFeedback()

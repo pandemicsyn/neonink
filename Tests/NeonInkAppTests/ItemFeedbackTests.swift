@@ -277,17 +277,19 @@ final class ItemFeedbackTests: XCTestCase {
         XCTAssertEqual(restoreDenied.title, "Couldn’t restore “Blue Hour.md”")
         XCTAssertTrue(restoreDenied.informativeText.contains("Trash"))
 
+        let staging = root.appendingPathComponent("Trips/.neonink-copy-existing")
         let remainingPartial = store.itemErrorPresentation(
             for: ItemOperationError.partial(.init(
                 destinationFolder: "Trips",
                 stagingRelativePath: "Trips/.neonink-copy-existing",
-                stagingExists: true,
-                underlyingDescription: "Permission denied"
+                stagingMayRemain: true,
+                underlyingDescription: "Permission denied",
+                stagingURL: staging,
+                stagingIdentity: try XCTUnwrap(LibraryRootIdentity.capture(at: staging))
             )),
             command: .copy,
             itemName: "Field",
-            destinationFolder: "Trips",
-            libraryRootURL: root
+            destinationFolder: "Trips"
         )
         XCTAssertEqual(remainingPartial.title, "Couldn’t copy “Field”")
         XCTAssertEqual(
@@ -296,19 +298,34 @@ final class ItemFeedbackTests: XCTestCase {
         )
         XCTAssertTrue(remainingPartial.technicalDetails?.contains("Trips/.neonink-copy-existing") == true)
         XCTAssertTrue(remainingPartial.technicalDetails?.contains("Permission denied") == true)
-        XCTAssertEqual(remainingPartial.revealURL, root.appendingPathComponent("Trips/.neonink-copy-existing"))
+        XCTAssertEqual(remainingPartial.revealURL, staging)
+        let alert = store.makeItemErrorAlert(remainingPartial)
+        XCTAssertEqual(alert.buttons.map(\.title), ["OK", "Details…", "Show in Finder"])
+        XCTAssertNil(alert.accessoryView)
+        let detailsAlert = store.makeItemErrorAlert(remainingPartial, showingDetails: true)
+        let details = try XCTUnwrap((detailsAlert.accessoryView as? NSScrollView)?.documentView as? NSTextView)
+        XCTAssertTrue(details.string.contains("Permission denied"))
+        XCTAssertTrue(details.isSelectable)
+        XCTAssertFalse(details.isEditable)
+
+        // A different folder at the same path must not get a Finder button.
+        try FileManager.default.moveItem(at: staging, to: root.appendingPathComponent("Moved"))
+        XCTAssertNil(remainingPartial.revealURL)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+        XCTAssertNil(remainingPartial.revealURL)
+        XCTAssertEqual(store.makeItemErrorAlert(remainingPartial).buttons.map(\.title), ["OK", "Details…"])
+        XCTAssertTrue(remainingPartial.informativeText.contains("may contain part of the copy"))
 
         let cleanedPartial = store.itemErrorPresentation(
             for: ItemOperationError.partial(.init(
                 destinationFolder: "Trips",
                 stagingRelativePath: "Trips/.neonink-copy-gone",
-                stagingExists: false,
+                stagingMayRemain: false,
                 underlyingDescription: "Permission denied"
             )),
             command: .copy,
             itemName: "Field",
-            destinationFolder: "Trips",
-            libraryRootURL: root
+            destinationFolder: "Trips"
         )
         XCTAssertFalse(cleanedPartial.informativeText.contains("hidden folder"))
         XCTAssertNil(cleanedPartial.revealURL)
@@ -325,7 +342,8 @@ final class ItemFeedbackTests: XCTestCase {
             destinationFolder: "Archive"
         )
         XCTAssertTrue(unsafeFolder.informativeText.contains("Neon Ink can’t copy everything in “Trips”. Check its contents in Finder."))
-        XCTAssertTrue(unsafeFolder.informativeText.contains("symbolic link to another location on this Mac"))
+        XCTAssertTrue(unsafeFolder.informativeText.contains("“Shortcut.md” points to another location on this Mac"))
+        XCTAssertTrue(unsafeFolder.technicalDetails?.contains("Symbolic link") == true)
         XCTAssertTrue(unsafeFolder.technicalDetails?.contains("Trips/Shortcut.md") == true)
     }
 

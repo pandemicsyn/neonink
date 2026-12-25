@@ -5,8 +5,8 @@ import SwiftUI
 enum LinkImpactPresentation {
     static func primaryActionTitle(verb: String, impact: LinkImpact?, repairs: Set<Int>) -> String {
         guard let impact else { return "Check Links" }
-        let selectedCount = impact.rows.filter { repairs.contains($0.id) && $0.replacement != nil }.count
-        return selectedCount > 0 ? "\(verb) & Update" : verb
+        let updating = impact.rows.contains { repairs.contains($0.id) && $0.replacement != nil }
+        return updating ? "\(verb) & Update" : verb
     }
 
     static func previewAnnouncement(for impact: LinkImpact) -> String {
@@ -27,13 +27,13 @@ enum LinkImpactPresentation {
         if impact.skipped.isEmpty {
             return switch impact.checkedDocumentCount {
             case 0: "No link changes found."
-            case 1: "No link changes found in the 1 checked file."
-            default: "No link changes found across \(impact.checkedDocumentCount) checked files."
+            case 1: "No link changes found in the file we checked."
+            default: "No link changes found in the \(impact.checkedDocumentCount) files we checked."
             }
         }
         return switch impact.checkedDocumentCount {
         case 0: "No files could be checked."
-        case 1: "No link changes found in the 1 file we could check."
+        case 1: "No link changes found in the one file we could check."
         default: "No link changes found in the \(impact.checkedDocumentCount) files we could check."
         }
     }
@@ -130,7 +130,7 @@ enum LinkImpactPresentation {
 
     static func targetDisplay(for row: LinkImpact.Row) -> String? {
         guard let replacement = row.replacement else { return nil }
-        let resolved = row.targetPath ?? replacement
+        guard let resolved = row.targetPath else { return replacement }
         if let hash = replacement.firstIndex(of: "#") {
             return resolved + String(replacement[hash...])
         }
@@ -153,10 +153,10 @@ enum LinkImpactPresentation {
         let selectedRows = impact.rows.filter { repairs.contains($0.id) && $0.replacement != nil }
         if selectedRows.isEmpty {
             if repairableCount > 0 {
-                return "No links are selected to update. Updating a note clears its approval. Check affected links and your drafts yourself."
+                return "No links selected. Updating a link clears the approval on that note. Check your drafts too."
             }
-            if affectedCount > 0 {
-                return "No links will be updated automatically. Check these links and your drafts yourself."
+            if affectedCount > 0, impact.skipped.isEmpty {
+                return "Check these links and any drafts. We’ll leave them as they are."
             }
             return nil
         }
@@ -178,9 +178,9 @@ enum LinkImpactPresentation {
         }
         let unselectedAffected = max(0, affectedCount - selectedCount)
         let manualSentence = switch unselectedAffected {
-        case 0: "Check your drafts yourself."
-        case 1: "Check the other link and your drafts yourself."
-        default: "Check the other \(unselectedAffected) links and your drafts yourself."
+        case 0: "Check your drafts too."
+        case 1: "Check the other link and your drafts."
+        default: "Check the other \(unselectedAffected) links and your drafts."
         }
         return "\(updateSentence) \(approvalSentence) \(manualSentence)"
     }
@@ -283,6 +283,22 @@ final class MoveReview {
         return nil
     }
 
+    private func previewError(_ problem: Error) -> String {
+        switch problem {
+        case ItemOperationError.invalid(let reason):
+            invalidMessage(for: reason)
+        case ItemOperationError.occupied:
+            conflictMessage(path: destination, isHistoryOnly: false)
+        case let conflict as ItemHistoryConflict:
+            conflictMessage(path: conflict.path, isHistoryOnly: !conflict.isExistingDocument)
+        default:
+            store.itemErrorPresentation(
+                for: problem, command: rename ? .rename : .move, itemName: source.fileName,
+                destinationFolder: directory.isEmpty ? store.libraryLabel(for: library.id) : directory
+            ).informativeText
+        }
+    }
+
     func review() {
         guard !busy else { return }
         error = nil
@@ -303,23 +319,8 @@ final class MoveReview {
                 try Task.checkCancellation()
                 let scan = Task.detached(priority: .userInitiated) { try LinkImpact(plan: plan) }
                 impact = try await withTaskCancellationHandler { try await scan.value } onCancel: { scan.cancel() }
-            } catch ItemOperationError.invalid(let reason) {
-                error = invalidMessage(for: reason)
-            } catch ItemOperationError.occupied {
-                error = conflictMessage(path: destination, isHistoryOnly: false)
-            } catch let conflict as ItemHistoryConflict {
-                error = conflictMessage(path: conflict.path, isHistoryOnly: !conflict.isExistingDocument)
-            } catch let opError as ItemOperationError {
-                let presentation = store.itemErrorPresentation(
-                    for: opError,
-                    command: rename ? .rename : .move,
-                    itemName: source.fileName,
-                    destinationFolder: directory.isEmpty ? store.libraryLabel(for: library.id) : directory,
-                    libraryRootURL: library.rootURL
-                )
-                error = presentation.informativeText
             } catch {
-                self.error = error.localizedDescription
+                self.error = previewError(error)
             }
         }
     }
@@ -342,21 +343,8 @@ final class MoveReview {
                 self.impact = nil
                 repairs.removeAll()
                 error = staleMessage(for: stale.path, hadSelections: hadSelections)
-            } catch let conflict as ItemHistoryConflict {
-                error = conflictMessage(path: conflict.path, isHistoryOnly: !conflict.isExistingDocument)
-            } catch ItemOperationError.occupied {
-                error = conflictMessage(path: destination, isHistoryOnly: false)
-            } catch let opError as ItemOperationError {
-                let presentation = store.itemErrorPresentation(
-                    for: opError,
-                    command: rename ? .rename : .move,
-                    itemName: source.fileName,
-                    destinationFolder: directory.isEmpty ? store.libraryLabel(for: library.id) : directory,
-                    libraryRootURL: library.rootURL
-                )
-                error = presentation.informativeText
             } catch {
-                self.error = error.localizedDescription
+                self.error = previewError(error)
             }
         }
     }
