@@ -1,5 +1,23 @@
 # Release notes
 
+## 1.0 beta 7
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 645
+
+Already using Neon Ink? Choose **Neon Ink → Check for Updates…**.
+
+### Keep your favorite notes together
+
+Click the star beside a note’s title or press **⌘D**. Open **Favorites** in the sidebar to find starred Markdown and HTML files from all your libraries. The files stay in their folders, and your stars stay private on this Mac.
+
+### Check links faster before a move or rename
+
+In a test library of 10,000 notes, the same preview took 2.7 seconds, down from 8.2 seconds in beta 6. If a file changes while you’re reviewing links, Neon Ink keeps your proposed name and destination. Check the updated list and choose which links to fix.
+
+### Find notes with an agent
+
+Try asking “Which notes tagged #travel/iceland link to my packing list?” An agent with [read access](mcp.md#set-up-access) can browse nested tags, search by tag or folder, follow wiki backlinks and check whether a file is on your Mac. The two new tools are read-only. Your sharing settings stay the same.
+
 ## 1.0 beta 6
 
 [Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 619

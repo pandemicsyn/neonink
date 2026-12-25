@@ -5,36 +5,32 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Neon Ink</title>
     <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
     <item>
-      <title>Neon Ink 1.0.0-beta.6</title>
-      <pubDate>Fri, 25 Dec 2026 06:08:12 GMT</pubDate>
-      <description sparkle:format="markdown">[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 619
+      <title>Neon Ink 1.0.0-beta.7</title>
+      <pubDate>Fri, 25 Dec 2026 17:10:43 GMT</pubDate>
+      <description sparkle:format="markdown">[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 645
 
 Already using Neon Ink? Choose **Neon Ink → Check for Updates…**.
 
-### Open just what you need from iCloud Drive
+### Keep your favorite notes together
 
-Add a folder or an Obsidian vault in [iCloud Drive](https://neonink.app/features/#icloud-drive). Press **⌘K** to find a note by name, even if it’s still in iCloud. Choose **Download &amp; Open** to read it. You can download an embedded image or file right from the note. Browsing and searching leave the rest in iCloud. Text search covers files already on your Mac.
+Click the star beside a note’s title or press **⌘D**. Open **Favorites** in the sidebar to find starred Markdown and HTML files from all your libraries. The files stay in their folders, and your stars stay private on this Mac.
 
-### Know where your notes will go
+### Check links faster before a move or rename
 
-**Open Obsidian Vault…** opens your existing files in place. **Import from Bear…** makes Markdown copies in a new folder. If a new note’s name is taken, Neon Ink shows the next available name before you save.
+In a test library of 10,000 notes, the same preview took 2.7 seconds, down from 8.2 seconds in beta 6. If a file changes while you’re reviewing links, Neon Ink keeps your proposed name and destination. Check the updated list and choose which links to fix.
 
-### Catch a link that would open the wrong note
+### Find notes with an agent
 
-Moving a note can change where a link goes, even when the link still works. For example, a link to `Cove.md` could start opening the copy in Archive instead of the original in Trips. Preview both destinations, then choose which links to update. **Link Details** shows the exact Markdown.
-
-### See which beta you’re running
-
-After installing this update, **About Neon Ink** and **Check for Updates…** show the installed beta number. Earlier versions may still say `1.0.0` while offering this update.</description>
-      <sparkle:version>619</sparkle:version>
-      <sparkle:shortVersionString>1.0.0-beta.6</sparkle:shortVersionString>
+Try asking “Which notes tagged #travel/iceland link to my packing list?” An agent with [read access](https://neonink.app/mcp/#set-up-access) can browse nested tags, search by tag or folder, follow wiki backlinks and check whether a file is on your Mac. The two new tools are read-only. Your sharing settings stay the same.</description>
+      <sparkle:version>645</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.7</sparkle:shortVersionString>
       <sparkle:channel>beta</sparkle:channel>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.6/NeonInk-1.0.0-beta.6-arm64.dmg" type="application/octet-stream" length="40604336" sparkle:edSignature="qX1THJh3ScbXmMAYFGFIonBUDWk1QwGMhqWRlXHjRiGn1Zgtyx53o9+ZrkvX/YOLpa1zYE57IP6ajAmtVTvkBg=="></enclosure>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.7/NeonInk-1.0.0-beta.7-arm64.dmg" type="application/octet-stream" length="40800632" sparkle:edSignature="Y++3SWReVzhsBa3flmW1l2WsajsWeU4gTYBuuoen+VEw2z2KcwZ2vaTwe68asidRuecxtYgIPfmsCxNQfSPNDw=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: l1o/yZwKxPtZQPu56A4eSfMlSL/9ryKmyuxGEcuoGJjbZx+ByWFWw6g8uPKmAn33rwUFiv5by8e/IEpguhpCAQ==
-length: 2732
+edSignature: xtQ+QjltV2720D9aC9ct8yf2FkOR/O+rTj5TelTvDtAAKKpXZLoJDUEW0e9FMg7/1xLIBgQREZnrX/35CyO7AQ==
+length: 2446
 -->
