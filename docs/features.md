@@ -2,7 +2,7 @@
 
 The [product vision](../PRODUCT.md) explains who Neon Ink is for. This catalog covers the reader, review and editing workflows, and longer-term ideas. Check the [roadmap](../ROADMAP.md) for delivery and verification status.
 
-This guide covers [Neon Ink 1.0 beta 5](releases.md). The development build adds [iCloud Drive](#icloud-drive) support and updates some button names below.
+This guide covers [Neon Ink 1.0 beta 6](releases.md), including [iCloud Drive](#icloud-drive).
 
 Two workflows should feel equally natural. Open years of existing notes and find a paragraph without setting up an agent. Or ask an agent for a draft, review it in Neon Ink and follow the revisions as they arrive.
 
@@ -39,7 +39,7 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 
 ### iCloud Drive
 
-**In the development build.** Add an ordinary folder in iCloud Drive or [open an Obsidian vault](#import-obsidian-vaults) in place. macOS handles syncing.
+Add an ordinary folder in iCloud Drive or [open an Obsidian vault](#import-obsidian-vaults) in place. macOS handles syncing.
 
 - **Find a file by name.** A cloud replaces the folder icon beside an iCloud library. A cloud with a down arrow beside a file means it still needs to download. Browse by folder or use Quick Open (`⌘K`) to find it by name or path. Quick Open shows **Download & Open** for files that need a download. Text search only includes documents on this Mac.
 - **Open one note.** Choose a document to download it. Keep reading while you wait, or choose **Cancel** to stay on the current note. macOS may finish the download in the background. If it fails, reconnect and choose **Retry**. Returning to a previous session, browsing, indexing and agent checks leave other files in iCloud.
@@ -68,10 +68,10 @@ Creating an item leaves agent permissions unchanged and keeps your own work out 
 
 To organize saved files, select a document or folder and open **Library**, or right-click the item. Finish active edits and saves first.
 
-- **Copy and Paste** (`⌘C`, `⌘V`) work within one library while Neon Ink is open. Select the folder or library where you want the copy, then paste. If the name is taken or has history from an earlier note, choose a new name or cancel. In the development build, **Copy** confirms the name and creates the copy. **Show in Library** (**Reveal** in beta 5) selects the copy without changing what’s open in the reader. Copies start without drafts, annotations, approvals or reading history.
+- **Copy and Paste** (`⌘C`, `⌘V`) work within one library while Neon Ink is open. Select the folder or library where you want the copy, then paste. If the name is taken or has history from an earlier note, choose a new name or cancel. Choose **Copy** to confirm the new name and create the copy. **Show in Library** selects the copy without changing what’s open in the reader. Copies start without drafts, annotations, approvals or reading history.
 - **Move To…** (`⇧⌘J`) and **Rename…** (`⇧⌘E`) keep reading positions, drafts and review history with the original. Drag an item onto a visible folder in the same library, or use **Move To…** for other destinations. The chooser shows the original path and dims excluded folders. When renaming a file, type just the name. The extension stays in place. Press Return to review the new path and links before confirming.
   - The preview checks saved documents for broken paths, changed destinations and links that still reach the moved item. For example, renaming one of two notes called Brief can make `[[Brief]]` open the other one directly. Check aliases and choices before you proceed.
-  - In the development build, choose **Review Move…** or **Check Links** to see which links would stop working or open a different note. **Link Details** shows the original and proposed Markdown. Select the links you want to update (**Repair path** in beta 5).
+  - Choose **Review Move…** or **Check Links** to see which links would stop working or open a different note. **Link Details** shows the original Markdown and any proposed change. Select the links you want to update.
   - Before choosing **Move & Update** or **Rename & Update**, review the list of notes that will change. Updating a link in another note clears any approval on that note. Leave the boxes unchecked to move or rename the item without editing other notes.
   - Updates preserve relative or library-root paths, queries and headings. If you already read the open note, it updates quietly. Earlier unread changes and edits from another app still appear for comparison. Wiki links, ambiguous references, HTML and links inside moved files stay untouched. Review those and any drafts by hand.
   - Cancel leaves the files alone. If a referring note changes, refresh and check the preview again. If any repairs fail after the move, the item stays at its new path. Open the first listed note and check the remaining paths manually.
@@ -82,11 +82,11 @@ Folder copies and moves include attachments and Finder’s `.DS_Store`. Use Find
 
 ### Import Obsidian Vaults
 
-Choose **Open Obsidian Vault…** (**Import Obsidian Vaults…** in beta 5) during setup, from **+** beside Libraries or from the **File** menu. You’ll edit the same files you use in Obsidian. For an ordinary folder, use **Choose Folder…** or press **⇧⌘O**.
+Choose **Open Obsidian Vault…** during setup, from **+** beside Libraries or from the **File** menu. You’ll edit the same files you use in Obsidian. For an ordinary folder, use **Choose Folder…** or press **⇧⌘O**.
 
 Select a location from Obsidian’s local list and press Return to preview it. Check the parent names beside matching vault names or use **Browse** to find another folder. You can choose any notes folder, even without Obsidian installed. Neon Ink checks only the folder you choose.
 
-Review skipped folders and unavailable files before adding the library. In the development build, documents in [iCloud Drive](#icloud-drive) count toward the totals and can download when you open them. You can open a vault even if an optional attachment is unavailable. If a folder or document blocks setup, choose **Show in Finder** (**Reveal in Finder** in beta 5), check that you can open it, then choose **Check Again** (⌘R).
+Review skipped folders and unavailable files before adding the library. The totals include notes in [iCloud Drive](#icloud-drive). You can download them as you open them. You can open a vault even if an optional attachment is unavailable. If a folder or document blocks setup, choose **Show in Finder**, check that you can open it, then choose **Check Again** (⌘R).
 
 If the vault is already inside a library, expand **Full paths** to check both locations. Open the selected folder directly if it appears in the sidebar. Excluded folders stay excluded. If the vault contains an existing library, open that library or browse to a separate folder. Your sharing settings stay the same.
 
@@ -177,7 +177,7 @@ Open an HTML file to preview it without leaving Neon Ink. JavaScript runs by def
 
 HTML previews are read-only and block network access. You can select text, add private notes and share comments with either setting. Text inside a web component’s shadow tree can’t be annotated. Choose **Approve** in Review to approve the current revision.
 
-**Local assets in the development build.** Use relative paths such as `images/plot.png` for pictures, styles, scripts, fonts and media. Keep these files downloaded inside the library, outside hidden or excluded folders such as `vendor` and `build`. The preview blocks symbolic links and absolute `file://` URLs, even when they point inside the library. If a page looks incomplete, check its paths and use Finder to download any needed files from iCloud.
+**Local files in HTML previews.** Use relative paths such as `images/plot.png` for pictures, styles, scripts, fonts and media. Keep these files downloaded inside the library, outside hidden or excluded folders such as `vendor` and `build`. The preview blocks symbolic links and absolute `file://` URLs, even when they point inside the library. If a page looks incomplete, check its paths and use Finder to download any needed files from iCloud.
 
 ## Mermaid diagrams
 
@@ -199,7 +199,7 @@ Diagrams render locally with a bundled copy of Mermaid. Turning off JavaScript i
 
 ## Rich documents and embeds
 
-| Format | In 1.0 beta 5 |
+| Format | In 1.0 beta 6 |
 | --- | --- |
 | Markdown | Native reading and source editing, including tables, tasks and code |
 | HTML | [Isolated previews](#html-previews) for `.html` and `.htm` files |
@@ -298,6 +298,7 @@ Finder Quick Look, a Share extension, Spotlight, Apple Shortcuts, Services and m
 
 - **Core v1 workflow.** Reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML previews, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
 - **Also in beta 3.** Live Preview, guided setup, themed landscapes, in-app release notes, backlinks, Mermaid diagrams, STL previews and side-by-side comparison of HTML revisions.
-- **New in beta 5.** [File and folder management](#create-and-organize-files-and-folders), [Obsidian vaults](#import-obsidian-vaults), [Bear imports](#import-from-bear), [tags](#tags-and-smart-collections), Finder and [links to notes and headings](#link-to-a-markdown-note-or-heading).
+- **Added in beta 5.** [File and folder management](#create-and-organize-files-and-folders), [Obsidian vaults](#import-obsidian-vaults), [Bear imports](#import-from-bear), [tags](#tags-and-smart-collections), Finder and [links to notes and headings](#link-to-a-markdown-note-or-heading).
+- **New in beta 6.** [Download notes and attachments from iCloud Drive](#icloud-drive) as you need them. [Preview a move or rename](#create-and-organize-files-and-folders) to see which links would open a different note.
 - **Follow-up candidates.** PDF, structured data and additional embeds.
 - **Longer term.** Knowledge graph, semantic search and iPhone and iPad clients.

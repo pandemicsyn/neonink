@@ -1,6 +1,6 @@
 # Keyboard navigation and accessibility
 
-These shortcuts apply to [Neon Ink 1.0 beta 5](releases.md).
+These shortcuts apply to [Neon Ink 1.0 beta 6](releases.md).
 
 On first launch, press Return for **Get started**. Use **←** and **→** to preview themes and Return to continue. **Mute music** and **Pause motion** are separate controls.
 

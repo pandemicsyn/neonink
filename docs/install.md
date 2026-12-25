@@ -1,10 +1,12 @@
 # Install and try Neon Ink
 
-Neon Ink 1.0 beta 5 requires a Mac with Apple silicon and macOS 27 or later. You can check both in **Apple menu → About This Mac**. You don’t need Xcode or an agent.
+Neon Ink 1.0 beta 6 requires a Mac with Apple silicon and macOS 27 or later. You can check both in **Apple menu → About This Mac**. You don’t need Xcode or an agent.
 
 ## Install the beta
 
-Already running an earlier beta? Choose **Neon Ink → Check for Updates…**. For a new installation, follow these steps.
+Already running an earlier beta? Choose **Neon Ink → Check for Updates…**. Betas 1–5 may show your installed version as `1.0.0`. After updating, choose **Neon Ink → About Neon Ink** to confirm the beta number.
+
+For a new installation, follow these steps.
 
 1. [Download Neon Ink for Mac](https://neonink.app/download). You can [verify the download](#verify-the-download) before opening it.
 2. Open the disk image, drag **Neon Ink** to **Applications** and eject the image.
@@ -16,11 +18,13 @@ Save the [matching SHA-256 checksum](https://neonink.app/download/checksum) besi
 
 ## Open a folder
 
-On first launch, choose **Get started** to preview a theme, then **Continue**. **Skip setup** goes straight to the folder step. **Explore a sample note** lets you try the reader without adding a library. Night Desk plays during setup. **Mute music** remembers your choice. **Pause motion** stops the northern lights.
+On first launch, choose **Get started** to preview a theme, then **Continue**. **Skip to Folders** goes straight to the folder step. **Explore a sample note** lets you try the reader without adding a library. Night Desk plays during setup. **Mute music** remembers your choice. **Pause motion** stops the northern lights.
 
 Use **Choose Folder…** or **File → Add Library…** to select a folder of notes. Neon Ink reads the files in place. Press **⌘K**, type part of a filename or path and press Return to open it. See [keyboard navigation and accessibility](accessibility.md) for more shortcuts.
 
-For an [Obsidian vault](features.md#import-obsidian-vaults), choose **Import Obsidian Vaults…** to open the folder in place. For a [Bear backup or export](features.md#import-from-bear), choose **Import from Bear…** to preview the files and save them in a new folder. Both choices are also in the **File** menu.
+If your folder is in [iCloud Drive](features.md#icloud-drive), you can browse by name and download individual notes as you open them. For offline reading, use **Keep Downloaded** in Finder before you go offline.
+
+For an [Obsidian vault](features.md#import-obsidian-vaults), choose **Open Obsidian Vault…** to open the folder in place. For a [Bear backup or export](features.md#import-from-bear), choose **Import from Bear…** to preview the files and save them in a new folder. Both choices are also in the **File** menu.
 
 To open a single Markdown file, press **⌘O** or choose **Open With → Neon Ink** in Finder. Its parent folder stays out of your libraries.
 

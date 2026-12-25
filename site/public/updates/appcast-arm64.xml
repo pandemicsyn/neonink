@@ -5,36 +5,36 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Neon Ink</title>
     <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
     <item>
-      <title>Neon Ink 1.0.0-beta.5</title>
-      <pubDate>Wed, 23 Dec 2026 16:31:14 GMT</pubDate>
-      <description sparkle:format="markdown">[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 588
+      <title>Neon Ink 1.0.0-beta.6</title>
+      <pubDate>Fri, 25 Dec 2026 06:08:12 GMT</pubDate>
+      <description sparkle:format="markdown">[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 619
 
 Already using Neon Ink? Choose **Neon Ink → Check for Updates…**.
 
-### Start with a blank note
+### Open just what you need from iCloud Drive
 
-Press **⌘N** and start writing. Neon Ink suggests a filename from the first line. Save with **⌘S**, or come back to **Resume Draft** later. Create a folder with **⇧⌘N**. Copy a file into it or move the original. Before moving or renaming a note, check which links might break and choose which Markdown paths to repair.
+Add a folder or an Obsidian vault in [iCloud Drive](https://neonink.app/features/#icloud-drive). Press **⌘K** to find a note by name, even if it’s still in iCloud. Choose **Download &amp; Open** to read it. You can download an embedded image or file right from the note. Browsing and searching leave the rest in iCloud. Text search covers files already on your Mac.
 
-### Bring your notes along
+### Know where your notes will go
 
-Open an Obsidian vault in place, or preview a Bear backup and convert it to a new folder of Markdown files. Your original Bear files stay untouched. Both options are available during setup and from the **File** menu.
+**Open Obsidian Vault…** opens your existing files in place. **Import from Bear…** makes Markdown copies in a new folder. If a new note’s name is taken, Neon Ink shows the next available name before you save.
 
-### Find the same note a few ways
+### Catch a link that would open the wrong note
 
-Browse nested tags, follow wiki links to a heading and preview embedded images. Try adding `#travel/iceland` and `#photography` to one note. Both tags lead to the same file on disk.
+Moving a note can change where a link goes, even when the link still works. For example, a link to `Cove.md` could start opening the copy in Archive instead of the original in Trips. Preview both destinations, then choose which links to update. **Link Details** shows the exact Markdown.
 
-### Open just one file
+### See which beta you’re running
 
-Choose **Open With → Neon Ink** in Finder to read or edit a Markdown file without adding its folder. In a library, click the note title to copy a link to the note or a heading. From Terminal, use the [command-line helper](https://neonink.app/features/#link-to-a-markdown-note-or-heading) to jump straight to a section.</description>
-      <sparkle:version>588</sparkle:version>
-      <sparkle:shortVersionString>1.0.0-beta.5</sparkle:shortVersionString>
+After installing this update, **About Neon Ink** and **Check for Updates…** show the installed beta number. Earlier versions may still say `1.0.0` while offering this update.</description>
+      <sparkle:version>619</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.6</sparkle:shortVersionString>
       <sparkle:channel>beta</sparkle:channel>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.5/NeonInk-1.0.0-beta.5-arm64.dmg" type="application/octet-stream" length="40183035" sparkle:edSignature="ALY61GH+mM3i81imt2+ZmdUv2Jy6Ur+jhLAdudKi5RaHg5GZsejWtOZC1GyhZBENNC3nc5stHKBHBgoZz1mHBA=="></enclosure>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.6/NeonInk-1.0.0-beta.6-arm64.dmg" type="application/octet-stream" length="40604336" sparkle:edSignature="qX1THJh3ScbXmMAYFGFIonBUDWk1QwGMhqWRlXHjRiGn1Zgtyx53o9+ZrkvX/YOLpa1zYE57IP6ajAmtVTvkBg=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: LAzgXPKiKNwvW5N7KxmdvC1V2hsDykFBdase0Dq7cgp4ScC3BCdz4+fg+46ov49JiPFCBlUg2pxeb/cxZfcfBg==
-length: 2677
+edSignature: l1o/yZwKxPtZQPu56A4eSfMlSL/9ryKmyuxGEcuoGJjbZx+ByWFWw6g8uPKmAn33rwUFiv5by8e/IEpguhpCAQ==
+length: 2732
 -->
