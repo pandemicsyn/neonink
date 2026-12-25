@@ -220,4 +220,256 @@ final class LinkImpactTests: XCTestCase {
         XCTAssertTrue(sheet.error?.contains("draft") == true)
         XCTAssertTrue(FileManager.default.fileExists(atPath: f.file("West/Brief.md").path))
     }
+
+    func testMoveReviewWordingForCheckLinksConflictsAndInvalidNames() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("West/Cove.md", "Existing")
+        let store = AppStore(persistence: PersistenceStore(fileURL: f.state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+
+        let id = DocumentID(libraryID: f.library.id, relativePath: "West/Brief.md")
+        let review = MoveReview(store: store, library: f.library, source: id, directory: "West", rename: true)
+        XCTAssertEqual(review.primaryActionTitle, "Check Links")
+
+        review.stem = "Cove"
+        review.review()
+        await review.task?.value
+        XCTAssertEqual(review.error, "“Cove.md” is taken in West. Choose another name.")
+
+        let archivedHistory = DocumentID(libraryID: f.library.id, relativePath: "West/Reserved.md")
+        let anchor = TextQuoteAnchor(quote: "Old", prefix: "", suffix: "", anchoredRevision: "rev-1", surface: .markdownSource, utf16Range: NSRange(location: 0, length: 3))
+        _ = try await store.privateNoteStore.createNote(documentID: archivedHistory, anchor: anchor)
+        review.stem = "Reserved"
+        review.review()
+        await review.task?.value
+        XCTAssertEqual(
+            review.error,
+            "Earlier review or reading history in Neon Ink still uses “Reserved.md” in West. Choose another name."
+        )
+
+        review.stem = "Sub/Dusk"
+        review.review()
+        await review.task?.value
+        XCTAssertEqual(review.error, "Leave out the slash. We’ll keep .md.")
+
+        review.stem = ".Dusk"
+        review.review()
+        await review.task?.value
+        XCTAssertEqual(review.error, "Names can’t start with a period. We’ll keep .md.")
+        XCTAssertFalse(review.error?.contains("visible") == true)
+
+        review.stem = String(repeating: "a", count: 260)
+        review.review()
+        await review.task?.value
+        XCTAssertEqual(review.error, "Use a shorter name. We’ll keep .md.")
+
+        let folderReview = MoveReview(
+            store: store,
+            library: f.library,
+            source: DocumentID(libraryID: f.library.id, relativePath: "West"),
+            directory: "West",
+            rename: false
+        )
+        XCTAssertEqual(folderReview.invalidMessage(for: .insideSelf("West")), "Choose a folder outside “West”.")
+    }
+
+    func testLinkPreviewCopyDynamicSummaryWrongFileAndAnnouncements() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try FileManager.default.createDirectory(at: f.file("Trips"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: f.file("Archive"), withIntermediateDirectories: true)
+        try f.write("Trips/Cove.md", "# Trips Cove")
+        try f.write("Archive/Cove.md", "# Archive Cove")
+        try f.write("Trips/Blue Hour.md", "[Cove](Cove.md)")
+        try f.write("Start.md", "[First](Trips/Blue%20Hour.md#intro) and [Second](Trips/Blue%20Hour.md#outro) and [[Blue Hour]]")
+        try f.write("Notes.md", "[Third](Trips/Blue%20Hour.md)")
+        try f.write("BrokenBefore.md", "[Future](Archive/100%25%20Caf%C3%A9%20Blue%20Hour.md)")
+
+        let plan = try f.plan("Trips/Blue Hour.md", "Archive/100% Café Blue Hour.md")
+        let impact = try LinkImpact(plan: plan)
+
+        XCTAssertEqual(LinkImpactPresentation.sectionHeader(for: .broken, count: 1), "Without an update, 1 link would stop working")
+        XCTAssertEqual(LinkImpactPresentation.sectionHeader(for: .broken, count: 3), "Without updates, 3 links would stop working")
+
+        let wrongFileRow = try XCTUnwrap(impact.rows.first { $0.source == "Trips/Blue Hour.md" && $0.kind == .changed })
+        XCTAssertEqual(LinkImpactPresentation.rowStatus(for: wrongFileRow, rename: false), "This link would open a different note.")
+        XCTAssertEqual(LinkImpactPresentation.beforeDetail(for: wrongFileRow), "Now → Trips/Cove.md")
+        XCTAssertEqual(LinkImpactPresentation.afterDetail(for: wrongFileRow, rename: false), "After moving → Archive/Cove.md")
+        XCTAssertEqual(LinkImpactPresentation.manualNote(for: wrongFileRow), "You’ll need to update this link yourself.")
+
+        let newlyResolvedRow = try XCTUnwrap(impact.rows.first { $0.source == "BrokenBefore.md" })
+        XCTAssertTrue(newlyResolvedRow.before.isEmpty)
+        XCTAssertEqual(newlyResolvedRow.after, ["Archive/100% Café Blue Hour.md"])
+        XCTAssertTrue(LinkImpactPresentation.rowStatus(for: newlyResolvedRow, rename: false).contains("currently broken"))
+        XCTAssertEqual(LinkImpactPresentation.beforeDetail(for: newlyResolvedRow), "Now → No matching file (already broken)")
+
+        let wikiRow = try XCTUnwrap(impact.rows.first { $0.link == "[[Blue Hour]]" })
+        XCTAssertNil(wikiRow.replacement)
+        XCTAssertEqual(
+            LinkImpactPresentation.rowStatus(for: wikiRow, rename: true),
+            "[[Blue Hour]] won’t open after the rename. You’ll need to update this link yourself."
+        )
+        XCTAssertEqual(
+            LinkImpactPresentation.rowStatus(for: wikiRow, rename: false),
+            "[[Blue Hour]] won’t open after the move. You’ll need to update this link yourself."
+        )
+
+        let introRow = try XCTUnwrap(impact.rows.first { $0.source == "Start.md" && $0.link.contains("#intro") })
+        XCTAssertEqual(introRow.targetPath, "Archive/100% Café Blue Hour.md")
+        XCTAssertEqual(introRow.replacement, "Archive/100%25%20Caf%C3%A9%20Blue%20Hour.md#intro")
+        XCTAssertEqual(LinkImpactPresentation.rowStatus(for: introRow, rename: false), "Without an update, this link won’t open.")
+        XCTAssertEqual(
+            LinkImpactPresentation.checkboxTitle(for: introRow),
+            "Update this link in Start.md to open Archive/100% Café Blue Hour.md#intro"
+        )
+        XCTAssertEqual(
+            LinkImpactPresentation.checkboxHint(for: introRow),
+            "Writes Archive/100%25%20Caf%C3%A9%20Blue%20Hour.md#intro in Start.md"
+        )
+
+        let outroRow = try XCTUnwrap(impact.rows.first { $0.source == "Start.md" && $0.link.contains("#outro") })
+        let notesRow = try XCTUnwrap(impact.rows.first { $0.source == "Notes.md" && $0.replacement != nil })
+
+        XCTAssertEqual(LinkImpactPresentation.primaryActionTitle(verb: "Move", impact: impact, repairs: []), "Move")
+        XCTAssertEqual(LinkImpactPresentation.primaryActionTitle(verb: "Move", impact: impact, repairs: [introRow.id]), "Move & Update")
+        XCTAssertEqual(LinkImpactPresentation.primaryActionTitle(verb: "Rename", impact: impact, repairs: [introRow.id]), "Rename & Update")
+
+        let zeroSummary = try XCTUnwrap(LinkImpactPresentation.selectionSummary(for: impact, repairs: []))
+        XCTAssertTrue(zeroSummary.contains("No links are selected to update."))
+        XCTAssertTrue(zeroSummary.contains("approval"))
+
+        let oneSummary = try XCTUnwrap(LinkImpactPresentation.selectionSummary(for: impact, repairs: [introRow.id]))
+        XCTAssertTrue(oneSummary.hasPrefix("We’ll update 1 link in Start.md. This clears any approval on that note."))
+        XCTAssertTrue(oneSummary.contains("Check the other"))
+
+        let twoSameNoteSummary = try XCTUnwrap(LinkImpactPresentation.selectionSummary(for: impact, repairs: [introRow.id, outroRow.id]))
+        XCTAssertTrue(twoSameNoteSummary.hasPrefix("We’ll update 2 links in Start.md. This clears any approval on that note."))
+
+        let twoNotesSummary = try XCTUnwrap(LinkImpactPresentation.selectionSummary(for: impact, repairs: [introRow.id, notesRow.id]))
+        XCTAssertTrue(twoNotesSummary.contains("We’ll update 2 links in 2 notes"))
+        XCTAssertTrue(twoNotesSummary.contains("Notes.md"))
+        XCTAssertTrue(twoNotesSummary.contains("Start.md"))
+        XCTAssertTrue(twoNotesSummary.contains("This clears any approval on those notes."))
+
+        let affectedCount = impact.rows.filter { $0.kind != .unchanged }.count
+        XCTAssertEqual(
+            LinkImpactPresentation.previewAnnouncement(for: impact),
+            "Link preview ready. \(affectedCount) links would change."
+        )
+    }
+
+    func testIncompletePreviewStalePreflightAndPartialRenameAlert() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("A.md", "[First](West/Brief.md)")
+        try f.write("Cloud.md", "Cloud content")
+        let store = AppStore(persistence: PersistenceStore(fileURL: f.state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+
+        let cloudProvider = ICloudDrive(
+            metadata: { url in
+                if url.lastPathComponent == "Cloud.md" {
+                    return ICloudMetadata(isUbiquitous: true, availability: .cloudOnly)
+                }
+                return ICloudMetadata(isUbiquitous: false, availability: .local)
+            },
+            startDownload: { _ in XCTFail("Preview must not start a download") }
+        )
+        let incompleteImpact = try ICloudDrive.$current.withValue(cloudProvider) {
+            try LinkImpact(plan: f.plan())
+        }
+        XCTAssertEqual(incompleteImpact.skipped, ["Cloud.md"])
+        XCTAssertEqual(incompleteImpact.skippedItems, [.init(path: "Cloud.md", reason: .notDownloaded)])
+        XCTAssertGreaterThan(incompleteImpact.checkedDocumentCount, 0)
+        XCTAssertTrue(incompleteImpact.rows.allSatisfy { $0.replacement == nil })
+        XCTAssertEqual(
+            LinkImpactPresentation.incompleteSummary(for: incompleteImpact, rename: true),
+            "We couldn’t check 1 file. You can still rename this item, but you’ll need to update links yourself."
+        )
+        XCTAssertEqual(
+            LinkImpactPresentation.incompleteSummary(for: incompleteImpact, rename: false),
+            "We couldn’t check 1 file. You can still move this item, but you’ll need to update links yourself."
+        )
+        XCTAssertTrue(LinkImpactPresentation.previewAnnouncement(for: incompleteImpact).contains("1 file couldn’t be checked, so automatic updates are off."))
+
+        try f.write("Standalone.md", "No links here")
+        let cleanIncomplete = try ICloudDrive.$current.withValue(cloudProvider) {
+            try LinkImpact(plan: f.plan("Standalone.md", "Standalone2.md"))
+        }
+        XCTAssertTrue(cleanIncomplete.rows.isEmpty)
+        XCTAssertEqual(
+            LinkImpactPresentation.emptyMessage(for: cleanIncomplete),
+            "No link changes found in the \(cleanIncomplete.checkedDocumentCount) files we could check."
+        )
+        XCTAssertEqual(
+            LinkImpactPresentation.previewAnnouncement(for: cleanIncomplete),
+            "Link preview ready. No changes found in the links we checked. 1 file couldn’t be checked, so automatic updates are off."
+        )
+
+        let renameSheet = MoveReview(
+            store: store,
+            library: f.library,
+            source: DocumentID(libraryID: f.library.id, relativePath: "West/Brief.md"),
+            directory: "West",
+            rename: true
+        )
+        renameSheet.stem = "Ridge"
+        renameSheet.review()
+        await renameSheet.task?.value
+        let impact = try XCTUnwrap(renameSheet.impact)
+        let repairRow = try XCTUnwrap(impact.rows.first { $0.source == "Journal/Route.md" && $0.replacement != nil })
+        renameSheet.repairs = [repairRow.id]
+        try f.write("Journal/Route.md", "Edited externally")
+        renameSheet.confirm { XCTFail("Stale preview must not commit") }
+        await renameSheet.task?.value
+        XCTAssertNil(renameSheet.impact)
+        XCTAssertTrue(renameSheet.repairs.isEmpty)
+        XCTAssertEqual(
+            renameSheet.error,
+            "“Journal/Route.md” changed. Nothing was renamed. Check the links again and reselect any updates."
+        )
+        XCTAssertEqual(
+            renameSheet.staleMessage(for: "Journal/Route.md", hadSelections: true),
+            "“Journal/Route.md” changed. Nothing was renamed. Check the links again and reselect any updates."
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: f.file("West/Brief.md").path))
+
+        try f.write("Journal/Route.md", "🌄 [The western plan](../West/Brief.md#first-light)\r\n")
+        let freshImpact = try LinkImpact(plan: f.plan())
+        let allRepairs = Set(freshImpact.rows.compactMap { $0.replacement != nil ? $0.id : nil })
+        let outcome = try freshImpact.execute(allRepairs, stateURL: f.state) {
+            try f.write("Journal/Route.md", "Changed right after rename")
+        }
+        XCTAssertEqual(outcome.remaining, ["Journal/Route.md"])
+        XCTAssertEqual(outcome.failureReasons["Journal/Route.md"], "Changed on disk")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: f.file("West/Ridge.md").path))
+
+        let renameAlert = store.remainingLinksAlert(
+            plan: freshImpact.plan,
+            rename: true,
+            remaining: outcome.remaining,
+            failureReasons: outcome.failureReasons,
+            pending: freshImpact.selected(allRepairs)
+        )
+        XCTAssertEqual(renameAlert.messageText, "Renamed to “Ridge.md”. We couldn’t update every selected link.")
+        XCTAssertEqual(renameAlert.informativeText, "Check the notes below and update those links yourself.")
+        XCTAssertEqual(renameAlert.buttons.map(\.title), ["Open First Note", "Close"])
+        let details = try XCTUnwrap((renameAlert.accessoryView as? NSScrollView)?.documentView as? NSTextView).string
+        XCTAssertTrue(details.contains("Journal/Route.md — Changed on disk"))
+        XCTAssertFalse(details.contains("A.md"))
+
+        let moveAlert = store.remainingLinksAlert(
+            plan: freshImpact.plan,
+            rename: false,
+            remaining: outcome.remaining,
+            failureReasons: outcome.failureReasons,
+            pending: freshImpact.selected(allRepairs)
+        )
+        XCTAssertEqual(moveAlert.messageText, "Moved to “West/Ridge.md”. We couldn’t update every selected link.")
+    }
 }

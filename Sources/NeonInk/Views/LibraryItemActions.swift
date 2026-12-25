@@ -216,7 +216,103 @@ struct ItemReaderWindow: NSViewRepresentable {
     }
 }
 
+enum ItemCommand: Equatable, Sendable {
+    case copy
+    case rename
+    case move
+    case trash
+    case restore
+
+    init(action: LibraryItemPlan.Action, rename: Bool = false) {
+        switch action {
+        case .copy: self = .copy
+        case .move: self = rename ? .rename : .move
+        case .trash: self = .trash
+        }
+    }
+
+    func failureTitle(for name: String) -> String {
+        switch self {
+        case .copy: "Couldn’t copy “\(name)”"
+        case .rename: "Couldn’t rename “\(name)”"
+        case .move: "Couldn’t move “\(name)”"
+        case .trash: "Couldn’t move “\(name)” to Trash"
+        case .restore: "Couldn’t restore “\(name)”"
+        }
+    }
+
+    func progressTitle(for name: String) -> String {
+        switch self {
+        case .copy: "Copying “\(name)”…"
+        case .rename: "Renaming “\(name)”…"
+        case .move: "Moving “\(name)”…"
+        case .trash: "Moving “\(name)” to Trash…"
+        case .restore: "Restoring “\(name)”…"
+        }
+    }
+
+    var retryCloudPhrase: String {
+        switch self {
+        case .copy: "copy it again"
+        case .rename: "rename it again"
+        case .move: "move it again"
+        case .trash: "move it to Trash again"
+        case .restore: "try again"
+        }
+    }
+
+    func unsafeLead(name: String, isFolder: Bool) -> String {
+        if isFolder {
+            switch self {
+            case .copy: "Neon Ink can’t copy everything in “\(name)”. Check its contents in Finder."
+            case .move: "Neon Ink can’t move everything in “\(name)”. Check its contents in Finder."
+            case .rename: "Neon Ink can’t rename “\(name)”. Check its contents in Finder."
+            case .trash: "Neon Ink can’t move “\(name)” to Trash. Check its contents in Finder."
+            case .restore: "Neon Ink can’t restore “\(name)”. Check its contents in Finder."
+            }
+        } else {
+            switch self {
+            case .copy: "Neon Ink can’t copy “\(name)”. Check it in Finder."
+            case .move: "Neon Ink can’t move “\(name)”. Check it in Finder."
+            case .rename: "Neon Ink can’t rename “\(name)”. Check it in Finder."
+            case .trash: "Neon Ink can’t move “\(name)” to Trash. Check it in Finder."
+            case .restore: "Neon Ink can’t restore “\(name)”. Check it in Finder."
+            }
+        }
+    }
+}
+
+struct ItemHistoryConflict: LocalizedError, Equatable, Sendable {
+    let path: String
+    let destination: String
+    let isExistingDocument: Bool
+
+    var errorDescription: String? {
+        if isExistingDocument {
+            return "“\(path)” is already taken. Choose another name."
+        }
+        return "Earlier review or reading history in Neon Ink still uses “\(path)”. Choose another name."
+    }
+}
+
+struct ItemNameConflict: Equatable, Sendable {
+    let rejectedName: String
+    let conflictingPath: String
+    let destinationPath: String
+    let isHistoryOnly: Bool
+}
+
+struct ItemErrorPresentation: Equatable, Sendable {
+    let title: String
+    let informativeText: String
+    let isInformational: Bool
+    let technicalDetails: String?
+    let revealURL: URL?
+}
+
 extension AppStore {
+    static let moveFolderPickerPrompt = "Review Move…"
+
     func selectFolderRow(_ id: DocumentID) {
         let selection: SidebarSelection = id.relativePath.isEmpty ? .library(id.libraryID) : .folder(libraryID: id.libraryID, relativePath: id.relativePath)
         selectSidebar(selection)
@@ -235,9 +331,14 @@ extension AppStore {
         else if focusedLibraryItem == target { focusedLibraryItem = nil }
     }
 
-    private func activateItemReader() -> NSWindow? {
+    private func activateItemReader(command: ItemCommand, itemName: String) -> NSWindow? {
         guard let window = itemReaderWindow, window.isVisible || window.isMiniaturized else {
-            showItemError(ItemWarning(message: "Open the library window and try again."))
+            showItemError(
+                ItemWarning(message: "Open the library window and try again."),
+                command: command,
+                itemName: itemName,
+                destinationFolder: nil
+            )
             return nil
         }
         if window.isMiniaturized { window.deminiaturize(nil) }
@@ -247,13 +348,13 @@ extension AppStore {
     }
 
     func chooseFolder(_ id: DocumentID) {
-        guard let library = library(for: id.libraryID), activateItemReader() != nil else { return }
+        guard let library = library(for: id.libraryID), activateItemReader(command: .move, itemName: id.fileName) != nil else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = false
         panel.directoryURL = library.rootURL
-        panel.prompt = "Move"
+        panel.prompt = Self.moveFolderPickerPrompt
         panel.resolvesAliases = false
         let destination = MoveDestination(library: library, source: id, label: libraryLabel(for: library.id))
         panel.delegate = destination
@@ -262,36 +363,298 @@ extension AppStore {
         do {
             let directory = try destination.directory(url)
             organize(id, action: .move, directory: directory)
-        } catch { showItemError(error) }
+        } catch {
+            showItemError(
+                error,
+                command: .move,
+                itemName: id.fileName,
+                destinationFolder: libraryLabel(for: library.id),
+                libraryRootURL: library.rootURL
+            )
+        }
     }
 
-    private func showItemError(_ error: Error) {
-        let alert = NSAlert()
-        alert.messageText = "Couldn’t organize this item"
-        alert.informativeText = error.localizedDescription
-        alert.runModal()
+    func offlineBannerMessage(fileName: String, command: ItemCommand, isCloudOnly: Bool) -> String {
+        if isCloudOnly {
+            return "Download “\(fileName)” in Finder, then \(command.retryCloudPhrase)."
+        }
+        return "We can’t open “\(fileName)”. Check it in Finder and try again."
     }
 
-    private func askName(_ name: String, window: NSWindow) async -> String? {
+    func itemErrorPresentation(
+        for error: Error,
+        command: ItemCommand,
+        itemName: String,
+        destinationFolder: String?,
+        libraryRootURL: URL? = nil
+    ) -> ItemErrorPresentation {
+        switch error {
+        case ItemOperationError.noReceipt:
+            return ItemErrorPresentation(
+                title: "“\(itemName)” is in the Trash",
+                informativeText: "Undo isn’t available here. Open the Trash in Finder to put it back.",
+                isInformational: true,
+                technicalDetails: nil,
+                revealURL: nil
+            )
+        case ItemOperationError.notDownloaded(let fileName):
+            return ItemErrorPresentation(
+                title: command.failureTitle(for: itemName),
+                informativeText: "Download “\(fileName)” in Finder, then \(command.retryCloudPhrase).",
+                isInformational: false,
+                technicalDetails: nil,
+                revealURL: nil
+            )
+        case ItemOperationError.itemUnavailable(let fileName):
+            return ItemErrorPresentation(
+                title: command.failureTitle(for: itemName),
+                informativeText: "We can’t open “\(fileName)”. Check it in Finder and try again.",
+                isInformational: false,
+                technicalDetails: nil,
+                revealURL: nil
+            )
+        case ItemOperationError.unavailable:
+            let message: String = switch command {
+            case .copy:
+                if let destinationFolder {
+                    "Check that you can open the original and add files to “\(destinationFolder)”."
+                } else {
+                    "Check that you can open the original and add files to the destination folder."
+                }
+            case .rename:
+                if let destinationFolder {
+                    "Check that you have permission to rename items in “\(destinationFolder)”."
+                } else {
+                    "Check folder permissions and try again."
+                }
+            case .move:
+                if let destinationFolder {
+                    "Check that you have permission to move items into “\(destinationFolder)”."
+                } else {
+                    "Check folder permissions and try again."
+                }
+            case .trash:
+                "Check folder permissions and make sure the Trash is available."
+            case .restore:
+                if let destinationFolder {
+                    "Check that you have permission to put items back in “\(destinationFolder)” and that the item is still in the Trash."
+                } else {
+                    "Check folder permissions and make sure the item is still in the Trash."
+                }
+            }
+            return ItemErrorPresentation(
+                title: command.failureTitle(for: itemName),
+                informativeText: message,
+                isInformational: false,
+                technicalDetails: nil,
+                revealURL: nil
+            )
+        case ItemOperationError.partial(let detail):
+            let stagingURL = libraryRootURL?.appendingPathComponent(detail.stagingRelativePath)
+            let stillExists = detail.stagingExists && (stagingURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? true)
+            let message = stillExists
+                ? "Copy stopped. A hidden folder in “\(detail.destinationFolder)” may contain part of the copy. Check it in Finder before trying again."
+                : "Copy stopped. No partial copy was left in “\(detail.destinationFolder)”."
+            let details = stillExists
+                ? "Temporary folder: \(detail.stagingRelativePath)\nCause: \(detail.underlyingDescription)"
+                : "Cause: \(detail.underlyingDescription)"
+            return ItemErrorPresentation(
+                title: command.failureTitle(for: itemName),
+                informativeText: message,
+                isInformational: false,
+                technicalDetails: details,
+                revealURL: stillExists ? stagingURL : nil
+            )
+        case ItemOperationError.unsafeItem(let detail):
+            let subjectName = (detail.sourcePath as NSString).lastPathComponent
+            let offendingName = (detail.offendingPath as NSString).lastPathComponent
+            let lead = command.unsafeLead(name: subjectName, isFolder: detail.isSourceFolder)
+            let reasonSentence: String
+            let technicalReason: String
+            switch detail.reason {
+            case .symbolicLink:
+                reasonSentence = "“\(offendingName)” is a symbolic link to another location on this Mac."
+                technicalReason = "Symbolic link"
+            case .hardLink:
+                reasonSentence = "“\(offendingName)” is hard-linked in more than one place on this Mac."
+                technicalReason = "Hard link"
+            case .package:
+                reasonSentence = "“\(offendingName)” is a macOS package."
+                technicalReason = "macOS package"
+            case .hiddenItem:
+                reasonSentence = "“\(offendingName)” is a hidden item."
+                technicalReason = "Hidden item"
+            case .excludedPath:
+                reasonSentence = detail.offendingPath != detail.sourcePath
+                    ? "“\(detail.offendingPath)” is excluded from this library."
+                    : "“\(offendingName)” is excluded from this library."
+                technicalReason = "Excluded path"
+            case .unsupportedFile:
+                reasonSentence = "“\(offendingName)” is an unsupported file type."
+                technicalReason = "Unsupported file type"
+            case .unsupportedName:
+                reasonSentence = "“\(offendingName)” has a name Neon Ink can’t handle safely."
+                technicalReason = "Unsupported filename"
+            }
+            return ItemErrorPresentation(
+                title: command.failureTitle(for: itemName),
+                informativeText: "\(lead)\n\n\(reasonSentence)",
+                isInformational: false,
+                technicalDetails: "Path: \(detail.offendingPath)\nReason: \(technicalReason)",
+                revealURL: nil
+            )
+        case let stale as LinkImpact.StalePreview:
+            let unchanged = command == .rename ? "Nothing was renamed." : "Nothing moved."
+            return ItemErrorPresentation(
+                title: command.failureTitle(for: itemName),
+                informativeText: "“\(stale.path)” changed. \(unchanged) Check the links again and reselect any updates.",
+                isInformational: false,
+                technicalDetails: nil,
+                revealURL: nil
+            )
+        default:
+            return ItemErrorPresentation(
+                title: command.failureTitle(for: itemName),
+                informativeText: error.localizedDescription,
+                isInformational: false,
+                technicalDetails: nil,
+                revealURL: nil
+            )
+        }
+    }
+
+    func makeItemErrorAlert(_ presentation: ItemErrorPresentation) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = "Choose another name"
-        alert.informativeText = "An item or its history already uses this name. Nothing will be replaced."
-        let field = NSTextField(string: name)
+        alert.alertStyle = presentation.isInformational ? .informational : .warning
+        alert.messageText = presentation.title
+        alert.informativeText = presentation.informativeText
+        if let details = presentation.technicalDetails {
+            let scroll = NSTextView.scrollableTextView()
+            scroll.frame.size = NSSize(width: 400, height: 84)
+            if let text = scroll.documentView as? NSTextView {
+                text.isEditable = false
+                text.isSelectable = true
+                text.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+                text.string = details
+            }
+            alert.accessoryView = scroll
+        }
+        alert.addButton(withTitle: "OK")
+        if let url = presentation.revealURL, FileManager.default.fileExists(atPath: url.path) {
+            alert.addButton(withTitle: "Show in Finder")
+        }
+        return alert
+    }
+
+    private func showItemError(
+        _ error: Error,
+        command: ItemCommand,
+        itemName: String,
+        destinationFolder: String?,
+        libraryRootURL: URL? = nil
+    ) {
+        let presentation = itemErrorPresentation(
+            for: error,
+            command: command,
+            itemName: itemName,
+            destinationFolder: destinationFolder,
+            libraryRootURL: libraryRootURL
+        )
+        let alert = makeItemErrorAlert(presentation)
+        let response = alert.runModal()
+        if response == .alertSecondButtonReturn, let url = presentation.revealURL,
+           FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    func copyNameAlert(suggested: String, conflict: ItemNameConflict) -> (alert: NSAlert, field: NSTextField) {
+        let alert = NSAlert()
+        alert.messageText = "Name the copy"
+        if conflict.isHistoryOnly {
+            let subject = conflict.conflictingPath == conflict.destinationPath
+                ? conflict.rejectedName
+                : conflict.conflictingPath
+            alert.informativeText = "Earlier review or reading history in Neon Ink still uses “\(subject)”. Nothing will be replaced."
+        } else if conflict.conflictingPath != conflict.destinationPath {
+            alert.informativeText = "“\(conflict.conflictingPath)” is already taken. Nothing will be replaced."
+        } else {
+            alert.informativeText = "“\(conflict.rejectedName)” is taken here. Nothing will be replaced."
+        }
+        let field = NSTextField(string: suggested)
         field.frame.size = NSSize(width: 320, height: 24)
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
-        alert.addButton(withTitle: "Continue")
+        alert.addButton(withTitle: "Copy")
         alert.addButton(withTitle: "Cancel")
+        return (alert, field)
+    }
+
+    private func askName(suggested: String, conflict: ItemNameConflict, window: NSWindow) async -> String? {
+        let (alert, field) = copyNameAlert(suggested: suggested, conflict: conflict)
         return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn ? field.stringValue : nil
+    }
+
+    func remainingLinksAlert(
+        plan: LibraryItemPlan,
+        rename: Bool,
+        remaining: [String],
+        failureReasons: [String: String],
+        pending: [String: [LinkImpact.Row]]
+    ) -> NSAlert {
+        let alert = NSAlert()
+        let destination = plan.destination ?? ""
+        if rename {
+            let newName = (destination as NSString).lastPathComponent
+            alert.messageText = "Renamed to “\(newName)”. We couldn’t update every selected link."
+        } else {
+            alert.messageText = "Moved to “\(destination)”. We couldn’t update every selected link."
+        }
+        alert.informativeText = "Check the notes below and update those links yourself."
+        let details = remaining.map { path in
+            let header = if let reason = failureReasons[path], !reason.isEmpty {
+                "\(path) — \(reason)"
+            } else {
+                path
+            }
+            let links = pending[path, default: []].map { $0.link + " → " + ($0.replacement ?? "") }
+            return ([header] + links).joined(separator: "\n")
+        }.joined(separator: "\n\n")
+        let scroll = NSTextView.scrollableTextView()
+        scroll.frame.size = NSSize(width: 420, height: 150)
+        if let text = scroll.documentView as? NSTextView {
+            text.isEditable = false
+            text.isSelectable = true
+            text.string = details
+        }
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "Open First Note")
+        alert.addButton(withTitle: "Close")
+        return alert
+    }
+
+    func handleTrashedWithoutUndo(plan: LibraryItemPlan, recovery: TrashRecovery?) async {
+        lastTrashedItem = nil
+        itemFeedback.receipt = nil
+        itemFeedback.recovery = nil
+        itemFeedback.pendingHighlight = nil
+        itemFeedback.pendingRestore = nil
+        itemFeedback.highlight = nil
+        remapSelection(plan, beforeTrash: recovery, presentUndoReceipt: false)
+        try? await reconcileItemChange(plan.library.id)
+        finishItemFeedback(plan.library.id)
     }
 
     func organize(_ id: DocumentID, action: LibraryItemPlan.Action, directory: String = "", rename: Bool = false) {
         guard !organizingItem, creation == nil, let library = library(for: id.libraryID) else { return }
-        if latestSnapshotsByLibrary[id.libraryID]?.isAwaitingContent(id) == true {
-            showBanner("Make “\(id.fileName)” available on this Mac before organizing it.", kind: .warning)
+        let command = ItemCommand(action: action, rename: rename)
+        let destinationFolder = directory.isEmpty ? libraryLabel(for: library.id) : directory
+        if let snapshot = latestSnapshotsByLibrary[id.libraryID], snapshot.isAwaitingContent(id) {
+            let isCloudOnly = snapshot.cloudDocuments[id] != nil
+            showBanner(offlineBannerMessage(fileName: id.fileName, command: command, isCloudOnly: isCloudOnly), kind: .warning)
             return
         }
-        guard let window = activateItemReader() else { return }
+        guard let window = activateItemReader(command: command, itemName: id.fileName) else { return }
         itemFeedback.pendingAnnouncement = nil
         organizingItem = true
         Task {
@@ -308,7 +671,7 @@ extension AppStore {
                 } else {
                     review = nil
                     while true {
-                        guard !name.unicodeScalars.contains("/") else { throw ItemOperationError.invalid }
+                        guard !name.unicodeScalars.contains("/") else { throw ItemOperationError.invalid(.containsSlash) }
                         let target = action == .trash ? nil : (directory.isEmpty ? name : directory + "/" + name)
                         do {
                             let candidate = try await Task.detached {
@@ -318,10 +681,32 @@ extension AppStore {
                             plan = candidate
                             break
                         } catch ItemOperationError.occupied {
+                            guard action == .copy else { throw ItemOperationError.occupied }
                             let folder = latestSnapshotsByLibrary[id.libraryID]?.documents[id] == nil
                             let ext = folder ? "" : (name as NSString).pathExtension
                             let base = folder ? name : (name as NSString).deletingPathExtension
-                            guard let value = await askName(base + " copy" + (ext.isEmpty ? "" : "." + ext), window: window) else { return }
+                            let suggested = base + " copy" + (ext.isEmpty ? "" : "." + ext)
+                            let conflict = ItemNameConflict(
+                                rejectedName: name,
+                                conflictingPath: target ?? name,
+                                destinationPath: target ?? name,
+                                isHistoryOnly: false
+                            )
+                            guard let value = await askName(suggested: suggested, conflict: conflict, window: window) else { return }
+                            name = value
+                        } catch let historyConflict as ItemHistoryConflict {
+                            guard action == .copy else { throw historyConflict }
+                            let folder = latestSnapshotsByLibrary[id.libraryID]?.documents[id] == nil
+                            let ext = folder ? "" : (name as NSString).pathExtension
+                            let base = folder ? name : (name as NSString).deletingPathExtension
+                            let suggested = base + " copy" + (ext.isEmpty ? "" : "." + ext)
+                            let conflict = ItemNameConflict(
+                                rejectedName: name,
+                                conflictingPath: historyConflict.path,
+                                destinationPath: historyConflict.destination,
+                                isHistoryOnly: !historyConflict.isExistingDocument
+                            )
+                            guard let value = await askName(suggested: suggested, conflict: conflict, window: window) else { return }
                             name = value
                         }
                     }
@@ -332,18 +717,34 @@ extension AppStore {
                 let state = persistence.fileURL
                 let recovery = action == .trash ? TrashRecovery(plan: plan, store: self) : nil
                 let remaining: [String]
+                let failureReasons: [String: String]
                 if let (impact, repairs) = review {
-                    remaining = try await commitReviewedMove(plan) { [self] openNote in
-                        try await performItemWrite(window: window, name: id.fileName) {
+                    let outcome = try await commitReviewedMoveOutcome(plan) { [self] openNote in
+                        try await performItemWrite(window: window, command: command, name: id.fileName) {
                             try impact.execute(repairs, stateURL: state, openNote: openNote)
                         }
                     }
+                    remaining = outcome.remaining
+                    failureReasons = outcome.failureReasons
                 } else {
-                    let receipt = try await performItemWrite(window: window, name: id.fileName) {
-                        try plan.execute(stateURL: state)
+                    do {
+                        let receipt = try await performItemWrite(window: window, command: command, name: id.fileName) {
+                            try plan.execute(stateURL: state)
+                        }
+                        if let receipt { lastTrashedItem = receipt }
+                    } catch ItemOperationError.noReceipt where action == .trash {
+                        await handleTrashedWithoutUndo(plan: plan, recovery: recovery)
+                        showItemError(
+                            ItemOperationError.noReceipt,
+                            command: .trash,
+                            itemName: id.fileName,
+                            destinationFolder: destinationFolder,
+                            libraryRootURL: library.rootURL
+                        )
+                        return
                     }
-                    if let receipt { lastTrashedItem = receipt }
                     remaining = []
+                    failureReasons = [:]
                 }
                 itemFeedback.receipt = nil
                 itemFeedback.pendingHighlight = nil
@@ -356,28 +757,27 @@ extension AppStore {
                 finishItemFeedback(id.libraryID)
                 itemFeedback.queueAnnouncement()
                 if !remaining.isEmpty {
-                    let alert = NSAlert()
-                    alert.messageText = "Moved to “\(plan.destination ?? "")”. Some links still need attention."
-                    alert.informativeText = "The move is complete. Check for edits, drafts or permission changes before updating these links manually."
                     let pending = review.map { $0.0.selected($0.1) } ?? [:]
-                    let details = remaining.map { path in
-                        let links = pending[path, default: []].map { $0.link + " → " + ($0.replacement ?? "") }
-                        return ([path] + links).joined(separator: "\n")
-                    }.joined(separator: "\n\n")
-                    let scroll = NSTextView.scrollableTextView()
-                    scroll.frame.size = NSSize(width: 400, height: 140)
-                    if let text = scroll.documentView as? NSTextView {
-                        text.isEditable = false
-                        text.string = details
-                    }
-                    alert.accessoryView = scroll
-                    alert.addButton(withTitle: "Open First Note")
-                    alert.addButton(withTitle: "Close")
+                    let alert = remainingLinksAlert(
+                        plan: plan,
+                        rename: rename,
+                        remaining: remaining,
+                        failureReasons: failureReasons,
+                        pending: pending
+                    )
                     if await alert.beginSheetModal(for: window) == .alertFirstButtonReturn {
                         openDocument(DocumentID(libraryID: id.libraryID, relativePath: remaining[0]), recordHistory: true)
                     }
                 }
-            } catch { showItemError(error) }
+            } catch {
+                showItemError(
+                    error,
+                    command: command,
+                    itemName: id.fileName,
+                    destinationFolder: destinationFolder,
+                    libraryRootURL: library.rootURL
+                )
+            }
         }
     }
 
@@ -386,16 +786,25 @@ extension AppStore {
     /// Only an explicit repair of the version in front of the writer can
     /// advance its read position. Leave unseen and already-unread notes alone.
     func commitReviewedMove(_ plan: LibraryItemPlan, execute: @escaping @MainActor (String?) async throws -> LinkImpact.MoveResult) async throws -> [String] {
+        try await commitReviewedMoveOutcome(plan, execute: execute).remaining
+    }
+
+    func commitReviewedMoveOutcome(
+        _ plan: LibraryItemPlan,
+        execute: @escaping @MainActor (String?) async throws -> LinkImpact.MoveResult
+    ) async throws -> (remaining: [String], failureReasons: [String: String]) {
         let libraryID = plan.library.id
         let open = currentDocumentID.flatMap { $0.libraryID == libraryID ? $0 : nil }
-        let task = Task {
+        let outcomeTask = Task<(remaining: [String], failureReasons: [String: String]), Error> {
             let result = try await execute(open?.relativePath)
             // Remap the selection before the monitor can discard the old folder.
             defer { remapSelection(plan) }
             guard let open, currentDocumentID == open, let saved = result.openNote,
                   saved.write.libraryID == open.libraryID, saved.write.path == open.relativePath,
                   let previous = saved.write.previousRevision, previous == currentDocumentRevision,
-                  let identity = saved.write.filesystemIdentity else { return result.remaining }
+                  let identity = saved.write.filesystemIdentity else {
+                return (result.remaining, result.failureReasons)
+            }
             let receipt = EditorSaveReceipt(revision: saved.write.revision, data: saved.data, identity: identity)
             // Mark Read keeps a comparison available from the menu. Dismissing
             // the banner doesn't mark it read. Prefer the actual read generation.
@@ -411,15 +820,18 @@ extension AppStore {
                 reloadCurrentDocumentPreservingAnchor(for: open, expectedRevision: saved.write.revision)
                 await loadTask?.value
             }
-            return result.remaining
+            return (result.remaining, result.failureReasons)
         }
-        pendingMove = (libraryID, task)
+        let trackedTask = Task<[String], Error> {
+            try await outcomeTask.value.remaining
+        }
+        pendingMove = (libraryID, trackedTask)
         defer { pendingMove = nil }
-        return try await task.value
+        return try await outcomeTask.value
     }
 
     private func performItemWrite<Result: Sendable>(
-        window: NSWindow, name: String, operation: @escaping @Sendable () throws -> Result
+        window: NSWindow, command: ItemCommand, name: String, operation: @escaping @Sendable () throws -> Result
     ) async throws -> Result {
         guard window.isKeyWindow, window.attachedSheet == nil else {
             throw ItemWarning(message: "Return to the library window and try again.")
@@ -433,7 +845,7 @@ extension AppStore {
             do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
             guard !Task.isCancelled, window.attachedSheet == nil else { return }
             let sheet = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 300, height: 70), styleMask: [.titled], backing: .buffered, defer: false)
-            sheet.title = "Organizing “\(name)”…"
+            sheet.title = command.progressTitle(for: name)
             let progress = NSProgressIndicator(frame: NSRect(x: 20, y: 25, width: 260, height: 18))
             progress.startAnimation(nil)
             sheet.contentView?.addSubview(progress)
@@ -455,7 +867,7 @@ extension AppStore {
               live.rootIdentity != nil else { throw ItemOperationError.changed }
         guard libraryRemovalBlocker(for: id) == nil,
               !(currentDocumentID?.libraryID == id && documentReview.state.operations.hasInFlightOperations), !pendingEditorSaves.keys.contains(where: { $0.libraryID == id }) else {
-            throw ItemWarning(message: "Finish editing and wait for saves to complete before organizing this library.")
+            throw ItemWarning(message: "Finish editing and wait for saves to complete before trying again.")
         }
     }
 
@@ -464,19 +876,22 @@ extension AppStore {
         let id = plan.library.id
         guard let snapshot = latestSnapshotsByLibrary[id], plan.matchesSnapshot(snapshot) else { throw ItemOperationError.changed }
         try await editorDraftStore.checkDrafts(for: plan, snapshot: snapshot)
-        guard plan.destination != nil else { return }
+        guard let destination = plan.destination else { return }
         guard let revisionReviewStore, let reviewInboxStore else {
-            throw ItemWarning(message: "Review history is unavailable. Check the review storage warning before organizing files.")
+            throw ItemWarning(message: "Review history is unavailable. Check the review storage warning before continuing.")
         }
         let notes = try await Set(privateNoteStore.allNotes(in: id).map(\.documentID))
         let threads = try await Set(sharedCommentStore.allThreads(in: id).map(\.documentID))
-        for path in plan.mapping.values where DocumentFormat.from(fileExtension: (path as NSString).pathExtension) != nil {
+        for path in plan.mapping.values.sorted() where DocumentFormat.from(fileExtension: (path as NSString).pathExtension) != nil {
             let target = DocumentID(libraryID: id, relativePath: path)
+            if snapshot.documents[target] != nil {
+                throw ItemHistoryConflict(path: path, destination: destination, isExistingDocument: true)
+            }
             let tracked = await revisionReviewStore.hasTrackedRecord(for: target)
             let review = await reviewInboxStore.documentState(for: target)
             guard !notes.contains(target), !threads.contains(target), tracked == false, review == nil,
-                  plan.library.readingPositions[path] == nil, snapshot.documents[target] == nil else {
-                throw ItemOperationError.occupied
+                  plan.library.readingPositions[path] == nil else {
+                throw ItemHistoryConflict(path: path, destination: destination, isExistingDocument: false)
             }
         }
     }
@@ -486,13 +901,16 @@ extension AppStore {
         let label = libraryLabel(for: plan.library.id)
         let source = label == plan.library.displayName ? plan.source : label + " / " + plan.source
         alert.messageText = "Move “\(source)” to Trash?"
-        alert.informativeText = "Undo restores files only, for the last item moved to Trash this session. Approvals, review baselines and Inbox requests may be lost. Shared comments stay hidden."
+        alert.informativeText = "Until you quit Neon Ink, you can undo the last move to Trash. Undo brings back files only. You may lose approvals, versions saved for comparison and Inbox requests. Shared comments stay hidden."
         if plan.isFolder, plan.paths.count <= 1 {
             alert.informativeText += "\n\nThis folder is empty."
         } else if plan.isFolder {
             let paths = plan.paths.dropFirst()
-            let count = paths.count == 1 ? "1 item" : "\(paths.count) items"
-            alert.informativeText += "\n\n\(count), including hidden and excluded files"
+            if paths.count == 1 {
+                alert.informativeText += "\n\n1 item will move to Trash. That includes any files Neon Ink normally skips."
+            } else {
+                alert.informativeText += "\n\nAll \(paths.count) items will move to Trash. That includes any files Neon Ink normally skips."
+            }
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 180))
             scroll.hasVerticalScroller = true
             let view = NSTextView(frame: scroll.bounds)
@@ -507,7 +925,7 @@ extension AppStore {
         return alert
     }
 
-    func remapSelection(_ plan: LibraryItemPlan, beforeTrash: TrashRecovery? = nil) {
+    func remapSelection(_ plan: LibraryItemPlan, beforeTrash: TrashRecovery? = nil, presentUndoReceipt: Bool = true) {
         let mapping = plan.mapping
         let id = plan.library.id
         if plan.isFolder, plan.action == .move {
@@ -518,7 +936,14 @@ extension AppStore {
             if let open = recovery.open, currentDocumentID == open {
                 clearActiveDocument()
             }
-            presentTrash(recovery)
+            if presentUndoReceipt {
+                presentTrash(recovery)
+            } else if recovery.returnToItem {
+                invalidateItemFocus()
+                selectedSidebar = recovery.remainingScope
+                expandDestination(libraryID: recovery.target.id.libraryID, directory: recovery.target.id.directoryPath)
+                itemFeedback.focusRequest = recovery.parentTarget
+            }
         }
         if let (token, copied) = LibraryTransfer.copied, copied.libraryID == id, plan.paths.contains(copied.relativePath) {
             LibraryTransfer.clipboard.copied = mapping[copied.relativePath].map { (token, DocumentID(libraryID: id, relativePath: $0)) }
@@ -563,7 +988,10 @@ extension AppStore {
 
     func undoTrash() {
         guard !organizingItem, creation == nil, let receipt = lastTrashedItem, let library = library(for: receipt.libraryID) else { return }
-        guard let window = activateItemReader() else { return }
+        let itemName = (receipt.source as NSString).lastPathComponent
+        let parentPath = (receipt.source as NSString).deletingLastPathComponent
+        let destinationFolder = parentPath.isEmpty ? libraryLabel(for: library.id) : parentPath
+        guard let window = activateItemReader(command: .restore, itemName: itemName) else { return }
         itemFeedback.pendingAnnouncement = nil
         organizingItem = true
         Task {
@@ -572,14 +1000,22 @@ extension AppStore {
                 try checkReady(library)
                 guard receipt.matches(library) else { throw ItemOperationError.changed }
                 let state = persistence.fileURL
-                try await performItemWrite(window: window, name: receipt.source) { try receipt.restore(stateURL: state) }
+                try await performItemWrite(window: window, command: .restore, name: itemName) { try receipt.restore(stateURL: state) }
                 lastTrashedItem = nil
                 itemFeedback.receipt = nil
                 itemFeedback.pendingRestore = itemFeedback.recovery
                 itemFeedback.recovery = nil
                 try await reconcileItemChange(library.id)
                 finishItemFeedback(library.id)
-            } catch { showItemError(error) }
+            } catch {
+                showItemError(
+                    error,
+                    command: .restore,
+                    itemName: itemName,
+                    destinationFolder: destinationFolder,
+                    libraryRootURL: library.rootURL
+                )
+            }
         }
     }
 }

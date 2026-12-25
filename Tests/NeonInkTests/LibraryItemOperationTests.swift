@@ -107,7 +107,9 @@ final class LibraryItemOperationTests: XCTestCase {
             let destination = directory + "/" + name
             for action in [LibraryItemPlan.Action.copy, .move] {
                 XCTAssertThrowsError(try LibraryItemPlan(library: record, source: name, action: action, destination: destination)) { error in
-                    guard case ItemOperationError.unsafe = error else { return XCTFail("Expected excluded destination, got \(error)") }
+                    guard case ItemOperationError.unsafeItem(let detail) = error, detail.reason == .excludedPath else {
+                        return XCTFail("Expected excluded destination, got \(error)")
+                    }
                 }
             }
             XCTAssertThrowsError(try PinnedFileAccess.validateDocumentPath(destination + ".md", exclusions: [pattern]))
@@ -180,5 +182,93 @@ final class LibraryItemOperationTests: XCTestCase {
         defer { chmod(directory.path, 0o755) }
         XCTAssertThrowsError(try LibraryItemPlan(library: library, source: "Field/Day", action: .copy, destination: "Copy"))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted(), ["Archive", "Field"])
+    }
+
+    func testInterruptedCopyReportsRemainingAndCleanedUpStagingFolders() throws {
+        struct SimulatedStop: LocalizedError {
+            var errorDescription: String? { "Disk write interrupted" }
+        }
+        let cleanedPlan = try LibraryItemPlan(library: library, source: "Field", action: .copy, destination: "Archive/Field")
+        XCTAssertThrowsError(try cleanedPlan.commit(stateURL: state, trashDirectory: nil, beforeCopyStep: { _ in
+            throw SimulatedStop()
+        })) { error in
+            guard case ItemOperationError.partial(let detail) = error else {
+                return XCTFail("Expected partial copy detail, got \(error)")
+            }
+            XCTAssertEqual(detail.destinationFolder, "Archive")
+            XCTAssertFalse(detail.stagingExists)
+            XCTAssertEqual(detail.underlyingDescription, "Disk write interrupted")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(detail.stagingRelativePath).path))
+        }
+
+        let remainingPlan = try LibraryItemPlan(library: library, source: "Field", action: .copy, destination: "Archive/Field")
+        var remainingStagingPath: String?
+        XCTAssertThrowsError(try remainingPlan.commit(stateURL: state, trashDirectory: nil, afterCopyFile: { _ in
+            throw SimulatedStop()
+        })) { error in
+            guard case ItemOperationError.partial(let detail) = error else {
+                return XCTFail("Expected partial copy detail, got \(error)")
+            }
+            XCTAssertEqual(detail.destinationFolder, "Archive")
+            XCTAssertTrue(detail.stagingExists)
+            XCTAssertEqual(detail.underlyingDescription, "Disk write interrupted")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(detail.stagingRelativePath).path))
+            remainingStagingPath = detail.stagingRelativePath
+        }
+        XCTAssertNotNil(remainingStagingPath)
+    }
+
+    func testMarkdownLinkAllowedWhileSymbolicLinkTriggersUnsafeDetail() throws {
+        try Data("See [Other](B.md) for notes.".utf8).write(to: root.appendingPathComponent("Field/Day/A.md"))
+        let cleanCopy = try LibraryItemPlan(library: library, source: "Field", action: .copy, destination: "Archive/Clean")
+        _ = try cleanCopy.execute(stateURL: state)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("Archive/Clean/Day/A.md").path))
+
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("Field/Shortcut.md"),
+            withDestinationURL: root.appendingPathComponent("Field/Day/A.md")
+        )
+        XCTAssertThrowsError(try LibraryItemPlan(library: library, source: "Field", action: .copy, destination: "Archive/WithLink")) { error in
+            guard case ItemOperationError.unsafeItem(let detail) = error else {
+                return XCTFail("Expected unsafe detail, got \(error)")
+            }
+            XCTAssertEqual(detail.sourcePath, "Field")
+            XCTAssertEqual(detail.offendingPath, "Field/Shortcut.md")
+            XCTAssertTrue(detail.isSourceFolder)
+            XCTAssertEqual(detail.reason, .symbolicLink)
+        }
+
+        XCTAssertThrowsError(try LibraryItemPlan(library: library, source: "Field/Shortcut.md", action: .copy, destination: "Archive/Shortcut.md")) { error in
+            guard case ItemOperationError.unsafeItem(let detail) = error else {
+                return XCTFail("Expected unsafe detail for single symlink, got \(error)")
+            }
+            XCTAssertEqual(detail.sourcePath, "Field/Shortcut.md")
+            XCTAssertFalse(detail.isSourceFolder)
+            XCTAssertEqual(detail.reason, .symbolicLink)
+        }
+    }
+
+    func testInvalidPathReasonsAreSpecific() throws {
+        XCTAssertThrowsError(try LibraryItemPlan(library: library, source: "Field", action: .move, destination: "Field/Day/Sub")) { error in
+            guard case ItemOperationError.invalid(.insideSelf("Field")) = error else {
+                return XCTFail("Expected insideSelf, got \(error)")
+            }
+        }
+        XCTAssertThrowsError(try LibraryItemPlan(library: library, source: "Field/Day/A.md", action: .move, destination: "Field/Day/.Hidden.md")) { error in
+            guard case ItemOperationError.invalid(.leadingDot) = error else {
+                return XCTFail("Expected leadingDot, got \(error)")
+            }
+        }
+        let longName = String(repeating: "a", count: 260) + ".md"
+        XCTAssertThrowsError(try LibraryItemPlan(library: library, source: "Field/Day/A.md", action: .move, destination: "Field/Day/\(longName)")) { error in
+            guard case ItemOperationError.invalid(.nameTooLong) = error else {
+                return XCTFail("Expected nameTooLong, got \(error)")
+            }
+        }
+        XCTAssertThrowsError(try LibraryItemPlan(library: library, source: "Field/Day/A.md", action: .move, destination: "Field/Day/A.txt")) { error in
+            guard case ItemOperationError.invalid(.extensionChanged("md")) = error else {
+                return XCTFail("Expected extensionChanged, got \(error)")
+            }
+        }
     }
 }
