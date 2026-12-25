@@ -121,6 +121,7 @@ public struct LibrarySnapshotScanner: Sendable {
         library: LibraryRecord, cache: RevisionCache?
     ) -> Result<LibrarySnapshot, LibraryScanError> {
         guard !Task.isCancelled else { return .failure(.cancelled) }
+        let scanStartedAt = Date()
 
         let canonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL)
         beforeOpenRootForTesting?()
@@ -231,7 +232,9 @@ public struct LibrarySnapshotScanner: Sendable {
             }
 
             do {
-                documents[item.id] = try scanDocument(item, from: openedFile, reusing: cache)
+                var document = try scanDocument(item, from: openedFile, reusing: cache)
+                document.isUbiquitous = metadata.isUbiquitous
+                documents[item.id] = document
             } catch LibraryScanError.cancelled {
                 return .failure(.cancelled)
             } catch {
@@ -261,6 +264,7 @@ public struct LibrarySnapshotScanner: Sendable {
             libraryID: library.id,
             rootPath: canonicalRoot.path,
             capturedAt: Date(),
+            scanStartedAt: scanStartedAt,
             documents: documents,
             scannedRootIdentity: pinnedRoot.identity
         )

@@ -66,6 +66,7 @@ final class LibraryItemLifecycleTests: XCTestCase {
         let scanner = LibrarySnapshotScanner()
         let initial = try await scanner.scanSnapshot(for: library).get()
         await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
+        store.toggleFavorite(old)
         store.documentsCursor = old
         let draft = EditorDraft(documentID: old, baseRawData: data, editedText: "Trail map")
         _ = try await store.editorDraftStore.save(draft)
@@ -108,6 +109,8 @@ final class LibraryItemLifecycleTests: XCTestCase {
         await store.applySuccessfulSnapshot(outcome.snapshot, reconciliation: outcome.reconciliation, isInitialBaseline: false)
         XCTAssertEqual(store.selectedSidebar, .folder(libraryID: library.id, relativePath: "Hikes/Day"))
         XCTAssertEqual(store.documentsCursor, moved)
+        XCTAssertTrue(store.isFavorite(moved))
+        XCTAssertFalse(store.isFavorite(copied))
         XCTAssertEqual(store.library(for: library.id)?.readingPositions[moved.relativePath], position)
         XCTAssertNil(store.library(for: library.id)?.readingPositions[copied.relativePath])
         let drafts = await store.editorDraftStore.listDrafts(forLibraryID: library.id)

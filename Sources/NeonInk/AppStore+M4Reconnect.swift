@@ -457,6 +457,7 @@ extension AppStore {
         clearBlockedMismatchedRootState(for: libraryID)
         libraries[index].pendingReviewReset = queueAlreadyReset ? .inboxOnly : .queueAndInbox
         cleanReplacementResetState[libraryID] = .needsReviewResetAndBaseline
+        discardFavorites(in: libraryID)
         if currentDocumentID?.libraryID == libraryID || loadedDocument?.id.libraryID == libraryID {
             clearActiveDocument()
         }

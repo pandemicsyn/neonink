@@ -121,6 +121,8 @@ public struct DocumentSnapshot: Hashable, Identifiable, Sendable {
     /// Stable lowercase 64-character SHA-256 hex digest of the raw file bytes.
     public let revision: String
     public let filesystemIdentity: FilesystemIdentity?
+    /// Provider status observed during this scan, even on a revision cache hit.
+    var isUbiquitous = false
     /// Only set for a stable read or validated cache hit.
     var fileVersion: DocumentFileVersion?
 
@@ -159,6 +161,8 @@ public struct LibrarySnapshot: Equatable, Sendable {
     var scannedExclusions: [String]?
     public let libraryID: UUID
     public let rootPath: String
+    /// Discovery can overlap a move that completes before capturedAt.
+    package let scanStartedAt: Date
     public let capturedAt: Date
     public let documents: [DocumentID: DocumentSnapshot]
     /// Name-only inventory. No revision until downloaded.
@@ -260,12 +264,14 @@ public struct LibrarySnapshot: Equatable, Sendable {
         libraryID: UUID,
         rootPath: String,
         capturedAt: Date = Date(),
+        scanStartedAt: Date? = nil,
         documents: [DocumentID: DocumentSnapshot],
         scannedRootIdentity: FilesystemIdentity? = nil
     ) {
         self.scannedRootIdentity = scannedRootIdentity
         self.libraryID = libraryID
         self.rootPath = rootPath
+        self.scanStartedAt = scanStartedAt ?? capturedAt
         self.capturedAt = capturedAt
         self.documents = documents
     }
