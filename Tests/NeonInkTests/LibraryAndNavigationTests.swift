@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import NeonInkCore
 import XCTest
@@ -53,7 +52,7 @@ final class LibraryAndNavigationTests: XCTestCase {
 
             if values.isSymbolicLink == true {
                 let destination = try FileManager.default.destinationOfSymbolicLink(atPath: url.path)
-                let digest = SHA256.hash(data: Data(destination.utf8)).map { String(format: "%02x", $0) }.joined()
+                let digest = DocumentRevisionHasher.sha256Hex(data: Data(destination.utf8))
                 inventory[relPath] = DirectoryEntrySnapshot(isDirectory: false, size: Int64(destination.utf8.count), sha256Hex: "symlink:\(digest)")
                 enumerator.skipDescendants()
                 continue
@@ -63,7 +62,7 @@ final class LibraryAndNavigationTests: XCTestCase {
                 inventory[relPath] = DirectoryEntrySnapshot(isDirectory: true, size: 0, sha256Hex: nil)
             } else {
                 let data = try Data(contentsOf: url)
-                let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                let digest = DocumentRevisionHasher.sha256Hex(data: data)
                 inventory[relPath] = DirectoryEntrySnapshot(
                     isDirectory: false,
                     size: Int64(data.count),

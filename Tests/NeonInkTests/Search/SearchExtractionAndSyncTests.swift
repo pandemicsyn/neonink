@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 @testable import NeonInkCore
 import SQLite3
@@ -221,7 +220,7 @@ struct SearchExtractionAndSyncTests {
 
             if values.isSymbolicLink == true {
                 let dest = try FileManager.default.destinationOfSymbolicLink(atPath: url.path)
-                let digest = SHA256.hash(data: Data(dest.utf8)).map { String(format: "%02x", $0) }.joined()
+                let digest = DocumentRevisionHasher.sha256Hex(data: Data(dest.utf8))
                 inventory[relPath] = DirectoryEntrySnapshot(isDirectory: false, size: Int64(dest.utf8.count), sha256Hex: "symlink:\(digest)")
                 enumerator.skipDescendants()
                 continue
@@ -231,7 +230,7 @@ struct SearchExtractionAndSyncTests {
                 inventory[relPath] = DirectoryEntrySnapshot(isDirectory: true, size: 0, sha256Hex: nil)
             } else {
                 let data = try Data(contentsOf: url)
-                let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                let digest = DocumentRevisionHasher.sha256Hex(data: data)
                 inventory[relPath] = DirectoryEntrySnapshot(isDirectory: false, size: Int64(data.count), sha256Hex: digest)
             }
         }

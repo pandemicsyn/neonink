@@ -1,5 +1,4 @@
 import AppKit
-import CryptoKit
 import Foundation
 import MarkdownKit
 @testable import NeonInk
@@ -32,7 +31,7 @@ final class PassageSelectionBridgeTests: XCTestCase {
 
     private func sha256Hex(of url: URL) throws -> String {
         let data = try Data(contentsOf: url)
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return DocumentRevisionHasher.sha256Hex(data: data)
     }
 
     private func makeThemeSnapshot() -> ResolvedThemeSnapshot {
