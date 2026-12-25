@@ -45,12 +45,12 @@ struct VaultPreview: Sendable {
     struct Recovery: Equatable, Sendable {
         let headline: String
         let path: String?
-        let guidance: String?
+        let guidance: String
         let revealURL: URL?
         let additionalPaths: [String]
 
         var announcement: String {
-            [headline, guidance].compactMap { $0 }.joined(separator: " ")
+            [headline, path, guidance].compactMap { $0 }.joined(separator: " ")
         }
     }
 
@@ -247,12 +247,12 @@ struct VaultPreview: Sendable {
         }
     }
 
-    var documentSummary: String {
+    var documentSummary: String? {
         let md = markdown == 1 ? "1 Markdown note" : "\(markdown) Markdown notes"
         let htmlText = html == 1 ? "1 HTML file" : "\(html) HTML files"
         switch (markdown > 0, html > 0) {
         case (false, false):
-            return "No Markdown or HTML files found."
+            return unavailable.isEmpty && problem == nil ? "No Markdown or HTML files found." : nil
         case (true, false):
             return md
         case (false, true):
@@ -285,23 +285,18 @@ struct VaultPreview: Sendable {
     var recovery: Recovery? {
         if let problem { return problem }
         guard let first = firstRequired else { return nil }
-        let itemName = first.reveal.lastPathComponent.isEmpty ? first.path : first.reveal.lastPathComponent
-        let additional = Array(unavailable.dropFirst())
+        var headline = "We can’t add this vault yet."
+        var guidance = "In Finder, check that it’s downloaded and you can open it. Then choose Check Again."
         if case .existing(let overlap) = destination {
-            return Recovery(
-                headline: attention,
-                path: first.path,
-                guidance: "Open “\(itemName)” in Finder and check that it’s downloaded and you can read it, then choose Check Again. You can still open “\(overlap.existingLibrary.displayName)”.",
-                revealURL: first.reveal,
-                additionalPaths: additional
-            )
+            headline = attention
+            guidance += " You can still open “\(overlap.existingLibrary.displayName)”."
         }
         return Recovery(
-            headline: "We can’t add this vault yet.",
+            headline: headline,
             path: first.path,
-            guidance: "Open “\(itemName)” in Finder and check that it’s downloaded and you can read it. Then choose Check Again.",
+            guidance: guidance,
             revealURL: first.reveal,
-            additionalPaths: additional
+            additionalPaths: Array(unavailable.dropFirst())
         )
     }
 

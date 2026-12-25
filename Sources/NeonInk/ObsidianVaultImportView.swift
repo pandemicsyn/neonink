@@ -177,7 +177,9 @@ struct ObsidianVaultImportView: View {
                 coverage(overlap, result)
             }
             if result.problem == nil, showsCounts(result) {
-                Label(result.documentSummary, systemImage: "doc.text")
+                if let summary = result.documentSummary {
+                    Label(summary, systemImage: "doc.text")
+                }
                 if let cloudSummary = result.cloudDocumentsSummary {
                     Label(cloudSummary, systemImage: "icloud.and.arrow.down")
                 }
@@ -209,9 +211,7 @@ struct ObsidianVaultImportView: View {
             if let path = recovery.path {
                 Text(path).lineLimit(2).truncationMode(.middle).help(path).textSelection(.enabled)
             }
-            if let guidance = recovery.guidance {
-                Text(guidance).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+            Text(recovery.guidance).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 if let url = recovery.revealURL {
                     Button("Show in Finder") {

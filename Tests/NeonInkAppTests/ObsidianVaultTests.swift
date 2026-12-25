@@ -299,11 +299,13 @@ struct ObsidianVaultTests {
             $0.lastPathComponent != "Draft.md" && $0.lastPathComponent != "Restricted"
         }
         #expect(blocked.destination == nil)
+        #expect(blocked.documentSummary == nil)
+        #expect(blocked.recovery?.announcement.contains("Draft.md") == true)
         #expect(blocked.recovery?.headline == "We can’t add this vault yet.")
         #expect(blocked.recovery?.path == "Draft.md")
         #expect(
             blocked.recovery?.guidance
-                == "Open “Draft.md” in Finder and check that it’s downloaded and you can read it. Then choose Check Again."
+                == "In Finder, check that it’s downloaded and you can open it. Then choose Check Again."
         )
         #expect(blocked.recovery?.additionalPaths == ["Restricted"])
 
@@ -328,7 +330,7 @@ struct ObsidianVaultTests {
         #expect(existingPreview.recovery?.headline == "1 item couldn’t be read")
         #expect(
             existingPreview.recovery?.guidance
-                == "Open “Restricted” in Finder and check that it’s downloaded and you can read it, then choose Check Again. You can still open “Field Notes”."
+                == "In Finder, check that it’s downloaded and you can open it. Then choose Check Again. You can still open “Field Notes”."
         )
     }
 
@@ -351,6 +353,7 @@ struct ObsidianVaultTests {
         defer { store.shutdownMonitoring() }
         let library = try #require(store.addLibrary(url: inner))
         await store.lastMonitoringTask?.value
+        await store.lastSearchSyncTask?.value
         #expect(store.updateLibraryExclusions(id: library.id, exclusions: ["Drafts"]))
         #expect(store.setMCPAccessLevel(.readWrite, for: library.id))
 
@@ -374,5 +377,8 @@ struct ObsidianVaultTests {
         #expect(store.libraries.first?.exclusions == ["Drafts"])
         #expect(store.mcpAccessLevel(for: library.id) == .readWrite)
         #expect(store.selectedSidebar == .library(library.id))
+        await store.lastMonitoringTask?.value
+        await store.lastSearchSyncTask?.value
+        store.saveImmediately()
     }
 }

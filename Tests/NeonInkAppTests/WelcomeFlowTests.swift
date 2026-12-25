@@ -95,11 +95,13 @@ final class WelcomeFlowTests: XCTestCase {
         defer { store.shutdownMonitoring() }
         let library = try XCTUnwrap(store.addLibrary(url: libraryRoot))
         await store.lastMonitoringTask?.value
+        await store.lastSearchSyncTask?.value
 
         // W06: Adding a second library while another is shared leaves the new library with access off.
         XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
         let separate = try XCTUnwrap(store.addLibrary(url: separateRoot))
         await store.lastMonitoringTask?.value
+        await store.lastSearchSyncTask?.value
         XCTAssertEqual(store.mcpAccessLevel(for: library.id), .readWrite)
         XCTAssertEqual(store.mcpAccessLevel(for: separate.id), .off)
 
@@ -147,5 +149,6 @@ final class WelcomeFlowTests: XCTestCase {
             store.statusBanner?.message,
             "We couldn’t open “Missing Notes”. Check that you can open it in Finder, then try again."
         )
+        store.saveImmediately()
     }
 }
