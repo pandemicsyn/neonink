@@ -34,7 +34,7 @@ final class LibraryReconciliationGuardTests: XCTestCase {
         return (store, library, next)
     }
 
-    func testSupersededReplacementCannotClearTheNewRootsInbox() async throws {
+    func testSupersededReplacementCannotClearTheNewRootsQueueOrInbox() async throws {
         let (store, library, next) = try makeLibraries()
         defer { store.shutdownMonitoring() }
         let inbox = try XCTUnwrap(store.reviewInboxStore)
@@ -43,10 +43,12 @@ final class LibraryReconciliationGuardTests: XCTestCase {
         _ = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: scan))
 
         // The previous reset is queued on the main actor. Rebind before it can run.
-        store.clearStaleStateAfterCleanRootReplacement(for: library.id, restartMonitor: false, queueAlreadyReset: true)
+        store.clearStaleStateAfterCleanRootReplacement(for: library.id, restartMonitor: false)
         let reset = try XCTUnwrap(store.cleanReplacementResetTasks[library.id])
         store.libraries = [next]
+        XCTAssertTrue(try store.mcpReviewQueue.submit(library: next, path: "Plan.md", revision: String(repeating: "a", count: 64)))
         await reset.value
+        XCTAssertEqual(try store.mcpReviewQueue.pendingRequests(forLibraryID: next.id).map(\.path), ["Plan.md"])
         let state = await inbox.documentState(for: DocumentID(libraryID: library.id, relativePath: "Plan.md"))
         XCTAssertNotNil(state)
     }

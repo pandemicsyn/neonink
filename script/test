@@ -155,6 +155,12 @@ def discover_xctest_suites(tests_dir: Path, target: str) -> list[tuple[str, floa
     if not xctest_classes:
         return None
 
+    # A shared base can have no tests of its own. Let XCTest discover
+    # inherited and extension methods instead of scheduling an empty shard.
+    if any(base in xctest_classes and not method_counts.get(base)
+           for child in xctest_classes for base in parents[child]):
+        return None
+
     weighted: list[tuple[str, float]] = []
     for cls_name in sorted(xctest_classes):
         spec = f"{target}.{cls_name}"

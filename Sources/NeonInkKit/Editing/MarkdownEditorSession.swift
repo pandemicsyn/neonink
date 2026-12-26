@@ -3169,22 +3169,6 @@ private extension EditorDraftStore {
         return try discard(for: id, upToVersion: upToVersion)
     }
 
-    /// Coalesced writes can skip versions. Even a higher proposed version must
-    /// not replace a record written by another editor since our last save.
-    func saveEditorDraft(_ draft: EditorDraft, ownedVersion: UInt64?) throws -> EditorDraftSaveOutcome {
-        if ownedVersion == nil || nextVersion(for: draft.documentID) - 1 != ownedVersion {
-            switch loadResult(for: draft.documentID) {
-            case .missing:
-                break
-            case .loaded(let current):
-                guard current.version == ownedVersion else { return .ignoredStale(currentVersion: current.version) }
-            case .invalid(let reason):
-                throw EditorDraftStoreError.invalidDraft(reason)
-            }
-        }
-        return try save(draft)
-    }
-
     func renameEditorDrafts(
         _ renames: [DocumentID: DocumentID], activeID: DocumentID?, ownedVersion: UInt64?, updatedAt: Date
     ) throws -> (outcomes: [DocumentID: EditorDraftRelocateOutcome], verifiedVersion: UInt64?) {

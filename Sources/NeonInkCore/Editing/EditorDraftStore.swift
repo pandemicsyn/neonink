@@ -371,6 +371,21 @@ public actor EditorDraftStore {
 
     // MARK: - Saving & Discarding
 
+    /// A cached version floor survives deletion and unreadable replacements.
+    /// Check the actual slot before allowing a coalesced editor write.
+    package func saveEditorDraft(_ draft: EditorDraft, ownedVersion: UInt64?) throws -> EditorDraftSaveOutcome {
+        try ensureDraftRecovery()
+        switch inspectDraftMetadata(for: draft.documentID) {
+        case .missing:
+            break
+        case .valid(let current):
+            guard current.version == ownedVersion else { return .ignoredStale(currentVersion: current.version) }
+        case .invalid(let reason):
+            throw EditorDraftStoreError.invalidDraft(reason)
+        }
+        return try save(draft)
+    }
+
     /// Atomically persists `draft` if its `version` is strictly newer than the latest persisted
     /// or discarded version for `draft.documentID`.
     /// Validates structural integrity, UTF-8 base validity, and exact SHA-256 match before writing,

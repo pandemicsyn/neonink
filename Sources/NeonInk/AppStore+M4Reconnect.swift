@@ -487,6 +487,8 @@ extension AppStore {
             defer {
                 if !Task.isCancelled { self.cleanReplacementResetTasks[libraryID] = nil }
             }
+            guard self.monitoringGeneration == generation,
+                  let registered = self.library(for: libraryID), registered.rootIdentity == identity else { return }
             do {
                 if !queueAlreadyReset {
                     try await Task.detached(priority: .utility) {

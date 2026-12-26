@@ -39,6 +39,21 @@ final class EditorDraftOwnershipTests: XCTestCase {
         XCTAssertEqual(editor.text, "Replacement")
     }
 
+    func testOwnedVersionCannotOverwriteUnreadableReplacement() async throws {
+        let (editor, id, _) = try await openEditor()
+        editor.updateText("First edit")
+        let persisted = await editor.flushDraft()
+        XCTAssertTrue(persisted)
+        let slot = editor.draftStore.draftFileURL(for: id)
+        let replacement = Data("Unreadable replacement".utf8)
+        try replacement.write(to: slot, options: .atomic)
+        editor.updateText("Second edit")
+        let saved = await editor.flushDraft()
+        XCTAssertFalse(saved)
+        XCTAssertEqual(try Data(contentsOf: slot), replacement)
+        XCTAssertEqual(editor.text, "Second edit")
+    }
+
     func testRetryAfterStaleWriteCannotReplaceAnotherEditorsDraft() async throws {
         let (editor, id, _) = try await openEditor()
         try await editor.draftStore.save(EditorDraft(documentID: id, baseRawData: Data("Original".utf8), editedText: "Other", version: 4))

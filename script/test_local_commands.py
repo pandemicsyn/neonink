@@ -232,6 +232,8 @@ class LocalCommandsTests(unittest.TestCase):
         (tdir / "Child.swift").write_text(
             "package final class ChildTests: SharedBase {\n    func testOne() {}\n}\n", encoding="utf-8"
         )
+        self.assertIsNone(TEST_MOD.discover_xctest_suites(self.repo / "Tests", "NeonInkTests"))
+        (tdir / "Base.swift").write_text("class SharedBase: XCTestCase {\n    func testShared() {}\n}\n", encoding="utf-8")
         suites = TEST_MOD.discover_xctest_suites(self.repo / "Tests", "NeonInkTests")
         self.assertIsNotNone(suites)
         self.assertEqual([s for s, _ in suites], ["NeonInkTests.ChildTests", "NeonInkTests.SharedBase"])
