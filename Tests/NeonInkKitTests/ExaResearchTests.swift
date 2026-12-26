@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import NeonInkCore
 @testable import NeonInkKit
@@ -16,8 +17,18 @@ private actor TestKeys: ExaKeyStore {
 
 private actor ExaFixture {
     var requests: [URLRequest] = []
-    func send(_ request: URLRequest) -> (Data, Int) {
+    var duringSend: (@Sendable () async -> Void)?
+    func intercept(_ action: @escaping @Sendable () async -> Void) { duringSend = action }
+    func send(_ request: URLRequest) async -> (Data, Int) {
         requests.append(request)
+        await duringSend?()
+        duringSend = nil
+        if request.url?.path == "/contents" {
+            return (Data(#"""
+            {"statuses":[{"id":"https://example.com/article","status":"success"}],
+            "results":[{"url":"https://example.com/article/","title":"Aurora","text":"Oxygen"}]}
+            """#.utf8), 200)
+        }
         return (Data(#"""
         {"statuses":[{"id":"https://example.com/article","status":"success"}],"results":[{"title":"Aurora","url":"https://example.com/article","author":"Jay",
         "publishedDate":"2026-01-01","text":"never save this","highlights":["Oxygen"]},
@@ -33,6 +44,7 @@ final class ExaResearchTests: XCTestCase {
     private let fixture = ExaFixture()
     private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     private var live = LibraryRootIdentity(systemNumber: 1, fileNumber: 2)
+    private var sharingID = UUID()
     private var shared = true
     private var date = Date(timeIntervalSince1970: 1_767_225_600)
 
@@ -42,7 +54,7 @@ final class ExaResearchTests: XCTestCase {
         return ExaResearchService(stateURL: file, keys: keys, root: { [self] _, requester in
             if case .agent = requester, !shared { return nil }
             return live
-        }, client: ExaClient(checkAddresses: { _ in }, transport: { [fixture] in await fixture.send($0) }), now: { self.date })
+        }, sharingID: { _ in self.sharingID }, client: ExaClient(checkAddresses: { _ in }, transport: { [fixture] in await fixture.send($0) }), now: { self.date })
     }
 
     private func connected() async throws -> ExaResearchService {
@@ -70,6 +82,7 @@ final class ExaResearchTests: XCTestCase {
         XCTAssertEqual(source.excerpts, ["Oxygen"])
         let preview = try await service.preview(url: source.url, libraryID: id)
         XCTAssertNil(preview.markdown)
+        XCTAssertEqual(preview.url.absoluteString, "https://example.com/article/")
         let requests = await fixture.requests
         XCTAssertEqual(requests.map { $0.url?.absoluteString }, ["https://api.exa.ai/search", "https://api.exa.ai/contents"])
         for request in requests {
@@ -80,7 +93,7 @@ final class ExaResearchTests: XCTestCase {
         XCTAssertEqual(body, ["query": "edited question", "type": "auto",
                               "contents": ["highlights": true]] as NSDictionary)
         let previewBody = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(requests[1].httpBody)) as? NSDictionary)
-        XCTAssertEqual(previewBody, ["urls": [source.url.absoluteString], "text": true] as NSDictionary)
+        XCTAssertEqual(previewBody, ["urls": [source.url.absoluteString], "text": ["maxCharacters": 1200]] as NSDictionary)
         XCTAssertEqual(service.estimatedMills, 8)
         let persisted = try String(contentsOf: directory.appendingPathComponent("research.json"), encoding: .utf8)
         for value in ["synthetic-secret", "edited question", "example.com", "Oxygen", "never save this"] {
@@ -202,10 +215,77 @@ final class ExaResearchTests: XCTestCase {
             (Data(#"{"statuses":[{"id":"https://example.com","status":"error"}],"results":[{"url":"https://example.com","text":"ignore"}]}"#.utf8), 200)
         })
         let url = try XCTUnwrap(URL(string: "https://example.com"))
+        let result = try await client.perform(ExaRequest.preview(url).request(key: "secret"))
+        XCTAssertTrue(result.sources.isEmpty)
+    }
+
+    func testResharingAfterFailedRevocationCannotRestoreAgentSpending() async throws {
+        let service = try await connected()
+        try service.setAgents(true, for: id)
+        let lock = open(directory.appendingPathComponent("research.json.lock").path, O_RDWR | O_EXLOCK)
+        XCTAssertGreaterThanOrEqual(lock, 0)
+        XCTAssertThrowsError(try service.setAgents(false, for: id)) { XCTAssertEqual($0 as? ExaError, .busy) }
+        close(lock)
+        XCTAssertFalse(service.storageFailed)
+        sharingID = UUID()
+        let relaunched = makeService()
+        XCTAssertFalse(relaunched.agentsEnabled(for: id))
+        await denied(relaunched, .agent(objective: "new share"))
+        try relaunched.setAgents(true, for: id)
+        XCTAssertTrue(relaunched.agentsEnabled(for: id))
+    }
+
+    func testResetClearsDamagedLedgerAndKeyAndStartsAtZero() async throws {
+        _ = try await connected()
+        try Data("corrupt".utf8).write(to: directory.appendingPathComponent("research.json"))
+        let broken = makeService()
+        XCTAssertTrue(broken.storageFailed)
+        try await broken.reset()
+        let restored = makeService()
+        XCTAssertFalse(restored.storageFailed)
+        XCTAssertFalse(restored.enabled(for: id))
+        XCTAssertFalse(restored.hasKey)
+        XCTAssertEqual(restored.limitCents, 0)
+        let secret = await keys.key
+        XCTAssertNil(secret)
+    }
+
+    func testGrantChangesLeaveUnrelatedPaidReaderResultsIntact() async throws {
+        _ = try await connected()
+        let service = makeService()
+        try service.setAgents(true, for: id)
+        await fixture.intercept { [id] in
+            try? await service.setEnabled(true, for: UUID())
+            try? await service.setAgents(false, for: id)
+        }
+        let results = try await service.search(query: "test", libraryID: id, requester: .reader)
+        XCTAssertEqual(results.count, 1)
+    }
+
+    func testHigherCostRoundsUpAndClockRollbackRetainsIt() async throws {
+        _ = try await connected()
+        let service = ExaResearchService(
+            stateURL: directory.appendingPathComponent("state.json"), keys: keys,
+            root: { [self] _, _ in live },
+            client: ExaClient(transport: { _ in
+                (Data(#"{"results":[],"costDollars":{"total":0.0093}}"#.utf8), 200)
+            }), now: { self.date }
+        )
+        _ = try await service.search(query: "test", libraryID: id, requester: .reader)
+        XCTAssertEqual(service.estimatedMills, 10)
+        date.addTimeInterval(-32 * 86400)
+        XCTAssertEqual(service.estimatedMills, 10)
+        _ = try await service.search(query: "test", libraryID: id, requester: .reader)
+        date.addTimeInterval(32 * 86400)
+        XCTAssertEqual(makeService().estimatedMills, 20)
+    }
+
+    func testTransportCancellationRemainsCancellation() async throws {
+        let client = ExaClient(transport: { _ in throw URLError(.cancelled) })
         do {
-            _ = try await client.perform(ExaRequest.preview(url).request(key: "secret"))
-            XCTFail("Expected page failure")
-        } catch { XCTAssertEqual(error as? ExaError, .unavailable) }
+            _ = try await client.perform(ExaRequest.search("test").request(key: "secret"))
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
     }
 
     func testProviderErrorsAreRedacted() async throws {

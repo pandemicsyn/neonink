@@ -14,7 +14,9 @@ extension AppStore {
 
     func makeResearchService() -> ExaResearchService {
         let file = persistence.fileURL
-        return ExaResearchService(stateURL: file, keys: ExaKeychain(file: file)) { [weak self] id, requester in
+        return ExaResearchService(stateURL: file, keys: ExaKeychain(file: file), sharingID: { [mcpAccessStore] id in
+            try? mcpAccessStore.sharingID(for: id)
+        }) { [weak self] id, requester in
             guard let self, let library = library(for: id), !offlineLibraryIDs.contains(id),
                   let live = LibraryRootIdentity.capture(at: library.rootURL),
                   library.rootIdentity?.matches(live) != false else { return nil }

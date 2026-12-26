@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ResearchSettingsView: View {
     let store: AppStore
+    @State private var confirmingReset = false
     @State private var key = ""
     @State private var limit = ""
     @State private var message: String?
@@ -18,13 +19,30 @@ struct ResearchSettingsView: View {
                     .foregroundStyle(.secondary)
                 if service.storageFailed {
                     Text(ExaError.storage.localizedDescription).foregroundStyle(.red)
-                } else if let message {
+                }
+                if let message {
                     Text(message).foregroundStyle(.red)
                 }
                 card("Exa API key") {
-                    if service.hasKey || service.storageFailed {
+                    if service.storageFailed {
+                        Button("Reset Research Settings…", role: .destructive) { confirmingReset = true }
+                            .alert("Reset Research settings?", isPresented: $confirmingReset) {
+                                Button("Cancel", role: .cancel) {}
+                                Button("Reset", role: .destructive) {
+                                    Task {
+                                        do {
+                                            try await service.reset()
+                                            resetLimit()
+                                            message = nil
+                                        } catch { message = error.localizedDescription }
+                                    }
+                                }
+                            } message: {
+                                Text("This removes the Exa key, turns off research for all libraries and agents, and clears the spending estimate. The monthly limit will be zero. Charges from Exa still apply.")
+                            }
+                    } else if service.hasKey {
                         HStack {
-                            Label(service.hasKey ? "Saved in Keychain" : "Key status unknown", systemImage: "key")
+                            Label("Saved in Keychain", systemImage: "key")
                             Spacer()
                             Button("Remove Key", role: .destructive) { changeKey(nil) }
                         }
@@ -54,7 +72,7 @@ struct ResearchSettingsView: View {
                         }
                         if spent >= budget { Text("Paid requests are paused.").fontWeight(.medium) }
                     }
-                    detail("This Mac shares one limit across libraries and agents. Searches count as $0.007 and previews as $0.001, even if a request fails. Estimates reset on the first of each month (UTC). Exa’s bill may differ.")
+                    detail("This Mac shares one limit across libraries and agents. We count at least $0.007 per search and $0.001 per preview, even if the request fails. Estimates reset on the first of each month (UTC). Exa’s bill may differ.")
                 }.disabled(service.storageFailed)
                 card("Libraries") {
                     if store.libraries.isEmpty { detail("Add a library to choose where to use Exa.") }
@@ -88,7 +106,7 @@ struct ResearchSettingsView: View {
             }))
             .accessibilityLabel("Let agents spend my Exa credits in \(library.displayName)")
             .disabled(!shared && !service.agentsEnabled(for: id))
-            detail(shared ? "Any connected agent with access to this library can spend your credits on searches. Saving notes still requires write access." : "Share this library in Agents before allowing agents to search.")
+            detail(shared ? "Any connected agent with access to this library can spend your credits. Agents choose their own searches and goals and can send note text to Exa without asking you. Saving notes still requires write access." : "Share this library in Agents before allowing agents to search.")
         }
     }
 

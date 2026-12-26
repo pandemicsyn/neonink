@@ -1,7 +1,7 @@
 import Foundation
 
 public enum ExaError: LocalizedError, Equatable {
-    case disabled, budget, key, unavailable, invalidRequest, storage
+    case disabled, budget, key, unavailable, invalidRequest, storage, busy
 
     public var errorDescription: String? {
         switch self {
@@ -10,6 +10,7 @@ public enum ExaError: LocalizedError, Equatable {
         case .key: "Check your Exa key in Research settings and make sure Keychain is unlocked."
         case .unavailable: "Exa couldn’t complete this request. Try again later."
         case .invalidRequest: "Enter a short search or a public web address."
+        case .busy: "Research settings are in use. Try again in a moment."
         case .storage: "Neon Ink couldn’t read or save Research settings. Paid requests are paused."
         }
     }
@@ -34,7 +35,7 @@ enum ExaRequest: Sendable {
             body = ["query": query, "type": "auto", "contents": ["highlights": true]]
             if case let .agent(objective) = requester {
                 guard !objective.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      objective.count <= 4096 else { throw ExaError.invalidRequest }
+                      objective.utf16.count <= 4096 else { throw ExaError.invalidRequest }
                 body["objective"] = objective
             }
         case let .preview(url):
@@ -42,7 +43,7 @@ enum ExaRequest: Sendable {
                 throw ExaError.invalidRequest
             }
             endpoint = "contents"
-            body = ["urls": [url.absoluteString], "text": true]
+            body = ["urls": [url.absoluteString], "text": ["maxCharacters": 1200]]
         }
         var request = URLRequest(url: URL(string: "https://api.exa.ai/")!.appendingPathComponent(endpoint))
         request.httpMethod = "POST"
@@ -103,24 +104,32 @@ struct ExaClient: Sendable {
             let status: String
         }
 
+        struct Cost: Decodable {
+            let total: Double
+        }
+
+        let costDollars: Cost?
         let statuses: [Status]?
         let results: [Result]
     }
 
-    func perform(_ request: URLRequest) async throws -> [ResearchSource] {
+    func perform(_ request: URLRequest) async throws -> (sources: [ResearchSource], mills: Int) {
         do {
             let (data, status) = try await transport(request)
             if status == 401 || status == 403 { throw ExaError.key }
             guard status == 200 else { throw ExaError.unavailable }
             let response = try JSONDecoder().decode(Response.self, from: data)
             let preview = request.url?.path == "/contents"
+            let mills = Int(min(10_000_000, max(0, (response.costDollars?.total ?? 0) * 1000)).rounded(.up))
             if preview {
+                let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+                let requested = (body?["urls"] as? [String])?.first
                 guard let statuses = response.statuses, statuses.count == 1, statuses[0].status == "success",
-                      statuses[0].id == response.results.first?.url else { throw ExaError.unavailable }
+                      statuses[0].id == requested, response.results.count == 1 else { return ([], mills) }
             }
             // Exa excerpts are for comparison only. Collect must
             // obtain a permitted copy from the original site before saving content.
-            return response.results.prefix(10).compactMap { item in
+            let sources: [ResearchSource] = response.results.prefix(10).compactMap { item in
                 guard let url = URL(string: item.url), NativeArticleExtractor.isEligiblePublicURL(url),
                       let host = url.host else { return nil }
                 let excerpts = preview ? item.text.map { [$0] } : item.highlights
@@ -131,6 +140,11 @@ struct ExaClient: Sendable {
                     excerpts: (excerpts ?? []).prefix(3).map { String($0.prefix(1200)) }.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                 )
             }
+            return (sources, mills)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch let error as ExaError {
             throw error
         } catch {
