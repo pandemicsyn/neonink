@@ -1135,7 +1135,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
         _ = await session1.close()
 
         // While app is closed, an agent updates the file on disk to v2.
-        _ = try writeUTF8("# Plan\n\nAgent revision while closed.\n", to: "relaunch-conflict.md", in: workspace)
+        _ = try writeUTF8("🎒 Plan\n\nAgent revision while closed.\n", to: "relaunch-conflict.md", in: workspace)
         let loadedV2 = try loadDocument(relativePath: "relaunch-conflict.md", in: workspace)
 
         let session2 = MarkdownEditorSession(
@@ -1152,14 +1152,17 @@ final class MarkdownEditorSessionTests: XCTestCase {
         XCTAssertEqual(recovery, .recovered(hasConflict: true))
         XCTAssertEqual(session2.saveState, .conflict)
         XCTAssertEqual(session2.text, "# Plan\n\nHuman draft before quit.\n")
-        XCTAssertEqual(session2.conflict?.diskText, "# Plan\n\nAgent revision while closed.\n")
+        XCTAssertEqual(session2.conflict?.diskText, "🎒 Plan\n\nAgent revision while closed.\n")
 
         // Choosing "Use Disk Version" adopts v2 and discards the persisted draft.
+        // Offset 1 in the draft falls inside the saved file's leading emoji.
+        session2.selection = EditorSelection(location: 1)
         let usedDisk = await session2.useDiskVersion()
+        XCTAssertEqual(session2.selection, EditorSelection(location: 0, length: 0))
         XCTAssertTrue(usedDisk)
         XCTAssertFalse(session2.hasActiveConflict)
         XCTAssertEqual(session2.saveState, .clean)
-        XCTAssertEqual(session2.text, "# Plan\n\nAgent revision while closed.\n")
+        XCTAssertEqual(session2.text, "🎒 Plan\n\nAgent revision while closed.\n")
         let discardedDraft = await workspace.draftStore.loadDraft(for: loadedV2.id)
         XCTAssertNil(discardedDraft)
     }
