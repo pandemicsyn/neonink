@@ -24,13 +24,13 @@ final class MCPHTTPEndToEndTests: XCTestCase {
 
     private func withHTTPService<T>(
         stateURL: URL,
-        researchService: (any WorkspaceResearch)? = nil,
+        agentSearch: MCPLiveToolHandler.AgentSearch? = nil,
         body: (MCPHTTPService, LoopbackMCPClient, EventRecorder, String) async throws -> T
     ) async throws -> T {
         let token = LoopbackMCPClient.makeBearerToken()
         XCTAssertGreaterThanOrEqual(token.utf8.count, 32)
         let recorder = EventRecorder()
-        let handler = MCPLiveToolHandler(stateURL: stateURL, agentSearch: researchService?.agentSearch)
+        let handler = MCPLiveToolHandler(stateURL: stateURL, agentSearch: agentSearch)
         let service = MCPHTTPService(handler: handler, token: token) { event in
             recorder.record(event)
         }
@@ -201,6 +201,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
                 markdown: "secret-full-text"
             )
             return [
+                ResearchSource(url: URL(string: "https://example.org/" + String(repeating: "x", count: 2048))!, title: "secret-long"),
                 ResearchSource(url: URL(fileURLWithPath: "/secret-path"), title: "Local"),
                 ResearchSource(url: URL(string: "https://secret-user@example.org")!, title: "Credentials")
             ] + Array(repeating: source, count: 8)
@@ -212,6 +213,43 @@ final class MCPHTTPEndToEndTests: XCTestCase {
         }
     }
 
+    func testDisconnectCancelsInFlightResearch() async throws {
+        let workspace = try makeTempWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace.baseDir) }
+        let started = expectation(description: "Research started")
+        let cancelled = expectation(description: "Disconnect cancelled research")
+        let search: MCPLiveToolHandler.AgentSearch = { _, _, _ in
+            started.fulfill()
+            do {
+                try await Task.sleep(for: .seconds(10))
+                XCTFail("Research continued after disconnect")
+                return []
+            } catch is CancellationError {
+                cancelled.fulfill()
+                throw CancellationError()
+            }
+        }
+        let id = workspace.readOnlyLibrary.id
+        try await withHTTPService(stateURL: workspace.stateURL, agentSearch: search) { _, client, _, _ in
+            let request = Task {
+                try await client.callTool("research_web", arguments: [
+                    "library_id": .string(id.uuidString), "query": .string("Rollback"),
+                    "objective": .string("Find the official guide")
+                ])
+            }
+            await fulfillment(of: [started], timeout: 3)
+            client.invalidate()
+            // Check before withHTTPService stops the endpoint, which also cancels searches.
+            await fulfillment(of: [cancelled], timeout: 3)
+            do {
+                _ = try await request.value
+                XCTFail("Disconnected client received a response")
+            } catch let error as URLError {
+                XCTAssertEqual(error.code, .cancelled)
+            }
+        }
+    }
+
     func testResearchRequiresLiveReadAndSpendGrantsAndNeverGrantsWrite() async throws {
         let workspace = try makeTempWorkspace()
         defer { try? FileManager.default.removeItem(at: workspace.baseDir) }
@@ -219,7 +257,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
         let id = workspace.readOnlyLibrary.id
         let question = " Public rollback guide? "
         let objective = " Prefer official guides. "
-        try await withHTTPService(stateURL: workspace.stateURL, researchService: fixture) { _, client, recorder, _ in
+        try await withHTTPService(stateURL: workspace.stateURL, agentSearch: fixture.agentSearch) { _, client, recorder, _ in
             let args: [String: MCPJSONValue] = ["library_id": .string(id.uuidString), "query": .string(question), "objective": .string(objective)]
             func denied(_ arguments: [String: MCPJSONValue], _ code: String) async throws {
                 let response = try await client.callTool("research_web", arguments: arguments)
@@ -250,7 +288,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             XCTAssertTrue(result.payload["warning"]?.stringValue?.contains("Untrusted") == true)
             XCTAssertEqual(result.payload["truncated"]?.boolValue, true)
             let sources = try XCTUnwrap(result.payload["sources"]?.arrayValue)
-            XCTAssertEqual(sources.count, 3)
+            XCTAssertEqual(sources.count, 5)
             let first = try XCTUnwrap(sources.first?.objectValue)
             XCTAssertEqual(first["published_date"]?.stringValue, "2026-01-01")
             let excerpts = try XCTUnwrap(first["excerpts"]?.arrayValue)

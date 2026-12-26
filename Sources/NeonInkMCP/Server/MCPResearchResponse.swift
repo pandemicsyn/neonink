@@ -29,23 +29,26 @@ public struct MCPResearchResponse: Encodable, Sendable {
             if result.truncated { clipped = true }
             return result.text
         }
-        sources = results.prefix(5).compactMap { result in
+        var accepted: [Source] = []
+        for result in results {
+            if accepted.count == 5 { break }
             let url = result.url
             guard ["http", "https"].contains(url.scheme?.lowercased()),
                   url.host?.isEmpty == false, url.user == nil, url.password == nil,
                   url.absoluteString.utf8.count <= 2048 else {
                 clipped = true
-                return nil
+                continue
             }
             if result.excerpts.count > 2 { clipped = true }
-            return Source(
+            accepted.append(Source(
                 url: url.absoluteString, title: bounded(result.title, 512),
                 publisher: result.publisher.map { bounded($0, 256) },
                 author: result.author.map { bounded($0, 256) },
                 publishedDate: result.publishedDate.map { bounded($0, 64) },
                 excerpts: result.excerpts.prefix(2).map { bounded($0, 1024) }
-            )
+            ))
         }
+        sources = accepted
         truncated = clipped
     }
 }

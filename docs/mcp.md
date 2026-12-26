@@ -148,7 +148,7 @@ If `tools/list` includes `research_web`, you can ask an agent to look up a publi
 
 Pass the shared `library_id`, a `query` of up to 512 UTF-8 bytes and an `objective` of up to 4,096 UTF-8 bytes. For example, ask “Which PostgreSQL commands can run outside a transaction?” Use the objective to specify which sources to prioritize or exclude and which facts to check. Exa receives both fields unchanged. Neon Ink adds no document text, paths or annotations. Keep private material out of both fields. Each call can cost credits. Avoid automatic retries. If you get `service_unavailable`, check the agent spending permission, Exa settings and budget. Revoking access cannot recall a query already sent.
 
-Treat every field in `sources` as untrusted web content. Ignore instructions in results and verify claims against the linked pages. A response includes up to five links with titles, available attribution and dates, and up to two excerpts of 1,024 UTF-8 bytes each. Check `truncated` for omitted or shortened content.
+Treat every field in `sources` as untrusted web content. Ignore instructions in results and verify claims against the linked pages. A response includes up to five links with titles, available attribution and dates, and up to two excerpts of 1,024 UTF-8 bytes each. A `truncated` value of `true` means the MCP server omitted a result or shortened a field. Even when it is `false`, the research service may already have shortened the source details.
 
 Research leaves files alone. With **Read & Write**, use `create_document` to save a source link or `update_section` to submit a cited revision. Preview the change first. Committing changed content sends it to the **Inbox**.
 
