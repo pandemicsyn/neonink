@@ -13,5 +13,6 @@ Use the [demo skill](../../.agents/skills/neon-ink-demo/SKILL.md) for timing, fr
 | [Lagoon with the launch score](Neon-Ink-Lagoon.mp4) | Faster 26-second comparison cut. |
 | [Lagoon with Night Desk](Neon-Ink-Lagoon-Night-Desk.mp4) | Onboarding music comparison. See the [distribution note](../../script/README.md#welcome-assets) before considering external use. |
 | [STL loop](Neon-Ink-STL.gif) | The viewer over the editor, silent. |
+| [GitHub social preview](Neon-Ink-GitHub-Social-Preview.png) | Upload this 1280 × 640 PNG under **Settings → General → Social preview** in GitHub. It shows *Chasing the aurora* in the Neon theme. |
 | [Aurora launch trailer](../../site/public/neon-ink.mp4) and [cover](Neon-Ink-cover.jpg) | Original visual references. The cover uses historical product copy. |
 | [Icon switcher](icon-switcher.gif), [icon lineup](Neon-Ink-icons.png) and [picker](App-Icon-Picker.png) | Historical icon and appearance demos. |
