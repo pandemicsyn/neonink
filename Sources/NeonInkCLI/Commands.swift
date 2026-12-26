@@ -53,11 +53,11 @@ struct Command {
         Command("metadata", "get_metadata", "LIB:PATH"),
         Command("outline", "get_outline", "LIB:PATH"),
         Command("read", "read_document", "LIB:PATH", optional: ["max-bytes"]),
-        Command("section", "read_section", "LIB:PATH", required: ["id"], optional: ["revision"]),
+        Command("section", "read_section", "LIB:PATH", required: ["id"]),
         Command("backlinks", "get_backlinks", "LIB:PATH", optional: ["limit"]),
         Command("comments", "get_comments", "LIB:PATH", optional: page + ["include-resolved", "max-messages-per-thread"]),
         Command("create", "create_document", "LIB:PATH", required: ["stdin"], optional: write),
-        Command("update", "update_section", "LIB:PATH", required: ["section", "revision", "stdin"], optional: write),
+        Command("update", "update_section", "LIB:PATH", required: ["section", "stdin"], optional: write),
         Command("replace", "replace_report", "LIB:PATH", required: ["revision", "stdin"], optional: write),
         Command("review", "request_review", "LIB:PATH", required: ["revision"], optional: metadata),
         Command("reply", "reply_to_comment", "LIB:PATH", required: ["thread", "revision", "message"])

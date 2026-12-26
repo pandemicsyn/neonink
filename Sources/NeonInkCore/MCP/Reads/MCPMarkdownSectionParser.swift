@@ -4,7 +4,7 @@ import MarkdownKit
 
 /// Byte-accurate UTF-8 Markdown section parser, revision-bound section ID codec,
 /// and code-aware Markdown link extractor for `MCPReadService`.
-enum MCPMarkdownSectionParser {
+package enum MCPMarkdownSectionParser {
     struct UTF8Line: Sendable {
         let lineNumber: Int
         let startByte: Int
@@ -186,6 +186,11 @@ enum MCPMarkdownSectionParser {
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
         return tokenPrefix + encoded
+    }
+
+    /// Only the write precondition. Resolve the full ID against the file before replacing bytes.
+    package static func sectionRevision(_ sectionID: String) throws -> String {
+        try decodeSectionID(sectionID).revision
     }
 
     private static func decodeSectionID(_ sectionID: String) throws -> SectionToken {

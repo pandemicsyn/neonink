@@ -344,12 +344,14 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 ["libraries"], ["list", "--library", library, "--limit", "1", "--offset", "0"],
                 ["tags", "--library", library], ["search", "migration", "--path-prefix", "plans/"],
                 ["metadata", doc], ["read", doc, "--max-bytes", "128"],
-                ["section", doc, "--id", id, "--revision", revision], ["backlinks", doc],
+                ["section", doc, "--id", id], ["backlinks", doc],
                 ["comments", doc, "--include-resolved", "false", "--max-messages-per-thread", "2"]
             ] { _ = try await cli(args) }
             _ = try await cli(["read", "Private Vault:secret.md"], status: 66)
             _ = try await cli(["read", doc, "--apply"], status: 64)
-            _ = try await cli(["update", doc, "--section", id, "--revision", revision, "--stdin"], input: "# Migration\n")
+            _ = try await cli(["section", doc, "--id", id, "--revision", revision], status: 64)
+            _ = try await cli(["update", doc, "--section", id, "--revision", revision, "--stdin"], input: "# Migration\n", status: 64)
+            _ = try await cli(["update", doc, "--section", id, "--stdin"], input: "# Migration\n")
             XCTAssertEqual(try String(contentsOf: workspace.fixture.planURL, encoding: .utf8), workspace.fixture.initialPlanText)
             let create = ["create", library + ":cli.md", "--stdin", "--agent", "codex", "--title", "CLI plan", "--session-provider", "codex", "--session-id", library]
             let file = workspace.fixture.sharedRoot.appendingPathComponent("cli.md")
@@ -381,7 +383,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             let anchor = try XCTUnwrap(TextQuoteAnchor.capture(in: workspace.fixture.initialPlanText, range: NSRange(location: 2, length: 9), surface: .markdownSource, revision: revision))
             let thread = try await workspace.store.sharedCommentStore.startThread(documentID: DocumentID(libraryID: workspace.sharedLibraryID, relativePath: "plans/migration.md"), anchor: anchor, body: "Check rollout")
             _ = try await cli(["reply", doc, "--revision", revision, "--thread", thread.id.uuidString, "--message=--help"])
-            let update = ["update", doc, "--section", id, "--revision", revision, "--stdin", "--apply"]
+            let update = ["update", doc, "--section", id, "--stdin", "--apply"]
             let replace = ["replace", report, "--revision", reportRevision, "--stdin", "--apply"]
             _ = try await cli(update, status: 64)
             _ = try await cli(replace, input: "  ", status: 64)
@@ -687,8 +689,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             let readSec = try await client1.callTool("read_section", arguments: [
                 "library_id": .string(sharedIDString),
                 "path": .string("plans/migration.md"),
-                "section_id": .string(phase2RolloutID),
-                "expected_revision": .string(initialPlanRevision)
+                "section_id": .string(phase2RolloutID)
             ])
             XCTAssertFalse(readSec.isError)
             XCTAssertTrue((readSec.payload["content"]?.stringValue ?? "").contains("Second rollout instructions for phase two."))
@@ -703,7 +704,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             let previewUpdate = try await client1.callTool("update_section", arguments: [
                 "library_id": .string(sharedIDString),
                 "path": .string("plans/migration.md"),
-                "expected_revision": .string(initialPlanRevision),
                 "section_id": .string(phase2RolloutID),
                 "content": .string(replacementSection),
                 "meta": makeMetaPayload(title: "Preview only", agent: "Codex")
@@ -718,7 +718,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             let commitUpdate = try await client1.callTool("update_section", arguments: [
                 "library_id": .string(sharedIDString),
                 "path": .string("plans/migration.md"),
-                "expected_revision": .string(initialPlanRevision),
                 "section_id": .string(phase2RolloutID),
                 "content": .string(replacementSection),
                 "preview": .bool(false),
@@ -746,7 +745,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             let staleSectionUpdate = try await client1.callTool("update_section", arguments: [
                 "library_id": .string(sharedIDString),
                 "path": .string("plans/migration.md"),
-                "expected_revision": .string(initialPlanRevision),
                 "section_id": .string(phase2RolloutID),
                 "content": .string("### Rollout\n\nStale overwrite must be rejected.\n"),
                 "preview": .bool(false)
@@ -1488,7 +1486,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 let commit = try await client.callTool("update_section", arguments: [
                     "library_id": .string(sharedIDString),
                     "path": .string("plans/migration.md"),
-                    "expected_revision": .string(initialPlanRev),
                     "section_id": .string(appendixID),
                     "content": .string("## Appendix\n\nAgent-revised appendix for review.\n"),
                     "preview": .bool(false)
@@ -1566,8 +1563,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 let readAppendix = try await client.callTool("read_section", arguments: [
                     "library_id": .string(sharedIDString),
                     "path": .string("plans/migration.md"),
-                    "section_id": .string(freshAppendixID),
-                    "expected_revision": .string(nextPersonalPlanRev)
+                    "section_id": .string(freshAppendixID)
                 ])
                 XCTAssertFalse(readAppendix.isError)
                 let exactAppendixContent = try XCTUnwrap(readAppendix.payload["content"]?.stringValue)
@@ -1575,7 +1571,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 let previewSection = try await client.callTool("update_section", arguments: [
                     "library_id": .string(sharedIDString),
                     "path": .string("plans/migration.md"),
-                    "expected_revision": .string(nextPersonalPlanRev),
                     "section_id": .string(freshAppendixID),
                     "content": .string("## Appendix\n\nPreview edit only.\n"),
                     "meta": makeMetaPayload(title: "Preview section", agent: "Codex")
@@ -1586,7 +1581,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 let noopSection = try await client.callTool("update_section", arguments: [
                     "library_id": .string(sharedIDString),
                     "path": .string("plans/migration.md"),
-                    "expected_revision": .string(nextPersonalPlanRev),
                     "section_id": .string(freshAppendixID),
                     "content": .string(exactAppendixContent),
                     "preview": .bool(false),
@@ -1599,8 +1593,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 let conflictSection = try await client.callTool("update_section", arguments: [
                     "library_id": .string(sharedIDString),
                     "path": .string("plans/migration.md"),
-                    "expected_revision": .string(initialPlanRev),
-                    "section_id": .string(freshAppendixID),
+                    "section_id": .string(appendixID),
                     "content": .string("## Appendix\n\nStale conflict.\n"),
                     "preview": .bool(false),
                     "meta": makeMetaPayload(title: "Conflict section", agent: "Codex")
@@ -2167,7 +2160,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             let commitNoMeta = try await client.callTool("update_section", arguments: [
                 "library_id": .string(sharedIDString),
                 "path": .string("plans/rollout-meta.md"),
-                "expected_revision": .string(personalRolloutRev),
                 "section_id": .string(canaryID),
                 "content": .string("## Canary\n\nVerify error budget and automated alert thresholds.\n"),
                 "preview": .bool(false)

@@ -306,6 +306,12 @@ final class MCPServerProtocolTests: XCTestCase {
             }
 
             let properties = try XCTUnwrap(schema["properties"]?.objectValue)
+            if name == "read_section" || name == "update_section" {
+                XCTAssertNil(properties["expected_revision"])
+                let required = try XCTUnwrap(schema["required"]?.arrayValue)
+                XCTAssertTrue(required.contains(.string("section_id")))
+                XCTAssertFalse(required.contains(.string("expected_revision")))
+            }
             for (propName, propValue) in properties {
                 let propObj = try XCTUnwrap(propValue.objectValue)
                 if ["path", "path_prefix", "query", "section_id", "content", "body"].contains(propName) {

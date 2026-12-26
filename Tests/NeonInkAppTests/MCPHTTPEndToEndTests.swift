@@ -300,10 +300,9 @@ final class MCPHTTPEndToEndTests: XCTestCase {
                 "library_id": .string(id.uuidString), "path": .string("guide.md")
             ])
             let section = try XCTUnwrap(outline.payload["sections"]?.arrayValue?.last?.objectValue?["section_id"])
-            let revision = try XCTUnwrap(outline.payload["revision"])
             let edit: [String: MCPJSONValue] = [
                 "library_id": .string(id.uuidString), "path": .string("guide.md"),
-                "section_id": section, "expected_revision": revision,
+                "section_id": section,
                 "content": .string("## Architecture\n\nSee [Guide](\(url)).\n"), "preview": .bool(false)
             ]
             let refusedEdit = try await client.callTool("update_section", arguments: edit)
@@ -623,8 +622,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             let readSec = try await client.callTool("read_section", arguments: [
                 "library_id": .string(rwID),
                 "path": .string("plans/migration.md"),
-                "section_id": .string(phase2RolloutID),
-                "expected_revision": .string(initialDiskRevision)
+                "section_id": .string(phase2RolloutID)
             ])
             XCTAssertFalse(readSec.isError)
             let secContent = try XCTUnwrap(readSec.payload["content"]?.stringValue)
@@ -641,7 +639,6 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             let previewUpdate = try await client.callTool("update_section", arguments: [
                 "library_id": .string(rwID),
                 "path": .string("plans/migration.md"),
-                "expected_revision": .string(initialDiskRevision),
                 "section_id": .string(phase2RolloutID),
                 "content": .string(replacementSection)
             ])
@@ -658,7 +655,6 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             let commitUpdate = try await client.callTool("update_section", arguments: [
                 "library_id": .string(rwID),
                 "path": .string("plans/migration.md"),
-                "expected_revision": .string(initialDiskRevision),
                 "section_id": .string(phase2RolloutID),
                 "content": .string(replacementSection),
                 "preview": .bool(false)
@@ -694,7 +690,6 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             let staleUpdate = try await client.callTool("update_section", arguments: [
                 "library_id": .string(rwID),
                 "path": .string("plans/migration.md"),
-                "expected_revision": .string(committedRevision),
                 "section_id": .string(phase2RolloutID),
                 "content": .string("### Rollout\n\nStale overwrite attempt.\n"),
                 "preview": .bool(false)

@@ -59,8 +59,8 @@ Keep tokens private. Respect grants and exclusions. Never fall back to filesyste
 1. Run `neonink libraries --json` and `neonink search "query" --json`. Use the returned UUID
    and relative path as DOC="$LIBRARY_ID:$RELATIVE_PATH". Check incomplete and truncated results.
 2. Run `neonink outline "$DOC" --json` for the revision and section IDs.
-   Use `neonink section "$DOC" --id "$ID" --revision "$REV" --json` or `neonink read "$DOC" --json`.
-3. Preview with `neonink update "$DOC" --section "$ID" --revision "$REV" --stdin --json < section.md`.
+   Use `neonink section "$DOC" --id "$ID" --json` or `neonink read "$DOC" --json`.
+3. Preview with `neonink update "$DOC" --section "$ID" --stdin --json < section.md`.
    Include the heading and nested content. Use create for new files or replace for complete HTML reports.
    Inspect the preview. To save an authorized change repeat with the same input and --apply.
    On conflict, reread and preview again. Never substitute a new revision blindly.
