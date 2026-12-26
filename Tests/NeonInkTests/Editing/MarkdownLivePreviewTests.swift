@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 @testable import NeonInkCore
 @testable import NeonInkRendering
 import XCTest
@@ -72,6 +73,43 @@ final class MarkdownLivePreviewTests: XCTestCase {
         }
         for source in ["![label](image.png)", "`[label](url)`", "    [label](url)", "[label](unbalanced("] {
             XCTAssertNil(markup.link(in: source, at: (source as NSString).range(of: "label").location))
+        }
+    }
+
+    func testHeadingFenceBoundaries() {
+        for source in ["```foo``` is inline", "   ```info`", "    ```swift", "\t~~~",
+                       "```\n    ```\n# Hidden\n```", "~~~\n\t~~~\n# Hidden\n~~~",
+                       "10. Run\n\n    ```sh\n    # Hidden\n    ```",
+                       "- Run\n\n    ```sh\n  # Hidden\n  ```",
+                       "1. Run\n\n\t```sh\n\techo\n   ```",
+                       "- Run\n\n\t```sh\n  # Hidden\n\t```",
+                       "-\tRun\n\n  ```sh\n# Hidden\n  ```",
+                       "* * *\n\n  ```sh\n# Hidden\n  ```",
+                       "- Run\n\n  ```sh\n  # Hidden"] {
+            let headings = SourceHeadingExtractor.extractMarkdownHeadings(from: source + "\n# Next")
+            XCTAssertEqual(headings.map(\.title), ["Next"], source)
+        }
+    }
+
+    func testImageMonitorMatchesEncodedDelimitersBeforeFirstLoad() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var invalidated: Set<String> = []
+        let monitor = LivePreviewImageMonitor(document: root.appendingPathComponent("Note.md"), root: root) { _, lines in
+            invalidated.formUnion(lines)
+        }
+        for href in ["#assets/diagram.png", "?assets/diagram.png"] {
+            await monitor.observe(href, line: href, forgetting: nil)
+        }
+        let watching = await monitor.isWatching
+        XCTAssertFalse(watching)
+        for (href, name) in [("Chart%231.png?size=2", "Chart#1.png"), ("img%3F.png#view", "img?.png")] {
+            await monitor.observe(href, line: href, forgetting: nil)
+            let url = root.appendingPathComponent(name)
+            try Data().write(to: url)
+            await monitor.changed([RawFileSystemEvent(path: url.path, flags: UInt32(kFSEventStreamEventFlagItemIsFile), eventID: 1)])
+            XCTAssertTrue(invalidated.contains(href))
         }
     }
 

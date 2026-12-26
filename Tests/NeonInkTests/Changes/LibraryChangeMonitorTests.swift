@@ -6,6 +6,20 @@ import Synchronization
 import XCTest
 
 final class LibraryChangeMonitorTests: XCTestCase {
+    func testPlaceholderCreationUsesLogicalPathForExclusionsAndRescan() {
+        let flags = UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemCreated)
+        func classify(_ path: String) -> LibraryInvalidation {
+            FSEventsEventClassifier.classify(
+                events: [RawFileSystemEvent(path: "/Notes/" + path, flags: flags, eventID: 1)],
+                canonicalRootPath: "/Notes", normalizedExclusions: ["Trips/Secret.md"]
+            )
+        }
+        XCTAssertEqual(classify(".Lagoon.md.icloud"), .rescanPaths(["Lagoon.md"]))
+        XCTAssertEqual(classify("Trips/.Lagoon.md.icloud"), .rescanPaths(["Trips/Lagoon.md"]))
+        XCTAssertEqual(classify("Trips/.Secret.md.icloud"), .ignore)
+        XCTAssertEqual(classify("..Hidden.md.icloud"), .ignore)
+    }
+
     func testEventsPreserveCombiningMarksAtFolderBoundaries() {
         let leaf = "\u{0301}Route.md"
         let name = "\u{0301}Trips"

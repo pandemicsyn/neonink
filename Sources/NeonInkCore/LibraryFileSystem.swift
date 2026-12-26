@@ -234,10 +234,8 @@ public extension LibraryFileSystem {
         if trimmed.contains("://") || trimmed.hasPrefix("data:") || trimmed.hasPrefix("javascript:") {
             return nil
         }
-        let decoded = trimmed.removingPercentEncoding ?? trimmed
-        let cleanPath = decoded.split(separator: "#", maxSplits: 1).first.map(String.init) ?? decoded
-        let pathOnly = cleanPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? cleanPath
-        guard !pathOnly.isEmpty else { return nil }
+        let pathOnly = MarkdownAttachment.decodedPath(trimmed)
+        guard !pathOnly.isEmpty, !pathOnly.utf8.contains(0) else { return nil }
 
         let canonicalRoot = canonicalDirectoryURL(for: libraryRoot)
         let baseDir = canonicalDirectoryURL(for: documentURL.deletingLastPathComponent())

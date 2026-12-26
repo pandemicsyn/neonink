@@ -337,6 +337,14 @@ final class LibraryAndNavigationTests: XCTestCase {
         XCTAssertNil(LibraryFileSystem.resolveDocumentURL(relativePath: "dir-escape/secret.md", in: libraryRoot))
         XCTAssertNil(LibraryFileSystem.resolveDocumentURL(relativePath: "survey", in: libraryRoot))
 
+        for (href, name) in [("Chart%231.png?size=2", "Chart#1.png"), ("img%3F.png#view", "img?.png")] {
+            try Data().write(to: libraryRoot.appendingPathComponent(name))
+            XCTAssertEqual(LibraryFileSystem.resolveLocalAssetURL(source: href, relativeTo: indexURL, in: libraryRoot)?.lastPathComponent, name)
+        }
+        for href in ["#assets/diagram.png", "?assets/diagram.png"] {
+            XCTAssertNil(LibraryFileSystem.resolveLocalAssetURL(source: href, relativeTo: indexURL, in: libraryRoot))
+        }
+
         // resolveLocalAssetURL: valid vs traversal vs symlink escape vs disallowed schemes
         XCTAssertEqual(
             LibraryFileSystem.resolveLocalAssetURL(source: "assets/diagram.png", relativeTo: indexURL, in: libraryRoot)?.path,

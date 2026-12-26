@@ -10,33 +10,64 @@ package struct MarkdownContainerFence {
     private let marker: Character
     private let count: Int
 
+    static func skipIndent(_ rest: inout Substring, from column: Int = 0) -> Int {
+        var column = column
+        while let first = rest.first, first == " " || first == "\t" {
+            column += first == " " ? 1 : 4 - column % 4
+            rest = rest.dropFirst()
+        }
+        return column
+    }
+
+    static func listContent(_ rest: Substring, at column: Int) -> (column: Int, text: Substring)? {
+        let digits = rest.prefix(10).prefix(while: { $0.isASCII && $0.isNumber }).count
+        guard digits <= 9, let bullet = rest.dropFirst(digits).first,
+              (digits == 0 ? "-*+" : ".)").contains(bullet) else { return nil }
+        var text = rest.dropFirst(digits + 1)
+        let end = column + digits + 1
+        let start = skipIndent(&text, from: end)
+        guard (1...4).contains(start - end) else { return nil }
+        return (start, text)
+    }
+
+    static func isThematicBreak(_ content: Substring) -> Bool {
+        guard let marker = content.first, marker == "*" || marker == "-" else { return false }
+        var count = 0
+        for character in content where character != " " && character != "\t" {
+            guard character == marker else { return false }
+            count += 1
+        }
+        return count >= 3
+    }
+
     package init?(_ line: String) {
+        self.init(line, continuationIndent: nil)
+    }
+
+    /// A non-nil indent also permits a bare fence at the current block level.
+    init?(_ line: String, continuationIndent: Int?) {
+        var width = continuationIndent ?? 0
         var rest = line[...]
         var depth = 0
-        var width = 0
+        var column = Self.skipIndent(&rest)
         while !rest.isEmpty {
-            let spaces = rest.prefix(while: { $0 == " " }).count
-            guard spaces <= 3 else { return nil }
-            rest = rest.dropFirst(spaces)
-            guard let first = rest.first else { return nil }
+            guard column >= width, column - width <= 3, let first = rest.first else { return nil }
             if first == ">" {
                 depth += 1
                 width = 0
                 rest = rest.dropFirst()
                 if rest.first == " " { rest = rest.dropFirst() }
+                column = Self.skipIndent(&rest)
                 continue
             }
             if first == "`" || first == "~" { break }
-            let digits = rest.prefix(10).prefix(while: { $0.isASCII && $0.isNumber }).count
-            guard digits <= 9, let bullet = rest.dropFirst(digits).first,
-                  (digits == 0 ? "-*+" : ".)").contains(bullet) else { return nil }
-            rest = rest.dropFirst(digits + 1)
-            let gap = rest.prefix(while: { $0 == " " || $0 == "\t" }).count
-            guard (1...4).contains(gap) else { return nil }
-            width += spaces + digits + 1 + gap
-            rest = rest.dropFirst(gap)
+            guard let item = Self.listContent(rest, at: column) else { return nil }
+            width = item.column
+            column = width
+            rest = item.text
         }
-        guard depth > 0 || width > 0, let first = rest.first else { return nil }
+        guard continuationIndent != nil || depth > 0 || width > 0,
+              let first = rest.first, first == "`" || first == "~" else { return nil }
         let run = rest.prefix(while: { $0 == first }).count
         guard run >= 3, first != "`" || !rest.dropFirst(run).contains("`") else { return nil }
         quotes = depth
@@ -53,12 +84,11 @@ package struct MarkdownContainerFence {
             rest = rest.dropFirst()
             if rest.first == " " { rest = rest.dropFirst() }
         }
-        let spaces = rest.prefix(while: { $0 == " " || $0 == "\t" }).count
-        rest = rest.dropFirst(spaces)
+        let columns = Self.skipIndent(&rest)
         if rest.isEmpty || rest.first?.isNewline == true { return .body }
-        guard spaces >= indent else { return .outside }
+        guard columns >= indent else { return .outside }
         let run = rest.prefix(while: { $0 == marker }).count
-        if spaces <= indent + 3, run >= count, rest.dropFirst(run).allSatisfy(\.isWhitespace) { return .closing }
+        if columns <= indent + 3, run >= count, rest.dropFirst(run).allSatisfy(\.isWhitespace) { return .closing }
         return .body
     }
 }

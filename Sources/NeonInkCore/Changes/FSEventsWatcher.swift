@@ -116,7 +116,7 @@
                     continue
                 }
 
-                let relativePath = String(suffix)
+                var relativePath = String(suffix)
                 guard !relativePath.isEmpty else {
                     needsFullRescan = true
                     continue
@@ -124,6 +124,14 @@
 
                 let isDirectory = (flags & UInt32(kFSEventStreamEventFlagItemIsDir)) != 0
                 let isFile = (flags & UInt32(kFSEventStreamEventFlagItemIsFile)) != 0
+
+                if !isDirectory, relativePath.hasSuffix(".icloud") {
+                    let scalars = relativePath.unicodeScalars
+                    let start = scalars.lastIndex(of: "/").map { scalars.index(after: $0) } ?? scalars.startIndex
+                    if let logical = ICloudDrive.logicalName(forPlaceholder: String(scalars[start...])) {
+                        relativePath = String(scalars[..<start]) + logical
+                    }
+                }
 
                 if LibraryFileSystem.isPathExcluded(
                     relativePath: relativePath,

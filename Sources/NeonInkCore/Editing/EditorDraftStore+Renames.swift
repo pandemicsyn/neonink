@@ -792,7 +792,6 @@ extension EditorDraftStore {
         }
         defer { _ = Darwin.close(dirFD) }
 
-        hasCompletedStartupRecovery = false
         let entries: [String]
         do {
             entries = try Self.listEntryNames(inDirectoryFD: dirFD, checkCancellation: false)

@@ -7,11 +7,15 @@ package enum MarkdownAttachment {
     /// links on the note resolver, even if an image of the same name exists.
     private static let imagePrefix = "?neonink-asset="
 
+    package static func decodedPath(_ href: String) -> String {
+        let raw = href.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.prefix { $0 != "#" && $0 != "?" }
+        return String(raw).removingPercentEncoding ?? String(raw)
+    }
+
     package static func path(_ href: String, from source: String, image: Bool = false) -> String? {
         let marked = href.hasPrefix(imagePrefix)
         let href = marked ? String(href.dropFirst(imagePrefix.count)) : href
-        let raw = href.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.prefix { $0 != "#" && $0 != "?" }
-        let path = String(raw).removingPercentEncoding ?? String(raw)
+        let path = decodedPath(href)
         guard !path.isEmpty, !path.utf8.starts(with: "//".utf8), !path.utf8.contains(0),
               !path.utf8.contains(58), !path.utf8.contains(92), path.utf8.last != 47 else { return nil }
         var parts = path.utf8.first == 47 ? [] : source.unicodeScalars.split(separator: "/").dropLast().map(String.init)

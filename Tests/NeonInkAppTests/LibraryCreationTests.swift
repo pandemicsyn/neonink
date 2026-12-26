@@ -660,6 +660,19 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertNil(context.folderInventory())
     }
 
+    func testFolderExclusionsRespectVolumeCaseSensitivity() throws {
+        var library = try fixture()
+        library.exclusions += ["*.pdf", "Private"]
+        try Data().write(to: root.appendingPathComponent("Report.PDF"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("private"), withIntermediateDirectories: false)
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: ""))
+        let sensitive = try XCTUnwrap(root.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames)
+        let inventory = try XCTUnwrap(context.folderInventory())
+        XCTAssertEqual(inventory.count, sensitive ? 1 : 0)
+        XCTAssertEqual(inventory.names, sensitive ? ["Report.PDF"] : [])
+        XCTAssertEqual(context.isDirectory("private"), sensitive)
+    }
+
     func testLargeInventoryLimitsPreviewAndOmitsPartialTotals() throws {
         let library = try fixture()
         let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: ""))

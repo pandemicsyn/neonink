@@ -8,16 +8,16 @@ package struct FolderInventory: Sendable {
 }
 
 package extension WikiLibrary {
-    private func withFolder<T>(listing: Bool = true, _ body: (Int32, String) -> T?) -> T? {
+    private func withFolder<T>(listing: Bool = true, _ body: (Int32, String, Bool) -> T?) -> T? {
         try? ICloudDrive.withoutMaterializing { accessFolder(listing: listing, body) }
     }
 
-    private func accessFolder<T>(listing: Bool, _ body: (Int32, String) -> T?) -> T? {
+    private func accessFolder<T>(listing: Bool, _ body: (Int32, String, Bool) -> T?) -> T? {
         let path = source.relativePath
         guard source.libraryID == library.id, let identity = library.rootIdentity,
               let root = try? PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: identity) else { return nil }
         defer { root.close() }
-        if path.isEmpty { return body(root.fd, root.realPath) }
+        if path.isEmpty { return body(root.fd, root.realPath, root.isCaseSensitiveVolume) }
         guard (try? DocumentWritePathGuard.validateComponents(path: path)) != nil,
               !PinnedFileAccess.isPathExcluded(relativePath: path, exclusions: library.exclusions,
                                                isCaseSensitiveVolume: root.isCaseSensitiveVolume, isDirectory: true),
@@ -26,7 +26,7 @@ package extension WikiLibrary {
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         guard let real = PinnedFileAccess.realPathForFD(fd), real == root.realPath + "/" + path else { return nil }
-        return body(fd, real)
+        return body(fd, real, root.isCaseSensitiveVolume)
     }
 
     func folderURL() -> URL? {
@@ -43,7 +43,7 @@ package extension WikiLibrary {
                 return URL(fileURLWithPath: root.canonicalPath, isDirectory: true)
             }
         }
-        return withFolder(listing: false) { _, real in URL(fileURLWithPath: real, isDirectory: true) }
+        return withFolder(listing: false) { _, real, _ in URL(fileURLWithPath: real, isDirectory: true) }
     }
 
     func attachmentURL(named name: String) -> URL? {
@@ -57,7 +57,7 @@ package extension WikiLibrary {
     /// The document monitor may coalesce changes that affect only attachments.
     @concurrent
     func observeFolder(_ update: @MainActor @Sendable (FolderInventory?) -> Void) async {
-        guard let fd = withFolder({ fd, _ in dup(fd) }), fd >= 0 else {
+        guard let fd = withFolder({ fd, _, _ in dup(fd) }), fd >= 0 else {
             await update(nil)
             return
         }
@@ -77,13 +77,14 @@ package extension WikiLibrary {
     }
 
     func folderInventory() -> FolderInventory? {
-        withFolder { fd, _ in
+        withFolder { fd, _, isCaseSensitive in
             let copy = dup(fd)
             guard copy >= 0 else { return nil }
             guard let stream = fdopendir(copy) else { close(copy); return nil }
             defer { closedir(stream) }
             var names = [String]()
             var count = 0
+            let exclusions = LibraryFileSystem.normalizedExclusions(library.exclusions)
             var complete = true
             for _ in 0..<256 {
                 if Task.isCancelled { return nil }
@@ -98,7 +99,7 @@ package extension WikiLibrary {
                 guard let name, name.unicodeScalars.first != ".",
                       DocumentFormat.from(fileExtension: (name as NSString).pathExtension) == nil else { continue }
                 let path = source.relativePath.isEmpty ? name : source.relativePath + "/" + name
-                if SearchExclusions.isExcluded(relativePath: path, in: library) { continue }
+                if PinnedFileAccess.isPathExcluded(relativePath: path, normalizedExclusions: exclusions, isCaseSensitiveVolume: isCaseSensitive) { continue }
                 var info = stat()
                 guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { complete = false; continue }
                 guard info.st_mode & S_IFMT == S_IFREG, info.st_flags & UInt32(UF_HIDDEN) == 0 else { continue }

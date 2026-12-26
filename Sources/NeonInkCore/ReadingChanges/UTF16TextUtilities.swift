@@ -579,55 +579,40 @@ public enum SourceHeadingExtractor {
         var stack: [(level: Int, title: String)] = []
         var pathCounts: [[String]: Int] = [:]
 
-        var activeFenceChar: Character?
-        var activeFenceLength: Int = 0
-        var containerFence: MarkdownContainerFence?
+        var activeFence: MarkdownContainerFence?
+        var listIndents: [Int] = []
 
         let bodyStart = MarkdownMetadata.frontmatterRange(in: text)?.upperBound.utf16Offset(in: text) ?? 0
         for line in lines where line.contentRange.location >= bodyStart {
-            if let fence = containerFence {
+            if let fence = activeFence {
                 let state = fence.classify(line.text)
-                if state != .body { containerFence = nil }
+                if state != .body { activeFence = nil }
                 if state != .outside { continue }
             }
-            if activeFenceChar == nil, line.text.contains("```") || line.text.contains("~~~"),
-               let fence = MarkdownContainerFence(line.text) {
-                containerFence = fence
-                continue
-            }
-            let trimmedLeading = line.text.drop(while: { $0 == " " || $0 == "\t" })
 
-            // Track fenced code blocks (``` or ~~~)
-            if let firstChar = trimmedLeading.first, firstChar == "`" || firstChar == "~" {
-                let runLength = trimmedLeading.prefix(while: { $0 == firstChar }).count
-                if runLength >= 3 {
-                    if let currentFence = activeFenceChar {
-                        let rest = trimmedLeading.dropFirst(runLength).trimmingCharacters(in: .whitespaces)
-                        if currentFence == firstChar && runLength >= activeFenceLength && rest.isEmpty {
-                            activeFenceChar = nil
-                            activeFenceLength = 0
-                        }
-                        continue
-                    } else {
-                        activeFenceChar = firstChar
-                        activeFenceLength = runLength
-                        continue
-                    }
-                }
+            // Blank lines preserve the list item's content column. A dedent ends it.
+            var content = line.text[...]
+            let column = MarkdownContainerFence.skipIndent(&content)
+            guard !content.isEmpty else { continue }
+            while let indent = listIndents.last, column < indent { listIndents.removeLast() }
+            let indent = listIndents.last ?? 0
+            guard column - indent <= 3 else { continue }
+            if let item = MarkdownContainerFence.listContent(content, at: column),
+               !MarkdownContainerFence.isThematicBreak(content) {
+                listIndents.append(item.column)
             }
-
-            if activeFenceChar != nil {
+            if line.text.contains("```") || line.text.contains("~~~"),
+               let fence = MarkdownContainerFence(line.text, continuationIndent: indent) {
+                activeFence = fence
                 continue
             }
 
             // CommonMark ATX heading: up to 3 leading spaces, 1..6 '#', followed by space/tab/end
-            let leadingSpaces = line.text.prefix(while: { $0 == " " }).count
-            guard leadingSpaces <= 3 else { continue }
-            let afterIndent = line.text.dropFirst(leadingSpaces)
-            let hashCount = afterIndent.prefix(while: { $0 == "#" }).count
+            guard column <= 3 else { continue }
+            let hashCount = content.prefix(while: { $0 == "#" }).count
             guard (1...6).contains(hashCount) else { continue }
 
-            let afterHashes = afterIndent.dropFirst(hashCount)
+            let afterHashes = content.dropFirst(hashCount)
             guard afterHashes.isEmpty || afterHashes.first == " " || afterHashes.first == "\t" else {
                 continue
             }
