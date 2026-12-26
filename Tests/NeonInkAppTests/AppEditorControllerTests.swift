@@ -731,7 +731,11 @@ final class AppEditorControllerTests: XCTestCase {
             store.cite(source, at: 0)
             XCTAssertEqual(research.resultIndex, 0)
             XCTAssertEqual(research.citationResult, .alreadyLinked)
+            let event = try XCTUnwrap(research.feedbackID)
+            store.cite(source, at: 0)
+            XCTAssertNotEqual(research.feedbackID, event)
             view.undoManager?.undo()
+            XCTAssertNil(research.citationResult)
             XCTAssertEqual(view.string, disk)
             store.closeResearch()
         }
@@ -753,6 +757,9 @@ final class AppEditorControllerTests: XCTestCase {
             store.cite(source)
             guard case .failed = research.citationResult else { return XCTFail("Selection moved") }
             XCTAssertNil(research.pending)
+            view.setSelectedRange((disk as NSString).range(of: "- [ ] Check the sky"))
+            store.researchSelection()
+            XCTAssertTrue(store.passageResearch?.message?.contains("can’t add") == true)
             XCTAssertEqual(view.string, disk)
             store.closeResearch()
         }
@@ -883,6 +890,7 @@ final class AppEditorControllerTests: XCTestCase {
             XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), disk)
             view.undoManager?.undo()
             XCTAssertEqual(view.string, draft)
+            XCTAssertNil(store.passageResearch?.citationResult)
 
             view.setSelectedRange((draft as NSString).range(of: disk))
             store.researchSelection()

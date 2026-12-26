@@ -94,14 +94,14 @@ struct ResearchInspector: View {
                                 Text("No sources found. Try a shorter question.").padding(16)
                             }
                             ForEach(results.indices, id: \.self) { index in
-                                result(results[index], index: index).id(index)
+                                result(results[index], index: index)
                             }
                         }
                     }
                 }
-                .onChange(of: research.citationResult) { _, result in
-                    if let result, let index = research.resultIndex {
-                        scroll.scrollTo(index)
+                .onChange(of: research.feedbackID) { _, id in
+                    if let id, let result = research.citationResult {
+                        scroll.scrollTo(id)
                         AccessibilityNotification.Announcement(result.text).post()
                     }
                 }
@@ -164,8 +164,8 @@ struct ResearchInspector: View {
                         .help("Add a Markdown link to your draft")
                         .accessibilityHint("Add a link to \(title) in your draft")
                 }
-                Button("Copy Citation", systemImage: "doc.on.doc") {
-                    copyCitation(source, at: index)
+                Button("Copy Citation", systemImage: research.resultIndex == index && research.citationResult == .copied ? "checkmark" : "doc.on.doc") {
+                    research.copyCitation(source, at: index)
                 }.labelStyle(.iconOnly).help("Copy Citation")
                     .disabled(research.pending != nil)
                 Button("Collect", systemImage: "bookmark") { store.presentCollect(source: source, libraryID: research.documentID.libraryID) }
@@ -173,22 +173,23 @@ struct ResearchInspector: View {
             }
             .buttonStyle(.link)
             .padding(.vertical, 4)
-            if research.resultIndex == index, let result = research.citationResult {
-                Text(verbatim: result.text).font(.callout).fixedSize(horizontal: false, vertical: true)
-                if case .failed = result {
-                    Button("Copy Citation") { copyCitation(source, at: index) }
+            if research.resultIndex == index, let result = research.citationResult, let id = research.feedbackID {
+                VStack(alignment: .leading, spacing: 8) {
+                    if result == .copied {
+                        Label(result.text, systemImage: "checkmark").font(.callout)
+                    } else {
+                        Text(verbatim: result.text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
+                    switch result {
+                    case .failed, .copyFailed:
+                        Button("Copy Citation") { research.copyCitation(source, at: index) }
+                    default: EmptyView()
+                    }
                 }
+                .id(id)
             }
         }
         .padding(.horizontal, 16).padding(.bottom, 8)
         .accessibilityElement(children: .contain)
-    }
-
-    private func copyCitation(_ source: ResearchSource, at index: Int) {
-        guard let link = ResearchCitation.link(for: source) else { return }
-        NSPasteboard.general.clearContents()
-        guard NSPasteboard.general.setString(link, forType: .string) else { return }
-        research.resultIndex = index
-        research.citationResult = .copied
     }
 }
