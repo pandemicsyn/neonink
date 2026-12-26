@@ -71,6 +71,9 @@ final class CollectTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
         draft.kind = .excerpt
         XCTAssertFalse(draft.canSave)
+        draft.excerpt = "![photo](file:///private.png)\n<iframe>"
+        XCTAssertFalse(try XCTUnwrap(draft.markdown).contains("![photo]"))
+        XCTAssertFalse(try XCTUnwrap(draft.markdown).contains("<iframe>"))
         draft.excerpt = "First paragraph."
         draft.tags = "travel, optics"
         let existing = folder.appendingPathComponent("Field Notes.md")

@@ -33,12 +33,14 @@ struct CollectSheet: View {
                     TextField("https://example.com/article", text: $draft.link)
                         .accessibilityLabel("Link").focused($editingLink)
                 }
-                GridRow {
-                    Text("Preview with")
-                    Picker("Preview with", selection: Binding(get: { draft.provider }, set: draft.selectProvider)) {
-                        Text("On My Mac").tag(CollectDraft.Provider.native)
-                        Text("Exa").tag(CollectDraft.Provider.exa).disabled(draft.availability != .available)
-                    }.labelsHidden().pickerStyle(.segmented)
+                if draft.hasResearch {
+                    GridRow {
+                        Text("Preview with")
+                        Picker("Preview with", selection: Binding(get: { draft.provider }, set: draft.selectProvider)) {
+                            Text("On My Mac").tag(CollectDraft.Provider.native)
+                            Text("Exa").tag(CollectDraft.Provider.exa).disabled(draft.availability != .available)
+                        }.labelsHidden().pickerStyle(.segmented)
+                    }
                 }
             }
             Text(disclosure).font(.callout).foregroundStyle(.secondary)
@@ -72,6 +74,7 @@ struct CollectSheet: View {
             return "Preview sends this link to Exa and uses your Exa credits."
         }
         if draft.source != nil { return "Preview from \(draft.source?.url.host() ?? host)" }
+        guard draft.hasResearch else { return "Your Mac will open \(host) directly." }
         let reason = switch draft.availability {
         case .budgetReached: "You’ve reached your Exa budget. "
         case .unavailable: draft.nativeOnly ? "This link includes extra details, so it stays out of Exa. " : "Exa is unavailable. "
@@ -116,7 +119,7 @@ struct CollectSheet: View {
                 ProgressView().controlSize(.small)
                 Text(draft.saving ? "Saving…" : "Loading preview…").foregroundStyle(.secondary)
             } else if draft.source == nil {
-                Button("Bookmark Only") { draft.bookmark() }
+                Button("Keep Link Only") { draft.bookmark() }
                     .disabled(!draft.canPreview).help("Keep the link without opening it")
             }
             Spacer()

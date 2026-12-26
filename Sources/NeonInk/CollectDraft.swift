@@ -62,6 +62,8 @@ final class CollectDraft: Identifiable {
         return url
     }
 
+    var hasResearch: Bool { dependencies.research != nil }
+
     var nativeOnly: Bool { url?.query != nil || url?.fragment != nil }
 
     var availability: CollectDependencies.Availability {
@@ -209,7 +211,7 @@ final class CollectDraft: Identifiable {
         let body: String? = switch kind {
         case .article: article
         case .bookmark: nil
-        case .excerpt: excerpt.components(separatedBy: .newlines).map { "> " + $0 }.joined(separator: "\n")
+        case .excerpt: CollectedMarkdown.quotedExcerpt(excerpt)
         }
         let labels = tags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let saved = provider == .exa ? ResearchSource(url: source.url, title: title) : source

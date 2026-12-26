@@ -31,6 +31,11 @@ public enum CollectedMarkdown {
         return sections.joined(separator: "\n\n") + "\n"
     }
 
+    /// A selection can start inside a code fence and lose the surrounding Markdown protection.
+    public static func quotedExcerpt(_ selection: String) -> String {
+        selection.components(separatedBy: .newlines).map { "> " + escape($0) }.joined(separator: "\n")
+    }
+
     static func singleLine(_ text: String) -> String {
         text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
     }
