@@ -101,16 +101,27 @@ struct ReaderPassageCaptureBar: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Selected passage: \(boundedPreview)")
 
-            Button("Research", systemImage: "magnifyingglass") { onAction(.research) }
-                .labelStyle(.iconOnly).controlSize(.small).help("Research Selection (⌃⌘R)")
-                .accessibilityLabel("Research Selection")
-            PassageActions(onAction: onAction)
+            // Research keeps its name in a narrow window. The quote and the other labels give way.
+            ViewThatFits(in: .horizontal) {
+                actions(PassageActions(onAction: onAction).labelStyle(.titleAndIcon))
+                actions(PassageActions(onAction: onAction).labelStyle(.iconOnly))
+            }
+            .layoutPriority(1)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .background(colors.windowBackground.swiftUIColor)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reader.passageCapture.bar")
+    }
+
+    private func actions(_ passageActions: some View) -> some View {
+        HStack(spacing: 6) {
+            Button("Research", systemImage: PassageResearch.symbol) { onAction(.research) }
+                .labelStyle(.titleAndIcon)
+                .help("Research Selection (⌃⌘R)").accessibilityLabel("Research Selection")
+            passageActions
+        }.controlSize(.small).fixedSize()
     }
 }
 

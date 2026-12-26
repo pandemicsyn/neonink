@@ -257,6 +257,10 @@ public struct EditorPane: View {
                                            colors: colors, undoController: undoController,
                                            dispatchFormattingCommand: dispatchFormattingCommand)
                 Spacer(minLength: 0)
+                if let store = controller?.store, store.passageResearch == nil, store.canResearchSelection {
+                    ResearchSelectionButton(colors: colors) { store.researchSelection() }
+                        .labelStyle(ResearchSelectionButton.style(width: controlsWidth, savesAutomatically: state.savesAutomatically))
+                }
                 if state.savesAutomatically {
                     let saving = state.saveState.isSaving || state.saveState == .dirty
                     Text(saving ? "Saving…" : "Saved")
@@ -355,6 +359,43 @@ public struct EditorPane: View {
         .fixedSize()
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Document status: \(state.saveState.statusLabel)")
+    }
+}
+
+/// Appears in the space beside the save status, so selecting text never moves the page
+/// or the formatting controls.
+struct ResearchSelectionButton: View {
+    let colors: ThemePaletteColors
+    let action: () -> Void
+
+    struct Style: LabelStyle {
+        let showsTitle: Bool
+        func makeBody(configuration: Configuration) -> some View {
+            HStack(spacing: 4) {
+                configuration.icon
+                if showsTitle { configuration.title.lineLimit(1) }
+            }
+        }
+    }
+
+    /// Keep the save status visible. The Save button and its label need more room than “Saved”.
+    static func style(width: CGFloat, savesAutomatically: Bool) -> Style {
+        Style(showsTitle: width >= (savesAutomatically ? 290 : 600))
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Label("Research", systemImage: PassageResearch.symbol)
+                .font(.system(size: 11.5, weight: .medium))
+                .frame(height: 24)
+                .padding(.horizontal, 7)
+        }
+        .buttonStyle(EditorChromeButtonStyle.tinted(tint: colors.accent.swiftUIColor))
+        .fixedSize()
+        .help("Research Selection (⌃⌘R)")
+        .accessibilityLabel("Research Selection")
+        .accessibilityHint("Opens a search you can edit. Nothing is sent until you choose Search with Exa.")
+        .accessibilityIdentifier("editor.toolbar.researchButton")
     }
 }
 

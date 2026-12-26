@@ -52,6 +52,7 @@ struct ReaderTitleBar: ToolbarContent {
                 .accessibilityElement(children: .contain)
             }
             .sharedBackgroundVisibility(.hidden)
+            .visibilityPriority(.high)
             if store.isDistractionFree {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Exit Focus", systemImage: "arrow.down.right.and.arrow.up.left") {
@@ -64,6 +65,7 @@ struct ReaderTitleBar: ToolbarContent {
                     Button("Collect", systemImage: Self.collectSymbol) { store.presentCollect() }
                         .disabled(!store.canCollect).help("Collect a web page (⌥⌘L)")
                 }
+                .visibilityPriority(.low)
                 if let previewStatus {
                     ToolbarItem(placement: .automatic) {
                         Button(previewStatus, systemImage: "lock.shield") { showsPreviewDetails = true }
@@ -92,32 +94,32 @@ struct ReaderTitleBar: ToolbarContent {
                     .help("Find in Document (⌘F)")
                 }
                 if !capabilities.isHTMLDocument {
+                    ToolbarSpacer(.fixed, placement: .primaryAction)
                     ToolbarItem(placement: .primaryAction) {
-                        Picker("Document mode", selection: Binding(
-                            get: { store.openingMode ?? store.sourceEditor.mode },
-                            set: { store.sourceEditor.selectMode($0) }
-                        )) {
-                            Text("Read").tag(MarkdownWorkspaceMode.read)
-                            Text("Live").tag(MarkdownWorkspaceMode.live)
-                                .disabled(capabilities.hasEditorConflict)
-                            Text("Source").tag(MarkdownWorkspaceMode.source)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden().fixedSize()
+                        DocumentModeMenu(
+                            mode: store.openingMode ?? store.sourceEditor.mode,
+                            canUseLive: !capabilities.hasEditorConflict,
+                            select: { store.sourceEditor.selectMode($0) }
+                        )
                         .disabled(store.openingMode != nil || (capabilities.shouldDisplayEditorPane ? !capabilities.canReturnToReader : !capabilities.canStartEditing))
                         .help(ReaderWorkspaceCopy.documentModeHelp(capabilities: capabilities))
-                        .accessibilityIdentifier("reader.toolbar.editButton")
                     }
+                    .visibilityPriority(.high)
                 }
+                ToolbarSpacer(.fixed, placement: .primaryAction)
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Review", systemImage: summary.hasAttentionNeeded ? "exclamationmark.bubble" : "text.bubble") {
-                        if store.passageResearch == nil, capabilities.isReviewInspectorVisible { store.hideInspector() }
-                        else { store.selectInspector(.review, pin: true) }
-                    }
-                    .labelStyle(.titleAndIcon)
-                    .help(ReaderWorkspaceCopy.reviewButtonHelp(isActive: capabilities.isReviewInspectorVisible, summary: summary))
+                    let isActive = capabilities.isReviewInspectorVisible
+                    Toggle("Review", systemImage: summary.hasAttentionNeeded ? "exclamationmark.bubble" : "text.bubble", isOn: Binding(
+                        get: { isActive },
+                        set: { show in
+                            if show { store.selectInspector(.review, pin: true) } else { store.hideInspector() }
+                        }
+                    ))
+                    .toggleStyle(.button)
+                    .labelStyle(.iconOnly)
+                    .badge(summary.pendingCount)
+                    .help(ReaderWorkspaceCopy.reviewButtonHelp(isActive: isActive, summary: summary))
                     .accessibilityLabel(ReaderWorkspaceCopy.reviewAccessibilityLabel(summary: summary))
-                    .accessibilityAddTraits(capabilities.isReviewInspectorVisible ? .isSelected : [])
                     .accessibilityIdentifier("reader.toolbar.reviewButton")
                 }
                 ToolbarItem(placement: .primaryAction) {
@@ -126,6 +128,7 @@ struct ReaderTitleBar: ToolbarContent {
                     }
                     .help(store.passageResearch != nil || store.showOutline ? "Hide Inspector (⌥⌘O)" : "Show Inspector (⌥⌘O)")
                 }
+                .visibilityPriority(.high)
             }
         }
     }
@@ -154,6 +157,34 @@ struct ReaderTitleBar: ToolbarContent {
         .onChange(of: store.currentDocumentID) { _, _ in showDocumentMenu = false }
         .help(path).accessibilityLabel("\(id.fileName), \(location), document actions and headings")
         .accessibilityIdentifier("reader.toolbar.title")
+    }
+}
+
+/// The current mode on the closed control, and plain names with a checkmark in the menu.
+struct DocumentModeMenu: View {
+    let mode: MarkdownWorkspaceMode
+    let canUseLive: Bool
+    let select: (MarkdownWorkspaceMode) -> Void
+
+    static func name(_ mode: MarkdownWorkspaceMode) -> String {
+        switch mode {
+        case .read: "Read"
+        case .live: "Live"
+        case .source: "Source"
+        }
+    }
+
+    var body: some View {
+        Menu(Self.name(mode)) {
+            ForEach([MarkdownWorkspaceMode.read, .live, .source], id: \.self) { option in
+                Toggle(Self.name(option), isOn: Binding(get: { option == mode }, set: { _ in select(option) }))
+                    .disabled(option == .live && !canUseLive)
+            }
+        }
+        .fixedSize()
+        .accessibilityLabel("Document mode")
+        .accessibilityValue(Self.name(mode))
+        .accessibilityIdentifier("reader.toolbar.modeMenu")
     }
 }
 

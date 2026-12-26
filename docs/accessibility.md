@@ -66,7 +66,7 @@ Use **Undo Move to Trash** on the receipt, or press **⌘Z** while its parent ro
 | Compare changes since last read, when available | ⇧⌘D |
 | Enter or exit Focus | ⇧⌘F |
 
-Editable Markdown normally opens in **Live**. Press **⌥⌘U** to switch between Live and Source, or **⌘Return** to return to the saved document. On a task line in Live, press **⌥⌘Return** or use the **Toggle Task** accessibility action. Undo with **⌘Z**.
+Editable Markdown normally opens in **Live**. The document mode menu in the toolbar shows the current mode. Press **⌥⌘U** to switch between Live and Source, or **⌘Return** to return to the saved document. On a task line in Live, press **⌥⌘Return** or use the **Toggle Task** accessibility action. Undo with **⌘Z**.
 
 In Documents, type part of a name or path. Use **↑** and **↓** to move the highlight and **Return** to open that row. VoiceOver announces the highlighted document and its position in the results. “Currently open” identifies the document in the reader until you press Return. Escape clears the filter. The pane shortcuts bring the lists back when you’re reading in distraction-free mode.
 
