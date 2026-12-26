@@ -28,6 +28,12 @@ Check the title and the text before you save. Keep the article where permitted, 
 
 Collect creates a new Markdown note and leaves your open draft alone. The note keeps the source link and any available credits. Anyone with access to the saved note can read the link, so remove private details from it first.
 
+### Use Exa for previews
+
+In the source build, open **Settings → Research** and save your own Exa API key in Keychain. Choose which libraries can use it. Check the monthly limit before your first preview. The estimate covers this Mac. Your Exa account may also have charges from other apps.
+
+Collect offers Exa first for public links in those libraries. Choose **On My Mac** before previewing if you’d rather open the page directly. Links with a query or a fragment use your Mac. An Exa preview spends credits and sends the link to Exa. You can save a bookmark or fetch the page directly on your Mac to keep the text where permitted.
+
 ## Libraries and discovery
 
 - Add folders in place (`⇧⌘O`) to browse a whole repository, a project’s documentation folder or a personal notes collection. Right-click a library in the sidebar to choose **Rename…**, **Move Up**, **Move Down**, **Exclusions…**, **Reconnect Folder…** or **Remove from Neon Ink…**.

@@ -91,7 +91,7 @@ struct CollectSheet: View {
                 : "Preview opens \(host) directly on your Mac. Saving the bookmark won’t open it."
         }
         if draft.provider == .exa {
-            if draft.source != nil { return "Exa’s preview is for reading only. To save text, choose On My Mac and preview again." }
+            if draft.source != nil { return "Exa found this page on \(draft.source?.url.host() ?? host). To save the text, preview it again on your Mac." }
             return "Preview sends this link to Exa and uses your Exa credits."
         }
         if draft.source != nil { return "Preview from \(draft.source?.url.host() ?? host)" }

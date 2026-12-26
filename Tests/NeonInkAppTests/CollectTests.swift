@@ -10,10 +10,12 @@ private actor CollectFixture: ArticleExtracting, WorkspaceResearch {
     var native: [URL] = []
     var fail: Bool
     func recover() { fail = false }
+    let canonical: URL?
     let pause: Bool
     var pending: CheckedContinuation<Void, Never>?
 
-    init(fail: Bool = false, pause: Bool = false) {
+    init(fail: Bool = false, pause: Bool = false, canonical: URL? = nil) {
+        self.canonical = canonical
         self.fail = fail
         self.pause = pause
     }
@@ -35,7 +37,7 @@ private actor CollectFixture: ArticleExtracting, WorkspaceResearch {
         paid.append(libraryID)
         if pause { await withCheckedContinuation { pending = $0 } }
         if fail { throw URLError(.timedOut) }
-        return ResearchSource(url: url, title: "Aurora", excerpts: ["Preview only"], markdown: "Restricted")
+        return ResearchSource(url: canonical ?? url, title: "Aurora", excerpts: ["Preview only"], markdown: "Restricted")
     }
 }
 
@@ -90,6 +92,25 @@ final class CollectTests: XCTestCase {
         let saved = try String(contentsOf: folder.appendingPathComponent("Northern lights.md"), encoding: .utf8)
         for value in ["travel", "optics", "Ava", link.absoluteString, "> First paragraph."] { XCTAssertTrue(saved.contains(value)) }
         XCTAssertFalse(saved.contains("Second paragraph"))
+    }
+
+    func testCanonicalExaPreviewKeepsOriginalAddressForNativeRequest() async throws {
+        let canonical = link.appendingPathComponent("", isDirectory: true)
+        XCTAssertNotEqual(canonical, link)
+        let service = CollectFixture(canonical: canonical)
+        let (store, draft) = try fixture(service, exa: true)
+        defer { store.shutdownMonitoring() }
+        await draft.probe?.value
+        draft.preview()
+        await draft.request?.value
+        XCTAssertEqual(draft.provider, .exa)
+        XCTAssertEqual(draft.source?.url, canonical)
+        XCTAssertTrue(try XCTUnwrap(draft.markdown).contains(canonical.absoluteString))
+        draft.selectProvider(.native)
+        draft.preview()
+        await draft.request?.value
+        let requested = await service.native
+        XCTAssertEqual(requested, [link])
     }
 
     func testExaIsPreviewOnlyAndNativeNeedsConfirmation() async throws {
