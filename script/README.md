@@ -148,3 +148,19 @@ The reader starts in Animated mode at 55% brightness. Animated mode targets 15 f
 On December 21, 2026 an Apple M4 Pro on AC power ran the reader shader offscreen with the release compiler settings. After 20 warmup frames, 300 command buffers took a median 0.234 ms of GPU time per sky frame (95th percentile 0.365 ms). Clearing the same BGRA texture alone took 0.016 ms at the median. An 81-second fully occluded window test recorded zero draws. These measurements exclude visible window composition and do not establish battery cost.
 
 To measure energy use, compare Plain, Still and Animated in Instruments on battery with a visible window. Record CPU, GPU, energy and wakeups through the idle fade, then repeat with the window minimized, fully covered and displaying a document. Check the animation stops in each case. Repeat on Retina and external displays and with Reduce Motion and Low Power Mode.
+
+## Workspace performance
+
+Run the opt-in XCTest on an idle Mac. Use the same note count, build configuration and hardware for comparisons. Start with 1,000 notes, then try 10,000. The test creates a temporary local library and a separate state directory, then removes both. Counts from 10 through 50,000 are supported.
+
+```sh
+NEONINK_BENCH_NOTES=1000 swift test -c release -Xswiftc -warnings-as-errors --filter WorkspacePerformanceTests
+```
+
+The report shows the median and all five sorted samples after one warmup in the same process. Check the counts and compare repeated runs before attributing a change to the code. The test checks correctness without enforcing machine-specific timing thresholds.
+
+- `quickOpenQueryMs` measures a broad query in the search engine. It excludes view updates and cursor movement.
+- `rescanMs` measures explicit reconciliation after atomically replacing one note. The watcher is installed with live event delivery disabled to isolate the request. `fileVisits` counts scanner callbacks before opening local documents, separate from content hashing.
+- `applySnapshotMs` measures the elapsed time to apply that update to the app store, including review reconciliation. The test waits for search indexing and flushes pending state writes between samples. This metric includes suspension time and cannot by itself establish main-thread latency.
+- `findQueryMs` measures matching a common word in roughly 2 MiB of source through publication of all matches. Compare with `findReturnMs`, the synchronous call time. If results arrive later, the test checks for completion at millisecond intervals.
+- `findNextHighlightsMs` measures the reader coordinator update in a 780 × 700 point viewport after advancing one result, excluding scrolling and display presentation.
