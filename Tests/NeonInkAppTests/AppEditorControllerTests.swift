@@ -419,7 +419,7 @@ final class AppEditorControllerTests: XCTestCase {
         let id = DocumentID(libraryID: library.id, relativePath: "note.md")
         let url = try writeUTF8(source, to: id.relativePath, in: root)
         let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
-        let host = NSHostingView(rootView: ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession()))
+        let host = NSHostingView(rootView: ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession()).environment(AppSceneCoordinator()))
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
                             styleMask: .borderless, backing: .buffered, defer: false)
         panel.contentView = host
@@ -705,6 +705,73 @@ final class AppEditorControllerTests: XCTestCase {
                     XCTAssertEqual(view.selectedRange().location, (source as NSString).range(of: "## Step 60").location)
                 }
             }
+        }
+    }
+
+    func testResearchCitationFromReadOpensSourceAndKeepsTheClaim() async throws {
+        let claim = "Green light comes from oxygen."
+        let disk = "# Aurora\n\n" + claim
+        try await withLiveWorkspace(disk) { store, _, panel, url in
+            store.sourceEditor.selectMode(.read)
+            let ready = await waitUntil {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return store.passageSelection.linkView?.string.contains(claim) == true && store.passageSelection.isReady
+            }
+            XCTAssertTrue(ready)
+            let reader = try XCTUnwrap(store.passageSelection.linkView)
+            panel.makeFirstResponder(reader)
+            let selection = (reader.string as NSString).range(of: claim)
+            reader.setSelectedRange(selection)
+            let selected = await waitUntil { store.canResearchSelection }
+            XCTAssertTrue(selected)
+            store.researchSelection()
+            let shown = await waitUntil { store.passageResearch?.query == claim }
+            XCTAssertTrue(shown)
+            store.closeResearch()
+            await Task.yield()
+            XCTAssertEqual(reader.selectedRange(), selection)
+            store.researchSelection()
+            let reopened = await waitUntil { store.passageResearch?.query == claim }
+            XCTAssertTrue(reopened)
+            store.cite(ResearchSource(url: URL(string: "https://example.org")!, title: "Sky"))
+            let inserted = await waitUntil { store.sourceEditor.text == disk + " [Sky](https://example.org)" }
+            XCTAssertTrue(inserted, store.passageResearch?.message ?? "Draft did not open")
+            XCTAssertEqual(store.sourceEditor.mode, .source)
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), disk)
+        }
+    }
+
+    func testResearchCitationPreservesUnsavedTextAndUndoAndRefusesChangedFile() async throws {
+        let disk = "Green light."
+        try await withLiveWorkspace(disk) { store, view, panel, url in
+            let source = ResearchSource(url: URL(string: "https://example.org")!, title: "Sky")
+            panel.makeFirstResponder(view)
+            view.setSelectedRange(NSRange(location: 0, length: 0))
+            XCTAssertTrue(view.insertPlainLFText("Unsaved. "))
+            // Typing and clicking Cite are separate AppKit events. Let the implicit
+            // typing group finish before simulating the next user action.
+            let finishedTyping = await waitUntil { view.undoManager?.groupingLevel == 0 }
+            XCTAssertTrue(finishedTyping)
+            let draft = view.string
+            view.setSelectedRange((draft as NSString).range(of: disk))
+            store.researchSelection()
+            XCTAssertEqual(store.passageResearch?.query, disk)
+            store.cite(source)
+            let inserted = await waitUntil { store.passageResearch == nil }
+            XCTAssertTrue(inserted)
+            XCTAssertEqual(store.sourceEditor.text, draft + " [Sky](https://example.org)")
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), disk)
+            view.undoManager?.undo()
+            XCTAssertEqual(view.string, draft)
+
+            view.setSelectedRange((draft as NSString).range(of: disk))
+            store.researchSelection()
+            try "Changed externally".write(to: url, atomically: true, encoding: .utf8)
+            store.cite(source)
+            let refused = await waitUntil { store.passageResearch?.message != nil }
+            XCTAssertTrue(refused)
+            XCTAssertEqual(view.string, draft)
+            store.closeResearch()
         }
     }
 

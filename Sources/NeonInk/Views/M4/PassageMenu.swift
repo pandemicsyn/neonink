@@ -9,7 +9,8 @@ extension PassageSelectionController {
         let actions: [(String, PassageActionIntent, String)] = [
             ("Private Highlight", .highlight, "highlighter"),
             ("Private Note…", .privateNote, "lock"),
-            ("Shared Comment…", .sharedComment, "bubble.left")
+            ("Shared Comment…", .sharedComment, "bubble.left"),
+            ("Research Selection…", .research, "magnifyingglass")
         ]
         for (title, intent, icon) in actions {
             let item = PassageMenuItem(title: title, action: #selector(PassageMenuItem.invoke), keyEquivalent: "")

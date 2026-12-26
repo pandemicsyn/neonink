@@ -1,0 +1,204 @@
+import AppKit
+import NeonInkCore
+import NeonInkKit
+import Observation
+
+@MainActor
+@Observable
+final class PassageResearch {
+    let documentID: DocumentID
+    let revision: String
+    let markdown: String
+    let target: NSRange?
+    let selection: NSRange
+    let generation: UInt64?
+    let viewport: NSRect?
+    var query: String {
+        didSet {
+            if oldValue != query { cancel() }
+        }
+    }
+
+    var results: [ResearchSource]?
+    var message: String?
+    var pending: EditorTextEdit?
+    private(set) var searching = false
+    @ObservationIgnored private var request: Task<Void, Never>?
+
+    init(document: LoadedDocument, visible: String, selection: NSRange, generation: UInt64?, viewport: NSRect?) {
+        documentID = document.id
+        revision = document.contentRevision
+        markdown = generation == nil ? visible : EditorSourceNormalizer.normalizeToLF(document.sourceText)
+        self.selection = selection
+        self.generation = generation
+        self.viewport = viewport
+        target = ResearchCitation.target(in: markdown, visible: visible, selection: selection)
+        query = (visible as NSString).substring(with: selection).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    isolated deinit { request?.cancel() }
+
+    func cancel() {
+        request?.cancel()
+        request = nil
+        searching = false
+        results = nil
+        message = nil
+        pending = nil
+    }
+
+    @discardableResult
+    func search(using service: any WorkspaceResearch) -> Task<Void, Never>? {
+        guard !searching, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        cancel()
+        searching = true
+        let task = Task { [weak self, query, documentID] in
+            guard !Task.isCancelled else { return }
+            do {
+                let sources = try await service.search(query: query, libraryID: documentID.libraryID, requester: .reader)
+                guard !Task.isCancelled else { return }
+                self?.results = sources.filter(ResearchCitation.isWebSource)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.message = (error as? LocalizedError)?.errorDescription ?? "Search couldn’t finish. Check your connection and try again."
+            }
+            self?.searching = false
+        }
+        request = task
+        return task
+    }
+}
+
+extension AppStore {
+    var canResearchSelection: Bool {
+        guard currentDocumentID != nil, currentDocumentID == loadedDocument?.id, noteDrafts.active == nil else { return false }
+        return sourceEditor.isEditing ? sourceEditor.selection.nsRange.length > 0 : passageSelection.hasActionableSelection
+    }
+
+    func researchSelection() {
+        guard canResearchSelection, let document = loadedDocument else { return }
+        if sourceEditor.isEditing {
+            let selection = sourceEditor.selection.nsRange
+            guard sourceEditor.session.documentID == document.id, Range(selection, in: sourceEditor.text) != nil else { return }
+            passageResearch?.cancel()
+            passageResearch = PassageResearch(document: document, visible: sourceEditor.text, selection: selection,
+                                              generation: nil, viewport: sourceEditor.readingPosition.view?.visibleRect)
+            return
+        }
+        let summary = passageSelection.selectionSummary
+        Task {
+            guard case .success(let snapshot) = await passageSelection.capturePassageSnapshot(),
+                  currentDocumentID == document.id, loadedDocument?.contentRevision == document.contentRevision,
+                  !sourceEditor.isEditing, summary == passageSelection.selectionSummary,
+                  snapshot.contentRevision == document.contentRevision,
+                  let range = snapshot.selectionRange, let selectedText = snapshot.selectedText,
+                  let bounds = Range(range, in: snapshot.visibleText),
+                  snapshot.visibleText[bounds].utf8.elementsEqual(selectedText.utf8) else { return }
+            passageResearch?.cancel()
+            passageResearch = PassageResearch(document: document, visible: snapshot.visibleText, selection: range,
+                                              generation: snapshot.documentGeneration, viewport: passageSelection.linkView?.visibleRect)
+        }
+    }
+
+    func closeResearch(restore: Bool = true) {
+        guard let research = passageResearch else { return }
+        research.cancel()
+        passageResearch = nil
+        guard restore else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, passageResearch == nil, currentDocumentID == research.documentID,
+                  loadedDocument?.contentRevision == research.revision else { return }
+            let view: NSTextView?
+            if let generation = research.generation {
+                guard !sourceEditor.isEditing, passageSelection.documentGeneration == generation else { return }
+                view = passageSelection.linkView
+            } else {
+                guard sourceEditor.isEditing, sourceEditor.text == research.markdown else { return }
+                view = sourceEditor.readingPosition.view
+            }
+            guard let view, Range(research.selection, in: view.string) != nil else { return }
+            view.window?.makeFirstResponder(view)
+            view.setSelectedRange(research.selection)
+            if let viewport = research.viewport, viewport.width == view.visibleRect.width {
+                view.scroll(viewport.origin)
+            } else {
+                view.scrollRangeToVisible(research.selection)
+            }
+        }
+    }
+}
+
+extension AppStore {
+    func cite(_ source: ResearchSource) {
+        guard let research = passageResearch, research.pending == nil else { return }
+        guard let target = research.target else {
+            research.message = "Select the exact words in Source so we can place the link."
+            return
+        }
+        guard let edit = ResearchCitation.edit(in: research.markdown, range: target, source: source) else {
+            research.message = "This passage already links to that source."
+            return
+        }
+        guard noteDrafts.active == nil, currentDocumentID == research.documentID, loadedDocument?.contentRevision == research.revision,
+              research.documentID.format == .markdown else {
+            research.message = "The note changed. Select the passage again."
+            return
+        }
+        if let generation = research.generation {
+            guard !sourceEditor.isEditing, generation == passageSelection.documentGeneration,
+                  passageSelection.selectionSummary.utf16Range == research.selection else {
+                research.message = "Select the passage again before adding a citation."
+                return
+            }
+            guard sourceEditor.canBeginEditing, !sourceEditor.hasRecoverableDraft, !sourceEditor.hasUnpersistedBuffer else {
+                research.message = "Open your draft and select the passage there to keep your edits."
+                return
+            }
+        } else if !sourceEditor.isEditing || sourceEditor.selection.nsRange != research.selection {
+            research.message = "Select the passage again before adding a citation."
+            return
+        }
+        research.message = nil
+        research.pending = edit
+        if !sourceEditor.isEditing {
+            sourceEditor.selectMode(.source)
+            Task {
+                await sourceEditor.waitForResearchEditor()
+                guard passageResearch === research, research.pending != nil, !sourceEditor.isEditing else { return }
+                research.pending = nil
+                research.message = "Couldn’t open the draft. Open Source and select the passage again."
+            }
+        }
+    }
+
+    /// Runs from the mounted editor, so the change uses its existing undo manager.
+    func insertPendingCitation() async {
+        guard let research = passageResearch, let edit = research.pending else { return }
+        let id = research.documentID
+        let library = library(for: id.libraryID)
+        let diskRevision = await Task.detached(priority: .userInitiated) {
+            library.flatMap { try? DocumentSource.load(documentID: id, in: $0).contentRevision }
+        }.value
+        guard !Task.isCancelled, passageResearch === research, research.pending == edit else { return }
+        research.pending = nil
+        guard noteDrafts.active == nil, currentDocumentID == id, loadedDocument?.contentRevision == research.revision,
+              diskRevision == research.revision, sourceEditor.canInsertCitation,
+              sourceEditor.session.documentID == id, sourceEditor.session.baseRevision == research.revision,
+              sourceEditor.text.utf8.elementsEqual(research.markdown.utf8),
+              let view = sourceEditor.readingPosition.view, view.window != nil, !view.isHiddenOrHasHiddenAncestor,
+              let coordinator = view.delegate as? EditorTextViewBridge.Coordinator,
+              coordinator.undoController.activeCoordinator === coordinator,
+              coordinator.undoController.lastDocumentID == sourceEditor.paneState?.documentID,
+              coordinator.undoController.lastUndoResetRevision == sourceEditor.session.undoResetRevision,
+              !view.hasMarkedText(),
+              view.string.utf8.elementsEqual(research.markdown.utf8),
+              research.generation != nil || view.selectedRange() == research.selection,
+              let undo = view.undoManager, undo.isUndoRegistrationEnabled, !undo.isUndoing, !undo.isRedoing,
+              view.applyUndoableEdit(edit) else {
+            research.message = "Check your draft and select the passage again. No link was added."
+            return
+        }
+        closeResearch(restore: false)
+        view.window?.makeFirstResponder(view)
+    }
+}

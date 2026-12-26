@@ -37,7 +37,9 @@ final class EditorReadingPosition {
         pending?.cancel()
         pending = nil
         if let observer { NotificationCenter.default.removeObserver(observer) }
+        self.view?.onResearchSelection = nil
         self.view = view
+        view?.onResearchSelection = { [weak store] in store?.researchSelection() }
         guard let clip = view?.enclosingScrollView?.contentView else { return }
         lastY = clip.bounds.minY
         let returning = parked

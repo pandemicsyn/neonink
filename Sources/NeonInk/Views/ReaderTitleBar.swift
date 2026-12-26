@@ -110,7 +110,7 @@ struct ReaderTitleBar: ToolbarContent {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Review", systemImage: summary.hasAttentionNeeded ? "exclamationmark.bubble" : "text.bubble") {
-                        if capabilities.isReviewInspectorVisible { store.hideInspector() }
+                        if store.passageResearch == nil, capabilities.isReviewInspectorVisible { store.hideInspector() }
                         else { store.selectInspector(.review, pin: true) }
                     }
                     .labelStyle(.titleAndIcon)
@@ -120,10 +120,10 @@ struct ReaderTitleBar: ToolbarContent {
                     .accessibilityIdentifier("reader.toolbar.reviewButton")
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button(store.showOutline ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.right") {
+                    Button(store.passageResearch != nil || store.showOutline ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.right") {
                         NeonInkCommands.performToggleInspectorCommand(on: store)
                     }
-                    .help(store.showOutline ? "Hide Inspector (⌥⌘O)" : "Show Inspector (⌥⌘O)")
+                    .help(store.passageResearch != nil || store.showOutline ? "Hide Inspector (⌥⌘O)" : "Show Inspector (⌥⌘O)")
                 }
             }
         }

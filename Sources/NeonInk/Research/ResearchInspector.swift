@@ -1,0 +1,138 @@
+import NeonInkCore
+import NeonInkKit
+import SwiftUI
+
+struct ResearchInspector: View {
+    let store: AppStore
+    @Bindable var research: PassageResearch
+    @Environment(AppSceneCoordinator.self) private var coordinator
+    @Environment(\.openSettings) private var openSettings
+    @FocusState private var editingQuery: Bool
+    @State private var expanded: Int?
+    private var colors: ThemePaletteColors { store.activeColors }
+    private var canSearch: Bool { store.canSearchExa(for: research.documentID.libraryID) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Research").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Research Settings", systemImage: "gearshape") {
+                    coordinator.selectedSettingsTab = .research
+                    openSettings()
+                }.labelStyle(.iconOnly).help("Research Settings")
+                Button("Back to Note", systemImage: "xmark") { store.closeResearch() }
+                    .help("Back to Note (Esc)").keyboardShortcut(.cancelAction)
+            }
+            .buttonStyle(.borderless)
+            .padding(.top, 14).padding(.horizontal, 16)
+
+            VStack(alignment: .leading, spacing: 10) {
+                TextField("Search the web", text: $research.query, axis: .vertical)
+                    .lineLimit(1...6).focused($editingQuery)
+                    .accessibilityLabel("Search text for Exa")
+                    .onSubmit(submit)
+                    .onKeyPress(.return, phases: .down) { press in
+                        guard press.modifiers == .command else { return .ignored }
+                        submit()
+                        return .handled
+                    }
+                    .onChange(of: research.query) { expanded = nil }
+                if canSearch || research.searching {
+                    Text("Only the text above goes to Exa when you search.")
+                        .font(.callout).foregroundStyle(colors.mutedText.swiftUIColor)
+                    if research.searching {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Button("Cancel Search") { research.cancel() }
+                        }
+                    } else {
+                        Button("Search with Exa", systemImage: "magnifyingglass", action: submit)
+                            .buttonStyle(.borderedProminent)
+                            .help("Search with Exa (⌘Return in the search field)")
+                            .disabled(research.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || research.pending != nil)
+                    }
+                } else {
+                    Text("Search is paused for this library. Check your key, library access and budget in Research Settings.")
+                    Button("Collect a Link…") { store.presentCollect(url: nil) }
+                }
+                if let message = research.message {
+                    Text(verbatim: message).textSelection(.enabled)
+                }
+                if research.pending != nil {
+                    ProgressView("Checking the draft…").controlSize(.small)
+                }
+            }
+            .padding(.horizontal, 16)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if let results = research.results {
+                        if results.isEmpty {
+                            Text("No sources found. Try a shorter question.").padding(16)
+                        }
+                        ForEach(results.indices, id: \.self) { index in
+                            result(results[index], index: index)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .foregroundStyle(colors.text.swiftUIColor)
+        .background(colors.sidebarBackground.swiftUIColor)
+        .tint(colors.accent.swiftUIColor)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("reader.research")
+        .onAppear { editingQuery = true }
+        .onExitCommand { store.closeResearch() }
+    }
+
+    private func submit() {
+        guard canSearch, store.passageResearch === research, store.currentDocumentID == research.documentID,
+              research.pending == nil else { return }
+        expanded = nil
+        research.search(using: store.researchService)
+    }
+
+    private func result(_ source: ResearchSource, index: Int) -> some View {
+        let host = source.url.host() ?? source.url.absoluteString
+        let title = source.title.isEmpty ? host : source.title
+        let metadata = [source.publisher, source.author, source.publishedDate].compactMap { $0 }.joined(separator: " · ")
+        return VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            if !metadata.isEmpty {
+                Text(verbatim: metadata).font(.callout).foregroundStyle(colors.mutedText.swiftUIColor)
+            }
+            Text(verbatim: title).font(.headline).accessibilityAddTraits(.isHeader)
+            Link(destination: source.url) {
+                Label(host, systemImage: "arrow.up.right.square")
+            }.help(source.url.absoluteString).foregroundStyle(colors.link.swiftUIColor)
+            ForEach(source.excerpts.indices, id: \.self) { position in
+                if position == 0 || expanded == index {
+                    Text(verbatim: source.excerpts[position]).lineSpacing(3)
+                        .lineLimit(expanded == index ? nil : 4).textSelection(.enabled)
+                }
+            }
+            if expanded == index {
+                Text(verbatim: source.url.absoluteString).font(.caption).textSelection(.enabled)
+            }
+            HStack(spacing: 14) {
+                Button(expanded == index ? "Less" : "Read", systemImage: "book") {
+                    expanded = expanded == index ? nil : index
+                }.accessibilityHint("Show or hide excerpts from \(title)")
+                if research.documentID.format == .markdown {
+                    Button("Cite", systemImage: "quote.closing") { store.cite(source) }
+                        .disabled(research.pending != nil)
+                        .help("Add a Markdown link to your draft")
+                        .accessibilityHint("Add a link to \(title) in your draft")
+                }
+                Button("Collect", systemImage: "bookmark") { store.presentCollect(url: source.url) }
+                    .accessibilityHint("Open \(title) in Collect")
+            }
+            .buttonStyle(.link)
+            .padding(.vertical, 4)
+        }
+        .padding(.horizontal, 16).padding(.bottom, 8)
+        .accessibilityElement(children: .contain)
+    }
+}

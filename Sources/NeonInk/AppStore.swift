@@ -87,6 +87,7 @@ public final class AppStore {
     let looseDrafts: EditorDraftStore
     weak var standaloneWindows: MarkdownWindows?
     @ObservationIgnored weak var incomingFiles: FileOpenQueue?
+    var passageResearch: PassageResearch?
     public let passageSelection = PassageSelectionController()
 
     @ObservationIgnored lazy var documentReview = DocumentReviewController(store: self)
@@ -391,6 +392,7 @@ public final class AppStore {
     }
 
     func selectInspector(_ tab: ReaderInspectorTab, pin: Bool = false) {
+        closeResearch(restore: false)
         isDistractionFree = false
         selectedInspectorTab = tab
         showOutline = true
@@ -399,6 +401,7 @@ public final class AppStore {
     }
 
     func hideInspector() {
+        closeResearch(restore: false)
         showOutline = false
         pinnedInspector = nil
     }

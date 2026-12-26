@@ -670,7 +670,7 @@ struct NeonInkCommands: Commands {
 
                 Divider()
 
-                Button(store.showOutline && !store.isDistractionFree ? "Hide Inspector" : "Show Inspector") {
+                Button(store.passageResearch != nil || (store.showOutline && !store.isDistractionFree) ? "Hide Inspector" : "Show Inspector") {
                     openMainReaderWindow()
                     Self.performToggleInspectorCommand(on: store)
                 }
@@ -696,6 +696,9 @@ struct NeonInkCommands: Commands {
                 .keyboardShortcut("r", modifiers: [.command, .option])
                 .disabled(store.currentDocumentID == nil)
 
+                Button("Research Selection…") { store.researchSelection() }
+                    .keyboardShortcut("r", modifiers: [.command, .control])
+                    .disabled(!store.canResearchSelection)
                 Button("Highlight Selection") { store.passageSelection.requestSelectionAction(.highlight) }
                     .keyboardShortcut("h", modifiers: [.command, .shift])
                     .disabled(store.currentDocumentID == nil || store.sourceEditor.isEditing || !store.passageSelection.hasActionableSelection)
@@ -771,6 +774,10 @@ struct NeonInkCommands: Commands {
 
     @MainActor
     static func performToggleInspectorCommand(on store: AppStore) {
+        if store.passageResearch != nil {
+            store.closeResearch()
+            return
+        }
         if store.isDistractionFree || !store.showOutline {
             store.selectInspector(store.selectedInspectorTab, pin: true)
         } else {
@@ -892,6 +899,18 @@ struct WorkspaceColumns {
     var visibility: NavigationSplitViewVisibility = .automatic
     private var prior: NavigationSplitViewVisibility?
 
+    private var beforeResearch: NavigationSplitViewVisibility?
+
+    mutating func reserveResearchSpace(_ reserve: Bool) {
+        if reserve {
+            if beforeResearch == nil { beforeResearch = visibility }
+            visibility = .detailOnly
+        } else if let beforeResearch {
+            visibility = beforeResearch
+            self.beforeResearch = nil
+        }
+    }
+
     private var beforeCreation: NavigationSplitViewVisibility?
 
     mutating func reserveInspectorSpace(_ reserve: Bool, creating: Bool = false) {
@@ -924,6 +943,7 @@ struct MainContentView: View {
 
     @State private var columns = WorkspaceColumns()
     @State private var isNarrow = false
+    @State private var workspaceWidth: CGFloat = 0
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
@@ -1045,10 +1065,12 @@ struct MainContentView: View {
                 }
                 .navigationSplitViewStyle(.balanced)
                 .environment(coordinator)
-                .onGeometryChange(for: Bool.self) { proxy in
-                    proxy.size.width < 1_100
-                } action: { narrow in
-                    isNarrow = narrow
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    workspaceWidth = width
+                    isNarrow = width < 1_100
+                }
+                .onChange(of: store.passageResearch != nil && workspaceWidth < 1_320, initial: true) { _, reserve in
+                    columns.reserveResearchSpace(reserve)
                 }
                 .onChange(of: isNarrow && store.showOutline && store.currentDocumentID != nil, initial: true) { _, reserve in
                     columns.reserveInspectorSpace(reserve, creating: store.creation != nil)

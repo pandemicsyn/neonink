@@ -828,6 +828,7 @@ public final class DocumentReviewController {
             scheduleCoalescedRefresh()
 
         case .selectionActionRequested(let intent, let summary):
+            guard intent != .research else { return }
             updateSelectionFromSummary(summary, store: store)
             guard !store.sourceEditor.isEditing, let selection = state.activeSelectionForCurrentDocument else { return }
             if intent == .highlight {

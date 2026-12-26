@@ -1690,6 +1690,15 @@ public final class AppEditorController {
         }
     }
 
+    var canInsertCitation: Bool {
+        isEditing && session.isEditable && !session.hasActiveConflict && session.draftRecovery == nil
+            && !isReturningToReader && !isDraftActionInFlight && !isSaveInFlight && !session.saveState.isSaving
+    }
+
+    func waitForResearchEditor() async {
+        await awaitSettled(.open)
+    }
+
     func waitForDraftProbe() async {
         await awaitSettled(.draftProbe)
     }

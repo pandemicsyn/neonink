@@ -30,6 +30,22 @@ public final class MarkdownSourceTextView: NSTextView {
     /// Dedicated fallback undo manager when not attached to a window or delegate.
     public var fallbackUndoManager: UndoManager?
 
+    var onResearchSelection: (() -> Void)?
+
+    override public func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event)
+        if selectedRange().length > 0, onResearchSelection != nil, let menu {
+            let item = NSMenuItem(title: "Research Selection…", action: #selector(researchSelectedText), keyEquivalent: "")
+            item.target = self
+            item.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+            menu.addItem(.separator())
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func researchSelectedText() { onResearchSelection?() }
+
     var onCancelDraft: (() -> Void)?
 
     override public func cancelOperation(_ sender: Any?) {
