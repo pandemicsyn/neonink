@@ -1,6 +1,7 @@
 import AppKit
 @testable import NeonInk
 @testable import NeonInkCore
+import NeonInkKit
 import SwiftUI
 import XCTest
 
@@ -33,6 +34,18 @@ final class ReaderToolbarTests: XCTestCase {
             view.subviews.flatMap { [$0] + descendants($0) }
         }
 
+        /// The title has no glass behind it, so it sits outside the platters.
+        var title: NSRect? {
+            views(named: "NSToolbarItemViewer").first { viewer in
+                var parent = viewer.superview
+                while let view = parent {
+                    if String(describing: type(of: view)) == "NSToolbarPlatterView" { return false }
+                    parent = view.superview
+                }
+                return descendants(viewer).contains { String(describing: type(of: $0)).hasPrefix("ToolbarItemHostingView") }
+            }.map { $0.convert($0.bounds, to: nil) }
+        }
+
         func resize(to width: CGFloat) async throws {
             window.setContentSize(NSSize(width: width, height: 720))
             try await settle()
@@ -58,6 +71,28 @@ final class ReaderToolbarTests: XCTestCase {
             XCTFail(message, file: file, line: line)
         }
 
+        /// The save status and Research, at the trailing end of the row above the page.
+        func trailingActions(above scroll: NSScrollView) throws -> Data {
+            let page = scroll.convert(scroll.bounds, to: nil)
+            let area = root.convert(NSRect(x: page.maxX - 200, y: page.maxY + 2, width: 200, height: 36), from: nil)
+            let image = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: area))
+            root.cacheDisplay(in: area, to: image)
+            return try XCTUnwrap(image.representation(using: .png, properties: [:]))
+        }
+
+        /// Research sits just before “Saved”.
+        func clickResearch(above scroll: NSScrollView) async throws {
+            let page = scroll.convert(scroll.bounds, to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                try window.sendEvent(XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: page.maxX - 90, y: page.maxY + 20), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
+                )))
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+
         func open(_ name: String) async throws {
             let id = DocumentID(libraryID: library, relativePath: name)
             store.openDocument(id)
@@ -79,6 +114,7 @@ final class ReaderToolbarTests: XCTestCase {
         try "<!doctype html><title>Watch</title><p>Midnight</p>".write(to: root.appendingPathComponent(Self.report), atomically: true, encoding: .utf8)
         let store = AppStore(persistence: PersistenceStore(fileURL: base.appendingPathComponent("Profile/state.json")), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
+        store.sourceEditor.session.startAutosaving()
         let library = try XCTUnwrap(store.addLibrary(url: root))
         let host = NSHostingView(rootView: MainContentView(
             store: store, coordinator: AppSceneCoordinator(), initialSettingsTab: nil,
@@ -97,8 +133,9 @@ final class ReaderToolbarTests: XCTestCase {
     }
 
     private func assertGaps(_ workspace: Workspace, _ context: String, file: StaticString = #filePath, line: UInt = #line) {
-        let groups = workspace.groups
-        XCTAssertGreaterThanOrEqual(groups.count, 3, context, file: file, line: line)
+        guard let title = workspace.title else { return XCTFail("No title. \(context)", file: file, line: line) }
+        let groups = (workspace.groups + [title]).sorted { $0.minX < $1.minX }
+        XCTAssertGreaterThanOrEqual(groups.count, 4, context, file: file, line: line)
         for (left, right) in zip(groups, groups.dropFirst()) {
             XCTAssertGreaterThanOrEqual(right.minX - left.maxX, Self.minimumGap - 0.5, "\(context): \(groups)", file: file, line: line)
         }
@@ -131,7 +168,10 @@ final class ReaderToolbarTests: XCTestCase {
                 workspace.store.showOutline = inspector
                 for width in [1218, 1000, 920] as [CGFloat] {
                     try await workspace.resize(to: width)
-                    assertGaps(workspace, "HTML, inspector \(inspector), \(width) pt")
+                    let context = "HTML, inspector \(inspector), \(width) pt"
+                    assertGaps(workspace, context)
+                    let visible = Set((workspace.window.toolbar?.visibleItems ?? []).map { $0.label })
+                    XCTAssertTrue(visible.isSuperset(of: ["Review", inspector ? "Hide Inspector" : "Show Inspector"]), "\(context): \(visible)")
                 }
             }
         }
@@ -222,6 +262,7 @@ final class ReaderToolbarTests: XCTestCase {
                 try await workspace.settle()
                 XCTAssertFalse(store.canResearchSelection)
                 let frame = scroll.convert(scroll.bounds, to: nil), origin = scroll.contentView.bounds.origin
+                let unselected = try workspace.trailingActions(above: scroll)
 
                 let range = (editor.string as NSString).range(of: "auroras green")
                 editor.setSelectedRange(range)
@@ -232,7 +273,10 @@ final class ReaderToolbarTests: XCTestCase {
                 XCTAssertFalse(store.showOutline)
                 XCTAssertNil(store.passageResearch)
 
-                store.researchSelection()
+                let selected = try workspace.trailingActions(above: scroll)
+                XCTAssertNotEqual(selected, unselected, "Selecting text did not show Research")
+                try await workspace.clickResearch(above: scroll)
+                try await workspace.waitFor("The Research button did not open Research") { store.passageResearch != nil }
                 let research = try XCTUnwrap(store.passageResearch)
                 XCTAssertEqual(research.query, "auroras green")
                 XCTAssertFalse(research.searching, "Opening Research must not send the passage")
@@ -243,14 +287,22 @@ final class ReaderToolbarTests: XCTestCase {
         }
     }
 
-    func testResearchButtonFitsBesideTheSaveStatus() {
+    func testSaveControlsStayInsideTheEditorRowWithTextSelected() {
         // The editor column can be 220 points wide with the inspector open.
-        for (width, automatic) in [(CGFloat(220), true), (290, true), (510, false), (600, false)] {
-            let style = ResearchSelectionButton.style(width: width, savesAutomatically: automatic)
-            let colors = AppearancePreferences.default.snapshot(for: .light).colors
-            let button = NSHostingView(rootView: ResearchSelectionButton(colors: colors) {}.labelStyle(style)).fittingSize.width
-            XCTAssertLessThanOrEqual(button, style.showsTitle ? 95 : 32)
-            XCTAssertEqual(style.showsTitle, width >= (automatic ? 290 : 600))
+        let widths: [CGFloat] = [220, 304, 305, 339, 340, 384, 385, 424, 425, 444, 445, 479, 480, 509, 510, 599, 600, 900]
+        for save in [EditorSaveState.clean, .dirty, .saving, .saved(nil), .failed("Check write permissions.")] {
+            for automatic in [true, false] {
+                let pane = EditorPane(
+                    text: .constant("Aurora"), selection: .constant(EditorSelection(location: 0, length: 6)),
+                    state: EditorPaneState(documentID: "a", documentTitle: "a", savesAutomatically: automatic, saveState: save, canSave: true),
+                    themeSnapshot: AppearancePreferences.default.snapshot(for: .light),
+                    actions: EditorPaneActions(onSave: {}, onReturnToReader: { _ in })
+                )
+                for width in widths {
+                    let row = NSHostingView(rootView: pane.toolbarRow(width: width, showsResearch: true, undoController: EditorUndoController())).fittingSize.width
+                    XCTAssertLessThanOrEqual(row, width, "\(save), automatic \(automatic), \(width) pt")
+                }
+            }
         }
     }
 }
