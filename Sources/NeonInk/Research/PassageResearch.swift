@@ -6,6 +6,7 @@ import Observation
 @MainActor
 @Observable
 final class PassageResearch {
+    static let symbol = "globe"
     let documentID: DocumentID
     private(set) var revision: String
     var markdown: String

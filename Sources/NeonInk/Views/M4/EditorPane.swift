@@ -243,40 +243,58 @@ public struct EditorPane: View {
     /// from the available column and construct only the controls it displays.
     private var editorToolbar: some View {
         GeometryReader { proxy in
-            let controlsWidth = proxy.size.width - (standalone ? 80 : 0)
-            HStack(spacing: 8) {
-                if standalone {
-                    Button("Read", systemImage: "book") { triggerReturnToReader() }
-                        .labelStyle(.titleAndIcon)
-                        .fixedSize()
-                        .disabled(!state.canReturnToReader)
-                        .help("Return to Reader (⌥⌘E)")
-                    Divider().frame(height: 15)
-                }
-                MarkdownFormattingControls(width: controlsWidth, isEditable: state.isEditable,
-                                           colors: colors, undoController: undoController,
-                                           dispatchFormattingCommand: dispatchFormattingCommand)
-                Spacer(minLength: 0)
-                if state.savesAutomatically {
-                    let saving = state.saveState.isSaving || state.saveState == .dirty
-                    Text(saving ? "Saving…" : "Saved")
-                        .font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
-                        .lineLimit(1).fixedSize()
-                        .help("Changes save automatically. Press ⌘S to save now.")
-                        .accessibilityLabel(saving ? "Saving changes" : "Changes saved")
-                } else {
-                    if controlsWidth >= 385 { saveStatePill }
-                    primaryActionButtons.labelStyle(.titleAndIcon)
-                }
-            }
-            .controlSize(.small)
-            .labelStyle(.iconOnly)
-            .padding(.horizontal, 12)
-            .frame(maxHeight: .infinity)
+            toolbarRow(width: proxy.size.width, showsResearch: offersResearch, undoController: undoController)
+                .frame(maxHeight: .infinity)
         }
         .frame(height: 38)
         .background(colors.windowBackground.swiftUIColor)
         .environment(\.colorScheme, themeSnapshot.isDarkSurface ? .dark : .light)
+    }
+
+    private var offersResearch: Bool {
+        guard let store = controller?.store else { return false }
+        return store.passageResearch == nil && store.canResearchSelection
+    }
+
+    /// Everything in this row has a fixed size, so each breakpoint leaves room for Research
+    /// whether or not text is selected. Selecting text must not rearrange the row or push out Save.
+    func toolbarRow(width: CGFloat, showsResearch: Bool, undoController: EditorUndoController) -> some View {
+        let controlsWidth = width - (standalone ? 80 : 0)
+        let formattingWidth = state.savesAutomatically || controlsWidth >= 480 ? controlsWidth : min(controlsWidth, 444)
+        // The progress label takes Research’s place during a manual save.
+        let showsResearch = showsResearch && (state.savesAutomatically || !state.saveState.isSaving)
+        return HStack(spacing: 8) {
+            if standalone {
+                Button("Read", systemImage: "book") { triggerReturnToReader() }
+                    .labelStyle(.titleAndIcon)
+                    .fixedSize()
+                    .disabled(!state.canReturnToReader)
+                    .help("Return to Reader (⌥⌘E)")
+                Divider().frame(height: 15)
+            }
+            MarkdownFormattingControls(width: formattingWidth, isEditable: state.isEditable,
+                                       colors: colors, undoController: undoController,
+                                       dispatchFormattingCommand: dispatchFormattingCommand)
+            Spacer(minLength: 0)
+            if showsResearch {
+                ResearchSelectionButton(colors: colors) { controller?.store?.researchSelection() }
+                    .labelStyle(ResearchSelectionButton.style(width: controlsWidth, savesAutomatically: state.savesAutomatically))
+            }
+            if state.savesAutomatically {
+                let saving = state.saveState.isSaving || state.saveState == .dirty
+                Text(saving ? "Saving…" : "Saved")
+                    .font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
+                    .lineLimit(1).fixedSize()
+                    .help("Changes save automatically. Press ⌘S to save now.")
+                    .accessibilityLabel(saving ? "Saving changes" : "Changes saved")
+            } else {
+                if controlsWidth >= 425 { saveStatePill }
+                primaryActionButtons.labelStyle(.titleAndIcon)
+            }
+        }
+        .controlSize(.small)
+        .labelStyle(.iconOnly)
+        .padding(.horizontal, 12)
     }
 
     private var primaryActionButtons: some View {
@@ -355,6 +373,43 @@ public struct EditorPane: View {
         .fixedSize()
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Document status: \(state.saveState.statusLabel)")
+    }
+}
+
+/// Appears in the space beside the save status, so selecting text never moves the page
+/// or the formatting controls.
+struct ResearchSelectionButton: View {
+    let colors: ThemePaletteColors
+    let action: () -> Void
+
+    struct Style: LabelStyle {
+        let showsTitle: Bool
+        func makeBody(configuration: Configuration) -> some View {
+            HStack(spacing: 4) {
+                configuration.icon
+                if showsTitle { configuration.title.lineLimit(1) }
+            }
+        }
+    }
+
+    /// Keep the save status visible. The Save button and its label need more room than “Saved”.
+    static func style(width: CGFloat, savesAutomatically: Bool) -> Style {
+        Style(showsTitle: width >= (savesAutomatically ? 340 : 600))
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Label("Research", systemImage: PassageResearch.symbol)
+                .font(.system(size: 11.5, weight: .medium))
+                .frame(height: 24)
+                .padding(.horizontal, 7)
+        }
+        .buttonStyle(EditorChromeButtonStyle.tinted(tint: colors.accent.swiftUIColor))
+        .fixedSize()
+        .help("Research Selection (⌃⌘R)")
+        .accessibilityLabel("Research Selection")
+        .accessibilityHint("Opens a search you can edit. Nothing is sent until you choose Search with Exa.")
+        .accessibilityIdentifier("editor.toolbar.researchButton")
     }
 }
 

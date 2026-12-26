@@ -1,0 +1,308 @@
+import AppKit
+@testable import NeonInk
+@testable import NeonInkCore
+import NeonInkKit
+import SwiftUI
+import XCTest
+
+/// Hosts the workspace in a window with its real toolbar and checks the frames AppKit chose.
+@MainActor
+final class ReaderToolbarTests: XCTestCase {
+    private static let note = "Aurora.md"
+    private static let longNote = "Talking about auroras and every other light we saw over the lagoon that winter.md"
+    private static let report = "Night-Watch.html"
+    private static let minimumGap: CGFloat = 8
+
+    @MainActor private struct Workspace {
+        let store: AppStore
+        let library: UUID
+        let window: NSWindow
+
+        var root: NSView { window.contentView!.superview! }
+
+        var groups: [NSRect] {
+            views(named: "NSToolbarPlatterView").filter { platter in
+                descendants(platter).contains { type(of: $0).description() == "NSToolbarItemViewer" }
+            }.map { $0.convert($0.bounds, to: nil) }.sorted { $0.minX < $1.minX }
+        }
+
+        func views(named name: String) -> [NSView] {
+            descendants(root).filter { String(describing: type(of: $0)) == name && !$0.isHiddenOrHasHiddenAncestor }
+        }
+
+        func descendants(_ view: NSView) -> [NSView] {
+            view.subviews.flatMap { [$0] + descendants($0) }
+        }
+
+        /// The title has no glass behind it, so it sits outside the platters.
+        var title: NSRect? {
+            views(named: "NSToolbarItemViewer").first { viewer in
+                var parent = viewer.superview
+                while let view = parent {
+                    if String(describing: type(of: view)) == "NSToolbarPlatterView" { return false }
+                    parent = view.superview
+                }
+                return descendants(viewer).contains { String(describing: type(of: $0)).hasPrefix("ToolbarItemHostingView") }
+            }.map { $0.convert($0.bounds, to: nil) }
+        }
+
+        func resize(to width: CGFloat) async throws {
+            window.setContentSize(NSSize(width: width, height: 720))
+            try await settle()
+        }
+
+        /// Sidebar and toolbar changes animate. Wait for several identical layouts.
+        func settle() async throws {
+            var last: [NSRect] = [], stable = 0
+            for _ in 0..<80 where stable < 6 {
+                root.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(15))
+                stable = groups == last ? stable + 1 : 0
+                last = groups
+            }
+        }
+
+        func waitFor(_ message: String, file: StaticString = #filePath, line: UInt = #line, _ ready: @MainActor () -> Bool) async throws {
+            for _ in 0..<200 {
+                root.layoutSubtreeIfNeeded()
+                if ready() { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTFail(message, file: file, line: line)
+        }
+
+        /// The save status and Research, at the trailing end of the row above the page.
+        func trailingActions(above scroll: NSScrollView) throws -> Data {
+            let page = scroll.convert(scroll.bounds, to: nil)
+            let area = root.convert(NSRect(x: page.maxX - 200, y: page.maxY + 2, width: 200, height: 36), from: nil)
+            let image = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: area))
+            root.cacheDisplay(in: area, to: image)
+            return try XCTUnwrap(image.representation(using: .png, properties: [:]))
+        }
+
+        /// Research sits just before “Saved”.
+        func clickResearch(above scroll: NSScrollView) async throws {
+            let page = scroll.convert(scroll.bounds, to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                try window.sendEvent(XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: page.maxX - 90, y: page.maxY + 20), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
+                )))
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+
+        func open(_ name: String) async throws {
+            let id = DocumentID(libraryID: library, relativePath: name)
+            store.openDocument(id)
+            try await waitFor("\(name) did not open") {
+                store.loadedDocument?.id == id && store.openingMode == nil && (id.format == .html || store.sourceEditor.isEditing)
+            }
+            try await settle()
+        }
+    }
+
+    private func withWorkspace(_ check: @MainActor (Workspace) async throws -> Void) async throws {
+        let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("Field Notes")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for name in [Self.note, Self.longNote] {
+            try "# Aurora\n\nWhy are auroras green?\n".write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        try "<!doctype html><title>Watch</title><p>Midnight</p>".write(to: root.appendingPathComponent(Self.report), atomically: true, encoding: .utf8)
+        let store = AppStore(persistence: PersistenceStore(fileURL: base.appendingPathComponent("Profile/state.json")), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        store.sourceEditor.session.startAutosaving()
+        let library = try XCTUnwrap(store.addLibrary(url: root))
+        let host = NSHostingView(rootView: MainContentView(
+            store: store, coordinator: AppSceneCoordinator(), initialSettingsTab: nil,
+            reviewDraftSession: ReviewInspectorDraftSession(), onEnsureDelegateConfigured: {}
+        ))
+        host.sceneBridgingOptions = [.toolbars, .title]
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1218, height: 720),
+                              styleMask: [.titled, .resizable, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.toolbarStyle = .unified
+        window.titleVisibility = .hidden
+        defer { window.close() }
+        window.contentView = host
+        window.orderFrontRegardless()
+        try await check(Workspace(store: store, library: library.id, window: window))
+    }
+
+    private func assertGaps(_ workspace: Workspace, _ context: String, file: StaticString = #filePath, line: UInt = #line) {
+        guard let title = workspace.title else { return XCTFail("No title. \(context)", file: file, line: line) }
+        let groups = (workspace.groups + [title]).sorted { $0.minX < $1.minX }
+        XCTAssertGreaterThanOrEqual(groups.count, 4, context, file: file, line: line)
+        for (left, right) in zip(groups, groups.dropFirst()) {
+            XCTAssertGreaterThanOrEqual(right.minX - left.maxX, Self.minimumGap - 0.5, "\(context): \(groups)", file: file, line: line)
+        }
+        if let last = groups.last {
+            XCTAssertLessThanOrEqual(last.maxX, workspace.window.frame.width, context, file: file, line: line)
+        }
+    }
+
+    func testToolbarGroupsKeepTheirGapsAsTheWindowNarrows() async throws {
+        try await withWorkspace { workspace in
+            for name in [Self.note, Self.longNote] {
+                try await workspace.open(name)
+                for inspector in [true, false] {
+                    workspace.store.showOutline = inspector
+                    for width in [1400, 1218, 1080, 1000, 920] as [CGFloat] {
+                        try await workspace.resize(to: width)
+                        let context = "\(name), inspector \(inspector), \(width) pt"
+                        assertGaps(workspace, context)
+                        XCTAssertEqual(workspace.views(named: "NSToolbarClippedItemsIndicator").count, 0, "Nothing needs to overflow. \(context)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testHTMLToolbarKeepsItsGaps() async throws {
+        try await withWorkspace { workspace in
+            try await workspace.open(Self.report)
+            for inspector in [true, false] {
+                workspace.store.showOutline = inspector
+                for width in [1218, 1000, 920] as [CGFloat] {
+                    try await workspace.resize(to: width)
+                    let context = "HTML, inspector \(inspector), \(width) pt"
+                    assertGaps(workspace, context)
+                    let visible = Set((workspace.window.toolbar?.visibleItems ?? []).map { $0.label })
+                    XCTAssertTrue(visible.isSuperset(of: ["Review", inspector ? "Hide Inspector" : "Show Inspector"]), "\(context): \(visible)")
+                }
+            }
+        }
+    }
+
+    func testModeMenuUsesPlainNamesAndChecksTheActiveMode() async throws {
+        try await withWorkspace { workspace in
+            try await workspace.open(Self.note)
+            let store = workspace.store
+            @MainActor func modeItem() throws -> NSMenuItem {
+                let items = (workspace.window.toolbar?.items ?? []).compactMap { $0.menuFormRepresentation }
+                return try XCTUnwrap(items.first { Self.modes.contains($0.title) }, "\(items.map { $0.title })")
+            }
+            @MainActor func choices() throws -> [NSMenuItem] {
+                let menu = try XCTUnwrap(modeItem().submenu)
+                menu.delegate?.menuNeedsUpdate?(menu)
+                return menu.items
+            }
+            XCTAssertEqual(try modeItem().title, "Live")
+            XCTAssertEqual(try choices().map { $0.title }, Self.modes)
+            XCTAssertTrue(try choices().allSatisfy { $0.image == nil && $0.submenu == nil })
+            XCTAssertEqual(try choices().map { $0.state }, [.off, .on, .off])
+
+            for (index, mode) in [(2, MarkdownWorkspaceMode.source), (0, .read), (1, .live)] {
+                let item = try choices()[index]
+                let menu = try XCTUnwrap(item.menu)
+                menu.performActionForItem(at: index)
+                try await workspace.waitFor("Choosing \(item.title) did not switch modes") {
+                    store.sourceEditor.mode == mode && (try? modeItem().title) == item.title
+                }
+                XCTAssertEqual(try choices().map { $0.state }, Self.modes.map { $0 == item.title ? .on : .off })
+            }
+
+            // Choosing the current mode again leaves it alone.
+            try choices()[1].menu?.performActionForItem(at: 1)
+            try await workspace.settle()
+            XCTAssertEqual(store.sourceEditor.mode, .live)
+            XCTAssertEqual(try choices().map { $0.state }, [.off, .on, .off])
+        }
+    }
+
+    private nonisolated static let modes = ["Read", "Live", "Source"]
+
+    func testReviewBadgeCountsOpenCommentsAndClearsWhenResolved() async throws {
+        try await withWorkspace { workspace in
+            try await workspace.open(Self.note)
+            let store = workspace.store
+            @MainActor func review() throws -> NSToolbarItem {
+                let items = workspace.window.toolbar?.items ?? []
+                return try XCTUnwrap(items.first { $0.label == "Review" })
+            }
+            XCTAssertNil(try review().badge)
+
+            store.sourceEditor.selectMode(.read)
+            try await workspace.waitFor("The reader did not appear") { store.passageSelection.linkView?.window != nil && store.isReaderSettled }
+            let reader = try XCTUnwrap(store.passageSelection.linkView)
+            let controller = store.documentReview
+            await controller.refresh()
+            await controller.waitForPendingTasks()
+            reader.setSelectedRange((reader.string as NSString).range(of: "auroras green"))
+            let selection = try XCTUnwrap(controller.state.activeSelectionForCurrentDocument)
+            let document = try XCTUnwrap(controller.state.document)
+            controller.send(.createAnnotation(ReviewCreateAnnotationRequest(
+                operationID: UUID(), documentID: document.documentID, revision: document.version.currentRevision,
+                selectionID: selection.selectionID, audience: .sharedComment, body: "Which altitude?"
+            )))
+            await controller.waitForPendingTasks()
+            try await workspace.waitFor("The open comment has no badge") { (try? review())?.badge?.text == "1" }
+
+            guard case .sharedThread(let thread) = try XCTUnwrap(controller.state.document?.items.first) else { return XCTFail("Expected a shared comment") }
+            controller.send(.setThreadResolved(operationID: UUID(), documentID: document.documentID, threadID: thread.id, isResolved: true))
+            await controller.waitForPendingTasks()
+            try await workspace.waitFor("The badge outlived the comment") { (try? review())?.badge == nil }
+        }
+    }
+
+    func testSelectingTextOffersResearchWithoutMovingTheNoteOrOpeningTheInspector() async throws {
+        try await withWorkspace { workspace in
+            try await workspace.open(Self.note)
+            let store = workspace.store
+            store.hideInspector()
+            for mode in [MarkdownWorkspaceMode.live, .source] {
+                store.sourceEditor.selectMode(mode)
+                try await workspace.settle()
+                let editor = try XCTUnwrap(store.sourceEditor.readingPosition.view)
+                let scroll = try XCTUnwrap(editor.enclosingScrollView)
+                editor.setSelectedRange(NSRange(location: 0, length: 0))
+                try await workspace.settle()
+                XCTAssertFalse(store.canResearchSelection)
+                let frame = scroll.convert(scroll.bounds, to: nil), origin = scroll.contentView.bounds.origin
+                let unselected = try workspace.trailingActions(above: scroll)
+
+                let range = (editor.string as NSString).range(of: "auroras green")
+                editor.setSelectedRange(range)
+                try await workspace.waitFor("Selecting text did not enable Research") { store.canResearchSelection }
+                try await workspace.settle()
+                XCTAssertEqual(scroll.convert(scroll.bounds, to: nil), frame)
+                XCTAssertEqual(scroll.contentView.bounds.origin, origin)
+                XCTAssertFalse(store.showOutline)
+                XCTAssertNil(store.passageResearch)
+
+                let selected = try workspace.trailingActions(above: scroll)
+                XCTAssertNotEqual(selected, unselected, "Selecting text did not show Research")
+                try await workspace.clickResearch(above: scroll)
+                try await workspace.waitFor("The Research button did not open Research") { store.passageResearch != nil }
+                let research = try XCTUnwrap(store.passageResearch)
+                XCTAssertEqual(research.query, "auroras green")
+                XCTAssertFalse(research.searching, "Opening Research must not send the passage")
+                XCTAssertNil(research.results)
+                store.closeResearch()
+                try await workspace.waitFor("Closing Research did not restore the selection") { editor.selectedRange() == range }
+            }
+        }
+    }
+
+    func testSaveControlsStayInsideTheEditorRowWithTextSelected() {
+        // The editor column can be 220 points wide with the inspector open.
+        let widths: [CGFloat] = [220, 304, 305, 339, 340, 384, 385, 424, 425, 444, 445, 479, 480, 509, 510, 599, 600, 900]
+        for save in [EditorSaveState.clean, .dirty, .saving, .saved(nil), .failed("Check write permissions.")] {
+            for automatic in [true, false] {
+                let pane = EditorPane(
+                    text: .constant("Aurora"), selection: .constant(EditorSelection(location: 0, length: 6)),
+                    state: EditorPaneState(documentID: "a", documentTitle: "a", savesAutomatically: automatic, saveState: save, canSave: true),
+                    themeSnapshot: AppearancePreferences.default.snapshot(for: .light),
+                    actions: EditorPaneActions(onSave: {}, onReturnToReader: { _ in })
+                )
+                for width in widths {
+                    let row = NSHostingView(rootView: pane.toolbarRow(width: width, showsResearch: true, undoController: EditorUndoController())).fittingSize.width
+                    XCTAssertLessThanOrEqual(row, width, "\(save), automatic \(automatic), \(width) pt")
+                }
+            }
+        }
+    }
+}

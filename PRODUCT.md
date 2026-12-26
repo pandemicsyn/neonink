@@ -54,7 +54,7 @@ Close the reader window and leave Neon Ink in the menu bar while the agent works
 
 Before adding a permanent control, ask when someone needs it. A first-time reader should be able to find an action at that moment without knowing a shortcut. Keep keyboard and VoiceOver access, preserve the reading position and leave important warnings visible. Show costs and sharing choices before anyone commits.
 
-### Proposed reader toolbar
+### Reader toolbar
 
 - **Mode.** Show the current mode in one compact menu. List Read, Live and Source as plain names with a checkmark beside the active mode. Any menu indicator belongs on the closed control only.
 - **Review.** Use a speech bubble with a tooltip and an accessible name. Signal pending work and keep the full Review label in the inspector.

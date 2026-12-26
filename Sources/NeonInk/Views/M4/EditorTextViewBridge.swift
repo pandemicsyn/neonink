@@ -37,7 +37,7 @@ public final class MarkdownSourceTextView: NSTextView {
         if selectedRange().length > 0, onResearchSelection != nil, let menu {
             let item = NSMenuItem(title: "Research Selection…", action: #selector(researchSelectedText), keyEquivalent: "")
             item.target = self
-            item.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+            item.image = NSImage(systemSymbolName: PassageResearch.symbol, accessibilityDescription: nil)
             menu.addItem(.separator())
             menu.addItem(item)
         }

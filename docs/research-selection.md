@@ -1,6 +1,6 @@
 # Find a source for a passage
 
-Select a sentence in Read, Live or Source. Choose **Navigate → Research Selection…** or press **⌃⌘R**. Research takes the place of the inspector until you close it.
+Select a sentence in Read, Live or Source, then choose **Research**. In Live and Source, the button appears beside the save status. In Read, it appears in the row below the page. In a narrow editor, look for the globe. You can also press **⌃⌘R**, right-click the selection or choose **Navigate → Research Selection…**. Research takes the place of the inspector until you close it.
 
 Edit the question before searching. For example, replace a private project name with “What makes the northern lights green?” Only the text in the search field goes to Exa when you choose **Search with Exa** or press **⌘Return** in the search field. Opening Research sends nothing. Check **Research Settings** if search is paused.
 

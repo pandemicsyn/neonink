@@ -191,9 +191,10 @@ final class ReaderWorkspaceTests: XCTestCase {
         XCTAssertEqual(summary.itemCount, 2)
         XCTAssertEqual(summary.needsAttentionCount, 2)
         XCTAssertTrue(summary.hasAttentionNeeded)
+        XCTAssertEqual(summary.pendingCount, 2, "A comment that also lost its place counts once")
         XCTAssertEqual(
             ReaderWorkspaceCopy.reviewAccessibilityLabel(summary: summary),
-            "Review, 2, 2 need attention"
+            "Review, 2 items, 1 open comment, 2 passages need attention"
         )
 
         XCTAssertEqual(ReaderWorkspaceCopy.boundedSelectionPreview("   \n\t  "), "Selected passage")
@@ -236,6 +237,25 @@ final class ReaderWorkspaceTests: XCTestCase {
             ReaderWorkspaceCopy.reviewButtonHelp(isActive: true, summary: twoAttention),
             "Hide Review · 2 passages need attention"
         )
+    }
+
+    func testReviewSignalsAnUnreviewedSubmissionButNotFinishedWork() {
+        let token = ReviewRevisionToken(revision: "abc1234567", revisionGeneration: 1)
+        let resolved = ReviewSharedThreadItem(id: UUID(), quote: "Scope", messages: [], isResolved: true, updatedAtLabel: "Now")
+        let note = ReviewPrivateNoteItem(id: UUID(), quote: "Scope", body: "Done", timestampLabel: "Now")
+        func summary(_ status: ReviewInboxStatus) -> ReaderWorkspaceReviewSummary {
+            ReaderWorkspaceReviewSummary(state: ReviewInspectorState(document: ReviewDocumentContext(
+                documentID: "lib:plan.md", title: "Plan",
+                version: ReviewVersionSummary(currentRevision: token, inboxReviewStatus: status),
+                items: [.sharedThread(resolved), .privateNote(note)]
+            )))
+        }
+        XCTAssertEqual(summary(.reviewed).pendingCount, 0)
+        XCTAssertEqual(ReaderWorkspaceCopy.reviewAccessibilityLabel(summary: summary(.reviewed)), "Review, 2 items")
+        XCTAssertEqual(ReaderWorkspaceCopy.reviewAccessibilityLabel(summary: .empty), "Review")
+        XCTAssertEqual(summary(.pendingReview).pendingCount, 1)
+        XCTAssertEqual(ReaderWorkspaceCopy.reviewButtonHelp(isActive: false, summary: summary(.pendingReview)),
+                       "Show Review (⌥⌘R) · Ready for review")
     }
 
     func testNewMenuShortcutsDoNotClashWithEditorShortcuts() {
