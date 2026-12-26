@@ -81,7 +81,7 @@ extension AppStore {
         focusFirstResultIn = nil
         leaveItemContext()
         middlePane = .documents
-        closeFind()
+        find.close()
         closeWhatsNew()
         noteDrafts.active = draft
         if !draft.saving && draft.probe == nil { locate(draft, at: draft.buffer.location, explicit: false) }

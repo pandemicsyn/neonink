@@ -18,7 +18,7 @@ enum ThemeEditorMode: Identifiable {
 }
 
 struct ThemeEditorSheet: View {
-    let store: AppStore
+    let store: AppearanceStore
     let mode: ThemeEditorMode
 
     @Environment(\.dismiss) private var dismiss
@@ -53,7 +53,7 @@ struct ThemeEditorSheet: View {
     @State private var previewInReader: Bool = false
     @State private var previewExtendedPalette: Bool
 
-    init(store: AppStore, mode: ThemeEditorMode) {
+    init(store: AppearanceStore, mode: ThemeEditorMode) {
         self.store = store
         self.mode = mode
 

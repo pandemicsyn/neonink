@@ -58,7 +58,7 @@ struct ReaderLandscapePreview: View {
 }
 
 struct ReaderLandscapeSettings: View {
-    let store: AppStore
+    let store: AppearanceStore
     private var preferences = LandscapePreferences()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var visible = false

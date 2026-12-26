@@ -811,7 +811,7 @@ public final class AppEditorController {
                 controller.suppressedFallbackRename = nil
                 controller.readerRecoverableDraftDocumentID = nil
                 controller.isEditing = true
-                if liveStore.isFindPresented { liveStore.closeFind() }
+                if liveStore.find.isPresented { liveStore.find.close() }
                 if recoverForComparison {
                     controller.recoverDraft(compareWith: loadedDocument)
                 }

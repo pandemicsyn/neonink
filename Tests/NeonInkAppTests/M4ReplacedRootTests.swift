@@ -654,7 +654,7 @@ final class M4ReplacedRootTests: XCTestCase {
         )
 
         // A failed restore must not switch selection or persist the requested path.
-        store.dismissBanner()
+        store.banners.dismissBanner()
         let otherDocID = DocumentID(libraryID: lib.id, relativePath: "other.md")
         store.openDocument(otherDocID, recordHistory: false, userInitiated: false)
         XCTAssertEqual(store.currentDocumentID, planDocID)
@@ -771,7 +771,7 @@ final class M4ReplacedRootTests: XCTestCase {
         XCTAssertFalse(isMonitoringAfterBlock, "Monitoring must stop once a replaced root is blocked.")
 
         // Record durable review store state file identity after the initial block.
-        store.dismissBanner()
+        store.banners.dismissBanner()
         let stateFileIdentityAfterFirstBlock = try XCTUnwrap(
             LibraryFileSystem.fileIdentity(of: reviewStore.stateFileURL)
         )

@@ -224,13 +224,13 @@ final class WorkspaceNavigationTests: XCTestCase {
         store.documentsByLibrary = [field.id: [local], studio.id: [other]]
         store.quickOpen()
         let cache = QuickOpenCache()
-        let cursor = QuickOpenCursor()
+        let cursor = QuickOpenStore()
         func results() -> QuickOpenMatches {
-            cache.matches(query: "Prints", scope: .automatic, store: store)
+            cache.matches(query: "Prints", scope: .automatic, catalog: store.quickOpenCatalog)
         }
         cursor.id = results().selectedRow(preferred: nil)?.id
         XCTAssertEqual(cursor.id, local.id)
-        let submit = { cursor.submit(in: results(), to: store) }
+        let submit = { cursor.submit(in: results(), open: store.openQuickOpenResult) }
         for _ in 0..<20 {
             XCTAssertEqual(cursor.move(by: -1, in: results()), other.id)
             XCTAssertEqual(cursor.move(by: 1, in: results()), local.id)
@@ -254,7 +254,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         store.documentsByLibrary = [field.id: [file("Aurora.md")], studio.id: [other]]
         let cache = QuickOpenCache()
         func results(_ query: String, _ scope: QuickOpenScope = .local) -> QuickOpenMatches {
-            cache.matches(query: query, scope: scope, store: store)
+            cache.matches(query: query, scope: scope, catalog: store.quickOpenCatalog)
         }
         XCTAssertTrue(results("Prints").canExpand)
         XCTAssertTrue(results("Prints").rows.isEmpty)
@@ -284,7 +284,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         store.documentsByLibrary = [field.id: [local], studio.id: [other]]
         let cache = QuickOpenCache()
         func results() -> QuickOpenMatches {
-            cache.matches(query: "", scope: .all, store: store)
+            cache.matches(query: "", scope: .all, catalog: store.quickOpenCatalog)
         }
         XCTAssertEqual(results().rows.map(\.id), [local.id, other.id])
         store.libraries.reverse()

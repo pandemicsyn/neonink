@@ -85,7 +85,7 @@ struct ReaderTitleBar: ToolbarContent {
                 ToolbarItem(placement: .automatic) {
                     Button("Find in Document", systemImage: "magnifyingglass") {
                         if capabilities.shouldDisplayEditorPane { store.sourceEditor.find(.showFindPanel) }
-                        else if store.isFindPresented { store.closeFind() }
+                        else if store.find.isPresented { store.find.close() }
                         else { store.openFind() }
                     }
                     .disabled(!capabilities.canFindInDocument)
@@ -226,7 +226,7 @@ struct DocumentMenu: View {
                 if !store.showSourceView, id.format == .markdown {
                     Picker("Reading width", selection: Binding(
                         get: { store.appearance.typography.measure },
-                        set: { mode in store.updateTypography { $0.measure = mode } }
+                        set: { mode in store.themes.updateTypography { $0.measure = mode } }
                     )) {
                         Text("Comfortable").tag(ReadingMeasure.comfortable)
                         Text("Custom").tag(ReadingMeasure.custom)

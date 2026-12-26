@@ -339,10 +339,10 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         let matches = QuickOpenMatches(query: "Route.md", scope: .all, library: first.id,
                                        libraries: store.libraries, catalog: store.documentsByLibrary)
         XCTAssertEqual(matches.rows.count, 2)
-        let cursor = QuickOpenCursor()
+        let cursor = QuickOpenStore()
         store.quickOpen()
         cursor.id = matches.selectedRow(preferred: nil)?.id
-        let submit = { cursor.submit(in: matches, to: store) }
+        let submit = { cursor.submit(in: matches, open: store.openQuickOpenResult) }
         let expected = try XCTUnwrap(matches.rows.last?.id)
         XCTAssertNotEqual(cursor.id, expected)
         XCTAssertEqual(cursor.move(by: 1, in: matches), expected)

@@ -2,7 +2,7 @@ import NeonInkCore
 import NeonInkRendering
 import SwiftUI
 
-extension AppStore {
+extension AppearanceStore {
     var appliedThemeDescription: String {
         let name = activeThemeSnapshot.theme.name
         if livePreviewOverride != nil { return "Previewing \(name)" }
@@ -11,7 +11,7 @@ extension AppStore {
 }
 
 struct ReadingSettingsView: View {
-    let store: AppStore
+    let store: AppearanceStore
     let chooseThemes: () -> Void
 
     private var typography: ReadingTypographySettings { store.appearance.typography }

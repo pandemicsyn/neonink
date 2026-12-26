@@ -316,7 +316,7 @@ struct NeonInkApp: App {
     ) {
         coordinator.installFileOpens(delegate.incomingFiles, store: store)
         delegate.onSystemAppearanceChange = { detected in
-            store.updateSystemColorScheme(detected)
+            store.themes.updateSystemColorScheme(detected)
         }
         delegate.onAvailableUpdateChange = { reminder in
             store.availableUpdate = reminder
@@ -411,7 +411,7 @@ struct NeonInkApp: App {
             store.saveImmediately()
             store.shutdownMonitoring()
         }
-        store.updateSystemColorScheme(AppStore.detectSystemAppearance())
+        store.themes.updateSystemColorScheme(AppStore.detectSystemAppearance())
         coordinator.startAgentServiceOnce {
             await store.agentServer.startIfEnabled()
         }
@@ -569,16 +569,16 @@ struct NeonInkCommands: Commands {
                 .disabled(store.loadedDocument == nil || store.sourceEditor.paneState?.conflict != nil)
 
                 Button("Find Next") {
-                    if store.sourceEditor.isEditing { store.sourceEditor.find(.next) } else { store.nextFindMatch() }
+                    if store.sourceEditor.isEditing { store.sourceEditor.find(.next) } else { store.find.next() }
                 }
                 .keyboardShortcut("g", modifiers: .command)
-                .disabled(store.sourceEditor.isEditing ? store.sourceEditor.paneState?.conflict != nil : !store.canNavigateFind)
+                .disabled(store.sourceEditor.isEditing ? store.sourceEditor.paneState?.conflict != nil : !store.find.canNavigate)
 
                 Button("Find Previous") {
-                    if store.sourceEditor.isEditing { store.sourceEditor.find(.previous) } else { store.previousFindMatch() }
+                    if store.sourceEditor.isEditing { store.sourceEditor.find(.previous) } else { store.find.previous() }
                 }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
-                .disabled(store.sourceEditor.isEditing ? store.sourceEditor.paneState?.conflict != nil : !store.canNavigateFind)
+                .disabled(store.sourceEditor.isEditing ? store.sourceEditor.paneState?.conflict != nil : !store.find.canNavigate)
             }
         }
 
@@ -1046,15 +1046,15 @@ struct MainContentView: View {
                     case .recentlyChanged:
                         RecentlyChangedView(
                             items: store.recentFeed,
-                            duplicateFileNames: store.recentlyChangedDuplicateFileNames,
+                            duplicateFileNames: store.recentChanges.duplicateFileNames,
                             libraries: store.searchLibraryOptions,
                             scope: Binding(
-                                get: { store.recentlyChangedScope },
+                                get: { store.recentChanges.scope },
                                 set: { store.updateRecentlyChangedScope($0) }
                             ),
                             selectedDocumentID: store.currentDocumentID,
                             scanningLibraryIDs: store.scanningLibraryIDs,
-                            isLoading: store.isLoadingRecentlyChanged,
+                            isLoading: store.recentChanges.isLoading,
                             colors: colors,
                             onOpenDocument: { item in
                                 store.openRecentlyChangedItem(item)
@@ -1183,8 +1183,19 @@ struct MainContentView: View {
                 store.presentAddLibraryPanel()
             }
         }) {
-            QuickOpenSheet(store: store)
-                .preferredColorScheme(store.preferredSwiftUIColorScheme)
+            QuickOpenSheet(
+                catalog: { store.quickOpenCatalog }, colors: store.activeColors,
+                libraryLabel: store.libraryLabel, displayLocation: store.displayLocation,
+                isCloudLibrary: { store.latestSnapshotsByLibrary[$0]?.isICloudDrive == true },
+                cancel: { store.isQuickOpenPresented = false },
+                chooseFolder: {
+                    store.chooseFolderAfterQuickOpen = true
+                    store.isQuickOpenPresented = false
+                },
+                searchText: { store.replaceSearchQuery($0, scope: $1) },
+                reveal: store.revealInFinder, open: store.openQuickOpenResult
+            )
+            .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(item: $store.linkSheet) { choice in
             LinkChoiceView(store: store, choice: choice)
