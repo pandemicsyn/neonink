@@ -22,7 +22,7 @@ final class WelcomePaletteViewTests: XCTestCase {
             XCTAssertEqual(preview.theme, theme)
             XCTAssertEqual(preview.colors, ThemeCatalog.resolveColors(for: theme))
             XCTAssertEqual(store.appearance, original)
-            XCTAssertNil(store.livePreviewOverride)
+            XCTAssertNil(store.themes.livePreviewOverride)
         }
 
         WelcomePaletteView.apply(0, to: store)
@@ -32,7 +32,7 @@ final class WelcomePaletteViewTests: XCTestCase {
             XCTAssertEqual(store.activeThemeSnapshot.theme.id, theme.id)
             XCTAssertEqual(store.activeColors, ThemeCatalog.resolveColors(for: theme))
             XCTAssertEqual(persistence.load().appearance, store.appearance)
-            XCTAssertNil(store.livePreviewOverride)
+            XCTAssertNil(store.themes.livePreviewOverride)
         }
     }
 }

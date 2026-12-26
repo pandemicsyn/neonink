@@ -51,6 +51,23 @@ class CheckTests(unittest.TestCase):
         )
         self._write("Tests/NeonInkTests/MCP/FakeMCPToolHandler.swift", "final class FakeMCPToolHandler {}\n")
 
+    def test_rerun_xctest(self):
+        option = "--rerun-xctest"
+        suite = "NeonInkTests.ReaderAndHTMLTests"
+        bundle = ".build/debug/NeonInkTests.xctest"
+        self.assertEqual(self._run([option, suite])[0], 1)
+        self._write(bundle + "/Contents/MacOS/NeonInkTests", "")
+        for selector in (suite, suite + "/testReader"):
+            code, _, _, calls = self._run([option, selector])
+            self.assertEqual(code, 0)
+            self.assertEqual(calls, [(("xcrun", "xctest", "-XCTest", selector, bundle), self.root)])
+        for args in ([option, "../foo"], [option, suite, "reader"], [option, suite, "--filter", "a"]):
+            code, _, _, calls = self._run(args)
+            self.assertNotEqual(code, 0)
+            self.assertFalse(calls)
+        self.assertEqual(self._run([option, suite], popen=fake_popen(["Executed 0 tests"]))[0], 1)
+        self.assertEqual(self._run([option, suite], popen=fake_popen([], 7))[0], 7)
+
     def _write(self, rel: str, text: str) -> None:
         p = self.root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -91,6 +108,7 @@ class CheckTests(unittest.TestCase):
     def test_swiftpm_output_and_exit_guards(self) -> None:
         cmd = self._run(["reader"])[3][0][0]
         self.assertEqual(cmd[cmd.index("--jobs") + 1], "3")
+        self.assertIn("--force-resolved-versions", cmd)
         self.assertIn("-warnings-as-errors", cmd)
         zero = fake_popen(
             ["Executed 0 tests, with 0 failures\n", "Test run with 0 tests in 0 suites passed.\n"], 0

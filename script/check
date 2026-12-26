@@ -140,7 +140,7 @@ UNSAFE_TEST_RE = re.compile(r"^(?:@Test\b|extension\b)", re.MULTILINE)
 
 
 def swift_cmd(flt: str) -> tuple[str, ...]:
-    return ("swift", "test", *build_flags(), "-Xswiftc", "-warnings-as-errors", "--filter", flt)
+    return ("swift", "test", "--force-resolved-versions", *build_flags(), "-Xswiftc", "-warnings-as-errors", "--filter", flt)
 
 
 def fail(msg: str, code: int = 2) -> int:
@@ -241,7 +241,7 @@ def run_step(argv: tuple[str, ...], reason: str, swift_filter: str | None, root:
     try:
         if swift_filter is None:
             return subprocess.run(argv, cwd=root, check=False).returncode
-        with checkout_lock(root), slot("build"):
+        with checkout_lock(root), slot("test" if argv[0] == "xcrun" else "build"):
             code = run_swift(argv, root, output)
     except KeyboardInterrupt:
         return 130
@@ -250,6 +250,8 @@ def run_step(argv: tuple[str, ...], reason: str, swift_filter: str | None, root:
             f"failed to run {argv[0]}: {exc.strerror or exc}",
             127 if isinstance(exc, FileNotFoundError) else 126,
         )
+    if code == 0 and not executed and argv[0] == "xcrun":
+        return fail(f"no XCTest matched {swift_filter!r} in the debug bundle", 1)
     return (
         fail(f"no tests matched --filter {swift_filter!r} (swift test ran 0 tests)", 1)
         if code == 0 and not executed
@@ -271,7 +273,27 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
     parser.add_argument(
         "--filter", metavar="REGEX", help="Run incremental swift test with a custom --filter regex."
     )
+    parser.add_argument(
+        "--rerun-xctest", metavar="TARGET.CLASS[/METHOD]",
+        help="Run an already built debug XCTest directly. Rebuild after edits.",
+    )
     args = parser.parse_args(argv)
+
+    if args.rerun_xctest is not None:
+        if args.area is not None or args.filter is not None:
+            return fail("--rerun-xctest cannot be combined with an area or --filter")
+        selector = args.rerun_xctest
+        if not re.fullmatch(r"[A-Za-z_]\w*\.[A-Za-z_]\w*(?:/[A-Za-z_]\w*)?", selector):
+            return fail("expected TARGET.CLASS or TARGET.CLASS/METHOD")
+        target = selector.split(".")[0]
+        bundle = Path(".build/debug") / f"{target}.xctest"
+        if not (root / bundle / "Contents/MacOS" / target).is_file():
+            return fail(f"missing {bundle}. Build the tests with script/check --filter {target} first.", 1)
+        return run_step(
+            ("xcrun", "xctest", "-XCTest", selector, str(bundle)),
+            "Reusing the debug XCTest bundle. Changes since the last build are excluded.",
+            selector, root,
+        )
 
     if args.area is not None and args.filter is not None:
         return fail("cannot combine an area with --filter")

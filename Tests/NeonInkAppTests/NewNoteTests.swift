@@ -123,7 +123,7 @@ final class NewNoteTests: XCTestCase {
         await store.newNoteTask?.value
         XCTAssertNotNil(store.statusBanner)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
-        store.dismissBanner()
+        store.banners.dismissBanner()
         store.offlineLibraryIDs = [library.id]
         store.beginCreation(.note, at: .library(library.id))
         await store.newNoteTask?.value

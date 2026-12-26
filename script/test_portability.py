@@ -24,6 +24,10 @@ SYSTEM_MODULES = set("""
 """.split())
 
 
+def package_manifest(directory):
+    return json.loads(subprocess.check_output(["swift", "package", "dump-package"], cwd=directory))
+
+
 def dependency_id(dependency):
     if "product" in dependency:
         return tuple(dependency["product"][:2])
@@ -43,7 +47,7 @@ def imported_modules(paths):
 
 class PortabilityTests(unittest.TestCase):
     def test_package_boundaries(self):
-        package = json.loads(subprocess.check_output(["swift", "package", "dump-package"], cwd=ROOT))
+        package = package_manifest(ROOT)
         targets = {target["name"]: target for target in package["targets"]}
         platforms = {item["platformName"]: item["version"] for item in package["platforms"]}
         self.assertEqual(platforms["ios"], "18.4")
@@ -87,10 +91,29 @@ class PortabilityTests(unittest.TestCase):
                 {"AppKit", "SwiftUI", "MCP", "NIOCore"},
             )
 
-    def test_dependency_forms(self):
-        self.assertEqual(dependency_id({"target": ["NeonInk", None]}), ("NeonInk", None))
-        self.assertEqual(dependency_id({"byName": ["NeonInkRendering", None]}), ("NeonInkRendering", None))
+    def test_package_boundary_detects_conditional_and_local_dependencies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "Package.swift").write_text('''// swift-tools-version: 6.0
+import PackageDescription
+let package = Package(
+    name: "Fixture",
+    dependencies: [.package(path: "../swift-nio")],
+    targets: [
+        .target(name: "NeonInkDocuments"),
+        .target(name: "NeonInkRendering"),
+        .target(name: "NeonInkCore", dependencies: [
+            "NeonInkDocuments",
+            .target(name: "NeonInkRendering"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: [.macOS]))
+        ])
+    ]
+)
+''')
+            package = package_manifest(directory)
+        core = next(target for target in package["targets"] if target["name"] == "NeonInkCore")
+        actual = {dependency_id(dep) for dep in core["dependencies"]}
+        self.assertIn(("NeonInkDocuments", None), actual)
         self.assertEqual(
-            dependency_id({"product": ["NIOCore", "swift-nio", None, {"platformNames": ["macos"]}]}),
-            ("NIOCore", "swift-nio"),
+            actual - DEPENDENCIES["NeonInkCore"],
+            {("NeonInkRendering", None), ("NIOCore", "swift-nio")},
         )

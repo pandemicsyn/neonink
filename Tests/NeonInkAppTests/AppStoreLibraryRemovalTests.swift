@@ -87,6 +87,34 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
 
     // MARK: - 1. Late Refresh After Removal
 
+    func testSupersededInboxScanKeepsLibraryMonitored() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let barrier = ScanBarrier()
+        let monitor = LibraryChangeMonitor(scanner: LibrarySnapshotScanner(beforeOpenRootForTesting: {
+            barrier.onBeforeOpenRoot()
+        }))
+        _ = await monitor.startMonitoring(library, baseline: nil)
+        let inbox = ReviewInboxController(store: nil) { .init() }
+        func refresh() {
+            inbox.startRefresh(ready: Task {}, monitor: monitor, libraryIDs: [library.id],
+                               isCurrent: { true }, registration: { _ in (library, nil) }, isRegistered: { _ in true },
+                               drain: {}, refresh: {})
+        }
+        barrier.arm()
+        refresh()
+        let first = inbox.refreshTask
+        await barrier.waitUntilEntered()
+        refresh()
+        barrier.releasePausedScan()
+        await first?.value
+        await inbox.refreshTask?.value
+        let monitored = await monitor.isMonitoring(libraryID: library.id)
+        await monitor.stopMonitoring(libraryID: library.id)
+        XCTAssertTrue(monitored)
+    }
+
     func testRefreshReviewInboxSkipsLibraryRemovedWhileEarlierLibraryIsScanning() async throws {
         let workspace = try makeTempDirectory(prefix: "RefreshRemovalRace")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -323,7 +351,7 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
         store.selectedSidebar = .folder(libraryID: libB.id, relativePath: "docs")
         store.searchScope = .library(libB.id)
         store.reviewInboxScope = .library(libB.id)
-        store.recentlyChangedScope = .library(libB.id)
+        store.recentChanges.scope = .library(libB.id)
         store.exclusionsEditorLibrary = libB
 
         // Remove libB -> all selections pointing at libB must reset immediately.
@@ -331,7 +359,7 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
         XCTAssertEqual(store.selectedSidebar, .allLibraries)
         XCTAssertEqual(store.searchScope, .allLibraries)
         XCTAssertEqual(store.reviewInboxScope, .allLibraries)
-        XCTAssertEqual(store.recentlyChangedScope, .allLibraries)
+        XCTAssertEqual(store.recentChanges.scope, .allLibraries)
         XCTAssertNil(store.exclusionsEditorLibrary)
         XCTAssertNil(store.currentDocumentID)
         XCTAssertNil(store.loadedDocument)
@@ -345,14 +373,14 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
         store.selectedSidebar = .library(libA.id)
         store.searchScope = .library(libA.id)
         store.reviewInboxScope = .library(libA.id)
-        store.recentlyChangedScope = .library(libA.id)
+        store.recentChanges.scope = .library(libA.id)
         store.exclusionsEditorLibrary = libA
 
         store.removeLibrary(id: libC.id)
         XCTAssertEqual(store.selectedSidebar, .library(libA.id))
         XCTAssertEqual(store.searchScope, .library(libA.id))
         XCTAssertEqual(store.reviewInboxScope, .library(libA.id))
-        XCTAssertEqual(store.recentlyChangedScope, .library(libA.id))
+        XCTAssertEqual(store.recentChanges.scope, .library(libA.id))
         XCTAssertEqual(store.exclusionsEditorLibrary?.id, libA.id)
         XCTAssertEqual(store.currentDocumentID, docAID)
         await store.lastRemoveLibraryTask?.value

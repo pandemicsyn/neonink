@@ -29,7 +29,9 @@ Fast incremental checks with `-warnings-as-errors` during active work.
 
 - `script/check` inspects uncommitted changes (modified, staged and untracked) and runs matching Swift suites, Python script tests for `script/` edits, or `script/test` when shared Swift code, test helpers or package manifests change. On a clean tree it runs the `reader` smoke check. For edits limited to root Markdown, `docs/`, `demo/` or `.agents/skills/`, it runs `git diff --check HEAD` without starting Swift. Stage new files to include them in that whitespace check. Verify changed links, samples and helpers separately.
 - `script/check <area>` targets one area (`reader`, `editor`, `review`, `mcp`, `stl`, `mermaid`, `search` or `library`).
-- `script/check --filter REGEX` runs an incremental `swift test` with a custom filter regex.
+- `script/check --filter REGEX` runs an incremental `swift test` with a custom filter regex. Focused Swift checks use the pins in `Package.resolved` and fail if the lockfile is stale. After changing package dependencies, run `script/build` to resolve them first.
+
+To repeat an XCTest without rebuilding, run `script/check --rerun-xctest NeonInkTests.DocumentSourceTests`. Append `/testMethodName` to run one method. This takes the test slot and uses the existing debug bundle even if sources changed. Run `script/check --filter DocumentSourceTests` first and again after edits. Use the regular filter for Swift Testing or regex matches. Full PR verification stays the same.
 
 ## Portability
 
@@ -53,6 +55,8 @@ Explicitly runs the full app checks in order, failing fast with one build. On Gi
 1. `script/format.sh --lint`
 2. `script/test` (warnings-as-errors build and sharded Swift suite; pass `--serial` for the serial SwiftPM pass)
 3. `python3 -B -m unittest discover -s script`
+
+Appcast tests use the app’s Sparkle signer when available. In a fresh checkout, they resolve only the Sparkle revision from `Package.resolved` under `.build/appcast-tests/`. This also works when running Python tests directly.
 
 ## Pre-commit hook (`script/setup-hooks`)
 

@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,6 +12,34 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 import appcast
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def sparkle_signer(root):
+    signer = root / appcast.TOOLS / "sign_update"
+    if signer.is_file():
+        return signer
+
+    # Keep the real signing round trip in fresh worktrees without resolving
+    # the app graph. SwiftPM still verifies Sparkle's binary artifact.
+    pins = json.loads((root / "Package.resolved").read_text())["pins"]
+    revision = next(pin["state"]["revision"] for pin in pins if pin["identity"] == "sparkle")
+    if not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError("Invalid Sparkle revision in Package.resolved")
+    package = root / ".build" / "appcast-tests" / revision
+    signer = package / appcast.TOOLS / "sign_update"
+    if not signer.is_file():
+        package.mkdir(parents=True, exist_ok=True)
+        (package / "Package.swift").write_text(f"""// swift-tools-version: 6.2
+import PackageDescription
+let package = Package(name: "AppcastTests", dependencies: [
+    .package(url: "https://github.com/sparkle-project/Sparkle", revision: "{revision}")
+])
+""")
+        subprocess.run(["swift", "package", "--package-path", package, "resolve"], check=True)
+    return signer
 
 
 class FeedTests(unittest.TestCase):
@@ -50,8 +79,29 @@ class FeedTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "1.0.0-beta.3"):
                 appcast.extract_release_notes("1.0.0-beta.3", notes_path=notes)
 
+    def test_isolated_signer_follows_the_lockfile(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run") as run:
+            root = Path(tmp)
+            for revision in ("a" * 40, "b" * 40):
+                pin = {"identity": "sparkle", "state": {"revision": revision}}
+                (root / "Package.resolved").write_text(json.dumps({"pins": [pin]}))
+                signer = sparkle_signer(root)
+                package = root / ".build" / "appcast-tests" / revision
+                run.assert_called_once_with(["swift", "package", "--package-path", package, "resolve"], check=True)
+                self.assertIn(revision, (package / "Package.swift").read_text())
+                run.reset_mock()
+                signer.parent.mkdir(parents=True)
+                signer.touch()
+                self.assertEqual(sparkle_signer(root), signer)
+                run.assert_not_called()
+            normal = root / appcast.TOOLS / "sign_update"
+            normal.parent.mkdir(parents=True)
+            normal.touch()
+            self.assertEqual(sparkle_signer(root), normal)
+            run.assert_not_called()
+
     def test_roundtrip_and_publication_guards(self):
-        signer = (appcast.TOOLS / "sign_update").resolve()
+        signer = sparkle_signer(ROOT)
         key = base64.b64encode(os.urandom(32)) + b"\n"
         output = subprocess.check_output
 

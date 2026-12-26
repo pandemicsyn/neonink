@@ -289,6 +289,8 @@ class LocalCommandsTests(unittest.TestCase):
         (tdir / "Child.swift").write_text(
             "package final class ChildTests: SharedBase {\n    func testOne() {}\n}\n", encoding="utf-8"
         )
+        self.assertIsNone(TEST_MOD.discover_xctest_suites(self.repo / "Tests", "NeonInkTests"))
+        (tdir / "Base.swift").write_text("class SharedBase: XCTestCase {\n    func testShared() {}\n}\n", encoding="utf-8")
         suites = TEST_MOD.discover_xctest_suites(self.repo / "Tests", "NeonInkTests")
         self.assertIsNotNone(suites)
         self.assertEqual([s for s, _ in suites], ["NeonInkTests.ChildTests", "NeonInkTests.SharedBase"])
@@ -305,6 +307,27 @@ class LocalCommandsTests(unittest.TestCase):
                 self.assertIsNone(TEST_MOD.discover_xctest_suites(self.repo / "Tests", "NeonInkTests"), name)
             finally:
                 extra.unlink()
+
+    def test_missing_filtered_summary_fails_even_when_xctest_exits_successfully(self):
+        self.make_bundles()
+        self.make_test_sources()
+        res = self.run_cmd("test", "--skip-build", "--workers", "4", STUB_CORE_OUT="Test Suite started")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("missing XCTest summary", res.stderr)
+        self.assertNotIn("PASS NeonInkTests", res.stdout)
+
+    def test_empty_filtered_shard_fails_even_when_xctest_exits_successfully(self):
+        self.make_bundles()
+        self.make_test_sources()
+        res = self.run_cmd(
+            "test", "--skip-build", "--workers", "4",
+            STUB_CORE_OUT="Executed 0 tests, with 0 failures (0 unexpected) in 0.000 seconds",
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("selected no tests", res.stderr)
+        self.assertIn("NeonInkTests.AlphaTests", res.stderr)
+        self.assertNotIn("PASS NeonInkTests", res.stdout)
+        self.assertIn("PASS NeonInkAppTests", res.stdout)
 
     def test_workers_one_caps_active_xctest_concurrency(self):
         self.make_bundles()

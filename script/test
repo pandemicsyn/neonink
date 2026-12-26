@@ -157,6 +157,12 @@ def discover_xctest_suites(tests_dir: Path, target: str) -> list[tuple[str, floa
     if not xctest_classes:
         return None
 
+    # A shared base can have no tests of its own. Let XCTest discover
+    # inherited and extension methods instead of scheduling an empty shard.
+    if any(base in xctest_classes and not method_counts.get(base)
+           for child in xctest_classes for base in parents[child]):
+        return None
+
     weighted: list[tuple[str, float]] = []
     for cls_name in sorted(xctest_classes):
         spec = f"{target}.{cls_name}"
@@ -370,14 +376,27 @@ def run_jobs(jobs: list[Job], root: Path, xctest_workers: int) -> int:
                     total_exec = 0
                     total_skip = 0
                     parsed_all = True
+                    empty_shard = False
                     for res in group_results:
                         text = res.log_path.read_text(encoding="utf-8", errors="replace")
                         totals = parse_xctest_totals(text)
                         if totals is None:
                             parsed_all = False
-                            break
+                            if "-XCTest" in res.job.cmd:
+                                print(f"FAIL {res.job.label} missing XCTest summary", file=sys.stderr)
+                                empty_shard = True
+                            continue
+                        # XCTest exits successfully for an unmatched suite filter.
+                        # Unfiltered bundles may legitimately contain only Swift Testing.
+                        if totals[0] == 0 and "-XCTest" in res.job.cmd:
+                            suites = res.job.cmd[res.job.cmd.index("-XCTest") + 1]
+                            print(f"FAIL {res.job.label} selected no tests: {suites}", file=sys.stderr)
+                            empty_shard = True
                         total_exec += totals[0]
                         total_skip += totals[1]
+                    if empty_shard:
+                        exit_code = exit_code or 1
+                        continue
                     shard_note = f" across {len(group_results)} shards" if len(group_results) > 1 else ""
                     if parsed_all:
                         skip_note = f", {total_skip} skipped" if total_skip else ""

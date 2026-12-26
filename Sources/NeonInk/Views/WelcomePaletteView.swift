@@ -20,7 +20,7 @@ struct WelcomePaletteView: View {
     static func apply(_ selection: Int, to store: AppStore) {
         guard selection > 0 else { return }
         let theme = themes[selection - 1]
-        store.selectTheme(id: theme.id, for: theme.appearance)
+        store.themes.selectTheme(id: theme.id, for: theme.appearance)
     }
 
     static let themes = ["neon", "aurora", "porcelain", "silver"].compactMap { ThemeCatalog.builtInTheme(id: $0) }

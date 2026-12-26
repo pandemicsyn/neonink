@@ -186,10 +186,15 @@ def promote_artifacts(output, *files):
 
 def build_app(stage, version, commit, identity):
     flags = [*BUILD_FLAGS, *build_flags()]
-    with checkout_lock(ROOT), slot("build"):
-        run("swift", "build", *flags, "--product", "NeonInk")
-        run("swift", "build", *flags, "--product", "NeonInkCLI")
-        binary_dir = Path(read("swift", "build", *flags, "--show-bin-path"))
+    with checkout_lock(ROOT):
+        with slot("build"):
+            run("swift", "build", *flags, "--product", "NeonInk")
+            run("swift", "build", *flags, "--product", "NeonInkCLI")
+            binary_dir = Path(read("swift", "build", *flags, "--show-bin-path"))
+        return stage_app(stage, version, commit, identity, binary_dir)
+
+
+def stage_app(stage, version, commit, identity, binary_dir):
     app = stage / "Neon Ink.app"
     contents = app / "Contents"
     resources = contents / "Resources"

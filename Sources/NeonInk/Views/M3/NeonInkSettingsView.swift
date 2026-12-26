@@ -59,11 +59,11 @@ struct NeonInkSettingsView: View {
         }
         .onChange(of: coordinator.selectedSettingsTab) { _, newTab in
             query = ""
-            if newTab != .appearance { store.endLivePreview() }
+            if newTab != .appearance { store.themes.endLivePreview() }
         }
         .onDisappear {
             query = ""
-            store.endLivePreview()
+            store.themes.endLivePreview()
         }
     }
 
@@ -71,9 +71,9 @@ struct NeonInkSettingsView: View {
     private var detail: some View {
         switch coordinator.selectedSettingsTab {
         case .reading:
-            ReadingSettingsView(store: store) { coordinator.selectedSettingsTab = .appearance }
+            ReadingSettingsView(store: store.themes) { coordinator.selectedSettingsTab = .appearance }
         case .appearance:
-            AppearanceSettingsView(store: store)
+            AppearanceSettingsView(store: store.themes)
         case .privacy:
             PrivacySettingsView()
         case .research:

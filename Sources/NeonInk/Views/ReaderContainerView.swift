@@ -233,7 +233,7 @@ struct ReaderContainerView: View {
                 Divider()
             }
 
-            if let preview = store.livePreviewOverride {
+            if let preview = store.themes.livePreviewOverride {
                 livePreviewBanner(preview: preview, colors: colors)
                 Rectangle()
                     .fill(colors.border.swiftUIColor)
@@ -272,7 +272,7 @@ struct ReaderContainerView: View {
                 Divider()
             }
 
-            if !capabilities.shouldDisplayEditorPane, store.isFindPresented {
+            if !capabilities.shouldDisplayEditorPane, store.find.isPresented {
                 findBar(colors: colors)
                 Rectangle()
                     .fill(colors.border.swiftUIColor)
@@ -365,7 +365,7 @@ struct ReaderContainerView: View {
                 readerContainerWidth = newWidth
             }
         }
-        .onChange(of: store.isFindPresented) { _, presented in
+        .onChange(of: store.find.isPresented) { _, presented in
             if presented {
                 DispatchQueue.main.async {
                     isFindFieldFocused = true
@@ -446,7 +446,7 @@ struct ReaderContainerView: View {
             Spacer(minLength: 8)
 
             Button {
-                store.endLivePreview()
+                store.themes.endLivePreview()
             } label: {
                 Text("Done Previewing")
                     .font(.system(size: 11, weight: .semibold))
@@ -509,14 +509,14 @@ struct ReaderContainerView: View {
                         .frame(maxWidth: 280, alignment: .leading)
                         .padding(12)
                         .textSelection(.enabled)
-                        .onAppear { store.setDetailsVisible(true, forBanner: banner.id) }
-                        .onDisappear { store.setDetailsVisible(false, forBanner: banner.id) }
+                        .onAppear { store.banners.setDetailsVisible(true, forBanner: banner.id) }
+                        .onDisappear { store.banners.setDetailsVisible(false, forBanner: banner.id) }
                 }
             }
 
             Button {
                 showsBannerDetails = false
-                store.dismissBanner()
+                store.banners.dismissBanner()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .semibold))
@@ -759,18 +759,18 @@ struct ReaderContainerView: View {
 
     private func findBar(colors: ThemePaletteColors) -> some View {
         let queryBinding = Binding<String>(
-            get: { store.findQuery },
-            set: { store.updateFindQuery($0) }
+            get: { store.find.query },
+            set: { store.find.updateQuery($0) }
         )
 
         let matchCounterText: String = {
-            if store.findQuery.isEmpty || store.findTask != nil {
+            if store.find.query.isEmpty || store.find.task != nil {
                 return ""
             }
-            if store.findMatches.isEmpty {
+            if store.find.matches.isEmpty {
                 return "No matches"
             }
-            return "\(store.currentFindMatchIndex + 1) of \(store.findMatches.count)"
+            return "\(store.find.currentIndex + 1) of \(store.find.matches.count)"
         }()
 
         let searchField = HStack(spacing: 6) {
@@ -786,13 +786,13 @@ struct ReaderContainerView: View {
                 .foregroundStyle(colors.text.swiftUIColor)
                 .focused($isFindFieldFocused)
                 .onSubmit {
-                    store.nextFindMatch()
+                    store.find.next()
                 }
                 .accessibilityLabel("Find query")
 
-            if !store.findQuery.isEmpty {
+            if !store.find.query.isEmpty {
                 Button {
-                    store.updateFindQuery("")
+                    store.find.updateQuery("")
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 12))
@@ -822,7 +822,7 @@ struct ReaderContainerView: View {
                 Text(matchCounterText)
                     .font(.system(size: 11, weight: .medium, design: .rounded))
                     .foregroundStyle(
-                        store.findMatches.isEmpty
+                        store.find.matches.isEmpty
                             ? colors.windowBackground.warningText.swiftUIColor
                             : colors.mutedText.swiftUIColor
                     )
@@ -831,12 +831,12 @@ struct ReaderContainerView: View {
             }
 
             Button {
-                store.toggleFindCaseSensitive()
+                store.find.toggleCaseSensitive()
             } label: {
                 Text("Aa")
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundStyle(
-                        store.findCaseSensitive
+                        store.find.caseSensitive
                             ? colors.accent.swiftUIColor
                             : colors.mutedText.swiftUIColor
                     )
@@ -844,12 +844,12 @@ struct ReaderContainerView: View {
                     .padding(.vertical, 4)
                     .background(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(store.findCaseSensitive ? colors.selection.swiftUIColor : Color.clear)
+                            .fill(store.find.caseSensitive ? colors.selection.swiftUIColor : Color.clear)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
                             .stroke(
-                                store.findCaseSensitive
+                                store.find.caseSensitive
                                     ? colors.accent.swiftUIColor.opacity(0.45)
                                     : colors.border.swiftUIColor,
                                 lineWidth: 1
@@ -859,17 +859,17 @@ struct ReaderContainerView: View {
             .buttonStyle(.plain)
             .help("Case Sensitive")
             .accessibilityLabel("Case Sensitive")
-            .accessibilityValue(store.findCaseSensitive ? "On" : "Off")
-            .accessibilityAddTraits(store.findCaseSensitive ? .isSelected : [])
+            .accessibilityValue(store.find.caseSensitive ? "On" : "Off")
+            .accessibilityAddTraits(store.find.caseSensitive ? .isSelected : [])
 
             HStack(spacing: 4) {
                 Button {
-                    store.previousFindMatch()
+                    store.find.previous()
                 } label: {
                     Image(systemName: "chevron.up")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(
-                            !store.canNavigateFind
+                            !store.find.canNavigate
                                 ? colors.mutedText.swiftUIColor.opacity(0.4)
                                 : colors.text.swiftUIColor
                         )
@@ -884,17 +884,17 @@ struct ReaderContainerView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .disabled(!store.canNavigateFind)
+                .disabled(!store.find.canNavigate)
                 .help("Previous Match (⇧⏎)")
                 .accessibilityLabel("Previous Match")
 
                 Button {
-                    store.nextFindMatch()
+                    store.find.next()
                 } label: {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(
-                            !store.canNavigateFind
+                            !store.find.canNavigate
                                 ? colors.mutedText.swiftUIColor.opacity(0.4)
                                 : colors.text.swiftUIColor
                         )
@@ -909,7 +909,7 @@ struct ReaderContainerView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .disabled(!store.canNavigateFind)
+                .disabled(!store.find.canNavigate)
                 .help("Next Match (⏎)")
                 .accessibilityLabel("Next Match")
             }
@@ -917,7 +917,7 @@ struct ReaderContainerView: View {
         .fixedSize()
 
         let closeButton = Button {
-            store.closeFind()
+            store.find.close()
         } label: {
             Image(systemName: "xmark")
                 .font(.system(size: 11, weight: .semibold))
@@ -950,14 +950,14 @@ struct ReaderContainerView: View {
             isFindFieldFocused = true
         }
         .onKeyPress(.escape) {
-            store.closeFind()
+            store.find.close()
             return .handled
         }
         .onKeyPress(keys: [.return]) { press in
             if press.modifiers.contains(.shift) {
-                store.previousFindMatch()
+                store.find.previous()
             } else {
-                store.nextFindMatch()
+                store.find.next()
             }
             return .handled
         }
@@ -1169,10 +1169,10 @@ struct ReaderContainerView: View {
             documentFormat: loaded.format,
             isSourceMode: isSourceMode,
             themeSnapshot: store.activeThemeSnapshot,
-            findMatches: store.findMatches,
-            activeFindMatchIndex: store.currentFindMatchIndex,
-            findRevision: store.findRevision,
-            isBacklinkHighlight: store.isBacklinkHighlight,
+            findMatches: store.find.matches,
+            activeFindMatchIndex: store.find.currentIndex,
+            findRevision: store.find.revision,
+            isBacklinkHighlight: store.find.isBacklinkHighlight,
             scrollTarget: store.pendingScrollTarget,
             scrollRequestRevision: store.scrollRequestRevision,
             passageSelectionController: store.passageSelection,

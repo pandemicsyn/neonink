@@ -1,5 +1,6 @@
 """Offline release checks. No signing credentials, uploads or real git changes."""
 from contextlib import ExitStack, nullcontext
+import fcntl
 import os
 import plistlib
 from pathlib import Path
@@ -572,6 +573,18 @@ class BuildAppPackagingTests(unittest.TestCase):
                         target.rmdir()
                 finally:
                     backup.rename(target)
+
+    def test_staging_holds_checkout_but_frees_the_shared_build_slot(self):
+        def check_locks(*args):
+            with (self.root / ".build/neonink.lock").open("a") as checkout:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(checkout, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with (self.root / "cache/swift-build.lock").open("a") as shared:
+                fcntl.flock(shared, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return "42"
+
+        with patch.object(release, "stage_app", side_effect=check_locks):
+            self.assertEqual(release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "-"), "42")
 
     def test_build_app_embeds_mcp_and_sentry_in_signed_release(self):
         with patch.dict(os.environ, {"SENTRY_DSN": "https://key@example.invalid/1"}):

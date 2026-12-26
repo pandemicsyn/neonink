@@ -15,7 +15,7 @@ final class LibraryItemLifecycleTests: XCTestCase {
         store.focusedLibraryItem = LibraryTarget(id: folder, folder: true)
         store.openFind()
         await store.pendingFolderFocus?.value
-        XCTAssertTrue(store.isFindPresented)
+        XCTAssertTrue(store.find.isPresented)
         XCTAssertNil(store.focusedLibraryItem)
     }
 

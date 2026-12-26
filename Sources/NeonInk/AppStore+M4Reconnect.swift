@@ -287,8 +287,7 @@ extension AppStore {
         resetLoadedDocumentPipelinePreservingSelection(for: libraryID)
         libraryStateDidChange(libraryID)
         invalidateRecentlyChangedItems(purgeStaleCache: true)
-        reviewInboxRefreshToken &+= 1
-        reviewInboxEntries.removeAll { $0.documentID.libraryID == libraryID }
+        inbox.invalidate(libraryID: libraryID)
         if libraries.allSatisfy({ offlineLibraryIDs.contains($0.id) }) {
             reviewBaselineEstablished = false
         }
@@ -356,8 +355,7 @@ extension AppStore {
         }
         libraryStateDidChange(libraryID)
         invalidateRecentlyChangedItems(purgeStaleCache: true)
-        reviewInboxRefreshToken &+= 1
-        reviewInboxEntries.removeAll { $0.documentID.libraryID == libraryID }
+        inbox.invalidate(libraryID: libraryID)
         if libraries.allSatisfy({ offlineLibraryIDs.contains($0.id) }) {
             reviewBaselineEstablished = false
         }
@@ -468,16 +466,14 @@ extension AppStore {
         folderTreesByLibrary[libraryID] = nil
         latestSnapshotsByLibrary[libraryID] = nil
         libraryBaselines[libraryID] = nil
-        backHistory.removeAll { $0.documentID.libraryID == libraryID }
-        forwardHistory.removeAll { $0.documentID.libraryID == libraryID }
+        history.removeLibrary(libraryID)
         pendingFullSearchResyncLibraryIDs.insert(libraryID)
         mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: libraryID)
         // Keep queue drains and Inbox refreshes away from the previous baseline.
         offlineLibraryIDs.insert(libraryID)
         mcpRescanTasks.removeValue(forKey: libraryID)?.cancel()
         mcpRescanScheduledLibraryIDs.remove(libraryID)
-        reviewInboxRefreshToken &+= 1
-        reviewInboxEntries.removeAll { $0.documentID.libraryID == libraryID }
+        inbox.invalidate(libraryID: libraryID)
         libraryStateDidChange(libraryID)
         invalidateRecentlyChangedItems(purgeStaleCache: true)
 
@@ -491,13 +487,16 @@ extension AppStore {
             defer {
                 if !Task.isCancelled { self.cleanReplacementResetTasks[libraryID] = nil }
             }
+            guard self.monitoringGeneration == generation,
+                  let registered = self.library(for: libraryID), registered.rootIdentity == identity else { return }
             do {
                 if !queueAlreadyReset {
                     try await Task.detached(priority: .utility) {
                         try Self.resetReplacementQueue(queue, for: libraryID)
                     }.value
                 }
-                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+                guard !Task.isCancelled, self.monitoringGeneration == generation,
+                      let live = self.library(for: libraryID), live.rootIdentity == identity else { return }
                 guard let inbox = self.reviewInboxStore else { throw CocoaError(.fileReadUnknown) }
                 try await inbox.removeLibrary(libraryID)
                 guard !Task.isCancelled, self.monitoringGeneration == generation,
@@ -512,7 +511,8 @@ extension AppStore {
                     throw error
                 }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.monitoringGeneration == generation,
+                      let live = self.library(for: libraryID), live.rootIdentity == identity else { return }
                 CrashReporting.record(error, operation: "review_store.reset_clean_replacement")
                 let message = "Could not reset review state after folder replacement. Reconnect the folder to try again."
                 self.reviewStoreErrorMessage = message
@@ -520,7 +520,7 @@ extension AppStore {
                 return
             }
             guard !Task.isCancelled, self.monitoringGeneration == generation,
-                  self.library(for: libraryID)?.rootIdentity == identity else { return }
+                  let live = self.library(for: libraryID), live.rootIdentity == identity else { return }
             self.cleanReplacementResetState[libraryID] = .needsBaselineOnly
             guard restartMonitor, await self.changeMonitor.isMonitoring(libraryID: libraryID),
                   !Task.isCancelled, self.monitoringGeneration == generation,

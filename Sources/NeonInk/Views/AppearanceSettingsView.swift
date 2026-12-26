@@ -5,7 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct AppearanceSettingsView: View {
-    let store: AppStore
+    let store: AppearanceStore
     @State private var editorMode: ThemeEditorMode?
     @State private var pendingImport: PendingThemeImport?
     @State private var importErrorMessage: String?
@@ -49,7 +49,7 @@ struct AppearanceSettingsView: View {
                 existingThemeNames: allExistingThemeNames(),
                 onSave: { finalTheme in
                     store.saveCustomTheme(finalTheme, selectImmediately: true)
-                    store.showBanner("Imported theme “\(finalTheme.name)”.", kind: .info)
+                    store.banners.showBanner("Imported theme “\(finalTheme.name)”.", kind: .info)
                     pendingImport = nil
                 },
                 onCancel: {
@@ -217,7 +217,7 @@ struct AppearanceSettingsView: View {
                     },
                     onDuplicate: {
                         let copy = store.duplicateTheme(theme)
-                        store.showBanner("Duplicated “\(theme.name)” as “\(copy.name)”.", kind: .info)
+                        store.banners.showBanner("Duplicated “\(theme.name)” as “\(copy.name)”.", kind: .info)
                     },
                     onExport: {
                         exportTheme(theme)
@@ -280,7 +280,7 @@ struct AppearanceSettingsView: View {
         do {
             let data = try ThemeJSONCodec.exportJSON(theme: theme, legacy: legacy.state == .on)
             try data.write(to: url, options: .atomic)
-            store.showBanner("Exported “\(theme.name)” to \(url.lastPathComponent).", kind: .info)
+            store.banners.showBanner("Exported “\(theme.name)” to \(url.lastPathComponent).", kind: .info)
         } catch {
             exportErrorMessage = "Could not export “\(theme.name)”: \(error.localizedDescription)"
         }

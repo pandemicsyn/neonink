@@ -40,23 +40,23 @@ final class ReadingSettingsTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = AppStore(persistence: PersistenceStore(fileURL: root.appendingPathComponent("state.json")),
                              changeMonitor: LibraryChangeMonitor(), autoLaunchRestore: false)
-        store.systemColorScheme = .dark
-        XCTAssertEqual(store.appliedThemeDescription, "Using Midnight · follows system")
+        store.themes.systemColorScheme = .dark
+        XCTAssertEqual(store.themes.appliedThemeDescription, "Using Midnight · follows system")
         let original = store.appearance
         var sample = original.resolvedTheme(for: .light)
         sample.name = "Temporary"
         sample.overrides[.listBackground] = HexColor("#FFCC00")
-        store.beginLivePreview(theme: sample, useExtendedPalette: true)
-        XCTAssertEqual(store.appliedThemeDescription, "Previewing Temporary")
+        store.themes.beginLivePreview(theme: sample, useExtendedPalette: true)
+        XCTAssertEqual(store.themes.appliedThemeDescription, "Previewing Temporary")
         XCTAssertEqual(store.activeColors.listBackground, HexColor("#FFCC00"))
-        store.endLivePreview()
-        XCTAssertEqual(store.appliedThemeDescription, "Using Midnight · follows system")
+        store.themes.endLivePreview()
+        XCTAssertEqual(store.themes.appliedThemeDescription, "Using Midnight · follows system")
         XCTAssertEqual(store.appearance, original)
-        store.updateTypography { $0.fontSize = 20 }
+        store.themes.updateTypography { $0.fontSize = 20 }
         XCTAssertEqual(store.activeThemeSnapshot.typography.fontSize, 20)
         XCTAssertEqual(store.activeThemeSnapshot.theme, original.resolvedTheme(for: .dark))
-        store.systemColorScheme = .light
-        XCTAssertEqual(store.appliedThemeDescription, "Using Paper · follows system")
+        store.themes.systemColorScheme = .light
+        XCTAssertEqual(store.themes.appliedThemeDescription, "Using Paper · follows system")
         XCTAssertEqual(store.activeThemeSnapshot.typography.fontSize, 20)
     }
 }

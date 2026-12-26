@@ -86,25 +86,25 @@ final class WorkspacePerformanceTests: XCTestCase {
         store.loadedDocument = LoadedDocument(id: id, fileURL: file, format: .markdown, fileSizeBytes: Int64(text.utf8.count),
                                               sourceText: text, isTruncatedExcerpt: false, parsedDocument: nil, outline: [],
                                               fallbackReason: nil, parseDiagnostics: [])
-        store.isFindPresented = true
+        store.find.isPresented = true
         let expected = text.utf16.count / line.utf16.count * 3
         for _ in 0...5 {
-            store.updateFindQuery("")
+            store.find.updateQuery("")
             let start = ContinuousClock.now
-            store.updateFindQuery("the")
+            store.find.updateQuery("the")
             record("findReturnMs", since: start)
-            while store.findMatches.count != expected, start.duration(to: .now) < .seconds(10) {
+            while store.find.matches.count != expected, start.duration(to: .now) < .seconds(10) {
                 try await Task.sleep(for: .milliseconds(1))
             }
             record("findQueryMs", since: start)
-            guard store.findMatches.count == expected else { return XCTFail("Find missed expected matches.") }
+            guard store.find.matches.count == expected else { return XCTFail("Find missed expected matches.") }
         }
-        let matches = store.findMatches
+        let matches = store.find.matches
         func reader() -> SelectableReaderView {
             SelectableReaderView(documentID: id, documentURL: file, renderedDocument: nil,
                                  sourceText: text, sourceRevision: store.loadedDocument?.contentRevision, documentFormat: .markdown,
                                  isSourceMode: true, themeSnapshot: AppearancePreferences.default.snapshot(for: .light), findMatches: matches,
-                                 activeFindMatchIndex: store.currentFindMatchIndex, findRevision: store.findRevision, scrollTarget: nil,
+                                 activeFindMatchIndex: store.find.currentIndex, findRevision: store.find.revision, scrollTarget: nil,
                                  scrollRequestRevision: 0, onContentWidthChange: { _ in },
                                  onReadingPositionChange: { _, _ in }, onLinkTap: { _ in })
         }
@@ -119,8 +119,8 @@ final class WorkspacePerformanceTests: XCTestCase {
         let layout = try XCTUnwrap(textView.layoutManager)
         layout.ensureLayout(forBoundingRect: scroll.contentView.bounds, in: try XCTUnwrap(textView.textContainer))
         for index in 1...6 {
-            store.nextFindMatch()
-            XCTAssertEqual(store.currentFindMatchIndex, index)
+            store.find.next()
+            XCTAssertEqual(store.find.currentIndex, index)
             let view = reader()
             let start = ContinuousClock.now
             coordinator.applyViewUpdate(view)

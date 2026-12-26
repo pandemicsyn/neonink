@@ -15,7 +15,30 @@ Neon Ink targets macOS 27.0 and opens multiple directories in place. Each direct
 | Local SQLite index | Disposable, rebuildable FTS5 index for titles, headings, text search, outgoing links and backlinks |
 | Isolated HTML preview | Non-persistent `WKWebView` with an app-wide JavaScript setting, fail-closed remote blocking and a private `WKContentWorld` bridge for passage selection and highlights |
 
+## Workspace state
+
+Each feature owns its mutable state and the work that can change it. The Mac app uses main-actor Swift Observation stores. Views send actions to the store that owns the decision. When an action crosses features, `AppStore` coordinates it. For example, Quick Open validates the selection against the live catalog, then asks the workspace to open the document. Only the workspace needs to know about unsaved edits and downloads.
+
+| Owner | Responsibility |
+|---|---|
+| `ReaderFindStore` | Search tasks, match selection and which scroll request Find may clear |
+| `QuickOpenStore` | One sheet’s query, scope, cursor and result cache |
+| `AppearanceStore` | Theme selection, preview and typography, with callbacks for saving and rendering |
+| `RecentlyChangedStore` | Catalog refresh, cancellation, filtering and duplicate names |
+| `ReaderHistory` | Back and forward stacks, including skipped entries and renamed destinations |
+| `BannerStore` | The current message and its dismissal timer |
+| `ReviewInboxController` | Inbox rows, selection, refresh ordering, filters and review confirmations |
+| `ReviewInboxActions` | Review and reopen requests for the exact revision shown |
+| `LibrarySnapshotCoordinator` | Per-library scan ordering, root validation, publication and downstream updates |
+| `DocumentPipeline` | Loading, reloads, cancellation and successful-view receipts |
+| `DocumentRendering` | Render tasks, layout reuse and matching rendered output to a document revision |
+| `InboxReadState` | Read tasks and deferred receipts awaiting a matching scan |
+
+Give new stores the values or callbacks they need. Keep the workspace reference out of the store so its transitions can be tested in isolation. Read mutable inputs at the point of use when work can be delayed. For example, Recently Changed reads the latest catalog after a burst of changes settles.
+
 ## Library scans and backlinks
+
+`LibrarySnapshotCoordinator` validates the library root before publishing a scan and checks that the registration is still current between asynchronous updates. It rechecks the selected document after refreshing review state so a late result cannot update a different note. `LibrarySnapshotQueue` processes scans in arrival order within each library. Other libraries can proceed independently. After a scan, `SnapshotReaderUpdate` decides whether the reader needs a reload. A deferred read receipt can mark only the exact revision the reader displayed. Seeing the previously rejected revision can trigger one rescan.
 
 On launch, Neon Ink walks each connected library to find additions, removals and renames. It reuses a saved SHA-256 revision when the file identity, size, precise modification time and nonzero macOS write generation all match. The write generation catches edits that preserve both size and timestamp. New files, older baselines without this information and volumes without a reliable counter require hashing. A manual rescan also hashes every file.
 
@@ -33,7 +56,7 @@ Quick Open keeps the latest results while the sheet is open. The cache key inclu
 
 The Mac app authorizes the library root and passes its record and document ID to `WorkspaceDocument.read`. On refresh it also supplies the previous revision, source and any comparison after reconciling renames. Kit checks library membership, calls Core’s `DocumentLoader` once off the main actor and reads the existing review store without advancing read state. Core calls NeonInkDocuments, which resolves the path and binds the revision to the same file bytes used for parsing or bounded source fallback. Kit keeps no second document cache.
 
-AppStore checks the load token, current selection and root again before publishing a result. It owns navigation, anchor remapping, rendering, editor reconciliation and successful-view receipts. Cancellation discards obsolete results but cannot interrupt a synchronous Core read already in progress.
+AppStore checks the load token, current selection and root again before publishing a result. It coordinates navigation, anchor remapping, rendering, editor reconciliation and successful-view receipts. History advances only once the destination is available. Cancellation discards obsolete results but cannot interrupt a synchronous Core read already in progress.
 
 The standalone NeonInkDocuments library uses Foundation and CryptoKit. Call `DocumentSource.load(documentID:in:)` off the main thread with an already authorized library. It checks ownership and resolves a regular file inside the canonical root. It retains up to 2 MiB for normal reads or a 64 KiB source excerpt on fallback. Hashing still reads the entire file. Path checks precede opening the file and do not guard against concurrent path replacement.
 

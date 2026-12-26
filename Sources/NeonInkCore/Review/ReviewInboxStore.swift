@@ -79,40 +79,7 @@ public actor ReviewInboxStore {
             var nextDocs: [String: PersistedDocumentRecord] = [:]
 
             for doc in snapshot.documents.sorted(by: { $0.id.relativePath < $1.id.relativePath }) {
-                let record = PersistedDocumentRecord(
-                    id: doc.id,
-                    title: doc.title,
-                    format: doc.format,
-                    fileSize: doc.fileSize,
-                    modifiedAt: doc.modifiedAt,
-                    filesystemIdentity: doc.filesystemIdentity.map(PersistedFilesystemIdentity.init),
-                    presence: .present,
-                    origin: .baseline,
-                    inboxReason: nil,
-                    currentRevision: doc.contentRevision,
-                    previousRevision: nil,
-                    baselineRevision: doc.contentRevision,
-                    revisionGeneration: 0,
-                    lastReadRevision: nil,
-                    lastReadGeneration: nil,
-                    lastReadAt: nil,
-                    lastReviewedRevision: nil,
-                    lastReviewedGeneration: nil,
-                    lastReviewedAt: nil,
-                    lastReviewRequestedRevision: nil,
-                    lastReviewRequestedGeneration: nil,
-                    lastReviewRequestedAt: nil,
-                    firstSeenAt: timestamp,
-                    lastSeenAt: timestamp,
-                    lastChangedAt: nil,
-                    renamedFrom: nil,
-                    lastRenamedAt: nil,
-                    deletedAt: nil,
-                    excludedAt: nil,
-                    retainedSource: nil,
-                    retainedSourceUnavailableReason: nil
-                )
-                nextDocs[doc.id.relativePath] = record
+                nextDocs[doc.id.relativePath] = PersistedDocumentRecord(doc, origin: .baseline, at: timestamp)
                 baselinedDocs.append(doc.id)
             }
 
@@ -210,205 +177,100 @@ public actor ReviewInboxStore {
         for incoming in sortedIncoming {
             let newPath = incoming.id.relativePath
 
-            if let rename = resolvedRenamesByTarget[newPath],
-               var migrated = previousDocs[rename.fromPath] {
-                let oldID = migrated.id
-                let oldRevision = migrated.currentRevision
-
-                // If an unrelated tombstone existed at newPath, clean up any retained file it held.
-                if newPath != rename.fromPath,
-                   !consumedSourcePaths.contains(newPath),
-                   let overwritten = previousDocs[newPath],
-                   let staleRetained = overwritten.retainedSource {
-                    filesToDeleteAfterCommit.append(staleRetained.fileName)
-                }
-
-                migrated.id = incoming.id
-                migrated.title = incoming.title
-                migrated.format = incoming.format
-                migrated.fileSize = incoming.fileSize
-                migrated.modifiedAt = incoming.modifiedAt
-                migrated.filesystemIdentity = incoming.filesystemIdentity.map(PersistedFilesystemIdentity.init)
-                migrated.presence = .present
-                migrated.lastSeenAt = timestamp
-                migrated.deletedAt = nil
-                migrated.excludedAt = nil
-                migrated.renamedFrom = oldID
-                migrated.lastRenamedAt = timestamp
-
-                let contentChanged = incoming.contentRevision != oldRevision
-                if contentChanged {
-                    migrated.previousRevision = oldRevision
-                    migrated.currentRevision = incoming.contentRevision
-                    migrated.revisionGeneration &+= 1
-                    migrated.lastChangedAt = timestamp
-                    changedDocuments.append(incoming.id)
-                }
-
-                nextDocs[newPath] = migrated
-                renamedDocuments.append(
-                    ReviewRenamedDocument(
-                        from: oldID,
-                        to: incoming.id,
-                        matchedByFilesystemIdentity: rename.matchedByIdentity,
-                        contentChanged: contentChanged
-                    )
+            let rename = resolvedRenamesByTarget[newPath]
+            let sourcePath = rename?.fromPath ?? newPath
+            guard rename != nil || !consumedSourcePaths.contains(newPath),
+                  var record = previousDocs[sourcePath] else {
+                // A new file at a path vacated by a rename also starts with a clean record.
+                let downloaded = snapshot.downloadedDocumentIDs.contains(incoming.id)
+                nextDocs[newPath] = PersistedDocumentRecord(
+                    incoming, origin: downloaded ? .baseline : .addedAfterBaseline, at: timestamp
                 )
-
-                if migrated.hasSubmission {
-                    appendHistory(
-                        to: &nextState,
-                        event: ReviewHistoryEvent(
-                            libraryID: snapshot.libraryID,
-                            documentID: incoming.id,
-                            documentFormat: incoming.format,
-                            timestamp: timestamp,
-                            kind: .documentRenamed(
-                                from: oldID,
-                                to: incoming.id,
-                                matchedByFilesystemIdentity: rename.matchedByIdentity,
-                                contentChanged: contentChanged
-                            )
-                        )
-                    )
-                    if contentChanged {
-                        appendHistory(
-                            to: &nextState,
-                            event: ReviewHistoryEvent(
-                                libraryID: snapshot.libraryID,
-                                documentID: incoming.id,
-                                documentFormat: incoming.format,
-                                timestamp: timestamp,
-                                kind: .documentChanged(fromRevision: oldRevision, toRevision: incoming.contentRevision)
-                            )
-                        )
-                    }
-                }
+                if !downloaded { addedDocuments.append(incoming.id) }
                 continue
             }
 
-            if var existing = previousDocs[newPath], !consumedSourcePaths.contains(newPath) {
-                let oldPresence = existing.presence
-                let oldRevision = existing.currentRevision
+            let oldID = record.id
+            let oldPresence = record.presence
+            let oldRevision = record.currentRevision
+            record.id = incoming.id
+            record.title = incoming.title
+            record.format = incoming.format
+            record.fileSize = incoming.fileSize
+            record.modifiedAt = incoming.modifiedAt
+            record.filesystemIdentity = incoming.filesystemIdentity.map(PersistedFilesystemIdentity.init)
+            record.presence = .present
+            record.lastSeenAt = timestamp
+            record.deletedAt = nil
+            record.excludedAt = nil
 
-                existing.id = incoming.id
-                existing.title = incoming.title
-                existing.format = incoming.format
-                existing.fileSize = incoming.fileSize
-                existing.modifiedAt = incoming.modifiedAt
-                existing.filesystemIdentity = incoming.filesystemIdentity.map(PersistedFilesystemIdentity.init)
-                existing.presence = .present
-                existing.lastSeenAt = timestamp
-
-                switch oldPresence {
-                case .present, .disconnected:
-                    if incoming.contentRevision != oldRevision {
-                        existing.previousRevision = oldRevision
-                        existing.currentRevision = incoming.contentRevision
-                        existing.revisionGeneration &+= 1
-                        existing.lastChangedAt = timestamp
-                        changedDocuments.append(incoming.id)
-                        if existing.hasSubmission {
-                            appendHistory(
-                                to: &nextState,
-                                event: ReviewHistoryEvent(
-                                    libraryID: snapshot.libraryID,
-                                    documentID: incoming.id,
-                                    documentFormat: incoming.format,
-                                    timestamp: timestamp,
-                                    kind: .documentChanged(fromRevision: oldRevision, toRevision: incoming.contentRevision)
-                                )
-                            )
-                        }
-                    } else {
-                        unchangedCount += 1
-                    }
-
-                case .excluded:
-                    existing.excludedAt = nil
-                    let contentChanged = incoming.contentRevision != oldRevision
-                    if contentChanged {
-                        existing.previousRevision = oldRevision
-                        existing.currentRevision = incoming.contentRevision
-                        existing.revisionGeneration &+= 1
-                        existing.lastChangedAt = timestamp
-                        changedDocuments.append(incoming.id)
-                    }
-                    restoredDocuments.append(incoming.id)
-                    if existing.hasSubmission {
-                        appendHistory(
-                            to: &nextState,
-                            event: ReviewHistoryEvent(
-                                libraryID: snapshot.libraryID,
-                                documentID: incoming.id,
-                                documentFormat: incoming.format,
-                                timestamp: timestamp,
-                                kind: .documentRestoredFromExcluded(
-                                    revision: incoming.contentRevision,
-                                    contentChanged: contentChanged
-                                )
-                            )
-                        )
-                    }
-
-                case .deleted:
-                    existing.deletedAt = nil
-                    existing.renamedFrom = nil
-                    existing.lastRenamedAt = nil
-                    existing.clearSubmission()
-                    existing.previousRevision = nil
-                    existing.currentRevision = incoming.contentRevision
-                    existing.revisionGeneration &+= 1
-                    existing.lastChangedAt = timestamp
-                    if let staleRetained = existing.retainedSource {
-                        filesToDeleteAfterCommit.append(staleRetained.fileName)
-                        existing.retainedSource = nil
-                    }
-                    existing.retainedSourceUnavailableReason = nil
-                    addedDocuments.append(incoming.id)
+            // Recreation starts a new generation even when the bytes are identical.
+            if oldPresence == .deleted {
+                record.renamedFrom = nil
+                record.lastRenamedAt = nil
+                record.clearSubmission()
+                record.previousRevision = nil
+                record.currentRevision = incoming.contentRevision
+                record.revisionGeneration &+= 1
+                record.lastChangedAt = timestamp
+                if let staleRetained = record.retainedSource {
+                    filesToDeleteAfterCommit.append(staleRetained.fileName)
+                    record.retainedSource = nil
                 }
-
-                nextDocs[newPath] = existing
+                record.retainedSourceUnavailableReason = nil
+                addedDocuments.append(incoming.id)
+                nextDocs[newPath] = record
                 continue
             }
 
-            // Brand new document (including a brand new file created at a path vacated by a rename).
-            let downloaded = snapshot.downloadedDocumentIDs.contains(incoming.id)
-            let created = PersistedDocumentRecord(
-                id: incoming.id,
-                title: incoming.title,
-                format: incoming.format,
-                fileSize: incoming.fileSize,
-                modifiedAt: incoming.modifiedAt,
-                filesystemIdentity: incoming.filesystemIdentity.map(PersistedFilesystemIdentity.init),
-                presence: .present,
-                origin: downloaded ? .baseline : .addedAfterBaseline,
-                inboxReason: nil,
-                currentRevision: incoming.contentRevision,
-                previousRevision: nil,
-                baselineRevision: downloaded ? incoming.contentRevision : nil,
-                revisionGeneration: 0,
-                lastReadRevision: nil,
-                lastReadGeneration: nil,
-                lastReadAt: nil,
-                lastReviewedRevision: nil,
-                lastReviewedGeneration: nil,
-                lastReviewedAt: nil,
-                lastReviewRequestedRevision: nil,
-                lastReviewRequestedGeneration: nil,
-                lastReviewRequestedAt: nil,
-                firstSeenAt: timestamp,
-                lastSeenAt: timestamp,
-                lastChangedAt: downloaded ? nil : timestamp,
-                renamedFrom: nil,
-                lastRenamedAt: nil,
-                deletedAt: nil,
-                excludedAt: nil,
-                retainedSource: nil,
-                retainedSourceUnavailableReason: nil
-            )
-            nextDocs[newPath] = created
-            if !downloaded { addedDocuments.append(incoming.id) }
+            let contentChanged = incoming.contentRevision != oldRevision
+            if contentChanged {
+                record.previousRevision = oldRevision
+                record.currentRevision = incoming.contentRevision
+                record.revisionGeneration &+= 1
+                record.lastChangedAt = timestamp
+                changedDocuments.append(incoming.id)
+            }
+
+            if let rename {
+                // A swap or chain moves the target's retained file with its own record.
+                if !consumedSourcePaths.contains(newPath), let stale = previousDocs[newPath]?.retainedSource {
+                    filesToDeleteAfterCommit.append(stale.fileName)
+                }
+                record.renamedFrom = oldID
+                record.lastRenamedAt = timestamp
+                renamedDocuments.append(ReviewRenamedDocument(
+                    from: oldID, to: incoming.id, matchedByFilesystemIdentity: rename.matchedByIdentity, contentChanged: contentChanged
+                ))
+                if record.hasSubmission {
+                    appendHistory(to: &nextState, event: ReviewHistoryEvent(
+                        libraryID: snapshot.libraryID, documentID: incoming.id, documentFormat: incoming.format, timestamp: timestamp,
+                        kind: .documentRenamed(
+                            from: oldID, to: incoming.id, matchedByFilesystemIdentity: rename.matchedByIdentity, contentChanged: contentChanged
+                        )
+                    ))
+                }
+            }
+
+            if oldPresence == .excluded {
+                restoredDocuments.append(incoming.id)
+                if record.hasSubmission {
+                    appendHistory(to: &nextState, event: ReviewHistoryEvent(
+                        libraryID: snapshot.libraryID, documentID: incoming.id, documentFormat: incoming.format, timestamp: timestamp,
+                        kind: .documentRestoredFromExcluded(revision: incoming.contentRevision, contentChanged: contentChanged)
+                    ))
+                }
+            } else if contentChanged {
+                if record.hasSubmission {
+                    appendHistory(to: &nextState, event: ReviewHistoryEvent(
+                        libraryID: snapshot.libraryID, documentID: incoming.id, documentFormat: incoming.format, timestamp: timestamp,
+                        kind: .documentChanged(fromRevision: oldRevision, toRevision: incoming.contentRevision)
+                    ))
+                }
+            } else if rename == nil {
+                unchangedCount += 1
+            }
+            nextDocs[newPath] = record
         }
 
         // Phase 3: Classify previously tracked documents missing from this snapshot.
@@ -619,6 +481,25 @@ public actor ReviewInboxStore {
 
     // MARK: - Per-Revision Read & Review Actions (Revision-Guarded)
 
+    private enum RevisionTarget {
+        case present(PersistedDocumentRecord)
+        case rejected(ReviewActionRejection)
+    }
+
+    private func revisionTarget(_ id: DocumentID, expectedRevision: String) -> RevisionTarget {
+        let key = state.libraryKey(for: id.libraryID)
+        guard let record = state.libraries[key]?.documents[id.relativePath] else {
+            return .rejected(.unknownDocument(id))
+        }
+        guard record.presence == .present else {
+            return .rejected(.documentUnavailable(documentID: id, presence: record.presence))
+        }
+        guard record.currentRevision == expectedRevision else {
+            return .rejected(.staleRevision(documentID: id, expectedRevision: expectedRevision, currentRevision: record.currentRevision))
+        }
+        return .present(record)
+    }
+
     /// Marks `expectedRevision` as read for `documentID`. Does not mark the revision reviewed.
     ///
     /// When `sourceText` is provided, retains it as the bounded last-read source for future diffs
@@ -632,20 +513,10 @@ public actor ReviewInboxStore {
         var nextState = state
         let libKey = nextState.libraryKey(for: documentID.libraryID)
 
-        guard var record = nextState.libraries[libKey]?.documents[documentID.relativePath] else {
-            return .rejected(.unknownDocument(documentID))
-        }
-        guard record.presence == .present else {
-            return .rejected(.documentUnavailable(documentID: documentID, presence: record.presence))
-        }
-        guard record.currentRevision == expectedRevision else {
-            return .rejected(
-                .staleRevision(
-                    documentID: documentID,
-                    expectedRevision: expectedRevision,
-                    currentRevision: record.currentRevision
-                )
-            )
+        var record: PersistedDocumentRecord
+        switch revisionTarget(documentID, expectedRevision: expectedRevision) {
+        case .present(let current): record = current
+        case .rejected(let reason): return .rejected(reason)
         }
 
         let wasAlreadyReadForCurrent = record.isCurrentRevisionRead
@@ -713,21 +584,10 @@ public actor ReviewInboxStore {
         var nextState = state
         let libKey = nextState.libraryKey(for: documentID.libraryID)
 
-        guard var library = nextState.libraries[libKey],
-              var record = library.documents[documentID.relativePath] else {
-            return .rejected(.unknownDocument(documentID))
-        }
-        guard record.presence == .present else {
-            return .rejected(.documentUnavailable(documentID: documentID, presence: record.presence))
-        }
-        guard record.currentRevision == expectedRevision else {
-            return .rejected(
-                .staleRevision(
-                    documentID: documentID,
-                    expectedRevision: expectedRevision,
-                    currentRevision: record.currentRevision
-                )
-            )
+        var record: PersistedDocumentRecord
+        switch revisionTarget(documentID, expectedRevision: expectedRevision) {
+        case .present(let current): record = current
+        case .rejected(let reason): return .rejected(reason)
         }
 
         let wasRead = record.isCurrentRevisionRead
@@ -744,8 +604,7 @@ public actor ReviewInboxStore {
             }
         }
 
-        library.documents[documentID.relativePath] = record
-        nextState.libraries[libKey] = library
+        nextState.libraries[libKey]?.documents[documentID.relativePath] = record
 
         if wasRead {
             appendHistory(
@@ -781,21 +640,10 @@ public actor ReviewInboxStore {
         var nextState = state
         let libKey = nextState.libraryKey(for: documentID.libraryID)
 
-        guard var library = nextState.libraries[libKey],
-              var record = library.documents[documentID.relativePath] else {
-            return .rejected(.unknownDocument(documentID))
-        }
-        guard record.presence == .present else {
-            return .rejected(.documentUnavailable(documentID: documentID, presence: record.presence))
-        }
-        guard record.currentRevision == expectedRevision else {
-            return .rejected(
-                .staleRevision(
-                    documentID: documentID,
-                    expectedRevision: expectedRevision,
-                    currentRevision: record.currentRevision
-                )
-            )
+        var record: PersistedDocumentRecord
+        switch revisionTarget(documentID, expectedRevision: expectedRevision) {
+        case .present(let current): record = current
+        case .rejected(let reason): return .rejected(reason)
         }
 
         let didRecordNewReview: Bool
@@ -825,8 +673,7 @@ public actor ReviewInboxStore {
             }
         }
 
-        library.documents[documentID.relativePath] = record
-        nextState.libraries[libKey] = library
+        nextState.libraries[libKey]?.documents[documentID.relativePath] = record
 
         if didRecordNewReview {
             appendHistory(
@@ -855,21 +702,10 @@ public actor ReviewInboxStore {
         var nextState = state
         let libKey = nextState.libraryKey(for: documentID.libraryID)
 
-        guard var library = nextState.libraries[libKey],
-              var record = library.documents[documentID.relativePath] else {
-            return .rejected(.unknownDocument(documentID))
-        }
-        guard record.presence == .present else {
-            return .rejected(.documentUnavailable(documentID: documentID, presence: record.presence))
-        }
-        guard record.currentRevision == expectedRevision else {
-            return .rejected(
-                .staleRevision(
-                    documentID: documentID,
-                    expectedRevision: expectedRevision,
-                    currentRevision: record.currentRevision
-                )
-            )
+        var record: PersistedDocumentRecord
+        switch revisionTarget(documentID, expectedRevision: expectedRevision) {
+        case .present(let current): record = current
+        case .rejected(let reason): return .rejected(reason)
         }
 
         let wasReviewed = record.isCurrentRevisionReviewed || record.isSubmissionReviewed
@@ -882,8 +718,7 @@ public actor ReviewInboxStore {
             record.lastReviewedAt = nil
         }
 
-        library.documents[documentID.relativePath] = record
-        nextState.libraries[libKey] = library
+        nextState.libraries[libKey]?.documents[documentID.relativePath] = record
 
         if wasReviewed {
             appendHistory(
@@ -925,21 +760,10 @@ public actor ReviewInboxStore {
         var nextState = state
         let libKey = nextState.libraryKey(for: documentID.libraryID)
 
-        guard var library = nextState.libraries[libKey],
-              var record = library.documents[documentID.relativePath] else {
-            return .rejected(.unknownDocument(documentID))
-        }
-        guard record.presence == .present else {
-            return .rejected(.documentUnavailable(documentID: documentID, presence: record.presence))
-        }
-        guard record.currentRevision == expectedRevision else {
-            return .rejected(
-                .staleRevision(
-                    documentID: documentID,
-                    expectedRevision: expectedRevision,
-                    currentRevision: record.currentRevision
-                )
-            )
+        var record: PersistedDocumentRecord
+        switch revisionTarget(documentID, expectedRevision: expectedRevision) {
+        case .present(let current): record = current
+        case .rejected(let reason): return .rejected(reason)
         }
 
         if record.isCurrentRevisionReviewed {
@@ -984,8 +808,7 @@ public actor ReviewInboxStore {
                 record.lastChangedAt = date
             }
 
-            library.documents[documentID.relativePath] = record
-            nextState.libraries[libKey] = library
+            nextState.libraries[libKey]?.documents[documentID.relativePath] = record
 
             if promotedToExplicit {
                 appendHistory(
@@ -1030,8 +853,7 @@ public actor ReviewInboxStore {
             record.lastChangedAt = date
         }
 
-        library.documents[documentID.relativePath] = record
-        nextState.libraries[libKey] = library
+        nextState.libraries[libKey]?.documents[documentID.relativePath] = record
 
         appendHistory(
             to: &nextState,
