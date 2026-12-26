@@ -6,7 +6,7 @@
  * - `starlight-theme`: '' (follow the system), 'light' or 'dark'. Starlight's own key.
  * - `neonink-light`, `neonink-dark`: the chosen theme id for each appearance.
  */
-import catalog from '../data/generated/themes.json';
+import catalog from '../data/generated/themes.json' with { type: 'json' };
 
 export type Appearance = 'light' | 'dark';
 export type Mode = 'auto' | Appearance;
@@ -17,7 +17,10 @@ const pickKey = (appearance: Appearance) => `neonink-${appearance}`;
 const idsFor = (appearance: Appearance) =>
 	catalog.themes.filter((t) => t.appearance === appearance).map((t) => t.id);
 
+const pageChoices = new Map<string, string>();
+
 function read(key: string): string | null {
+	if (pageChoices.has(key)) return pageChoices.get(key)!;
 	try {
 		return localStorage.getItem(key);
 	} catch {
@@ -28,8 +31,10 @@ function read(key: string): string | null {
 function write(key: string, value: string): void {
 	try {
 		localStorage.setItem(key, value);
+		pageChoices.delete(key);
 	} catch {
-		// Private browsing or blocked storage: the choice lasts for this page view.
+		// A failed write can leave an older value readable in storage.
+		pageChoices.set(key, value);
 	}
 }
 
@@ -114,7 +119,10 @@ export function init(): void {
 	});
 	// Another tab changed the appearance.
 	window.addEventListener('storage', (event) => {
-		if (event.key === MODE_KEY || event.key?.startsWith('neonink-')) apply();
+		if (event.key === null) pageChoices.clear();
+		else if (event.key === MODE_KEY || event.key.startsWith('neonink-')) pageChoices.delete(event.key);
+		else return;
+		apply();
 	});
 	apply();
 }

@@ -52,6 +52,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: site/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      - run: pnpm test
       - run: pnpm build
       - name: Keep the build for publishing
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

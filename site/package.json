@@ -3,6 +3,7 @@
   "type": "module",
   "version": "0.0.1",
   "scripts": {
+    "test": "node --test integrations/*.test.mjs",
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
@@ -16,7 +17,9 @@
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@fontsource/instrument-serif": "^5.3.1",
     "astro": "^7.5.2",
-    "sharp": "^0.35.3"
+    "mdast-util-from-markdown": "^2.1.0",
+    "sharp": "^0.35.3",
+    "unist-util-visit": "^5.2.0"
   },
   "devDependencies": {
     "cf": "^1.2.0"

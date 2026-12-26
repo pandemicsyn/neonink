@@ -53,6 +53,7 @@ Run from `site/`:
 | --- | --- |
 | `pnpm install` | Install dependencies |
 | `pnpm dev` | Start the dev server at `localhost:4321`. Repo docs resync on save. |
+| `pnpm test` | Check Markdown links and theme choices |
 | `pnpm build` | Build the static site to `dist/` |
 | `pnpm preview` | Serve the built site locally |
 | `pnpm run deploy:dry-run` | Build and check the Worker without uploading |
