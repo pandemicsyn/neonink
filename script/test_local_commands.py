@@ -343,6 +343,31 @@ class LocalCommandsTests(unittest.TestCase):
         self.assertNotIn("PASS NeonInkTests", res.stdout)
         self.assertIn("PASS NeonInkAppTests", res.stdout)
 
+    def test_short_bundles_do_not_reserve_a_worker_for_the_whole_run(self):
+        weights = [("App", 55.0), ("Kit", 1.5), ("Core", 31.0)]
+        self.assertEqual(TEST_MOD.allocate_shards(weights, 6), {"App": 4, "Kit": 1, "Core": 2})
+        self.assertEqual(TEST_MOD.allocate_shards(weights, 1), {"App": 1, "Kit": 1, "Core": 1})
+        self.assertEqual(TEST_MOD.allocate_shards([], 6), {})
+
+    def make_small_kit_bundle(self):
+        kit = self.repo / ".build/debug/NeonInkKitTests.xctest/Contents/MacOS/NeonInkKitTests"
+        kit.parent.mkdir(parents=True)
+        kit.touch()
+        source = self.repo / "Tests/NeonInkKitTests/KitTests.swift"
+        source.parent.mkdir()
+        source.write_text("final class KitTests: XCTestCase { func testOne() {} }\n")
+
+    def test_queued_bundle_runs_once_with_the_same_worker_limit(self):
+        self.make_bundles()
+        self.make_test_sources()
+        self.make_small_kit_bundle()
+        res = self.run_cmd("test", "--skip-build", "--workers", "4")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = [args for _, tool, args in self.invs() if tool == "xcrun"]
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(sum("NeonInkKitTests.xctest" in cmd for cmd in calls), 1)
+        self.assertIn("5 XCTest shard(s) (max 4 active)", res.stdout)
+
     def test_workers_one_caps_active_xctest_concurrency(self):
         self.make_bundles()
         self.make_test_sources()
@@ -351,6 +376,21 @@ class LocalCommandsTests(unittest.TestCase):
         self.assertIn("max 1 active", res.stdout)
         xctest_calls = [args for _, tool, args in self.invs() if tool == "xcrun"]
         self.assertEqual(len(xctest_calls), 2)
+        self.assertTrue(all(cmd.startswith("xctest -XCTest ") for cmd in xctest_calls))
+        self.assertEqual(sum("--disable-xctest" in args for _, _, args in self.invs()), 1)
+
+    def test_unknown_or_swift_testing_only_bundle_uses_one_swiftpm_pass(self):
+        self.make_bundles()
+        self.make_test_sources()
+        target = self.repo / "Tests/NeonInkTests"
+        shutil.rmtree(target)
+        target.mkdir()
+        for source in ("@Test func smoke() {}", "@objc(Renamed) final class Tests: XCTestCase {}"):
+            self.log.unlink(missing_ok=True)
+            (target / "Tests.swift").write_text(source)
+            res = self.run_cmd("test", "--skip-build")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(self.invs(), [(str(self.repo), "swift", "test --skip-build")])
 
     def test_failures_wait_for_all_workers_and_show_errors(self):
         self.make_bundles()
@@ -365,8 +405,8 @@ class LocalCommandsTests(unittest.TestCase):
                 STUB_CORE_RC=core_rc,
                 STUB_APP_RC=app_rc,
                 STUB_ST_RC=st_rc,
-                STUB_CORE_OUT="core boom",
-                STUB_APP_OUT="app boom",
+                STUB_CORE_OUT="core boom" if core_rc else "Executed 1 test, with 0 failures",
+                STUB_APP_OUT="app boom" if app_rc else "Executed 1 test, with 0 failures",
                 STUB_ST_OUT="st boom",
             )
             self.assertEqual((res.returncode, len(self.invs())), (want_rc, 3))
@@ -418,6 +458,7 @@ class LocalCommandsTests(unittest.TestCase):
         self.addCleanup(fifo.unlink, missing_ok=True)
         self.make_bundles()
         self.make_test_sources()
+        self.make_small_kit_bundle()
         fd = os.open(fifo, os.O_RDWR)
         self.addCleanup(os.close, fd)
         proc = subprocess.Popen(
@@ -449,6 +490,8 @@ class LocalCommandsTests(unittest.TestCase):
         self.assertEqual(self.invs()[-1], (str(other), "swift", BUILD_ARGS))
         proc.send_signal(signal.SIGTERM)
         self.assertEqual(proc.wait(timeout=5), 143)
+        # The fifth shard must remain queued and never launch on cancellation.
+        self.assertEqual(sum(tool == "xcrun" for _, tool, _ in self.invs()), 4)
         for pid in pids:
             self.assertRaises(ProcessLookupError, os.kill, pid, 0)
         self.assertEqual(waiting.wait(timeout=5), 0)
