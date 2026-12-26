@@ -16,13 +16,6 @@ final class MermaidWebViewRendererTests: XCTestCase {
         var onFirstCall: (@MainActor () -> Void)?
     }
 
-    private func makeTempDir() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("NeonInkMermaidWK-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
-        return url
-    }
-
     private func makeTestImage(width: Int, height: Int) throws -> CGImage {
         let cs = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         let ctx = try XCTUnwrap(CGContext(
@@ -148,7 +141,7 @@ final class MermaidWebViewRendererTests: XCTestCase {
     @MainActor
     func testCancelledRenderRetiresWebViewAndAllowsNextLiveRender() async throws {
         let res = try XCTUnwrap(MermaidBundledResources.locate())
-        let tempDir = try makeTempDir()
+        let tempDir = try makeAutoCleaningTempDirectory(prefix: "NeonInkMermaidWK")
         let realCompiler = try makeRealRuleCompiler(in: tempDir)
         let harness = RuleHarness()
         let renderer = MermaidWebViewSnapshotRenderer(
@@ -190,7 +183,7 @@ final class MermaidWebViewRendererTests: XCTestCase {
     @MainActor
     func testRetainedContentRuleListReusedAndEnforcedAcrossRetiredWebViews() async throws {
         let realRes = try XCTUnwrap(MermaidBundledResources.locate())
-        let tempDir = try makeTempDir()
+        let tempDir = try makeAutoCleaningTempDirectory(prefix: "NeonInkMermaidWK")
         let bundleDir = tempDir.appendingPathComponent("Bundle", isDirectory: true).resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: bundleDir, withIntermediateDirectories: true)
 
@@ -243,7 +236,7 @@ final class MermaidWebViewRendererTests: XCTestCase {
     @MainActor
     func testStaleCompiledRuleCallbackDoesNotPopulateRetainedRuleList() async throws {
         let res = try XCTUnwrap(MermaidBundledResources.locate())
-        let tempDir = try makeTempDir()
+        let tempDir = try makeAutoCleaningTempDirectory(prefix: "NeonInkMermaidWK")
         let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: tempDir.appendingPathComponent("RuleStore", isDirectory: true)))
         let rawCompiled = try await ruleStore.compileContentRuleList(
             forIdentifier: "neonink-mermaid-stale-rule-test",
@@ -300,7 +293,7 @@ final class MermaidWebViewRendererTests: XCTestCase {
     @MainActor
     func testLiveBundledMermaidRendersLightDarkStrictSecurityAndRecoversFromInvalidSyntax() async throws {
         let res = try XCTUnwrap(MermaidBundledResources.locate())
-        let tempDir = try makeTempDir()
+        let tempDir = try makeAutoCleaningTempDirectory(prefix: "NeonInkMermaidWK")
         let harness = RuleHarness()
         let renderer = MermaidWebViewSnapshotRenderer(
             configuration: MermaidSnapshotConfiguration(renderTimeout: .seconds(20)),
@@ -354,7 +347,7 @@ final class MermaidWebViewRendererTests: XCTestCase {
     @MainActor
     func testLiveTallDiagramScalesEntireSVGWithoutCroppingBottomNode() async throws {
         let res = try XCTUnwrap(MermaidBundledResources.locate())
-        let tempDir = try makeTempDir()
+        let tempDir = try makeAutoCleaningTempDirectory(prefix: "NeonInkMermaidWK")
         let renderer = MermaidWebViewSnapshotRenderer(
             configuration: MermaidSnapshotConfiguration(renderTimeout: .seconds(20)),
             resources: res,

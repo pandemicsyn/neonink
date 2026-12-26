@@ -16,6 +16,48 @@ final class EditorUndoLifecycleTests: XCTestCase {
         AppearancePreferences.default.snapshot(for: .dark)
     }
 
+    private func mountBridge(
+        text: Binding<String>,
+        selection: Binding<EditorSelection>,
+        documentID: String,
+        undoController: EditorUndoController,
+        accessibilityLabel: String = "Editor",
+        frame: NSRect = NSRect(x: 0, y: 0, width: 600, height: 400),
+        pendingCommand: EditorCommandRequest? = nil,
+        onCommandHandled: @escaping (Int) -> Void = { _ in }
+    ) -> (scrollView: NSScrollView, coordinator: EditorTextViewBridge.Coordinator, textView: MarkdownSourceTextView) {
+        let scrollView = NSScrollView(frame: frame)
+        let bridge = EditorTextViewBridge(
+            text: text,
+            selection: selection,
+            documentID: documentID,
+            undoResetRevision: 0,
+            isEditable: true,
+            themeSnapshot: lightTheme,
+            pendingCommand: pendingCommand,
+            undoController: undoController,
+            onCommandHandled: onCommandHandled
+        )
+        let coordinator = bridge.makeCoordinator()
+        let textView = undoController.attach(
+            coordinator: coordinator,
+            to: scrollView,
+            accessibilityLabel: accessibilityLabel,
+            isEditable: true,
+            themeSnapshot: lightTheme
+        )
+        coordinator.scrollView = scrollView
+        coordinator.textView = textView
+        coordinator.syncInitialContent(
+            text: text.wrappedValue,
+            selection: selection.wrappedValue,
+            documentID: documentID,
+            undoResetRevision: 0,
+            themeSnapshot: lightTheme
+        )
+        return (scrollView, coordinator, textView)
+    }
+
     // MARK: - [21] Formatting Command Replay Prevention & Acknowledgment
 
     func testNewlyMountedBridgeDoesNotReplayPreExistingPendingCommand() {
@@ -25,35 +67,13 @@ final class EditorUndoLifecycleTests: XCTestCase {
         let undoController = EditorUndoController()
 
         let staleCommand = EditorCommandRequest(id: 7, command: .bold)
-        let bridge = EditorTextViewBridge(
+        let (_, coordinator, textView) = mountBridge(
             text: Binding(get: { text }, set: { text = $0 }),
             selection: Binding(get: { selection }, set: { selection = $0 }),
             documentID: "plan.md",
-            undoResetRevision: 0,
-            isEditable: true,
-            themeSnapshot: lightTheme,
-            pendingCommand: staleCommand,
             undoController: undoController,
+            pendingCommand: staleCommand,
             onCommandHandled: { handledIDs.append($0) }
-        )
-
-        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
-        let coordinator = bridge.makeCoordinator()
-        let textView = undoController.attach(
-            coordinator: coordinator,
-            to: scrollView,
-            accessibilityLabel: "Editor",
-            isEditable: true,
-            themeSnapshot: lightTheme
-        )
-        coordinator.scrollView = scrollView
-        coordinator.textView = textView
-        coordinator.syncInitialContent(
-            text: text,
-            selection: selection,
-            documentID: "plan.md",
-            undoResetRevision: 0,
-            themeSnapshot: lightTheme
         )
 
         // Immediate update with the pre-existing command token must NOT replay Bold.
@@ -79,34 +99,13 @@ final class EditorUndoLifecycleTests: XCTestCase {
 
         // Recreating a bridge with that still-populated command token (e.g. Merge -> Diff -> Merge)
         // must never replay it.
-        let secondScroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
-        let secondBridge = EditorTextViewBridge(
+        let (_, secondCoordinator, reusedView) = mountBridge(
             text: Binding(get: { text }, set: { text = $0 }),
             selection: Binding(get: { selection }, set: { selection = $0 }),
             documentID: "plan.md",
-            undoResetRevision: 0,
-            isEditable: true,
-            themeSnapshot: lightTheme,
-            pendingCommand: freshCommand,
             undoController: undoController,
+            pendingCommand: freshCommand,
             onCommandHandled: { handledIDs.append($0) }
-        )
-        let secondCoordinator = secondBridge.makeCoordinator()
-        let reusedView = undoController.attach(
-            coordinator: secondCoordinator,
-            to: secondScroll,
-            accessibilityLabel: "Editor",
-            isEditable: true,
-            themeSnapshot: lightTheme
-        )
-        secondCoordinator.scrollView = secondScroll
-        secondCoordinator.textView = reusedView
-        secondCoordinator.syncInitialContent(
-            text: text,
-            selection: selection,
-            documentID: "plan.md",
-            undoResetRevision: 0,
-            themeSnapshot: lightTheme
         )
         secondCoordinator.handlePendingCommandIfNeeded(freshCommand)
         drainMainRunLoop()
@@ -122,33 +121,12 @@ final class EditorUndoLifecycleTests: XCTestCase {
         var handledIDs: [Int] = []
         let undoController = EditorUndoController()
 
-        let bridge = EditorTextViewBridge(
+        let (scrollView, coordinator, textView) = mountBridge(
             text: Binding(get: { text }, set: { text = $0 }),
             selection: Binding(get: { selection }, set: { selection = $0 }),
             documentID: "plan.md",
-            undoResetRevision: 0,
-            isEditable: true,
-            themeSnapshot: lightTheme,
             undoController: undoController,
             onCommandHandled: { handledIDs.append($0) }
-        )
-        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
-        let coordinator = bridge.makeCoordinator()
-        let textView = undoController.attach(
-            coordinator: coordinator,
-            to: scrollView,
-            accessibilityLabel: "Editor",
-            isEditable: true,
-            themeSnapshot: lightTheme
-        )
-        coordinator.scrollView = scrollView
-        coordinator.textView = textView
-        coordinator.syncInitialContent(
-            text: text,
-            selection: selection,
-            documentID: "plan.md",
-            undoResetRevision: 0,
-            themeSnapshot: lightTheme
         )
 
         coordinator.handlePendingCommandIfNeeded(EditorCommandRequest(id: 1, command: .bold))
@@ -280,32 +258,13 @@ final class EditorUndoLifecycleTests: XCTestCase {
         var selection = EditorSelection(location: 3, length: 1)
         let undoController = EditorUndoController()
 
-        let scroll1 = NSScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
-        let bridge1 = EditorTextViewBridge(
+        let (scroll1, coordinator1, textView) = mountBridge(
             text: Binding(get: { draft }, set: { draft = $0 }),
             selection: Binding(get: { selection }, set: { selection = $0 }),
             documentID: "unicode.md",
-            undoResetRevision: 0,
-            isEditable: true,
-            themeSnapshot: lightTheme,
-            undoController: undoController
-        )
-        let coordinator1 = bridge1.makeCoordinator()
-        let textView = undoController.attach(
-            coordinator: coordinator1,
-            to: scroll1,
+            undoController: undoController,
             accessibilityLabel: "Draft",
-            isEditable: true,
-            themeSnapshot: lightTheme
-        )
-        coordinator1.scrollView = scroll1
-        coordinator1.textView = textView
-        coordinator1.syncInitialContent(
-            text: draft,
-            selection: selection,
-            documentID: "unicode.md",
-            undoResetRevision: 0,
-            themeSnapshot: lightTheme
+            frame: NSRect(x: 0, y: 0, width: 640, height: 420)
         )
 
         textView.insertText("e\u{0301}", replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -320,32 +279,13 @@ final class EditorUndoLifecycleTests: XCTestCase {
         XCTAssertTrue(undoController.undoManager.canUndo)
 
         // Simulate switching Diff -> Merge (fresh bridge attaches same textView).
-        let scroll2 = NSScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
-        let bridge2 = EditorTextViewBridge(
+        let (_, _, reattached) = mountBridge(
             text: Binding(get: { draft }, set: { draft = $0 }),
             selection: Binding(get: { selection }, set: { selection = $0 }),
             documentID: "unicode.md",
-            undoResetRevision: 0,
-            isEditable: true,
-            themeSnapshot: lightTheme,
-            undoController: undoController
-        )
-        let coordinator2 = bridge2.makeCoordinator()
-        let reattached = undoController.attach(
-            coordinator: coordinator2,
-            to: scroll2,
+            undoController: undoController,
             accessibilityLabel: "Draft",
-            isEditable: true,
-            themeSnapshot: lightTheme
-        )
-        coordinator2.scrollView = scroll2
-        coordinator2.textView = reattached
-        coordinator2.syncInitialContent(
-            text: draft,
-            selection: selection,
-            documentID: "unicode.md",
-            undoResetRevision: 0,
-            themeSnapshot: lightTheme
+            frame: NSRect(x: 0, y: 0, width: 640, height: 420)
         )
 
         XCTAssertTrue(reattached === textView)
@@ -409,32 +349,13 @@ final class EditorUndoLifecycleTests: XCTestCase {
         }
 
         // 1. Mount in Merge mode.
-        let mergeScroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: 400))
-        let mergeBridge = EditorTextViewBridge(
+        let (mergeScroll, mergeCoordinator, textView) = mountBridge(
             text: Binding(get: { draft }, set: { draft = $0 }),
             selection: Binding(get: { selection }, set: { selection = $0 }),
             documentID: "migration.md",
-            undoResetRevision: 0,
-            isEditable: true,
-            themeSnapshot: lightTheme,
-            undoController: undoController
-        )
-        let mergeCoordinator = mergeBridge.makeCoordinator()
-        let textView = undoController.attach(
-            coordinator: mergeCoordinator,
-            to: mergeScroll,
+            undoController: undoController,
             accessibilityLabel: "Your draft",
-            isEditable: true,
-            themeSnapshot: lightTheme
-        )
-        mergeCoordinator.scrollView = mergeScroll
-        mergeCoordinator.textView = textView
-        mergeCoordinator.syncInitialContent(
-            text: draft,
-            selection: selection,
-            documentID: "migration.md",
-            undoResetRevision: 0,
-            themeSnapshot: lightTheme
+            frame: NSRect(x: 0, y: 0, width: 500, height: 400)
         )
 
         // Merge hunk 1 while mounted in Merge mode.
@@ -518,32 +439,13 @@ final class EditorUndoLifecycleTests: XCTestCase {
         XCTAssertEqual(draft, diskText)
 
         // 3. Switch back to Merge mode: both Diff-mode and Merge-mode merges undo cleanly step by step!
-        let mergeScroll2 = NSScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: 400))
-        let mergeBridge2 = EditorTextViewBridge(
+        let (_, _, reattached) = mountBridge(
             text: Binding(get: { draft }, set: { draft = $0 }),
             selection: Binding(get: { selection }, set: { selection = $0 }),
             documentID: "migration.md",
-            undoResetRevision: 0,
-            isEditable: true,
-            themeSnapshot: lightTheme,
-            undoController: undoController
-        )
-        let mergeCoordinator2 = mergeBridge2.makeCoordinator()
-        let reattached = undoController.attach(
-            coordinator: mergeCoordinator2,
-            to: mergeScroll2,
+            undoController: undoController,
             accessibilityLabel: "Your draft",
-            isEditable: true,
-            themeSnapshot: lightTheme
-        )
-        mergeCoordinator2.scrollView = mergeScroll2
-        mergeCoordinator2.textView = reattached
-        mergeCoordinator2.syncInitialContent(
-            text: draft,
-            selection: selection,
-            documentID: "migration.md",
-            undoResetRevision: 0,
-            themeSnapshot: lightTheme
+            frame: NSRect(x: 0, y: 0, width: 500, height: 400)
         )
 
         undoController.undoManager.undo()
@@ -639,32 +541,12 @@ final class EditorUndoLifecycleTests: XCTestCase {
         var selection = EditorSelection(location: 0, length: 0)
         let undoController = EditorUndoController()
 
-        let bridge = EditorTextViewBridge(
+        let (_, coordinator, textView) = mountBridge(
             text: Binding(get: { text }, set: { text = $0 }),
             selection: Binding(get: { selection }, set: { selection = $0 }),
             documentID: "large.md",
-            undoResetRevision: 0,
-            isEditable: true,
-            themeSnapshot: lightTheme,
-            undoController: undoController
-        )
-        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 700, height: 500))
-        let coordinator = bridge.makeCoordinator()
-        let textView = undoController.attach(
-            coordinator: coordinator,
-            to: scrollView,
-            accessibilityLabel: "Editor",
-            isEditable: true,
-            themeSnapshot: lightTheme
-        )
-        coordinator.scrollView = scrollView
-        coordinator.textView = textView
-        coordinator.syncInitialContent(
-            text: text,
-            selection: selection,
-            documentID: "large.md",
-            undoResetRevision: 0,
-            themeSnapshot: lightTheme
+            undoController: undoController,
+            frame: NSRect(x: 0, y: 0, width: 700, height: 500)
         )
 
         // Simulate 5 sequential keystrokes, each followed by SwiftUI echoing `text` back to `updateNSView`.

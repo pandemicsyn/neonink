@@ -7,43 +7,65 @@ import WebKit
 import XCTest
 
 @MainActor
-final class HTMLPassageLifecycleTests: XCTestCase {
+final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
     // MARK: - Helpers
-
-    private func makeTempDirectory(prefix: String) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
 
     private func makeThemeColors() -> ThemePaletteColors {
         AppearancePreferences.default.snapshot(for: .light).colors
     }
 
-    private func waitUntil(
-        timeout: TimeInterval = 10.0,
-        condition: @MainActor () -> Bool
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() {
-                return true
-            }
-            try? await Task.sleep(nanoseconds: 25_000_000)
+    private func makeIsolatedPreview(
+        ruleStoreDir: URL,
+        ruleListIdentifier: String,
+        height: CGFloat = 320,
+        themeColors: ThemePaletteColors? = nil
+    ) throws -> (
+        webView: WKWebView,
+        previewController: IsolatedHTMLPreviewController,
+        selectionController: PassageSelectionController,
+        htmlBridge: PassageHTMLWebViewBridge
+    ) {
+        let colors = themeColors ?? makeThemeColors()
+        let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: ruleStoreDir))
+        let webView = WKWebView(
+            frame: NSRect(x: 0, y: 0, width: 640, height: height),
+            configuration: HTMLIsolation.makeIsolatedWebViewConfiguration()
+        )
+        let previewController = IsolatedHTMLPreviewController(
+            ruleListIdentifier: ruleListIdentifier,
+            ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore })
+        )
+        let selectionController = PassageSelectionController()
+        let htmlBridge = PassageHTMLWebViewBridge(themeColors: colors)
+
+        previewController.attach(webView: webView)
+        htmlBridge.attach(
+            webView: webView,
+            selectionController: selectionController,
+            themeColors: colors
+        )
+        previewController.onDocumentNavigationDidFinish = { url, revision in
+            htmlBridge.handleDocumentNavigationDidFinish(documentURL: url, contentRevision: revision)
         }
-        return condition()
+        return (webView, previewController, selectionController, htmlBridge)
+    }
+
+    private func loadAndWaitForReady(
+        _ documentURL: URL,
+        libraryRoot: URL,
+        revision: String,
+        previewController: IsolatedHTMLPreviewController,
+        htmlBridge: PassageHTMLWebViewBridge,
+        selectionController: PassageSelectionController,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        htmlBridge.handleDocumentWillLoad(documentURL: documentURL, contentRevision: revision, retryNonce: 0)
+        previewController.load(documentURL: documentURL, libraryRootURL: libraryRoot, contentRevision: revision)
+        let ready = await waitUntil {
+            selectionController.isReady && selectionController.activeDocumentIdentity?.contentRevision == revision
+        }
+        XCTAssertTrue(ready, file: file, line: line)
     }
 
     private struct BridgeDiagnostics {
@@ -65,21 +87,6 @@ final class HTMLPassageLifecycleTests: XCTestCase {
             if (globalThis.__neonInkPassageBridge && typeof globalThis.__neonInkPassageBridge.inspectDiagnostics === 'function') {
               return globalThis.__neonInkPassageBridge.inspectDiagnostics();
             }
-            let cssCount = 0;
-            if (typeof CSS !== 'undefined' && CSS.highlights) {
-              CSS.highlights.forEach(function(_, key) {
-                if (String(key).startsWith('neonink-passage-')) cssCount += 1;
-              });
-            }
-            return {
-              cssCount: cssCount,
-              overlayCount: 0,
-              styleCount: 0,
-              walkCount: 0,
-              styleRewriteCount: 0,
-              hasWalkCache: false,
-              listenersAttached: false
-            };
             """,
             arguments: [:],
             in: nil,
@@ -95,14 +102,6 @@ final class HTMLPassageLifecycleTests: XCTestCase {
             hasWalkCache: (dict["hasWalkCache"] as? Bool) ?? false,
             listenersAttached: (dict["listenersAttached"] as? Bool) ?? false
         )
-    }
-
-    private func inspectHighlightArtifacts(
-        in webView: WKWebView,
-        contentWorld: WKContentWorld
-    ) async throws -> (cssCount: Int, overlayCount: Int, styleCount: Int) {
-        let diag = try await inspectBridgeDiagnostics(in: webView, contentWorld: contentWorld)
-        return (diag.cssCount, diag.overlayCount, diag.styleCount)
     }
 
     // MARK: - 1. Switch A -> B Failure Gating & True Failure Preservation
@@ -297,34 +296,19 @@ final class HTMLPassageLifecycleTests: XCTestCase {
         """
 
         let reportURL = try writeUTF8(html, to: "reports/hidden.html", in: libraryRoot)
-        let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: ruleStoreDir))
-        let webView = WKWebView(
-            frame: NSRect(x: 0, y: 0, width: 640, height: 360),
-            configuration: HTMLIsolation.makeIsolatedWebViewConfiguration()
-        )
-        let previewController = IsolatedHTMLPreviewController(
+        let (webView, previewController, selectionController, htmlBridge) = try makeIsolatedPreview(
+            ruleStoreDir: ruleStoreDir,
             ruleListIdentifier: "neonink-lifecycle-hidden-rules",
-            ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore })
+            height: 360
         )
-        let selectionController = PassageSelectionController()
-        let htmlBridge = PassageHTMLWebViewBridge(themeColors: makeThemeColors())
-
-        previewController.attach(webView: webView)
-        htmlBridge.attach(
-            webView: webView,
-            selectionController: selectionController,
-            themeColors: makeThemeColors()
+        await loadAndWaitForReady(
+            reportURL,
+            libraryRoot: libraryRoot,
+            revision: "rev-hidden",
+            previewController: previewController,
+            htmlBridge: htmlBridge,
+            selectionController: selectionController
         )
-        previewController.onDocumentNavigationDidFinish = { url, revision in
-            htmlBridge.handleDocumentNavigationDidFinish(documentURL: url, contentRevision: revision)
-        }
-
-        htmlBridge.handleDocumentWillLoad(documentURL: reportURL, contentRevision: "rev-hidden", retryNonce: 0)
-        previewController.load(documentURL: reportURL, libraryRootURL: libraryRoot, contentRevision: "rev-hidden")
-        let ready = await waitUntil {
-            selectionController.isReady && selectionController.activeDocumentIdentity?.contentRevision == "rev-hidden"
-        }
-        XCTAssertTrue(ready)
 
         // Named form control `hidden` must not hide form text, while real `hidden` attribute and `display:none` stay hidden.
         let visibleResult = await selectionController.captureVisibleDocumentText()
@@ -471,34 +455,18 @@ final class HTMLPassageLifecycleTests: XCTestCase {
         let docAURL = try writeUTF8(docAHTML, to: "reports/doc-a.html", in: libraryRoot)
         let docBURL = try writeUTF8(docBHTML, to: "reports/doc-b.html", in: libraryRoot)
 
-        let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: ruleStoreDir))
-        let webView = WKWebView(
-            frame: NSRect(x: 0, y: 0, width: 640, height: 320),
-            configuration: HTMLIsolation.makeIsolatedWebViewConfiguration()
+        let (webView, previewController, controllerA, bridgeA) = try makeIsolatedPreview(
+            ruleStoreDir: ruleStoreDir,
+            ruleListIdentifier: "neonink-lifecycle-invalidate-rules"
         )
-        let previewController = IsolatedHTMLPreviewController(
-            ruleListIdentifier: "neonink-lifecycle-invalidate-rules",
-            ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore })
+        await loadAndWaitForReady(
+            docAURL,
+            libraryRoot: libraryRoot,
+            revision: "rev-a",
+            previewController: previewController,
+            htmlBridge: bridgeA,
+            selectionController: controllerA
         )
-        previewController.attach(webView: webView)
-
-        let controllerA = PassageSelectionController()
-        let bridgeA = PassageHTMLWebViewBridge(themeColors: makeThemeColors())
-        bridgeA.attach(
-            webView: webView,
-            selectionController: controllerA,
-            themeColors: makeThemeColors()
-        )
-        previewController.onDocumentNavigationDidFinish = { url, revision in
-            bridgeA.handleDocumentNavigationDidFinish(documentURL: url, contentRevision: revision)
-        }
-
-        bridgeA.handleDocumentWillLoad(documentURL: docAURL, contentRevision: "rev-a", retryNonce: 0)
-        previewController.load(documentURL: docAURL, libraryRootURL: libraryRoot, contentRevision: "rev-a")
-        let readyA = await waitUntil {
-            controllerA.isReady && controllerA.activeDocumentIdentity?.contentRevision == "rev-a"
-        }
-        XCTAssertTrue(readyA)
 
         let visibleAResult = await controllerA.captureVisibleDocumentText()
         guard case .success(let visibleA) = visibleAResult else {
@@ -515,13 +483,13 @@ final class HTMLPassageLifecycleTests: XCTestCase {
         }
         XCTAssertEqual(appliedA.appliedCount, 1)
 
-        let beforeInvalidate = try await inspectHighlightArtifacts(in: webView, contentWorld: bridgeA.contentWorld)
+        let beforeInvalidate = try await inspectBridgeDiagnostics(in: webView, contentWorld: bridgeA.contentWorld)
         XCTAssertGreaterThan(beforeInvalidate.cssCount + beforeInvalidate.overlayCount, 0)
 
         // Calling invalidate() on bridgeA must clear highlights in the isolated world while preserving isolation.
         bridgeA.invalidate()
 
-        let afterInvalidate = try await inspectHighlightArtifacts(in: webView, contentWorld: bridgeA.contentWorld)
+        let afterInvalidate = try await inspectBridgeDiagnostics(in: webView, contentWorld: bridgeA.contentWorld)
         XCTAssertEqual(afterInvalidate.cssCount, 0, "invalidate() must clear CSS.highlights entries owned by the bridge.")
         XCTAssertEqual(afterInvalidate.overlayCount, 0, "invalidate() must remove overlay highlight containers.")
         XCTAssertEqual(afterInvalidate.styleCount, 0, "invalidate() must remove injected bridge style element.")
@@ -606,7 +574,7 @@ final class HTMLPassageLifecycleTests: XCTestCase {
         }
         XCTAssertEqual(appliedC.appliedCount, 1)
 
-        let beforeStaleInvalidate = try await inspectHighlightArtifacts(in: webView, contentWorld: bridgeC.contentWorld)
+        let beforeStaleInvalidate = try await inspectBridgeDiagnostics(in: webView, contentWorld: bridgeC.contentWorld)
         XCTAssertGreaterThan(beforeStaleInvalidate.cssCount + beforeStaleInvalidate.overlayCount, 0)
 
         // A delayed/late invalidate from a predecessor bridge carrying an old token must be ignored on the successor.
@@ -618,7 +586,7 @@ final class HTMLPassageLifecycleTests: XCTestCase {
         ) as? [String: Any]
         XCTAssertEqual(staleResponse?["stale"] as? Bool, true)
 
-        let afterStaleInvalidate = try await inspectHighlightArtifacts(in: webView, contentWorld: bridgeC.contentWorld)
+        let afterStaleInvalidate = try await inspectBridgeDiagnostics(in: webView, contentWorld: bridgeC.contentWorld)
         XCTAssertEqual(afterStaleInvalidate.cssCount, beforeStaleInvalidate.cssCount)
         XCTAssertEqual(afterStaleInvalidate.overlayCount, beforeStaleInvalidate.overlayCount)
         XCTAssertEqual(afterStaleInvalidate.styleCount, beforeStaleInvalidate.styleCount)
@@ -817,7 +785,7 @@ final class HTMLPassageLifecycleTests: XCTestCase {
         XCTAssertTrue(
             store.passageSelection.persistentHighlights.contains { $0.role == .sharedComment && $0.utf16Range == rangeV2 }
         )
-        let artifactsV2 = try await inspectHighlightArtifacts(in: webView, contentWorld: htmlBridge.contentWorld)
+        let artifactsV2 = try await inspectBridgeDiagnostics(in: webView, contentWorld: htmlBridge.contentWorld)
         XCTAssertGreaterThan(artifactsV2.cssCount + artifactsV2.overlayCount, 0)
         try await assertPageJSDisabled()
     }
@@ -846,38 +814,22 @@ final class HTMLPassageLifecycleTests: XCTestCase {
         """
 
         let reportURL = try writeUTF8(html, to: "reports/spacing.html", in: libraryRoot)
-        let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: ruleStoreDir))
-        let webView = WKWebView(
-            frame: NSRect(x: 0, y: 0, width: 640, height: 320),
-            configuration: HTMLIsolation.makeIsolatedWebViewConfiguration()
+        let (webView, previewController, selectionController, htmlBridge) = try makeIsolatedPreview(
+            ruleStoreDir: ruleStoreDir,
+            ruleListIdentifier: "neonink-lifecycle-spacing-rules"
         )
-        let previewController = IsolatedHTMLPreviewController(
-            ruleListIdentifier: "neonink-lifecycle-spacing-rules",
-            ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore })
-        )
-        let selectionController = PassageSelectionController()
-        let htmlBridge = PassageHTMLWebViewBridge(themeColors: makeThemeColors())
         defer {
             htmlBridge.invalidate()
             previewController.invalidate()
         }
-
-        previewController.attach(webView: webView)
-        htmlBridge.attach(
-            webView: webView,
-            selectionController: selectionController,
-            themeColors: makeThemeColors()
+        await loadAndWaitForReady(
+            reportURL,
+            libraryRoot: libraryRoot,
+            revision: "rev-space",
+            previewController: previewController,
+            htmlBridge: htmlBridge,
+            selectionController: selectionController
         )
-        previewController.onDocumentNavigationDidFinish = { url, revision in
-            htmlBridge.handleDocumentNavigationDidFinish(documentURL: url, contentRevision: revision)
-        }
-
-        htmlBridge.handleDocumentWillLoad(documentURL: reportURL, contentRevision: "rev-space", retryNonce: 0)
-        previewController.load(documentURL: reportURL, libraryRootURL: libraryRoot, contentRevision: "rev-space")
-        let ready = await waitUntil {
-            selectionController.isReady && selectionController.activeDocumentIdentity?.contentRevision == "rev-space"
-        }
-        XCTAssertTrue(ready)
 
         guard case .success(let baselineVisible) = await selectionController.captureVisibleDocumentText() else {
             return XCTFail("Expected baseline visible document text capture.")
@@ -1013,38 +965,22 @@ final class HTMLPassageLifecycleTests: XCTestCase {
         """
 
         let reportURL = try writeUTF8(html, to: "reports/forged.html", in: libraryRoot)
-        let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: ruleStoreDir))
-        let webView = WKWebView(
-            frame: NSRect(x: 0, y: 0, width: 640, height: 320),
-            configuration: HTMLIsolation.makeIsolatedWebViewConfiguration()
+        let (webView, previewController, selectionController, htmlBridge) = try makeIsolatedPreview(
+            ruleStoreDir: ruleStoreDir,
+            ruleListIdentifier: "neonink-lifecycle-forged-rules"
         )
-        let previewController = IsolatedHTMLPreviewController(
-            ruleListIdentifier: "neonink-lifecycle-forged-rules",
-            ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore })
-        )
-        let selectionController = PassageSelectionController()
-        let htmlBridge = PassageHTMLWebViewBridge(themeColors: makeThemeColors())
         defer {
             htmlBridge.invalidate()
             previewController.invalidate()
         }
-
-        previewController.attach(webView: webView)
-        htmlBridge.attach(
-            webView: webView,
-            selectionController: selectionController,
-            themeColors: makeThemeColors()
+        await loadAndWaitForReady(
+            reportURL,
+            libraryRoot: libraryRoot,
+            revision: "rev-forged",
+            previewController: previewController,
+            htmlBridge: htmlBridge,
+            selectionController: selectionController
         )
-        previewController.onDocumentNavigationDidFinish = { url, revision in
-            htmlBridge.handleDocumentNavigationDidFinish(documentURL: url, contentRevision: revision)
-        }
-
-        htmlBridge.handleDocumentWillLoad(documentURL: reportURL, contentRevision: "rev-forged", retryNonce: 0)
-        previewController.load(documentURL: reportURL, libraryRootURL: libraryRoot, contentRevision: "rev-forged")
-        let ready = await waitUntil {
-            selectionController.isReady && selectionController.activeDocumentIdentity?.contentRevision == "rev-forged"
-        }
-        XCTAssertTrue(ready)
 
         func assertAuthorForgedNodesIntact(file: StaticString = #filePath, line: UInt = #line) async throws {
             let raw = try await webView.callAsyncJavaScript(
@@ -1188,40 +1124,25 @@ final class HTMLPassageLifecycleTests: XCTestCase {
         """
 
         let reportURL = try writeUTF8(html, to: "reports/cache.html", in: libraryRoot)
-        let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: ruleStoreDir))
-        let webView = WKWebView(
-            frame: NSRect(x: 0, y: 0, width: 640, height: 320),
-            configuration: HTMLIsolation.makeIsolatedWebViewConfiguration()
-        )
-        let previewController = IsolatedHTMLPreviewController(
-            ruleListIdentifier: "neonink-lifecycle-cache-rules",
-            ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore })
-        )
-        let selectionController = PassageSelectionController()
         let lightColors = makeThemeColors()
         let darkColors = AppearancePreferences.default.snapshot(for: .dark).colors
-        let htmlBridge = PassageHTMLWebViewBridge(themeColors: lightColors)
+        let (webView, previewController, selectionController, htmlBridge) = try makeIsolatedPreview(
+            ruleStoreDir: ruleStoreDir,
+            ruleListIdentifier: "neonink-lifecycle-cache-rules",
+            themeColors: lightColors
+        )
         defer {
             htmlBridge.invalidate()
             previewController.invalidate()
         }
-
-        previewController.attach(webView: webView)
-        htmlBridge.attach(
-            webView: webView,
-            selectionController: selectionController,
-            themeColors: lightColors
+        await loadAndWaitForReady(
+            reportURL,
+            libraryRoot: libraryRoot,
+            revision: "rev-cache",
+            previewController: previewController,
+            htmlBridge: htmlBridge,
+            selectionController: selectionController
         )
-        previewController.onDocumentNavigationDidFinish = { url, revision in
-            htmlBridge.handleDocumentNavigationDidFinish(documentURL: url, contentRevision: revision)
-        }
-
-        htmlBridge.handleDocumentWillLoad(documentURL: reportURL, contentRevision: "rev-cache", retryNonce: 0)
-        previewController.load(documentURL: reportURL, libraryRootURL: libraryRoot, contentRevision: "rev-cache")
-        let ready = await waitUntil {
-            selectionController.isReady && selectionController.activeDocumentIdentity?.contentRevision == "rev-cache"
-        }
-        XCTAssertTrue(ready)
 
         // First visible-text capture warms the walk cache (walkCount == 1).
         guard case .success(let visible1) = await selectionController.captureVisibleDocumentText() else {

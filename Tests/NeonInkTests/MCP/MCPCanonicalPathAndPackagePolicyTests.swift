@@ -6,41 +6,6 @@ import XCTest
 final class MCPCanonicalPathAndPackagePolicyTests: XCTestCase {
     // MARK: - Helpers
 
-    private func makeTempDirectory(prefix: String = "NeonInkMCPCanonicalPathTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func sha256(_ text: String) -> String {
-        DocumentRevisionHasher.sha256Hex(data: Data(text.utf8))
-    }
-
-    private func markAsPackageDirectory(_ url: URL) throws {
-        var mutableURL = url
-        var values = URLResourceValues()
-        values.isPackage = true
-        try mutableURL.setResourceValues(values)
-    }
-
-    private func isCaseSensitiveVolume(for library: LibraryRecord) throws -> Bool {
-        let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
-        defer { pinnedRoot.close() }
-        return pinnedRoot.isCaseSensitiveVolume
-    }
-
     private func makeSharedLibraryState(
         workspace: URL,
         library: LibraryRecord,
@@ -221,7 +186,7 @@ final class MCPCanonicalPathAndPackagePolicyTests: XCTestCase {
             }
         }
 
-        // 4. MCPWriteService (via MCPWritePathGuard) rejects creates and edits inside package directories
+        // 4. MCPWriteService (via DocumentWritePathGuard) rejects creates and edits inside package directories
         // in both preview and commit modes, without creating any directories on disk.
         let writeCreatePaths = [
             "NewPackage.bundle/report.html",

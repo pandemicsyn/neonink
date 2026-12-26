@@ -418,14 +418,7 @@ class BuildAppPackagingTests(unittest.TestCase):
         self.assert_markdown_open_with(release.base_info("1.0.0-beta.1", "1", "test"))
 
     def test_installer_checks_the_mounted_copy_and_always_detaches(self):
-        version, commit = "1.0.0-beta.1", "a" * 40
-        build = release.build_app(self.stage, version, commit, "-")
-        contents = self.stage / "Neon Ink.app/Contents"
-        (contents / "Frameworks/Sparkle.framework/Sparkle").write_bytes(b"sparkle")
-        mermaid = contents / "Resources/MarkdownKit_MarkdownKit.bundle/Contents/Resources"
-        mermaid.mkdir(parents=True)
-        (mermaid / "mermaid-bootstrap.html").write_text("bootstrap")
-        (mermaid / "mermaid.min.js").write_text("script")
+        version, build, commit, contents = self._prepare_mounted_stage()
         uuid = f"UUID: {'A' * 36} ({release.platform.machine()})"
         image, symbols = self.root / "NeonInk.dmg", self.root / "NeonInk.dSYM"
 
@@ -448,7 +441,7 @@ class BuildAppPackagingTests(unittest.TestCase):
             check(symbol_uuid=uuid.replace("A", "B"))
         with self.assertRaisesRegex(SystemExit, "NeonInkCommit"):
             check(expected_commit="b" * 40)
-        (mermaid / "mermaid.min.js").write_bytes(b"")
+        (contents / "Resources/MarkdownKit_MarkdownKit.bundle/Contents/Resources/mermaid.min.js").write_bytes(b"")
         with self.assertRaisesRegex(SystemExit, "mermaid.min.js"):
             check()
 

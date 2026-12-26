@@ -106,7 +106,7 @@ public enum PassageParagraphResolver {
                 return cached
             }
             let normalized = normalizedText(at: index)
-            let computed = Self.tokens(fromNormalized: normalized)
+            let computed = UTF16TextUtilities.tokens(fromNormalized: normalized)
             tokenLists[index] = computed
             return computed
         }
@@ -121,25 +121,6 @@ public enum PassageParagraphResolver {
                 }
             }
             return indices
-        }
-
-        static func tokens(fromNormalized normalized: String) -> [String] {
-            guard !normalized.isEmpty else { return [] }
-            let alphanumerics = CharacterSet.alphanumerics
-            var tokens: [String] = []
-            var current = ""
-            for scalar in normalized.unicodeScalars {
-                if alphanumerics.contains(scalar) {
-                    current.unicodeScalars.append(scalar)
-                } else if !current.isEmpty {
-                    tokens.append(current)
-                    current.removeAll(keepingCapacity: true)
-                }
-            }
-            if !current.isEmpty {
-                tokens.append(current)
-            }
-            return tokens
         }
     }
 
@@ -195,7 +176,7 @@ public enum PassageParagraphResolver {
             .map { UTF16TextUtilities.normalizeForMatching($0) }
             .filter { !$0.isEmpty }
         let queryTokenLists = normalizedQueries
-            .map { PreparedBlockCache.tokens(fromNormalized: $0) }
+            .map { UTF16TextUtilities.tokens(fromNormalized: $0) }
             .filter { !$0.isEmpty }
 
         // 3. Search within matched heading section(s) first to disambiguate repeated paragraphs.

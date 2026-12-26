@@ -5,30 +5,14 @@ import XCTest
 final class RevisionReviewStoreTests: XCTestCase {
     // MARK: - Helpers
 
-    private func makeTempDirectory(prefix: String = "RevisionReviewTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    private func sha256(_ text: String) -> String {
-        DocumentRevisionHasher.sha256Hex(data: Data(text.utf8))
-    }
-
     private func makeReviewState(
         documentID: DocumentID,
         revision: String,
         generation: UInt64,
-        presence: ReviewDocumentPresence = .present,
-        inboxReason: ReviewInboxReason? = .changed,
-        isRead: Bool = false,
-        isReviewed: Bool = false,
-        isReviewRequested: Bool = false,
-        status: ReviewRevisionStatus = .unread,
-        date: Date = Date(timeIntervalSince1970: 1_700_000_000)
+        presence: ReviewDocumentPresence = .present
     ) -> ReviewDocumentState {
-        ReviewDocumentState(
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        return ReviewDocumentState(
             id: documentID,
             title: documentID.fileName,
             format: documentID.format,
@@ -37,51 +21,28 @@ final class RevisionReviewStoreTests: XCTestCase {
             filesystemIdentity: nil,
             presence: presence,
             origin: .addedAfterBaseline,
-            inboxReason: inboxReason,
+            inboxReason: .changed,
             currentRevision: revision,
             previousRevision: nil,
             baselineRevision: nil,
             revisionGeneration: generation,
-            lastReadRevision: isRead ? revision : nil,
-            lastReadAt: isRead ? date : nil,
-            lastReviewedRevision: isReviewed ? revision : nil,
-            lastReviewedAt: isReviewed ? date : nil,
-            lastReviewRequestedRevision: isReviewRequested ? revision : nil,
-            lastReviewRequestedAt: isReviewRequested ? date : nil,
+            lastReadRevision: nil,
+            lastReadAt: nil,
+            lastReviewedRevision: nil,
+            lastReviewedAt: nil,
             firstSeenAt: date,
             lastSeenAt: date,
             lastChangedAt: date,
             renamedFrom: nil,
             lastRenamedAt: nil,
             deletedAt: presence == .deleted ? date : nil,
-            excludedAt: presence == .excluded ? date : nil,
+            excludedAt: nil,
             retainedReadSource: nil,
             retainedSourceUnavailableReason: nil,
-            isCurrentRevisionRead: isRead,
-            isCurrentRevisionReviewed: isReviewed,
-            isCurrentRevisionReviewRequested: isReviewRequested,
-            status: status
+            isCurrentRevisionRead: false,
+            isCurrentRevisionReviewed: false,
+            status: .unread
         )
-    }
-
-    private func snapshotDirectoryContents(at root: URL) throws -> [String: Data] {
-        let fm = FileManager.default
-        guard let enumerator = fm.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return [:]
-        }
-        var entries: [String: Data] = [:]
-        let standardizedRoot = root.standardizedFileURL.path
-        for case let fileURL as URL in enumerator {
-            let values = try fileURL.resourceValues(forKeys: [.isRegularFileKey])
-            guard values.isRegularFile == true else { continue }
-            let relative = String(fileURL.standardizedFileURL.path.dropFirst(standardizedRoot.count + 1))
-            entries[relative] = try Data(contentsOf: fileURL)
-        }
-        return entries
     }
 
     // MARK: - 1. Storage Isolation & Library Read-Only Guarantee
@@ -97,7 +58,7 @@ final class RevisionReviewStoreTests: XCTestCase {
         let planURL = libraryDir.appendingPathComponent("migration-plan.md")
         let planText = "# Migration Plan\n\nInitial draft.\n"
         try Data(planText.utf8).write(to: planURL, options: .atomic)
-        let libraryBefore = try snapshotDirectoryContents(at: libraryDir)
+        let libraryBefore = try directorySnapshot(at: libraryDir)
 
         let stateURL = appDir.appendingPathComponent("state.json", isDirectory: false)
         let store = try RevisionReviewStore(stateURL: stateURL)
@@ -145,7 +106,7 @@ final class RevisionReviewStoreTests: XCTestCase {
         let snapshotFiles = try FileManager.default.contentsOfDirectory(atPath: store.snapshotsDirectoryURL.path)
         XCTAssertEqual(snapshotFiles.count, 1)
 
-        let libraryAfter = try snapshotDirectoryContents(at: libraryDir)
+        let libraryAfter = try directorySnapshot(at: libraryDir)
         XCTAssertEqual(libraryBefore, libraryAfter, "User library directory must remain strictly untouched")
     }
 

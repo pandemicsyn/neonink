@@ -610,7 +610,7 @@ extension AppStore {
         itemFeedback.pendingRestore = nil
         itemFeedback.highlight = nil
         remapSelection(plan, beforeTrash: recovery, presentUndoReceipt: false)
-        try? await reconcileItemChange(plan.library.id)
+        await reconcileItemChange(plan.library.id)
         finishItemFeedback(plan.library.id)
     }
 
@@ -783,7 +783,7 @@ extension AppStore {
                 if action == .trash { remapSelection(plan, beforeTrash: recovery) }
                 if action != .trash { expandDestination(libraryID: id.libraryID, directory: directory) }
                 if action == .copy { presentCopy(plan) }
-                try await reconcileItemChange(id.libraryID)
+                await reconcileItemChange(id.libraryID)
                 if initialTitle != nil { await settleNewNoteChanges(id) }
                 finishItemFeedback(id.libraryID)
                 itemFeedback.queueAnnouncement()
@@ -849,7 +849,7 @@ extension AppStore {
             if wasRead { pendingEditorSaves[open] = receipt }
             await sourceEditor.reloadAfterLinkRepair(open, saved: receipt)
             if currentDocumentID == open {
-                reloadCurrentDocumentPreservingAnchor(for: open, expectedRevision: saved.write.revision)
+                reloadCurrentDocumentPreservingAnchor(for: open)
                 await loadTask?.value
             }
             return result
@@ -996,7 +996,7 @@ extension AppStore {
 
     /// A second operation must not collapse a copy followed by a deletion into
     /// one content-based rename. Wait for the monitor and gate on its applied snapshot.
-    func reconcileItemChange(_ id: UUID) async throws {
+    func reconcileItemChange(_ id: UUID) async {
         let requested = pendingEditorSaves.filter { $0.key.libraryID == id }
         let paths = Set(requested.keys.map(\.relativePath))
         var result = await changeMonitor.rescan(libraryID: id, forceFullHash: false, dirtyRelativePaths: paths)
@@ -1037,7 +1037,7 @@ extension AppStore {
                 itemFeedback.receipt = nil
                 itemFeedback.pendingRestore = itemFeedback.recovery
                 itemFeedback.recovery = nil
-                try await reconcileItemChange(library.id)
+                await reconcileItemChange(library.id)
                 finishItemFeedback(library.id)
             } catch {
                 showItemError(

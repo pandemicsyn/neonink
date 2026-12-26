@@ -4,26 +4,12 @@ public enum SearchExclusions {
     /// Checks whether a library-relative path should be excluded from indexing and backlinks.
     /// Delegates to shared `LibraryFileSystem.isPathExcluded` so UI, watcher, search, and review
     /// enforce identical exclusion rules.
-    public static func isExcluded(relativePath: String, exclusions: [String]) -> Bool {
-        LibraryFileSystem.isPathExcluded(relativePath: relativePath, exclusions: exclusions)
-    }
-
     public static func isExcluded(relativePath: String, in library: LibraryRecord) -> Bool {
         LibraryFileSystem.isPathExcluded(relativePath: relativePath, exclusions: library.exclusions)
     }
 }
 
 public extension SearchRecord {
-    /// Deterministic SHA-256 content revision digest for raw document bytes.
-    static func contentRevision(for data: Data) -> String {
-        DocumentRevisionHasher.sha256Hex(data: data)
-    }
-
-    /// Deterministic SHA-256 content revision digest for a UTF-8 document source string.
-    static func contentRevision(for source: String) -> String {
-        contentRevision(for: Data(source.utf8))
-    }
-
     /// Extracts a searchable `SearchRecord` from an already-loaded document source.
     /// - Markdown documents are parsed via `MarkdownParser` to extract headings, plain body text,
     ///   and local relative links resolved through `LibraryFileSystem`.

@@ -1,4 +1,3 @@
-import AppKit
 import NeonInkCore
 import NeonInkRendering
 import SwiftUI

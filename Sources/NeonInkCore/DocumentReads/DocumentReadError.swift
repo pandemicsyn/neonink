@@ -17,38 +17,6 @@ public enum DocumentReadError: Error, LocalizedError, Equatable, Sendable {
     case staleRevision(expectedRevision: String, actualRevision: String)
     case unsupportedOperation(String)
 
-    /// Stable snake_case error code suitable for wire error responses.
-    public var code: String {
-        switch self {
-        case .invalidPath:
-            return "invalid_path"
-        case .excludedPath:
-            return "excluded_path"
-        case .unsupportedFileType:
-            return "unsupported_file_type"
-        case .symlinkNotAllowed:
-            return "symlink_not_allowed"
-        case .notRegularFile:
-            return "not_regular_file"
-        case .documentNotFound:
-            return "document_not_found"
-        case .libraryUnavailable:
-            return "library_unavailable"
-        case .unreadableDocument:
-            return "unreadable_document"
-        case .fileTooLarge:
-            return "file_too_large"
-        case .invalidUTF8:
-            return "invalid_utf8"
-        case .invalidSectionID:
-            return "invalid_section_id"
-        case .staleRevision:
-            return "stale_revision"
-        case .unsupportedOperation:
-            return "unsupported_operation"
-        }
-    }
-
     public var errorDescription: String? {
         switch self {
         case .invalidPath(let reason):

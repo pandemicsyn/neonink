@@ -104,9 +104,7 @@ struct AppearanceSettingsView: View {
         } message: { theme in
             Text("“\(theme.name)” will be permanently removed. If it is currently selected, Neon Ink will fall back to the default theme.")
         }
-        .onAppear { store.isAppearanceSettingsVisible = true }
         .onDisappear {
-            store.isAppearanceSettingsVisible = false
             store.endLivePreview()
         }
     }
@@ -460,42 +458,7 @@ private struct ThemeImportPreviewSheet: View {
 
             // Contrast warnings if any
             if preview.contrastReport.hasWarnings {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                        Text("Low Contrast Warning")
-                            .font(.subheadline.weight(.semibold))
-                    }
-
-                    ForEach(preview.contrastReport.issues) { issue in
-                        HStack(spacing: 6) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.orange)
-                            Text(issue.label)
-                                .font(.caption)
-                            Spacer()
-                            Text(
-                                String(
-                                    format: "%.1f:1 (recommend ≥ %.1f:1)",
-                                    issue.ratio,
-                                    issue.minimumRecommended
-                                )
-                            )
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        }
-                    }
-                }
-                .padding(10)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.orange.opacity(0.12))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.orange.opacity(0.4), lineWidth: 1)
-                )
+                ThemeLowContrastWarningCard(report: preview.contrastReport)
             }
 
             Divider()

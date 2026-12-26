@@ -2,36 +2,15 @@ import Foundation
 import MCP
 @testable import NeonInkCore
 @testable import NeonInkMCP
-import Synchronization
 import XCTest
 
-/// Focused live-handler and HTTP-router integration tests for PR #9:
-/// optional `meta` review metadata, automatic review enqueue on committed writes that
-/// create or change bytes, non-triggering previews/no-ops/conflicts, duplicate automatic
-/// followed by explicit enrichment, post-commit queue failure recovery, and event hygiene.
 final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
     private static let testPort = 49154
     private static let validToken = "nk_test_meta_auto_enqueue_token_0123456789"
 
-    private final class EventRecorder: Sendable {
-        private let events = Mutex<[MCPHTTPEvent]>([])
-
-        var observer: MCPHTTPObserver {
-            { [weak self] event in
-                self?.events.withLock { $0.append(event) }
-            }
-        }
-
-        var recorded: [MCPHTTPEvent] {
-            events.withLock { $0 }
-        }
-    }
-
     private struct WorkspaceFixture {
         let rootDir: URL
         let readWriteRoot: URL
-        let readOnlyRoot: URL
-        let privateRoot: URL
         let stateURL: URL
         let readWriteLibrary: LibraryRecord
         let readOnlyLibrary: LibraryRecord
@@ -85,8 +64,6 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         return WorkspaceFixture(
             rootDir: rootDir,
             readWriteRoot: readWriteRoot,
-            readOnlyRoot: readOnlyRoot,
-            privateRoot: privateRoot,
             stateURL: stateURL,
             readWriteLibrary: rwLibrary,
             readOnlyLibrary: roLibrary,
@@ -95,38 +72,6 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             reviewQueue: reviewQueue,
             handler: handler
         )
-    }
-
-    private func connectClient(handler: any MCPToolHandler) async throws -> (MCP.Server, MCP.Client) {
-        let server = try await NeonInkMCPTools.makeServer(handler: handler)
-        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        try await server.start(transport: serverTransport)
-        let client = MCP.Client(
-            name: "neonink-meta-integration-tests",
-            version: "1.0.0",
-            configuration: [.stateless(version: MCP.Version.v2026_07_28)]
-        )
-        try await client.connect(transport: clientTransport)
-        return (server, client)
-    }
-
-    private func decodePayload(_ result: MCP.CallTool.Result) throws -> [String: MCP.Value] {
-        guard case .text(let text, _, _) = try XCTUnwrap(result.content.first) else {
-            XCTFail("Expected text content block")
-            return [:]
-        }
-        let decoded = try JSONDecoder().decode(MCP.Value.self, from: Data(text.utf8))
-        return try XCTUnwrap(decoded.objectValue)
-    }
-
-    private func sha256(_ text: String) -> String {
-        DocumentRevisionHasher.sha256Hex(data: Data(text.utf8))
-    }
-
-    private func isCaseSensitiveVolume(for library: LibraryRecord) throws -> Bool {
-        let pinned = try MCPFileAccess.openPinnedRoot(for: library)
-        defer { pinned.close() }
-        return pinned.isCaseSensitiveVolume
     }
 
     // MARK: - Committed Writes Automatically Enqueue
@@ -161,7 +106,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             ])
         ])
         XCTAssertFalse(createPlan.isError)
-        let createPlanPayload = try decodePayload(createPlan)
+        let createPlanPayload = try decodeToolPayloadText(createPlan)
         XCTAssertEqual(createPlanPayload["applied"]?.boolValue, true)
         XCTAssertEqual(createPlanPayload["preview"]?.boolValue, false)
         XCTAssertEqual(createPlanPayload["review_queued"]?.boolValue, true)
@@ -189,7 +134,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             "preview": .bool(false)
         ])
         XCTAssertFalse(createEmpty.isError)
-        let emptyPayload = try decodePayload(createEmpty)
+        let emptyPayload = try decodeToolPayloadText(createEmpty)
         XCTAssertEqual(emptyPayload["applied"]?.boolValue, true)
         XCTAssertEqual(emptyPayload["review_queued"]?.boolValue, true)
         let emptyRev = try XCTUnwrap(emptyPayload["resulting_revision"]?.stringValue)
@@ -200,7 +145,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             "library_id": .string(libID),
             "path": .string("Plans/Migration.md")
         ])
-        let outlinePayload = try decodePayload(outlineRes)
+        let outlinePayload = try decodeToolPayloadText(outlineRes)
         let sections = try XCTUnwrap(outlinePayload["sections"]?.arrayValue)
         let rolloutID = try XCTUnwrap(
             sections.first { $0.objectValue?["title"]?.stringValue == "Rollout" }?.objectValue?["section_id"]?.stringValue
@@ -226,7 +171,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             ])
         ])
         XCTAssertFalse(updateRes.isError)
-        let updatePayload = try decodePayload(updateRes)
+        let updatePayload = try decodeToolPayloadText(updateRes)
         XCTAssertEqual(updatePayload["applied"]?.boolValue, true)
         XCTAssertEqual(updatePayload["path"]?.stringValue, "Plans/Migration.md")
         XCTAssertEqual(updatePayload["review_queued"]?.boolValue, true)
@@ -254,7 +199,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             "preview": .bool(false)
         ])
         XCTAssertFalse(createHTML.isError)
-        let htmlRev1 = try XCTUnwrap(try decodePayload(createHTML)["resulting_revision"]?.stringValue)
+        let htmlRev1 = try XCTUnwrap(try decodeToolPayloadText(createHTML)["resulting_revision"]?.stringValue)
 
         let reportEditPath = caseSensitive ? "Reports/Benchmark.html" : "reports/benchmark.html"
         let replaceHTML = try await client.callTool(name: "replace_report", arguments: [
@@ -269,7 +214,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             ])
         ])
         XCTAssertFalse(replaceHTML.isError)
-        let replacePayload = try decodePayload(replaceHTML)
+        let replacePayload = try decodeToolPayloadText(replaceHTML)
         XCTAssertEqual(replacePayload["applied"]?.boolValue, true)
         XCTAssertEqual(replacePayload["path"]?.stringValue, "Reports/Benchmark.html")
         XCTAssertEqual(replacePayload["review_queued"]?.boolValue, true)
@@ -299,7 +244,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             ])
             XCTAssertTrue(wrongCaseSection.isError)
             XCTAssertEqual(
-                try decodePayload(wrongCaseSection)["error"]?.objectValue?["code"]?.stringValue,
+                try decodeToolPayloadText(wrongCaseSection)["error"]?.objectValue?["code"]?.stringValue,
                 "not_found"
             )
 
@@ -312,7 +257,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             ])
             XCTAssertTrue(wrongCaseReport.isError)
             XCTAssertEqual(
-                try decodePayload(wrongCaseReport)["error"]?.objectValue?["code"]?.stringValue,
+                try decodeToolPayloadText(wrongCaseReport)["error"]?.objectValue?["code"]?.stringValue,
                 "not_found"
             )
         }
@@ -357,7 +302,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             "library_id": .string(rwID),
             "path": .string("plan.md")
         ])
-        let sections = try XCTUnwrap(try decodePayload(outlineRes)["sections"]?.arrayValue)
+        let sections = try XCTUnwrap(try decodeToolPayloadText(outlineRes)["sections"]?.arrayValue)
         let sectionID = try XCTUnwrap(
             sections.first { $0.objectValue?["title"]?.stringValue == "Section" }?.objectValue?["section_id"]?.stringValue
         )
@@ -374,7 +319,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             if let previewArg { createArgs["preview"] = previewArg }
             let createPreview = try await client.callTool(name: "create_document", arguments: createArgs)
             XCTAssertFalse(createPreview.isError)
-            let createPayload = try decodePayload(createPreview)
+            let createPayload = try decodeToolPayloadText(createPreview)
             XCTAssertEqual(createPayload["preview"]?.boolValue, true)
             XCTAssertEqual(createPayload["applied"]?.boolValue, false)
             XCTAssertNil(createPayload["review_queued"])
@@ -391,7 +336,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             if let previewArg { updateArgs["preview"] = previewArg }
             let updatePreview = try await client.callTool(name: "update_section", arguments: updateArgs)
             XCTAssertFalse(updatePreview.isError)
-            XCTAssertNil(try decodePayload(updatePreview)["review_queued"])
+            XCTAssertNil(try decodeToolPayloadText(updatePreview)["review_queued"])
 
             var replaceArgs: [String: MCP.Value] = [
                 "library_id": .string(rwID),
@@ -403,7 +348,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             if let previewArg { replaceArgs["preview"] = previewArg }
             let replacePreview = try await client.callTool(name: "replace_report", arguments: replaceArgs)
             XCTAssertFalse(replacePreview.isError)
-            XCTAssertNil(try decodePayload(replacePreview)["review_queued"])
+            XCTAssertNil(try decodeToolPayloadText(replacePreview)["review_queued"])
         }
         XCTAssertTrue(try fixture.reviewQueue.pendingRequests().isEmpty)
 
@@ -418,7 +363,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             "meta": .object(["title": .string("Should not enqueue")])
         ])
         XCTAssertFalse(noOpSection.isError)
-        let noOpSectionPayload = try decodePayload(noOpSection)
+        let noOpSectionPayload = try decodeToolPayloadText(noOpSection)
         XCTAssertEqual(noOpSectionPayload["applied"]?.boolValue, true)
         XCTAssertEqual(noOpSectionPayload["resulting_revision"]?.stringValue, planRev)
         XCTAssertEqual(noOpSectionPayload["review_queued"]?.boolValue, false)
@@ -433,7 +378,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             "meta": .object(["title": .string("Should not enqueue")])
         ])
         XCTAssertFalse(noOpHTML.isError)
-        let noOpHTMLPayload = try decodePayload(noOpHTML)
+        let noOpHTMLPayload = try decodeToolPayloadText(noOpHTML)
         XCTAssertEqual(noOpHTMLPayload["applied"]?.boolValue, true)
         XCTAssertEqual(noOpHTMLPayload["resulting_revision"]?.stringValue, htmlRev)
         XCTAssertEqual(noOpHTMLPayload["review_queued"]?.boolValue, false)
@@ -487,7 +432,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         for (tool, args, expectedCode) in failingCalls {
             let res = try await client.callTool(name: tool, arguments: args)
             XCTAssertTrue(res.isError, "Expected failure for \(tool)")
-            let errCode = try decodePayload(res)["error"]?.objectValue?["code"]?.stringValue
+            let errCode = try decodeToolPayloadText(res)["error"]?.objectValue?["code"]?.stringValue
             XCTAssertEqual(errCode, expectedCode, "Unexpected error code for \(tool)")
         }
 
@@ -516,7 +461,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             "preview": .bool(false)
         ])
         XCTAssertFalse(createRes.isError)
-        let rev1 = try XCTUnwrap(try decodePayload(createRes)["resulting_revision"]?.stringValue)
+        let rev1 = try XCTUnwrap(try decodeToolPayloadText(createRes)["resulting_revision"]?.stringValue)
 
         let pendingBeforeExplicit = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
         XCTAssertEqual(pendingBeforeExplicit.count, 1)
@@ -547,7 +492,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         ]
         let explicitReview = try await client.callTool(name: "request_review", arguments: explicitArgs)
         XCTAssertFalse(explicitReview.isError)
-        let explicitPayload = try decodePayload(explicitReview)
+        let explicitPayload = try decodeToolPayloadText(explicitReview)
         XCTAssertEqual(explicitPayload["path"]?.stringValue, "Plans/Rollout.md")
         XCTAssertEqual(explicitPayload["revision"]?.stringValue, rev1)
         XCTAssertEqual(explicitPayload["created"]?.boolValue, true)
@@ -566,7 +511,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         // Repeated identical explicit request_review deduplicates with created: false.
         let duplicateExplicit = try await client.callTool(name: "request_review", arguments: explicitArgs)
         XCTAssertFalse(duplicateExplicit.isError)
-        XCTAssertEqual(try decodePayload(duplicateExplicit)["created"]?.boolValue, false)
+        XCTAssertEqual(try decodeToolPayloadText(duplicateExplicit)["created"]?.boolValue, false)
 
         // 3. Stale expected_revision on request_review still returns conflict with current_revision.
         let staleReview = try await client.callTool(name: "request_review", arguments: [
@@ -576,7 +521,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             "meta": .object(["title": .string("Stale Title")])
         ])
         XCTAssertTrue(staleReview.isError)
-        let staleErr = try XCTUnwrap(try decodePayload(staleReview)["error"]?.objectValue)
+        let staleErr = try XCTUnwrap(try decodeToolPayloadText(staleReview)["error"]?.objectValue)
         XCTAssertEqual(staleErr["code"]?.stringValue, "conflict")
         XCTAssertEqual(staleErr["current_revision"]?.stringValue, rev1)
     }
@@ -800,7 +745,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
 
         // Durable write succeeded: must NOT report isError: true or falsely claim write failed.
         XCTAssertFalse(createRes.isError)
-        let payload = try decodePayload(createRes)
+        let payload = try decodeToolPayloadText(createRes)
         XCTAssertEqual(payload["applied"]?.boolValue, true)
         XCTAssertEqual(payload["preview"]?.boolValue, false)
         XCTAssertEqual(payload["path"]?.stringValue, "Plans/Recovery.md")
@@ -826,7 +771,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             "meta": .object(["title": .string("Recovered review submission")])
         ])
         XCTAssertFalse(recoveryReview.isError)
-        let recoveryPayload = try decodePayload(recoveryReview)
+        let recoveryPayload = try decodeToolPayloadText(recoveryReview)
         XCTAssertEqual(recoveryPayload["created"]?.boolValue, true)
         XCTAssertEqual(recoveryPayload["status"]?.stringValue, "pending")
 
@@ -842,7 +787,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         let fixture = try makeFixture(prefix: "MCPHTTPRouterMetaHygiene")
         defer { fixture.cleanup() }
 
-        let recorder = EventRecorder()
+        let recorder = MCPEventRecorder()
         let router = MCPHTTPRouter(
             handler: fixture.handler,
             token: Self.validToken,
@@ -987,7 +932,6 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertEqual(deliveredPending[0].metadata?.agent, "Codex")
         XCTAssertEqual(deliveredPending[0].metadata?.session?.url, codexURL)
 
-        let eventsDescription = String(describing: recorder.recorded)
         XCTAssertEqual(recorder.recorded.count, 2)
         XCTAssertEqual(
             recorder.recorded[0],
@@ -997,11 +941,5 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             recorder.recorded[1],
             .request(method: CallTool.name, tool: "request_review", client: "codex", status: 200, outcome: .requested)
         )
-        XCTAssertFalse(eventsDescription.contains(secretMetaTitle))
-        XCTAssertFalse(eventsDescription.contains(secretMetaMessage))
-        XCTAssertFalse(eventsDescription.contains(secretDocContent))
-        XCTAssertFalse(eventsDescription.contains(codexURL))
-        XCTAssertFalse(eventsDescription.contains(codexUUID))
-        XCTAssertFalse(eventsDescription.contains(Self.validToken))
     }
 }

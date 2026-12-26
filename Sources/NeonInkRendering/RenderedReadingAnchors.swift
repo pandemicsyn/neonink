@@ -26,33 +26,9 @@ public extension AnchorDocumentSnapshot {
             )
         }
         return AnchorDocumentSnapshot(
-            representation: .renderedMarkdown,
             text: text,
             headings: headings,
             blocks: blocks
         )
-    }
-}
-
-public extension ReadingAnchorRemapper {
-    /// Remaps an anchor between two rendered Markdown documents.
-    static func remap(
-        anchor: ReadingAnchor,
-        from prior: RenderedMarkdownDocument,
-        to current: RenderedMarkdownDocument
-    ) -> AnchorRemapResult {
-        remap(
-            anchor: anchor,
-            from: .renderedMarkdown(prior),
-            to: .renderedMarkdown(current)
-        )
-    }
-
-    /// Remaps a persisted anchor directly onto a rendered Markdown document.
-    static func remap(
-        anchor: ReadingAnchor,
-        to current: RenderedMarkdownDocument
-    ) -> AnchorRemapResult {
-        remap(anchor: anchor, to: .renderedMarkdown(current))
     }
 }

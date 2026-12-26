@@ -6,7 +6,6 @@ import SwiftUI
 /// ordered by catalog file modification date (newest first), with no review controls.
 struct RecentlyChangedView: View {
     private let items: [RecentlyChangedRowItem]
-    private let duplicateFileNames: Set<String>
     private let libraries: [SearchLibraryOption]
     @Binding private var scope: FullTextSearchScope
     private let selectedDocumentID: DocumentID?
@@ -24,7 +23,6 @@ struct RecentlyChangedView: View {
 
     init(
         items: [RecentlyChangedRowItem],
-        duplicateFileNames: Set<String>,
         libraries: [SearchLibraryOption],
         scope: Binding<FullTextSearchScope>,
         selectedDocumentID: DocumentID?,
@@ -37,7 +35,6 @@ struct RecentlyChangedView: View {
         onRefresh: @escaping () -> Void
     ) {
         self.items = items
-        self.duplicateFileNames = duplicateFileNames
         self.libraries = libraries
         self._scope = scope
         self.selectedDocumentID = selectedDocumentID

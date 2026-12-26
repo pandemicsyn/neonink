@@ -44,16 +44,6 @@ public enum LibrarySharingViewLogic {
         }
         return selectedLevel != grantStatus.effectiveLevel
     }
-
-    public static func canResetGrants(
-        storeError: MCPAccessError?,
-        storeErrorMessage: String?
-    ) -> Bool {
-        if let storeError {
-            return storeError == .invalidGrantState
-        }
-        return storeErrorMessage != nil
-    }
 }
 
 struct LibrarySharingSettingsView: View {

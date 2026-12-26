@@ -511,9 +511,6 @@ struct ReviewVersionHeaderSection: View {
         if !baseline.canCompare, let reason = baseline.comparisonUnavailableReason, !reason.isEmpty {
             return reason
         }
-        if baseline.revertedToBaselineContent {
-            return "Matches \(baseline.revision.displayLabel) text in a newer revision"
-        }
         if baseline.hasChangesSinceBaseline {
             return "Changed since \(baseline.revision.displayLabel)"
         }

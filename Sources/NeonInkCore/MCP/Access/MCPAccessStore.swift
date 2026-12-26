@@ -436,26 +436,7 @@ public struct MCPAccessStore: Sendable {
             }
         }
 
-        let bytesWrittenAll: Bool = data.withUnsafeBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress else { return true }
-            var offset = 0
-            while offset < rawBuffer.count {
-                let written = Darwin.write(fd, baseAddress.advanced(by: offset), rawBuffer.count - offset)
-                if written < 0 {
-                    if errno == EINTR {
-                        continue
-                    }
-                    return false
-                }
-                if written == 0 {
-                    return false
-                }
-                offset += written
-            }
-            return true
-        }
-
-        guard bytesWrittenAll, fsync(fd) == 0 else {
+        guard AppStateFileStorage.writeAllBytes(data, to: fd) == nil, fsync(fd) == 0 else {
             throw MCPAccessError.persistenceFailed
         }
 

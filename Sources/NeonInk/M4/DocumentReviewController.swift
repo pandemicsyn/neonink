@@ -117,7 +117,6 @@ public final class DocumentReviewController {
     private struct TrackedSelection: Equatable {
         let selectionID: String
         let documentID: DocumentID
-        let documentKey: String
         let revision: ReviewRevisionToken
         let passageGeneration: UInt64
         let surface: PassageSurfaceKind
@@ -127,9 +126,7 @@ public final class DocumentReviewController {
 
     private struct VerifiedContext {
         let documentID: DocumentID
-        let documentKey: String
         let loaded: LoadedDocument
-        let library: LibraryRecord
         let liveRevision: String
         let reviewState: ReviewDocumentState?
         let authority: DocumentRevisionAuthority?
@@ -687,7 +684,7 @@ public final class DocumentReviewController {
         let bridge = store.passageSelection
         let surfaceKey = ResolutionSurface(documentID: docID, revision: loadedRevision, surface: anchorSurface,
                                            generation: bridge.documentGeneration, truncated: loaded.isTruncatedExcerpt,
-                                           rendered: currentRenderedDocument(for: loaded, in: store)?.attributedString)
+                                           rendered: store.currentRenderedDocument(for: loaded)?.attributedString)
         let canReuse = resolutionSurface == surfaceKey &&
             (expectedSurface != .isolatedHTML || (bridge.isReady && bridge.activeSurface == .isolatedHTML))
         var resolutions: [ReviewAnnotationTarget: ResolvedAnnotationAnchor] = [:]
@@ -736,7 +733,7 @@ public final class DocumentReviewController {
         guard expectedSurface == DocumentReviewFormatting.expectedPassageSurface(
                   presentationMode: store.presentationMode, format: loaded.format
               ), surfaceKey.generation == bridge.documentGeneration,
-              surfaceKey.rendered === currentRenderedDocument(for: loaded, in: store)?.attributedString else {
+              surfaceKey.rendered === store.currentRenderedDocument(for: loaded)?.attributedString else {
             scheduleCoalescedRefresh()
             return nil
         }
@@ -1036,7 +1033,6 @@ public final class DocumentReviewController {
                 TrackedSelection(
                     selectionID: selectionID,
                     documentID: docID,
-                    documentKey: docKey,
                     revision: revisionToken,
                     passageGeneration: summary.documentGeneration,
                     surface: summarySurface,
@@ -1049,7 +1045,7 @@ public final class DocumentReviewController {
         let sectionHeading: String?
         if summarySurface == .renderedMarkdown,
            let range = summary.utf16Range,
-           let rendered = currentRenderedDocument(for: loaded, in: store) {
+           let rendered = store.currentRenderedDocument(for: loaded) {
             sectionHeading = rendered.activeHeading(atCharacterOffset: range.location)?.outline.title
         } else {
             sectionHeading = nil
@@ -1153,8 +1149,8 @@ public final class DocumentReviewController {
                 return
             }
 
-            let priorShort = DocumentReviewFormatting.shortRevision(baseline.authority.revision)
-            let currentShort = DocumentReviewFormatting.shortRevision(authority.revision)
+            let priorShort = ReviewInboxPresentationAdapter.shortRevisionLabel(baseline.authority.revision)
+            let currentShort = ReviewInboxPresentationAdapter.shortRevisionLabel(authority.revision)
             let title = reviewState.title.isEmpty ? context.documentID.fileName : reviewState.title
 
             comparison = ReviewBaselineSheet(
@@ -1838,7 +1834,7 @@ public final class DocumentReviewController {
             lastVerifiedDiskRevision = nil
             scheduleLibraryRescan(libraryID: docID.libraryID)
             return .failure(
-                "This file changed on disk (now \(DocumentReviewFormatting.shortRevision(liveDiskRev))). Wait for reload before applying review actions."
+                "This file changed on disk (now \(ReviewInboxPresentationAdapter.shortRevisionLabel(liveDiskRev))). Wait for reload before applying review actions."
             )
         case .unavailable(let reason):
             lastVerifiedDiskRevision = nil
@@ -1863,12 +1859,13 @@ public final class DocumentReviewController {
             return .failure(DocumentReviewFormatting.presenceMessage(reviewState.presence))
         }
 
-        var authority: DocumentRevisionAuthority?
+        let authority: DocumentRevisionAuthority?
         if let reviewState,
-           reviewState.presence == .present,
            reviewState.currentRevision == liveRevision,
            reviewState.revisionGeneration == expectedRevision.revisionGeneration {
             authority = DocumentRevisionAuthority(reviewState: reviewState)
+        } else {
+            authority = nil
         }
 
         if requireReviewAuthority {
@@ -1879,9 +1876,6 @@ public final class DocumentReviewController {
                 scheduleLibraryRescan(libraryID: docID.libraryID)
                 return .failure("Waiting for the review store to index this document’s revision.")
             }
-            guard reviewState.presence == .present else {
-                return .failure(DocumentReviewFormatting.presenceMessage(reviewState.presence))
-            }
             guard reviewState.currentRevision == liveRevision else {
                 scheduleLibraryRescan(libraryID: docID.libraryID)
                 return .failure("The review store has not finished syncing the latest revision on disk yet.")
@@ -1889,15 +1883,12 @@ public final class DocumentReviewController {
             guard reviewState.revisionGeneration == expectedRevision.revisionGeneration else {
                 return .failure("This revision is outdated (now gen \(reviewState.revisionGeneration)). Review the current version and try again.")
             }
-            authority = DocumentRevisionAuthority(reviewState: reviewState)
         }
 
         return .success(
             VerifiedContext(
                 documentID: docID,
-                documentKey: expectedDocumentKey,
                 loaded: loaded,
-                library: library,
                 liveRevision: liveRevision,
                 reviewState: reviewState,
                 authority: authority
@@ -2105,7 +2096,7 @@ public final class DocumentReviewController {
 
         switch expectedSurface {
         case .renderedMarkdown:
-            if let rendered = currentRenderedDocument(for: loaded, in: store) {
+            if let rendered = store.currentRenderedDocument(for: loaded) {
                 let headings = rendered.headings.map {
                     HeadingAnchorSpan(location: $0.range.location, title: $0.outline.title)
                 }
@@ -2126,7 +2117,7 @@ public final class DocumentReviewController {
             guard !loaded.isTruncatedExcerpt else {
                 return .unavailable(detail: "Passage anchoring is unavailable for truncated preview excerpts.")
             }
-            let rendered = currentRenderedDocument(for: loaded, in: store)
+            let rendered = store.currentRenderedDocument(for: loaded)
             let renderedFallback = rendered?.attributedString.string
             return .ready(
                 surface: .markdownSource,
@@ -2360,13 +2351,6 @@ public final class DocumentReviewController {
         return store.currentRenderedDocument(for: loaded) == nil
     }
 
-    private func currentRenderedDocument(
-        for loaded: LoadedDocument,
-        in store: AppStore
-    ) -> RenderedMarkdownDocument? {
-        store.currentRenderedDocument(for: loaded)
-    }
-
     private func isRefreshCurrent(
         session: UInt64,
         refresh: UInt64,
@@ -2507,13 +2491,12 @@ public final class DocumentReviewController {
         message: String
     ) {
         inFlightOperationIDs.remove(operationID)
-        activeFailure = ReviewInspectorFailure(
+        recordFailure(
             operationID: operationID,
-            documentID: documentKey,
+            documentKey: documentKey,
             scope: scope,
             message: message
         )
-        publish()
     }
 
     private func recordFailure(

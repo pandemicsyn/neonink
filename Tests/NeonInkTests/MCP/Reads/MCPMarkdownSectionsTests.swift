@@ -3,24 +3,6 @@ import NeonInkCore
 import XCTest
 
 final class MCPMarkdownSectionsTests: XCTestCase {
-    private func makeTempDirectory(prefix: String = "MCPMarkdownSections") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeBytes(_ data: Data, to relativePath: String, in root: URL) throws -> URL {
-        let fileURL = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: fileURL, options: .atomic)
-        return fileURL
-    }
-
     // MARK: - Nested Sections & Exact UTF-8 Byte Ranges
 
     func testNestedSectionRangesIncludeHeadingAndNestedContentUpToSameOrHigherHeading() throws {

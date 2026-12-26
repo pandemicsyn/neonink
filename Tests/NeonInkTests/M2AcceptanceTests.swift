@@ -2,55 +2,11 @@ import AppKit
 import Foundation
 import NeonInkCore
 @testable import NeonInkRendering
+import Synchronization
 import WebKit
 import XCTest
 
 final class M2AcceptanceTests: XCTestCase {
-    // MARK: - Helpers
-
-    private func makeTempDirectory(prefix: String = "NeonInkM2Acceptance") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ content: String, to relativePath: String, in root: URL) throws -> URL {
-        let fileURL = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(content.utf8).write(to: fileURL, options: .atomic)
-        return fileURL
-    }
-
-    private func inventoryDigests(at root: URL) throws -> [String: String] {
-        let canonical = LibraryFileSystem.canonicalDirectoryURL(for: root)
-        let rootCount = canonical.pathComponents.count
-        var result: [String: String] = [:]
-        guard let enumerator = FileManager.default.enumerator(
-            at: canonical,
-            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
-            options: []
-        ) else {
-            return [:]
-        }
-        for case let url as URL in enumerator {
-            let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
-            let relPath = url.standardizedFileURL.pathComponents.dropFirst(rootCount).joined(separator: "/")
-            guard !relPath.isEmpty else { continue }
-            if values.isDirectory == true {
-                result[relPath] = "dir"
-            } else if values.isRegularFile == true {
-                let data = try Data(contentsOf: url)
-                result[relPath] = DocumentRevisionHasher.sha256Hex(data: data)
-            }
-        }
-        return result
-    }
-
     // MARK: - 1. Index Loss / Rebuild Preserving Files, Reading Anchors, and Review History
 
     func testIndexDeletionAndRebuildPreservesLibraryFilesReadingHistoryAndReviewState() async throws {
@@ -94,8 +50,8 @@ final class M2AcceptanceTests: XCTestCase {
             in: betaRoot
         )
 
-        let alphaDigestBefore = try inventoryDigests(at: alphaRoot)
-        let betaDigestBefore = try inventoryDigests(at: betaRoot)
+        let alphaDigestBefore = try snapshotDirectoryInventory(at: alphaRoot)
+        let betaDigestBefore = try snapshotDirectoryInventory(at: betaRoot)
 
         let anchor = ReadingAnchor(
             headingPath: ["Rollout Guide", "Rollback Strategy"],
@@ -220,8 +176,8 @@ final class M2AcceptanceTests: XCTestCase {
         XCTAssertEqual(postBacklinks.map(\.relativePath), ["Index.md"])
 
         // Source files, reading positions, AND durable review history remain 100% untouched!
-        XCTAssertEqual(try inventoryDigests(at: alphaRoot), alphaDigestBefore)
-        XCTAssertEqual(try inventoryDigests(at: betaRoot), betaDigestBefore)
+        XCTAssertEqual(try snapshotDirectoryInventory(at: alphaRoot), alphaDigestBefore)
+        XCTAssertEqual(try snapshotDirectoryInventory(at: betaRoot), betaDigestBefore)
 
         let reloadedState = persistence.load()
         XCTAssertEqual(reloadedState.libraries.first(where: { $0.id == alphaLib.id })?.readingPositions["plans/rollout.md"], anchor)
@@ -273,10 +229,15 @@ final class M2AcceptanceTests: XCTestCase {
         // Inject a brand-new file + incremental sync DURING an active rebuild -> MUST NOT be dropped!
         let targetID = DocumentID(libraryID: library.id, relativePath: "docs/target.md")
         let lateDocID = DocumentID(libraryID: library.id, relativePath: "late-arrival.md")
-        let didInjectMidRebuild = LockedFlag()
+        let didInjectMidRebuild = Mutex(false)
 
         await coordinator.setHooks(onRebuildDidStart: {
-            guard didInjectMidRebuild.testAndSet() else { return }
+            let shouldInject = didInjectMidRebuild.withLock { injected in
+                guard !injected else { return false }
+                injected = true
+                return true
+            }
+            guard shouldInject else { return }
             try? Data("# Target\n\nTarget arrival during rebuild.\n".utf8).write(
                 to: libRoot.appendingPathComponent("docs/target.md"),
                 options: .atomic
@@ -348,8 +309,7 @@ final class M2AcceptanceTests: XCTestCase {
 
         for (path, expected) in cases {
             XCTAssertEqual(LibraryFileSystem.isPathExcluded(relativePath: path, exclusions: exclusions), expected, "LibraryFileSystem mismatch for \(path)")
-            XCTAssertEqual(SearchExclusions.isExcluded(relativePath: path, exclusions: exclusions), expected, "SearchExclusions mismatch for \(path)")
-            XCTAssertEqual(draft.excludes(relativePath: path), expected, "LibraryExclusionsDraft mismatch for \(path)")
+            XCTAssertEqual(LibraryFileSystem.isPathExcluded(relativePath: path, exclusions: draft.patterns), expected, "LibraryExclusionsDraft mismatch for \(path)")
         }
 
         // Verify neither excluded documents nor disconnected libraries leak in search or backlinks
@@ -521,18 +481,5 @@ final class M2AcceptanceTests: XCTestCase {
             contentWorld: .defaultClient
         ) as? String
         XCTAssertEqual(v2Text, "Version Two|Script inactive", "Same-URL HTML refresh must display updated content with scripts disabled.")
-    }
-}
-
-private final class LockedFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var flag = false
-
-    func testAndSet() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        if flag { return false }
-        flag = true
-        return true
     }
 }

@@ -3,36 +3,6 @@ import Foundation
 import XCTest
 
 final class SharedCommentStoreTests: XCTestCase {
-    // MARK: - Helpers
-
-    private func makeWorkspace(prefix: String = "SharedCommentStoreTests") throws -> (workspace: URL, stateURL: URL) {
-        let workspace = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-        let stateURL = workspace
-            .appendingPathComponent("AppSupport", isDirectory: true)
-            .appendingPathComponent("state.json", isDirectory: false)
-        return (workspace, stateURL)
-    }
-
-    private func captureAnchor(
-        in text: String,
-        substring: String,
-        surface: AnchorSurfaceKind = .renderedMarkdown,
-        revision: String = "rev-1"
-    ) throws -> TextQuoteAnchor {
-        let nsRange = (text as NSString).range(of: substring)
-        XCTAssertNotEqual(nsRange.location, NSNotFound, "Expected substring in sample text")
-        return try XCTUnwrap(
-            TextQuoteAnchor.capture(
-                in: text,
-                range: nsRange,
-                surface: surface,
-                revision: revision
-            )
-        )
-    }
-
     // MARK: - MCP Shared Contract, Lifecycle & Persistence
 
     func testStartReplyResolveReopenReattachAndPersistAcrossReload() async throws {
@@ -258,19 +228,19 @@ final class SharedCommentStoreTests: XCTestCase {
 
         let thread1 = try await store.startThread(documentID: oldDoc, anchor: anchor, body: "Thread 1")
         let thread2 = try await store.startThread(documentID: oldDoc, anchor: anchor, body: "Thread 2")
-        let siblingThread = try await store.startThread(documentID: siblingDoc, anchor: anchor, body: "Sibling")
+        _ = try await store.startThread(documentID: siblingDoc, anchor: anchor, body: "Sibling")
         let otherLibThread = try await store.startThread(documentID: otherLibDoc, anchor: anchor, body: "Other library")
 
         // Cross-library rename fails closed.
         do {
-            _ = try await store.renameDocument(from: oldDoc, to: otherLibDoc)
+            _ = try await store.applyReconciliation(renames: [oldDoc: otherLibDoc])
             XCTFail("Expected invalidDocumentRename")
         } catch {
             XCTAssertEqual(error as? AnnotationStoreError, .invalidDocumentRename)
         }
 
         // Same-library rename moves threads.
-        let moved = try await store.renameDocument(from: oldDoc, to: newDoc)
+        let moved = try await store.applyReconciliation(renames: [oldDoc: newDoc]).renamedCount
         XCTAssertEqual(moved, 2)
         let oldThreads = try await store.threads(for: oldDoc)
         XCTAssertTrue(oldThreads.isEmpty)
@@ -297,7 +267,6 @@ final class SharedCommentStoreTests: XCTestCase {
         XCTAssertTrue(remainingLibA.isEmpty)
         let remainingLibB = try await store.allThreads(in: libB)
         XCTAssertEqual(remainingLibB, [otherLibThread])
-        XCTAssertNotEqual(siblingThread.id, otherLibThread.id)
     }
 
     // MARK: - Validation & Capacity Bounds

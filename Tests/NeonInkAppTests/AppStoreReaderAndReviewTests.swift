@@ -9,26 +9,8 @@ import WebKit
 import XCTest
 
 @MainActor
-final class AppStoreReaderAndReviewTests: XCTestCase {
+final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport {
     // MARK: - Helpers
-
-    private func makeTempDirectory(prefix: String = "NeonInkAppStoreTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
 
     @discardableResult
     private func writeTinyPNG(to relativePath: String, in root: URL) throws -> URL {
@@ -52,54 +34,6 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         )
         try data.write(to: url, options: .atomic)
         return url
-    }
-
-    private func makeStore(
-        appSupportDir: URL,
-        libraries: [LibraryRecord] = [],
-        currentDocument: DocumentID? = nil,
-        baselines: [UUID: LibraryBaseline] = [:]
-    ) throws -> (store: AppStore, persistence: PersistenceStore, reviewStore: ReviewInboxStore) {
-        let persistence = PersistenceStore(fileURL: appSupportDir.appendingPathComponent("state.json"))
-        if !libraries.isEmpty || currentDocument != nil || !baselines.isEmpty {
-            try persistence.save(
-                AppStateSnapshot(
-                    libraries: libraries,
-                    selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
-                    currentDocument: currentDocument,
-                    appearance: .default,
-                    libraryBaselines: baselines
-                )
-            )
-        }
-        let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
-        let store = AppStore(
-            persistence: persistence,
-            changeMonitor: LibraryChangeMonitor(),
-            reviewInboxStore: reviewStore,
-            autoLaunchRestore: false
-        )
-        return (store, persistence, reviewStore)
-    }
-
-    private func flushDocumentWork(_ store: AppStore) async {
-        // Loop because loadTask schedules renderTask and renderTask schedules markReadTask.
-        for _ in 0..<4 {
-            let load = store.loadTask
-            await load?.value
-            let render = store.renderTask
-            await render?.value
-            let markRead = store.markReadTask
-            await markRead?.value
-            if store.loadTask == nil || (store.loadTask == load && store.renderTask == render && store.markReadTask == markRead) {
-                break
-            }
-        }
-    }
-
-    private func scanSnapshot(for library: LibraryRecord) async throws -> LibrarySnapshot {
-        let scanner = LibrarySnapshotScanner()
-        return try await scanner.scanSnapshot(for: library).get()
     }
 
     private func extractImageSources(from document: DocumentNode) -> [String?] {
@@ -901,7 +835,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         store.reRenderPreservingAnchor(contentWidth: 520)
         XCTAssertTrue(store.isRenderingDocument)
         try FileManager.default.removeItem(at: libRoot.appendingPathComponent("b.md"))
-        store.reloadCurrentDocumentPreservingAnchor(for: docBID, expectedRevision: nil)
+        store.reloadCurrentDocumentPreservingAnchor(for: docBID)
         await flushDocumentWork(store)
         XCTAssertFalse(store.isRenderingDocument)
         XCTAssertNotNil(store.renderedDocument)
@@ -938,7 +872,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         await flushDocumentWork(store)
         store.jumpToHeading(try XCTUnwrap(store.loadedDocument?.outline.first))
         try "# Revised".write(to: file, atomically: true, encoding: .utf8)
-        store.reloadCurrentDocumentPreservingAnchor(for: plan, expectedRevision: nil)
+        store.reloadCurrentDocumentPreservingAnchor(for: plan)
         await flushDocumentWork(store)
         XCTAssertNotNil(store.renderedDocument?.heading(forSlug: "revised"))
         XCTAssertNil(store.statusBanner)
@@ -947,7 +881,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         await flushDocumentWork(store)
         XCTAssertEqual(store.statusBanner?.message, "We couldn’t find “missing”. Check the outline for a new title.")
         store.banners.dismissBanner()
-        store.reloadCurrentDocumentPreservingAnchor(for: plan, expectedRevision: nil)
+        store.reloadCurrentDocumentPreservingAnchor(for: plan)
         await flushDocumentWork(store)
         XCTAssertNil(store.statusBanner)
 

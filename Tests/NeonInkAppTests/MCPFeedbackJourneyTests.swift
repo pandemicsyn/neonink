@@ -9,26 +9,7 @@ import XCTest
 /// server wired to `AppStore.makeMCPToolHandler()`, `SharedCommentStore(stateURL:)`,
 /// and `PrivateNoteStore(stateURL:)`.
 @MainActor
-final class MCPFeedbackJourneyTests: XCTestCase {
-    private static let expectedToolNames: Set<String> = [
-        "list_libraries",
-        "list_documents",
-        "list_tags",
-        "search",
-        "research_web",
-        "get_metadata",
-        "get_outline",
-        "read_document",
-        "read_section",
-        "get_backlinks",
-        "create_document",
-        "update_section",
-        "replace_report",
-        "request_review",
-        "get_comments",
-        "reply_to_comment"
-    ]
-
+final class MCPFeedbackJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
     private struct WorkspaceFixture {
         let baseDir: URL
         let stateURL: URL
@@ -46,7 +27,6 @@ final class MCPFeedbackJourneyTests: XCTestCase {
         let htmlReportVisibleText: String
         let mdOtherText: String
         let roGuideText: String
-        let roStatusText: String
         let roStatusVisibleText: String
         let privateSecretText: String
     }
@@ -155,42 +135,8 @@ final class MCPFeedbackJourneyTests: XCTestCase {
             htmlReportVisibleText: htmlReportVisibleText,
             mdOtherText: mdOtherText,
             roGuideText: roGuideText,
-            roStatusText: roStatusText,
             roStatusVisibleText: roStatusVisibleText,
             privateSecretText: privateSecretText
-        )
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func revisionHex(at url: URL) throws -> String {
-        DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: url))
-    }
-
-    private func captureAnchor(
-        in text: String,
-        quote: String,
-        surface: AnchorSurfaceKind,
-        revision: String,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) throws -> TextQuoteAnchor {
-        let nsRange = (text as NSString).range(of: quote)
-        XCTAssertNotEqual(nsRange.location, NSNotFound, "Quote not found: \(quote)", file: file, line: line)
-        return try XCTUnwrap(
-            TextQuoteAnchor.capture(in: text, range: nsRange, surface: surface, revision: revision),
-            "Failed to capture TextQuoteAnchor for quote: \(quote)",
-            file: file,
-            line: line
         )
     }
 
@@ -250,48 +196,6 @@ final class MCPFeedbackJourneyTests: XCTestCase {
         )
     }
 
-    private func shutdownAppStore(_ store: AppStore) async {
-        store.saveImmediately()
-        store.shutdownMonitoring()
-        await store.changeMonitor.shutdown()
-    }
-
-    private func withEmbeddedService<T>(
-        for store: AppStore,
-        body: @MainActor (MCPHTTPService, LoopbackMCPClient) async throws -> T
-    ) async throws -> T {
-        let token = LoopbackMCPClient.makeBearerToken()
-        let service = MCPHTTPService(handler: store.makeMCPToolHandler(), token: token)
-        let port = try await service.start(port: 0)
-        XCTAssertGreaterThan(port, 0)
-        let client = LoopbackMCPClient(port: port, token: token)
-        do {
-            let result = try await body(service, client)
-            client.invalidate()
-            await service.stop()
-            return result
-        } catch {
-            client.invalidate()
-            await service.stop()
-            throw error
-        }
-    }
-
-    private func waitUntil(
-        timeoutSeconds: TimeInterval = 5.0,
-        pollIntervalMilliseconds: Int = 20,
-        condition: @escaping @MainActor () async -> Bool
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while Date() < deadline {
-            if await condition() {
-                return true
-            }
-            try? await Task.sleep(for: .milliseconds(pollIntervalMilliseconds))
-        }
-        return await condition()
-    }
-
     private func assertStrictAnchorKeys(
         _ anchorObject: [String: MCPJSONValue],
         expectedQuote: String,
@@ -326,30 +230,6 @@ final class MCPFeedbackJourneyTests: XCTestCase {
         }
     }
 
-    private func assertNoMetadataLeaked(
-        inside roots: [URL],
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) throws {
-        let forbiddenTopLevel = ["MCP", "Review", "Annotations", "RevisionReview", "state.json", "search.sqlite"]
-        for root in roots {
-            let entries = try FileManager.default.contentsOfDirectory(atPath: root.path)
-            for name in forbiddenTopLevel {
-                XCTAssertFalse(entries.contains(name), "Metadata '\(name)' leaked into \(root.path)", file: file, line: line)
-            }
-            let enumerator = FileManager.default.enumerator(atPath: root.path)
-            while let relPath = enumerator?.nextObject() as? String {
-                let leaf = (relPath as NSString).lastPathComponent
-                XCTAssertFalse(
-                    leaf.hasPrefix(".neonink-tmp-"),
-                    "Temporary file leaked into \(root.path): \(relPath)",
-                    file: file,
-                    line: line
-                )
-            }
-        }
-    }
-
     // MARK: - 1. Markdown & HTML Workflow, Privacy Boundaries, Attribution & No Inbox/Resolution/Approval
 
     func testEmbeddedHTTPFeedbackMarkdownAndHTMLWorkflowAndPrivacyBoundaries() async throws {
@@ -357,12 +237,12 @@ final class MCPFeedbackJourneyTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: env.fixture.baseDir) }
 
         do {
-            let mdRev = try revisionHex(at: env.fixture.mdPlanURL)
-            let htmlRev = try revisionHex(at: env.fixture.htmlReportURL)
-            let otherRev = try revisionHex(at: env.fixture.mdOtherURL)
-            let roGuideRev = try revisionHex(at: env.fixture.roGuideURL)
-            let roStatusRev = try revisionHex(at: env.fixture.roStatusURL)
-            let privateRev = try revisionHex(at: env.fixture.privateSecretURL)
+            let mdRev = try DocumentRevisionHasher.sha256Hex(data: Data(contentsOf: env.fixture.mdPlanURL))
+            let htmlRev = try DocumentRevisionHasher.sha256Hex(data: Data(contentsOf: env.fixture.htmlReportURL))
+            let otherRev = try DocumentRevisionHasher.sha256Hex(data: Data(contentsOf: env.fixture.mdOtherURL))
+            let roGuideRev = try DocumentRevisionHasher.sha256Hex(data: Data(contentsOf: env.fixture.roGuideURL))
+            let roStatusRev = try DocumentRevisionHasher.sha256Hex(data: Data(contentsOf: env.fixture.roStatusURL))
+            let privateRev = try DocumentRevisionHasher.sha256Hex(data: Data(contentsOf: env.fixture.privateSecretURL))
             let privateBytesBefore = try Data(contentsOf: env.fixture.privateSecretURL)
 
             let planDocID = DocumentID(libraryID: env.readWriteLibraryID, relativePath: "plans/migration.md")
@@ -565,11 +445,11 @@ final class MCPFeedbackJourneyTests: XCTestCase {
             let rwIDString = env.readWriteLibraryID.uuidString
             let roIDString = env.readOnlyLibraryID.uuidString
 
-            try await withEmbeddedService(for: env.store) { _, client in
+            try await withEmbeddedService(for: env.store) { _, client, _ in
                 // 1. Discovery through AppStore's live handler exposes the complete catalog (no resolve/approve tools).
                 _ = try await client.discover()
                 let listedTools = try await Set(client.listTools())
-                XCTAssertEqual(listedTools, Self.expectedToolNames)
+                XCTAssertEqual(listedTools, LoopbackMCPClient.expectedToolNames)
 
                 // 2. Markdown get_comments on read_write returns only explicitly shared feedback (no prefix/suffix/private data).
                 let mdComments = try await client.callTool("get_comments", arguments: [
@@ -830,10 +710,10 @@ final class MCPFeedbackJourneyTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: env.fixture.baseDir) }
 
         do {
-            let mdRev1 = try revisionHex(at: env.fixture.mdPlanURL)
-            let htmlRev1 = try revisionHex(at: env.fixture.htmlReportURL)
-            let otherRev = try revisionHex(at: env.fixture.mdOtherURL)
-            let privateRev = try revisionHex(at: env.fixture.privateSecretURL)
+            let mdRev1 = try DocumentRevisionHasher.sha256Hex(data: Data(contentsOf: env.fixture.mdPlanURL))
+            let htmlRev1 = try DocumentRevisionHasher.sha256Hex(data: Data(contentsOf: env.fixture.htmlReportURL))
+            let otherRev = try DocumentRevisionHasher.sha256Hex(data: Data(contentsOf: env.fixture.mdOtherURL))
+            let privateRev = try DocumentRevisionHasher.sha256Hex(data: Data(contentsOf: env.fixture.privateSecretURL))
 
             let planDocID = DocumentID(libraryID: env.readWriteLibraryID, relativePath: "plans/migration.md")
             let htmlDocID = DocumentID(libraryID: env.readWriteLibraryID, relativePath: "reports/benchmark.html")
@@ -901,7 +781,7 @@ final class MCPFeedbackJourneyTests: XCTestCase {
             let rwIDString = env.readWriteLibraryID.uuidString
             let privateIDString = env.privateLibraryID.uuidString
 
-            try await withEmbeddedService(for: env.store) { service, client in
+            try await withEmbeddedService(for: env.store) { service, client, _ in
                 // 1. Private library (Off) matches unknown library error identically.
                 let privateGet = try await client.callTool("get_comments", arguments: [
                     "library_id": .string(privateIDString),
@@ -967,7 +847,7 @@ final class MCPFeedbackJourneyTests: XCTestCase {
                 // 4. Stale revision is denied with conflict + current_revision on both Markdown and HTML.
                 let updatedMDText = env.fixture.mdPlanText + "\nHuman edit after comment.\n"
                 _ = try writeUTF8(updatedMDText, to: "plans/migration.md", in: env.fixture.readWriteRoot)
-                let mdRev2 = try revisionHex(at: env.fixture.mdPlanURL)
+                let mdRev2 = try DocumentRevisionHasher.sha256Hex(data: Data(contentsOf: env.fixture.mdPlanURL))
                 XCTAssertNotEqual(mdRev1, mdRev2)
 
                 let staleMDReply = try await client.callTool("reply_to_comment", arguments: [
@@ -983,7 +863,7 @@ final class MCPFeedbackJourneyTests: XCTestCase {
 
                 let updatedHTMLText = env.fixture.htmlReportText.replacingOccurrences(of: "18ms", with: "12ms")
                 _ = try writeUTF8(updatedHTMLText, to: "reports/benchmark.html", in: env.fixture.readWriteRoot)
-                let htmlRev2 = try revisionHex(at: env.fixture.htmlReportURL)
+                let htmlRev2 = try DocumentRevisionHasher.sha256Hex(data: Data(contentsOf: env.fixture.htmlReportURL))
                 XCTAssertNotEqual(htmlRev1, htmlRev2)
 
                 let staleHTMLReply = try await client.callTool("reply_to_comment", arguments: [

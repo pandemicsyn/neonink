@@ -147,10 +147,6 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     public private(set) var activeLibraryRootURL: URL?
     public private(set) var activeContentRevision: String?
 
-    public var allowsContentJavaScript: Bool {
-        javaScriptPolicy.allowsContentJavaScript
-    }
-
     public var onStateChange: (@MainActor (IsolatedHTMLPreviewState) -> Void)?
     public var onBlockedNavigation: (@MainActor (String) -> Void)?
     package var onMissingAssets: (@MainActor (String, String) -> Void)?

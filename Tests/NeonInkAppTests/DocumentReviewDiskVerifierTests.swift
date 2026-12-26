@@ -6,28 +6,6 @@ import XCTest
 final class DocumentReviewDiskVerifierTests: XCTestCase {
     // MARK: - Helpers
 
-    private func makeTempDirectory(prefix: String = "DocumentReviewDiskVerifierTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func sha256(_ text: String) -> String {
-        DocumentRevisionHasher.sha256Hex(data: Data(text.utf8))
-    }
-
     private func assertUnavailableWithoutPathLeakage(
         _ result: LiveDiskVerificationResult,
         forbiddenSubstrings: [String],

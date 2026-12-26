@@ -159,10 +159,7 @@ struct BetaUpdateSchedulePolicyTests {
 @Suite("GentleUpdateReminders")
 struct GentleUpdateReminderTests {
     @Test
-    func `Defers ordinary scheduled updates to gentle UI and lets Sparkle handle critical updates immediately`() {
-        #expect(!GentleUpdateReminderPolicy.shouldSparkleHandleScheduledUpdate(isCriticalUpdate: false))
-        #expect(GentleUpdateReminderPolicy.shouldSparkleHandleScheduledUpdate(isCriticalUpdate: true))
-
+    func `Builds gentle reminder only when Sparkle defers showing the update`() {
         let gentle = GentleUpdateReminderPolicy.nextReminder(
             handleShowingUpdate: false,
             version: "1.0.0-beta.2",
@@ -222,25 +219,20 @@ struct GentleUpdateReminderTests {
 @Suite("WhatsNewReleaseNotesAndPrompt")
 struct WhatsNewTests {
     @Test
-    func `Compares release versions and formats display labels`() {
-        let beta1 = ReleaseVersion(parsing: "1.0.0-beta.1")
-        let beta2 = ReleaseVersion(parsing: "1.0.0-beta.2")
-        let rc1 = ReleaseVersion(parsing: "1.0.0-rc.1")
-        let stable = ReleaseVersion(parsing: "1.0.0")
-        let patch = ReleaseVersion(parsing: "1.0.1-beta.1")
+    func `Compares release versions and formats display labels`() throws {
+        let beta1 = try #require(ReleaseVersion(parsing: "1.0.0-beta.1"))
+        let beta2 = try #require(ReleaseVersion(parsing: "1.0.0-beta.2"))
+        let rc1 = try #require(ReleaseVersion(parsing: "1.0.0-rc.1"))
+        let stable = try #require(ReleaseVersion(parsing: "1.0.0"))
+        let patch = try #require(ReleaseVersion(parsing: "1.0.1-beta.1"))
 
-        #expect(beta1 != nil)
-        #expect(beta2 != nil)
-        #expect(rc1 != nil)
-        #expect(stable != nil)
-        #expect(patch != nil)
-        #expect(beta1! < beta2!)
-        #expect(beta2! < rc1!)
-        #expect(rc1! < stable!)
-        #expect(stable! < patch!)
-        #expect(beta1?.displayLabel == "1.0 beta 1")
-        #expect(stable?.displayLabel == "1.0")
-        #expect(patch?.displayLabel == "1.0.1 beta 1")
+        #expect(beta1 < beta2)
+        #expect(beta2 < rc1)
+        #expect(rc1 < stable)
+        #expect(stable < patch)
+        #expect(beta1.displayLabel == "1.0 beta 1")
+        #expect(stable.displayLabel == "1.0")
+        #expect(patch.displayLabel == "1.0.1 beta 1")
     }
 
     @Test

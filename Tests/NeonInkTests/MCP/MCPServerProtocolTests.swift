@@ -42,50 +42,6 @@ final class MCPServerProtocolTests: XCTestCase {
         return client
     }
 
-    private func makeStatelessPOST(
-        id: Int,
-        method: String,
-        params: [String: MCP.Value] = [:],
-        protocolVersion: String? = MCP.Version.v2026_07_28,
-        headerProtocolVersion: String? = MCP.Version.v2026_07_28
-    ) throws -> MCP.HTTPRequest {
-        var params = params
-        if let protocolVersion {
-            params["_meta"] = .object([
-                MCP.MetaKey.protocolVersion: .string(protocolVersion),
-                MCP.MetaKey.clientCapabilities: .object([:])
-            ])
-        }
-        let body: MCP.Value = .object([
-            "jsonrpc": .string("2.0"),
-            "id": .int(id),
-            "method": .string(method),
-            "params": .object(params)
-        ])
-        var headers: [String: String] = [
-            MCP.HTTPHeaderName.contentType: "application/json",
-            MCP.HTTPHeaderName.accept: "application/json, text/event-stream",
-            MCP.HTTPHeaderName.mcpMethod: method
-        ]
-        if let headerProtocolVersion {
-            headers[MCP.HTTPHeaderName.protocolVersion] = headerProtocolVersion
-        }
-        let targetName: String? = switch method {
-        case MCP.CallTool.name: params["name"]?.stringValue
-        case MCP.ReadResource.name: params["uri"]?.stringValue
-        default: nil
-        }
-        if let targetName {
-            headers[MCP.HTTPHeaderName.mcpName] = targetName
-        }
-        return MCP.HTTPRequest(
-            method: "POST",
-            headers: headers,
-            body: try JSONEncoder().encode(body),
-            path: "/mcp"
-        )
-    }
-
     private func decodeHTTPJSON(_ response: MCP.HTTPResponse) throws -> [String: MCP.Value] {
         let data = try XCTUnwrap(response.bodyData, "Expected non-empty HTTP JSON body.")
         let decoded = try JSONDecoder().decode(MCP.Value.self, from: data)

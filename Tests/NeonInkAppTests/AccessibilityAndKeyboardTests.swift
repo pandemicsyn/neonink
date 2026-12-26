@@ -30,25 +30,6 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         }
     }
 
-    private func makeSnapshot(width: Int = 360, height: Int = 180, scale: CGFloat = 2.0) throws -> MermaidSnapshot {
-        let pxW = max(1, Int((CGFloat(width) * scale).rounded()))
-        let pxH = max(1, Int((CGFloat(height) * scale).rounded()))
-        var bytes = [UInt8](repeating: 210, count: pxW * pxH * 4)
-        let ctx = try XCTUnwrap(CGContext(
-            data: &bytes,
-            width: pxW,
-            height: pxH,
-            bitsPerComponent: 8,
-            bytesPerRow: pxW * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        let cgImage = try XCTUnwrap(ctx.makeImage())
-        return try XCTUnwrap(
-            MermaidSnapshot(cgImage: cgImage, intrinsicSize: CGSize(width: width, height: height), scale: scale)
-        )
-    }
-
     private func makeTempDir(prefix: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)

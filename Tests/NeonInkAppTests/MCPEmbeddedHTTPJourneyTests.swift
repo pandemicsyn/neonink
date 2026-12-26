@@ -9,35 +9,7 @@ import XCTest
 /// across window-closed background running, live reader inspection, permission updates,
 /// and app quit/relaunch lifecycles with isolated synthetic temp fixtures.
 @MainActor
-final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
-    private func startEmbeddedService(
-        for store: AppStore
-    ) async throws -> (service: MCPHTTPService, client: LoopbackMCPClient, token: String) {
-        let token = LoopbackMCPClient.makeBearerToken()
-        XCTAssertGreaterThanOrEqual(token.utf8.count, 32)
-        let service = MCPHTTPService(handler: store.makeMCPToolHandler(), token: token)
-        let port = try await service.start(port: 0)
-        XCTAssertGreaterThan(port, 0)
-        return (service, LoopbackMCPClient(port: port, token: token), token)
-    }
-
-    private func withEmbeddedService<T>(
-        for store: AppStore,
-        body: @MainActor (MCPHTTPService, LoopbackMCPClient, String) async throws -> T
-    ) async throws -> T {
-        let (service, client, token) = try await startEmbeddedService(for: store)
-        do {
-            let result = try await body(service, client, token)
-            client.invalidate()
-            await service.stop()
-            return result
-        } catch {
-            client.invalidate()
-            await service.stop()
-            throw error
-        }
-    }
-
+final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
     private func assertEndpointRefused(port: Int, token: String, file: StaticString = #filePath, line: UInt = #line) async {
         let probe = LoopbackMCPClient(port: port, token: token)
         defer { probe.invalidate() }
@@ -55,7 +27,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
 
     private struct CanonicalFixture {
         let baseDir: URL
-        let appSupportDir: URL
         let stateURL: URL
         let privateRoot: URL
         let sharedRoot: URL
@@ -150,7 +121,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         let reportURL = canonicalSharedRoot.appendingPathComponent("reports/benchmark.html", isDirectory: false)
         return CanonicalFixture(
             baseDir: baseDir,
-            appSupportDir: canonicalAppSupport,
             stateURL: stateURL,
             privateRoot: canonicalPrivateRoot,
             sharedRoot: canonicalSharedRoot,
@@ -161,17 +131,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
     }
 
     // MARK: - Helpers
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
 
     private func makeAppStore(stateURL: URL) throws -> (store: AppStore, reviewStore: ReviewInboxStore) {
         let persistence = PersistenceStore(fileURL: stateURL)
@@ -185,42 +144,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         return (store, reviewStore)
     }
 
-    private func shutdownAppStore(_ store: AppStore) async {
-        store.saveImmediately()
-        store.shutdownMonitoring()
-        await store.changeMonitor.shutdown()
-    }
-
-    private func flushDocumentWork(_ store: AppStore) async {
-        for _ in 0..<6 {
-            let load = store.loadTask
-            await load?.value
-            let render = store.renderTask
-            await render?.value
-            let markRead = store.markReadTask
-            await markRead?.value
-            if store.loadTask == nil || (store.loadTask == load && store.renderTask == render && store.markReadTask == markRead) {
-                break
-            }
-        }
-    }
-
-    private func waitUntil(
-        timeoutSeconds: TimeInterval = 5.0,
-        pollIntervalMilliseconds: Int = 20,
-        condition: @escaping @MainActor () async -> Bool
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while Date() < deadline {
-            if await condition() {
-                return true
-            }
-            try? await Task.sleep(for: .milliseconds(pollIntervalMilliseconds))
-        }
-        return await condition()
-    }
-
-    private func directorySnapshot(at root: URL) throws -> [String: Data] {
+    private func canonicalDirectorySnapshot(at root: URL) throws -> [String: Data] {
         var result: [String: Data] = [:]
         let enumerator = FileManager.default.enumerator(
             at: root,
@@ -240,38 +164,14 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         return result
     }
 
-    private func assertNoMetadataLeaked(inside roots: [URL], file: StaticString = #filePath, line: UInt = #line) throws {
-        for root in roots {
-            let topEntries = try FileManager.default.contentsOfDirectory(atPath: root.path)
-            XCTAssertFalse(topEntries.contains("MCP"), "MCP metadata leaked into \(root.path)", file: file, line: line)
-            XCTAssertFalse(topEntries.contains("Review"), "Review metadata leaked into \(root.path)", file: file, line: line)
-            XCTAssertFalse(topEntries.contains("state.json"), "state.json leaked into \(root.path)", file: file, line: line)
-            XCTAssertFalse(topEntries.contains("search.sqlite"), "search.sqlite leaked into \(root.path)", file: file, line: line)
-
-            let enumerator = FileManager.default.enumerator(atPath: root.path)
-            while let relPath = enumerator?.nextObject() as? String {
-                let last = (relPath as NSString).lastPathComponent
-                XCTAssertFalse(
-                    last.hasPrefix(".neonink-tmp-"),
-                    "Temporary staging file leaked into \(root.path): \(relPath)",
-                    file: file,
-                    line: line
-                )
-            }
-        }
-    }
-
     private func bootstrapBaselinedWorkspace(
-        prefix: String,
-        grantSharedReadWrite: Bool = true
+        fixture: CanonicalFixture
     ) async throws -> (
-        fixture: CanonicalFixture,
         store: AppStore,
         reviewStore: ReviewInboxStore,
         privateLibraryID: UUID,
         sharedLibraryID: UUID
     ) {
-        let fixture = try makeCanonicalFixture(prefix: prefix)
         let (store, reviewStore) = try makeAppStore(stateURL: fixture.stateURL)
         store.restoreOnLaunch()
         await store.restoreOnLaunchTask?.value
@@ -289,10 +189,22 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         }
         XCTAssertTrue(baselined, "Initial baselines must complete for both libraries.")
 
-        if grantSharedReadWrite {
-            XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: sharedLibraryID))
-        }
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: sharedLibraryID))
         XCTAssertEqual(store.mcpAccessLevel(for: privateLibraryID), .off)
+        return (store, reviewStore, privateLibraryID, sharedLibraryID)
+    }
+
+    private func bootstrapBaselinedWorkspace(
+        prefix: String
+    ) async throws -> (
+        fixture: CanonicalFixture,
+        store: AppStore,
+        reviewStore: ReviewInboxStore,
+        privateLibraryID: UUID,
+        sharedLibraryID: UUID
+    ) {
+        let fixture = try makeCanonicalFixture(prefix: prefix)
+        let (store, reviewStore, privateLibraryID, sharedLibraryID) = try await bootstrapBaselinedWorkspace(fixture: fixture)
         XCTAssertTrue(store.reviewInboxEntries.isEmpty)
 
         return (fixture, store, reviewStore, privateLibraryID, sharedLibraryID)
@@ -379,8 +291,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
             XCTAssertEqual(metadata.session?.url, sessionURL, file: file, line: line)
         }
     }
-
-    // MARK: - 1. Full Embedded HTTP Journey (Window Closed -> Live Reader Diff -> HTML Re-Review -> Quit & Relaunch)
 
     func testCommandLineParity() async throws {
         let workspace = try await bootstrapBaselinedWorkspace(prefix: "CLIJourney")
@@ -482,11 +392,13 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         }
     }
 
+    // MARK: - 1. Full Embedded HTTP Journey (Window Closed -> Live Reader Diff -> HTML Re-Review -> Quit & Relaunch)
+
     func testEmbeddedHTTPAppStoreReadyWhenJourney() async throws {
         let fixture = try makeCanonicalFixture(prefix: "MCPEmbeddedHTTPJourney")
         defer { try? FileManager.default.removeItem(at: fixture.baseDir) }
 
-        let privateSnapshotBefore = try directorySnapshot(at: fixture.privateRoot)
+        let privateSnapshotBefore = try canonicalDirectorySnapshot(at: fixture.privateRoot)
         let initialPlanBytes = try Data(contentsOf: fixture.planURL)
         let initialPlanRevision = DocumentRevisionHasher.sha256Hex(data: initialPlanBytes)
 
@@ -728,7 +640,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
             let backlinkSources = try XCTUnwrap(backlinks.payload["backlinks"]?.arrayValue)
                 .compactMap { $0.objectValue?["source_path"]?.stringValue }
             XCTAssertEqual(backlinkSources, ["index.md"])
-            XCTAssertEqual(backlinks.payload["target_revision"]?.stringValue, SearchRecord.contentRevision(for: fixture.initialPlanText))
+            XCTAssertEqual(backlinks.payload["target_revision"]?.stringValue, DocumentRevisionHasher.sha256Hex(data: Data(fixture.initialPlanText.utf8)))
             XCTAssertEqual(backlinks.payload["incomplete"]?.boolValue, false)
             let entry = try XCTUnwrap(backlinks.payload["backlinks"]?.arrayValue?.first?.objectValue)
             XCTAssertEqual(entry["source_revision"]?.stringValue?.count, 64)
@@ -1244,7 +1156,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         await shutdownAppStore(store2)
         store2ShutDown = true
 
-        XCTAssertEqual(try directorySnapshot(at: fixture.privateRoot), privateSnapshotBefore)
+        XCTAssertEqual(try canonicalDirectorySnapshot(at: fixture.privateRoot), privateSnapshotBefore)
         try assertNoMetadataLeaked(inside: [fixture.privateRoot, fixture.sharedRoot])
     }
 
@@ -1254,7 +1166,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         let fixture = try makeCanonicalFixture(prefix: "MCPEmbeddedPermissionsAndRelaunch")
         defer { try? FileManager.default.removeItem(at: fixture.baseDir) }
 
-        let privateSnapshotBefore = try directorySnapshot(at: fixture.privateRoot)
+        let privateSnapshotBefore = try canonicalDirectorySnapshot(at: fixture.privateRoot)
         let htmlV1 = "<!doctype html><html><head><title>Bench v1</title></head><body><p>p99: 15ms</p></body></html>\n"
         let htmlV2 = "<!doctype html><html><head><title>Bench v2</title></head><body><p>p99: 7ms</p></body></html>\n"
 
@@ -1265,22 +1177,8 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         let session1Token: String
 
         do {
-            let (store1, reviewStore1) = try makeAppStore(stateURL: fixture.stateURL)
-            store1.restoreOnLaunch()
-            await store1.restoreOnLaunchTask?.value
-
-            let privateLib = try XCTUnwrap(store1.addLibrary(url: fixture.privateRoot, customName: "Private Vault"))
-            let sharedLib = try XCTUnwrap(store1.addLibrary(url: fixture.sharedRoot, customName: "Shared Workspace"))
-            sharedLibraryID = sharedLib.id
-
-            let baselined = await waitUntil {
-                guard store1.scanningLibraryIDs.isEmpty else { return false }
-                let privState = await reviewStore1.libraryState(for: privateLib.id)
-                let sharedState = await reviewStore1.libraryState(for: sharedLibraryID)
-                return privState?.isBaselined == true && sharedState?.isBaselined == true
-            }
-            XCTAssertTrue(baselined)
-            XCTAssertTrue(store1.setMCPAccessLevel(.readWrite, for: sharedLibraryID))
+            let (store1, reviewStore1, _, bootstrappedSharedID) = try await bootstrapBaselinedWorkspace(fixture: fixture)
+            sharedLibraryID = bootstrappedSharedID
 
             let (service1, client1, token1) = try await startEmbeddedService(for: store1)
             session1Port = try XCTUnwrap(client1.endpoint.port)
@@ -1502,7 +1400,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         XCTAssertTrue(v2PersistedPending, "Updated HTML v2 must remain pending review across quit and relaunch.")
 
         await shutdownAppStore(store3)
-        XCTAssertEqual(try directorySnapshot(at: fixture.privateRoot), privateSnapshotBefore)
+        XCTAssertEqual(try canonicalDirectorySnapshot(at: fixture.privateRoot), privateSnapshotBefore)
         try assertNoMetadataLeaked(inside: [fixture.privateRoot, fixture.sharedRoot])
     }
 
@@ -1517,7 +1415,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         let reviewStore1 = workspace.reviewStore
         let sharedLibraryID = workspace.sharedLibraryID
         let sharedIDString = sharedLibraryID.uuidString
-        let privateSnapshotBefore = try directorySnapshot(at: fixture.privateRoot)
+        let privateSnapshotBefore = try canonicalDirectorySnapshot(at: fixture.privateRoot)
 
         let archiveID = DocumentID(libraryID: sharedLibraryID, relativePath: "notes/archive.md")
         let personalNewMDID = DocumentID(libraryID: sharedLibraryID, relativePath: "notes/personal-new.md")
@@ -1812,7 +1710,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         }
 
         await shutdownAppStore(store2)
-        XCTAssertEqual(try directorySnapshot(at: fixture.privateRoot), privateSnapshotBefore)
+        XCTAssertEqual(try canonicalDirectorySnapshot(at: fixture.privateRoot), privateSnapshotBefore)
         try assertNoMetadataLeaked(inside: [fixture.privateRoot, fixture.sharedRoot])
     }
 
@@ -1827,7 +1725,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         let reviewStore1 = workspace.reviewStore
         let sharedLibraryID = workspace.sharedLibraryID
         let sharedIDString = sharedLibraryID.uuidString
-        let privateSnapshotBefore = try directorySnapshot(at: fixture.privateRoot)
+        let privateSnapshotBefore = try canonicalDirectorySnapshot(at: fixture.privateRoot)
 
         let diskDocID = DocumentID(libraryID: sharedLibraryID, relativePath: "plans/on-disk-draft.md")
         let diskHTMLID = DocumentID(libraryID: sharedLibraryID, relativePath: "reports/on-disk-report.html")
@@ -2006,7 +1904,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         XCTAssertNil(htmlStateAfterRelaunch.submissionMetadata)
 
         await shutdownAppStore(store2)
-        XCTAssertEqual(try directorySnapshot(at: fixture.privateRoot), privateSnapshotBefore)
+        XCTAssertEqual(try canonicalDirectorySnapshot(at: fixture.privateRoot), privateSnapshotBefore)
         try assertNoMetadataLeaked(inside: [fixture.privateRoot, fixture.sharedRoot])
     }
 
@@ -2021,7 +1919,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         let reviewStore1 = workspace.reviewStore
         let sharedLibraryID = workspace.sharedLibraryID
         let sharedIDString = sharedLibraryID.uuidString
-        let privateSnapshotBefore = try directorySnapshot(at: fixture.privateRoot)
+        let privateSnapshotBefore = try canonicalDirectorySnapshot(at: fixture.privateRoot)
 
         let rolloutID = DocumentID(libraryID: sharedLibraryID, relativePath: "plans/rollout-meta.md")
         let benchID = DocumentID(libraryID: sharedLibraryID, relativePath: "reports/claude-bench.html")
@@ -2329,7 +2227,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
         await shutdownAppStore(store2)
         store2ShutDown = true
 
-        XCTAssertEqual(try directorySnapshot(at: fixture.privateRoot), privateSnapshotBefore)
+        XCTAssertEqual(try canonicalDirectorySnapshot(at: fixture.privateRoot), privateSnapshotBefore)
         try assertNoMetadataLeaked(inside: [fixture.privateRoot, fixture.sharedRoot])
     }
 }

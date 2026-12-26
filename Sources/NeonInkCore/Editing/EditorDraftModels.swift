@@ -117,28 +117,6 @@ public struct EditorDraft: Codable, Equatable, Sendable {
         self.relocatedFrom = relocatedFrom
     }
 
-    /// Strictly decodes `baseRawData` via `SourceTextCodec.decode`.
-    public func decodeBase() -> (editorText: String, profile: SourceEncodingProfile)? {
-        SourceTextCodec.decode(baseRawData)
-    }
-
-    /// Re-encodes `editedText` back to raw bytes using a previously decoded `baseEditorText`,
-    /// `baseRawData`, and `encodingProfile`, avoiding redundant UTF-8 decoding of `baseRawData`.
-    public func encodedBytes(baseEditorText: String) -> Data {
-        SourceTextCodec.encode(
-            editedText: editedText,
-            baseEditorText: baseEditorText,
-            baseRawData: baseRawData,
-            profile: encodingProfile
-        )
-    }
-
-    /// Returns `true` when `editedText` differs from a previously decoded `baseEditorText`
-    /// at the exact UTF-8 byte level, avoiding redundant UTF-8 decoding of `baseRawData`.
-    public func hasUnsavedTextChanges(againstBaseEditorText baseEditorText: String) -> Bool {
-        !SourceTextCodec.utf8BytesEqual(editedText, baseEditorText)
-    }
-
     private enum CodingKeys: String, CodingKey {
         case schemaVersion
         case documentID

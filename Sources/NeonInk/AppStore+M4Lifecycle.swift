@@ -68,7 +68,7 @@ extension AppStore {
 
         if let saved { pendingEditorSaves[documentID] = saved }
         if currentDocumentID == documentID {
-            reloadCurrentDocumentPreservingAnchor(for: documentID, expectedRevision: nil)
+            reloadCurrentDocumentPreservingAnchor(for: documentID)
         }
 
         humanSavePendingDirtyPaths[libraryID, default: []].insert(documentID.relativePath)
@@ -166,11 +166,6 @@ extension AppStore {
                 && recreated.isEmpty
                 && renames.isEmpty
         }
-    }
-
-    func handleAgentFeedbackChange(for documentID: DocumentID) async {
-        guard currentDocumentID == documentID else { return }
-        await documentReview.refresh()
     }
 
     /// Reconciles delta changes from a successful library snapshot across `RevisionReviewStore`,
@@ -452,7 +447,14 @@ extension AppStore {
         }
         let renameDestinations = Set(renames.values)
         let deleted = Set(reconciliation.removed.filter { docID in
-            docID.libraryID == libraryID && !isRelativePathExcluded(docID.relativePath, exclusions: activeExclusions)
+            docID.libraryID == libraryID && (
+                activeExclusions.isEmpty
+                    || !LibraryFileSystem.isPathExcluded(
+                        relativePath: docID.relativePath,
+                        exclusions: activeExclusions,
+                        isDirectory: false
+                    )
+            )
         })
         let changed = Set(reconciliation.modified.filter { $0.libraryID == libraryID })
         let added = Set(reconciliation.added.filter {
@@ -464,19 +466,6 @@ extension AppStore {
             changed: changed,
             added: added
         )
-    }
-
-    private static func isRelativePathExcluded(_ relativePath: String, exclusions: [String]) -> Bool {
-        guard !exclusions.isEmpty else { return false }
-        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        var ancestor = ""
-        for component in components.dropLast() {
-            ancestor = ancestor.isEmpty ? component : "\(ancestor)/\(component)"
-            if LibraryFileSystem.isPathExcluded(relativePath: ancestor, exclusions: exclusions, isDirectory: true) {
-                return true
-            }
-        }
-        return LibraryFileSystem.isPathExcluded(relativePath: relativePath, exclusions: exclusions, isDirectory: false)
     }
 
     private func buildAnnotationReconciliationPlan(
@@ -751,10 +740,6 @@ extension AppStore {
         return maxObserved == UInt64.max ? UInt64.max : maxObserved + 1
     }
 
-    /// Applies batch deletions, temporary-deletion tombstones, exact-revision restorations,
-    /// destination overwrite protection, acyclic rename chains, and disjoint rename cycles/swaps
-    /// (`A <-> B`) to `PrivateNoteStore` or `SharedCommentStore` atomically without temporary
-    /// staging paths or intermediate on-disk states.
     private func reconcileAnnotationStore(
         plan: AnnotationReconciliationPlan,
         isCurrent: @MainActor () -> Bool,

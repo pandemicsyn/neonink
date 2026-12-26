@@ -128,7 +128,7 @@ public struct MCPReviewQueue: Sendable {
             requestedAt: requestedAt,
             metadata: metadata,
             isAutomatic: isAutomatic,
-            hooks: MCPFileAccess.TestHooks(),
+            hooks: PinnedFileAccess.TestHooks(),
             reauthorize: reauthorize
         )
     }
@@ -141,21 +141,21 @@ public struct MCPReviewQueue: Sendable {
         requestedAt: Date = Date(),
         metadata: ReviewSubmissionMetadata? = nil,
         isAutomatic: Bool = false,
-        hooks: MCPFileAccess.TestHooks,
+        hooks: PinnedFileAccess.TestHooks,
         reauthorize: () throws -> LibraryRecord
     ) throws -> VerifiedSubmissionResult {
-        _ = try MCPFileAccess.validateDocumentPath(path, exclusions: library.exclusions)
+        _ = try PinnedFileAccess.validateDocumentPath(path, exclusions: library.exclusions)
         let validatedRevision = try Self.validateRevision(expectedRevision)
         let normalizedMetadata = metadata.flatMap { $0.isEmpty ? nil : $0 }
 
         let result = try withExclusiveLock { () throws -> VerifiedSubmissionResult in
             let activeLibrary = try reauthorize()
-            let pinnedRoot = try MCPFileAccess.openPinnedRoot(
+            let pinnedRoot = try PinnedFileAccess.openPinnedRoot(
                 for: activeLibrary, expectedRootIdentity: activeLibrary.rootIdentity, hooks: hooks
             )
             defer { pinnedRoot.close() }
 
-            let inspected = try MCPFileAccess.inspectFileUnderPinnedRoot(
+            let inspected = try PinnedFileAccess.inspectFileUnderPinnedRoot(
                 pinnedRoot: pinnedRoot,
                 library: activeLibrary,
                 path: path,
@@ -563,43 +563,16 @@ public struct MCPReviewQueue: Sendable {
     /// Removes all pending requests and durable deduplication receipts for `libraryID`.
     /// Never accesses or modifies any user library directory.
     public func removeLibrary(_ libraryID: UUID) throws {
-        guard FileManager.default.fileExists(atPath: queueDirectoryURL.path) else {
-            return
-        }
-
-        try withExclusiveLock {
-            let fm = FileManager.default
-            let decoder = makeDecoder()
-
-            if let pendingNames = try? fm.contentsOfDirectory(atPath: pendingDirectoryURL.path) {
-                for name in pendingNames where name.hasSuffix(".json") {
-                    let fileURL = pendingDirectoryURL.appendingPathComponent(name, isDirectory: false)
-                    guard let data = try? Data(contentsOf: fileURL),
-                          let request = try? decoder.decode(MCPReviewRequest.self, from: data),
-                          request.libraryID == libraryID else {
-                        continue
-                    }
-                    try? fm.removeItem(at: fileURL)
-                }
-            }
-
-            if let ackNames = try? fm.contentsOfDirectory(atPath: acknowledgedDirectoryURL.path) {
-                for name in ackNames where name.hasSuffix(".json") {
-                    let fileURL = acknowledgedDirectoryURL.appendingPathComponent(name, isDirectory: false)
-                    guard let data = try? Data(contentsOf: fileURL),
-                          let receipt = try? decoder.decode(PersistedMCPReviewReceipt.self, from: data),
-                          receipt.libraryID == libraryID else {
-                        continue
-                    }
-                    try? fm.removeItem(at: fileURL)
-                }
-            }
-        }
+        try removeEntries { $0 == libraryID }
     }
 
     /// Removes all pending requests and durable deduplication receipts for any library outside
     /// `allowedLibraryIDs`. Never accesses or modifies any user library directory.
     public func pruneLibraries(keeping allowedLibraryIDs: Set<UUID>) throws {
+        try removeEntries { !allowedLibraryIDs.contains($0) }
+    }
+
+    private func removeEntries(where shouldRemoveLibrary: (UUID) -> Bool) throws {
         guard FileManager.default.fileExists(atPath: queueDirectoryURL.path) else {
             return
         }
@@ -613,7 +586,7 @@ public struct MCPReviewQueue: Sendable {
                     let fileURL = pendingDirectoryURL.appendingPathComponent(name, isDirectory: false)
                     guard let data = try? Data(contentsOf: fileURL),
                           let request = try? decoder.decode(MCPReviewRequest.self, from: data),
-                          !allowedLibraryIDs.contains(request.libraryID) else {
+                          shouldRemoveLibrary(request.libraryID) else {
                         continue
                     }
                     try? fm.removeItem(at: fileURL)
@@ -625,7 +598,7 @@ public struct MCPReviewQueue: Sendable {
                     let fileURL = acknowledgedDirectoryURL.appendingPathComponent(name, isDirectory: false)
                     guard let data = try? Data(contentsOf: fileURL),
                           let receipt = try? decoder.decode(PersistedMCPReviewReceipt.self, from: data),
-                          !allowedLibraryIDs.contains(receipt.libraryID) else {
+                          shouldRemoveLibrary(receipt.libraryID) else {
                         continue
                     }
                     try? fm.removeItem(at: fileURL)
@@ -644,7 +617,7 @@ public struct MCPReviewQueue: Sendable {
     // MARK: - On-Disk Validation (No Symlink Escapes)
 
     /// Validates that `request` still matches the live regular Markdown or HTML file on disk inside
-    /// `library`, reusing `MCPFileAccess`'s pinned root opening (rejecting swapped leaf/ancestor
+    /// `library`, reusing `PinnedFileAccess`'s pinned root opening (rejecting swapped leaf/ancestor
     /// symlinks), `F_GETPATH` containment checks, canonical on-disk path casing verification, and
     /// volume-aware case-insensitive exclusions.
     public static func validateOnDisk(
@@ -655,9 +628,9 @@ public struct MCPReviewQueue: Sendable {
             return .stale(currentDiskRevision: nil)
         }
 
-        let pinnedRoot: MCPFileAccess.PinnedRoot
+        let pinnedRoot: PinnedFileAccess.PinnedRoot
         do {
-            pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
+            pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
         } catch {
             return .libraryUnavailable
         }
@@ -669,7 +642,7 @@ public struct MCPReviewQueue: Sendable {
         }
 
         do {
-            let inspected = try MCPFileAccess.inspectFileUnderPinnedRoot(
+            let inspected = try PinnedFileAccess.inspectFileUnderPinnedRoot(
                 pinnedRoot: pinnedRoot,
                 library: library,
                 path: request.path
@@ -863,15 +836,15 @@ public struct MCPReviewQueue: Sendable {
         expectedRevision: String,
         in library: LibraryRecord
     ) -> String? {
-        let pinnedRoot: MCPFileAccess.PinnedRoot
+        let pinnedRoot: PinnedFileAccess.PinnedRoot
         do {
-            pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
+            pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
         } catch {
             return nil
         }
         defer { pinnedRoot.close() }
 
-        guard let inspected = try? MCPFileAccess.inspectFileUnderPinnedRoot(
+        guard let inspected = try? PinnedFileAccess.inspectFileUnderPinnedRoot(
                   pinnedRoot: pinnedRoot,
                   library: library,
                   path: validatedPath

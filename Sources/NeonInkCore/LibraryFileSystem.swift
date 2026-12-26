@@ -166,7 +166,6 @@ public extension LibraryFileSystem {
             }
         }
 
-        _ = isDirectory
         return false
     }
 

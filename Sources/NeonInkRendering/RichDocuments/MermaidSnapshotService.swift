@@ -125,12 +125,6 @@ public final class MermaidSnapshotService {
         if let job = jobsByKey[key], !job.isRendering { job.priority = priority }
     }
 
-    public func clearCaches(includeDisk: Bool = true) async {
-        memoryCache.removeAll()
-        memoryBytes = 0
-        if includeDisk { await diskCache?.clear() }
-    }
-
     public func invalidate() async {
         isInvalidated = true
         Array(waiterJobs.keys).forEach { retireWaiter(id: $0, outcome: .cancelled) }
@@ -143,7 +137,8 @@ public final class MermaidSnapshotService {
         scopeGenerations.removeAll()
         queuedJobs.removeAll()
         activeJob = nil
-        await clearCaches(includeDisk: false)
+        memoryCache.removeAll()
+        memoryBytes = 0
         await renderer.invalidate()
     }
 

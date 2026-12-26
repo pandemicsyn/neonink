@@ -196,13 +196,13 @@ public final class AppEditorController {
                 self?.discardDraft()
             },
             onSaveAfterConflictReview: { [weak self] in
-                self?.saveAfterConflictReview()
+                self?.startSave(isConflictReview: true)
             },
             onUseDiskVersion: { [weak self] in
                 self?.useDiskVersion()
             },
             onDismissStatusMessage: { [weak self] in
-                self?.dismissStatusMessage()
+                self?.session.dismissStatusMessage()
             }
         )
     }
@@ -1056,10 +1056,6 @@ public final class AppEditorController {
         }
     }
 
-    private func saveAfterConflictReview() {
-        startSave(isConflictReview: true)
-    }
-
     private func startDraftAction(
         requiresIdleSave: Bool,
         action: @escaping @MainActor (AppEditorController, UInt64) async -> Void
@@ -1133,10 +1129,6 @@ public final class AppEditorController {
                 controller.readerDraft = nil
             }
         }
-    }
-
-    private func dismissStatusMessage() {
-        session.dismissStatusMessage()
     }
 
     // MARK: - Private Coordination Helpers
@@ -1808,70 +1800,21 @@ public final class AppEditorController {
 
     // MARK: - Private Tracked Task Helpers
 
+    private func withTrackedTask<R>(_ slot: VoidTaskSlot, _ body: (inout TrackedTask<Void>) -> R) -> R {
+        switch slot {
+        case .open: return body(&openTask)
+        case .save: return body(&saveTask)
+        case .returnToReader: return body(&returnTask)
+        case .draftAction: return body(&draftActionTask)
+        case .refresh: return body(&refreshTask)
+        case .rename: return body(&renameTask)
+        case .draftProbe: return body(&draftProbeTask)
+        case .identityRefresh: return body(&identityRefreshTask)
+        }
+    }
+
     private func trackedTask(for slot: VoidTaskSlot) -> TrackedTask<Void> {
-        switch slot {
-        case .open: return openTask
-        case .save: return saveTask
-        case .returnToReader: return returnTask
-        case .draftAction: return draftActionTask
-        case .refresh: return refreshTask
-        case .rename: return renameTask
-        case .draftProbe: return draftProbeTask
-        case .identityRefresh: return identityRefreshTask
-        }
-    }
-
-    private func advanceTrackedTask(
-        _ slot: VoidTaskSlot,
-        documentID: DocumentID?,
-        libraryID: UUID?,
-        cancelExisting: Bool
-    ) -> UInt64 {
-        switch slot {
-        case .open:
-            return openTask.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
-        case .save:
-            return saveTask.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
-        case .returnToReader:
-            return returnTask.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
-        case .draftAction:
-            return draftActionTask.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
-        case .refresh:
-            return refreshTask.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
-        case .rename:
-            return renameTask.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
-        case .draftProbe:
-            return draftProbeTask.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
-        case .identityRefresh:
-            return identityRefreshTask.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
-        }
-    }
-
-    private func storeTrackedTask(_ slot: VoidTaskSlot, task: Task<Void, Never>, token: UInt64) {
-        switch slot {
-        case .open: openTask.store(task, token: token)
-        case .save: saveTask.store(task, token: token)
-        case .returnToReader: returnTask.store(task, token: token)
-        case .draftAction: draftActionTask.store(task, token: token)
-        case .refresh: refreshTask.store(task, token: token)
-        case .rename: renameTask.store(task, token: token)
-        case .draftProbe: draftProbeTask.store(task, token: token)
-        case .identityRefresh: identityRefreshTask.store(task, token: token)
-        }
-    }
-
-    @discardableResult
-    private func finishTrackedTask(_ slot: VoidTaskSlot, token: UInt64) -> Bool {
-        switch slot {
-        case .open: return openTask.finish(token: token)
-        case .save: return saveTask.finish(token: token)
-        case .returnToReader: return returnTask.finish(token: token)
-        case .draftAction: return draftActionTask.finish(token: token)
-        case .refresh: return refreshTask.finish(token: token)
-        case .rename: return renameTask.finish(token: token)
-        case .draftProbe: return draftProbeTask.finish(token: token)
-        case .identityRefresh: return identityRefreshTask.finish(token: token)
-        }
+        withTrackedTask(slot) { $0 }
     }
 
     private func startTrackedTask(
@@ -1882,22 +1825,19 @@ public final class AppEditorController {
         onFinish: (@MainActor (AppEditorController) -> Void)? = nil,
         operation: @escaping @MainActor (AppEditorController, UInt64) async -> Void
     ) {
-        let myToken = advanceTrackedTask(
-            slot,
-            documentID: documentID,
-            libraryID: libraryID,
-            cancelExisting: cancelExisting
-        )
+        let myToken = withTrackedTask(slot) {
+            $0.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
+        }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                if self.finishTrackedTask(slot, token: myToken) {
+                if self.withTrackedTask(slot, { $0.finish(token: myToken) }) {
                     onFinish?(self)
                 }
             }
             await operation(self, myToken)
         }
-        storeTrackedTask(slot, task: task, token: myToken)
+        withTrackedTask(slot) { $0.store(task, token: myToken) }
     }
 
     private func awaitSettled(

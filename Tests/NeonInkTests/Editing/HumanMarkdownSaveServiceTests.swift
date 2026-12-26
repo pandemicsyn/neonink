@@ -53,32 +53,6 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
 
     // MARK: - Helpers
 
-    @discardableResult
-    private func writeBytes(_ data: Data, relativePath: String, in root: URL? = nil) throws -> URL {
-        let base = root ?? libraryRoot!
-        let url = base.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: url, options: .atomic)
-        return url
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, relativePath: String, in root: URL? = nil) throws -> URL {
-        try writeBytes(Data(text.utf8), relativePath: relativePath, in: root)
-    }
-
-    private func sha256(_ data: Data) -> String {
-        DocumentRevisionHasher.sha256Hex(data: data)
-    }
-
-    private func allEntries(in root: URL) throws -> [String] {
-        let canonical = LibraryFileSystem.canonicalDirectoryURL(for: root)
-        return try FileManager.default.subpathsOfDirectory(atPath: canonical.path).sorted()
-    }
-
     private func statInfo(of url: URL) throws -> (dev: dev_t, ino: UInt64, mode: mode_t) {
         var st = stat()
         guard Darwin.lstat(url.path, &st) == 0 else {
@@ -94,23 +68,16 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         return DocumentWritePathGuard.isRootCaseInsensitive(rootFD: fd)
     }
 
-    private func markAsPackageDirectory(_ url: URL) throws {
-        var mutableURL = url
-        var values = URLResourceValues()
-        values.isPackage = true
-        try mutableURL.setResourceValues(values)
-    }
-
     // MARK: - Public API & Basic Save
 
     func testNeutralSaveResultRetainsMCPWireContractAndPrivateIdentity() throws {
         let lib = library!
         let original = Data("draft".utf8)
-        try writeBytes(original, relativePath: "plan.md")
+        try writeBytes(original, to: "plan.md", in: libraryRoot)
         let result: DocumentWriteResult = try HumanMarkdownSaveService.save(
             library: lib,
             path: "plan.md",
-            expectedRevision: sha256(original),
+            expectedRevision: DocumentRevisionHasher.sha256Hex(data: original),
             data: Data("edited".utf8),
             stateURL: stateURL,
             limits: DocumentWriteLimits(),
@@ -146,11 +113,11 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         let state = stateURL!
         let initial = Data("# Plan\n\nInitial draft.\n".utf8)
         let updated = Data("# Plan\n\nHuman edited draft.\n".utf8)
-        let fileURL = try writeBytes(initial, relativePath: "notes/plan.md")
+        let fileURL = try writeBytes(initial, to: "notes/plan.md", in: libraryRoot)
         XCTAssertEqual(Darwin.chmod(fileURL.path, 0o640), 0)
 
-        let initialRev = sha256(initial)
-        let updatedRev = sha256(updated)
+        let initialRev = DocumentRevisionHasher.sha256Hex(data: initial)
+        let updatedRev = DocumentRevisionHasher.sha256Hex(data: updated)
 
         let result = try saveRef(
             lib,
@@ -190,8 +157,8 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         let bom = Data([0xEF, 0xBB, 0xBF])
 
         let initial = bom + Data("# Title\r\nLine LF\nLine CR\rNo trailing newline".utf8)
-        let fileURL = try writeBytes(initial, relativePath: "notes/exact.md")
-        let rev1 = sha256(initial)
+        let fileURL = try writeBytes(initial, to: "notes/exact.md", in: libraryRoot)
+        let rev1 = DocumentRevisionHasher.sha256Hex(data: initial)
 
         // 1. Update preserving UTF-8 BOM, mixed CRLF/LF/CR endings, and omitted trailing newline.
         let mixedUpdated = bom + Data("# Title\r\nEdited LF\nKept CR\rStill no trailing newline".utf8)
@@ -204,7 +171,7 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
             reauthorize: { lib }
         )
         XCTAssertEqual(try Data(contentsOf: fileURL), mixedUpdated)
-        XCTAssertEqual(res1.revision, sha256(mixedUpdated))
+        XCTAssertEqual(res1.revision, DocumentRevisionHasher.sha256Hex(data: mixedUpdated))
         XCTAssertEqual(res1.byteCount, mixedUpdated.count)
         XCTAssertTrue(res1.diff.hasChanges)
 
@@ -272,8 +239,8 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         let lib = library!
         let state = stateURL!
         let original = Data([0xEF, 0xBB, 0xBF]) + Data("# Unchanged\r\nBody.\r\n".utf8)
-        let fileURL = try writeBytes(original, relativePath: "notes/noop.md")
-        let rev = sha256(original)
+        let fileURL = try writeBytes(original, to: "notes/noop.md", in: libraryRoot)
+        let rev = DocumentRevisionHasher.sha256Hex(data: original)
         let beforeStat = try statInfo(of: fileURL)
 
         let staged = OSAllocatedUnfairLock(initialState: false)
@@ -312,7 +279,7 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
 
         // Even on a no-op save, an external edit before pre-commit revalidation must still conflict.
         let external = Data("# Changed Externally\n".utf8)
-        let externalRev = sha256(external)
+        let externalRev = DocumentRevisionHasher.sha256Hex(data: external)
         XCTAssertThrowsError(
             try HumanMarkdownSaveService.saveInternal(
                 library: lib,
@@ -344,9 +311,9 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         let state = stateURL!
         let v1 = Data("# Notes\n\nVersion 1.\n".utf8)
         let v2 = Data("# Notes\n\nVersion 2 from agent.\n".utf8)
-        let v1Rev = sha256(v1)
-        let v2Rev = sha256(v2)
-        let fileURL = try writeBytes(v2, relativePath: "notes/plan.md")
+        let v1Rev = DocumentRevisionHasher.sha256Hex(data: v1)
+        let v2Rev = DocumentRevisionHasher.sha256Hex(data: v2)
+        let fileURL = try writeBytes(v2, to: "notes/plan.md", in: libraryRoot)
 
         XCTAssertThrowsError(
             try HumanMarkdownSaveService.save(
@@ -377,7 +344,7 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         let state = stateURL!
         let initialText = "# Spec\n\n## Status\nInitial.\n\n## Footer\nUntouched.\n"
         let initialData = Data(initialText.utf8)
-        let fileURL = try writeBytes(initialData, relativePath: "shared/spec.md")
+        let fileURL = try writeBytes(initialData, to: "shared/spec.md", in: libraryRoot)
         let outline = try MCPReadService.outline(library: lib, path: "shared/spec.md")
         let statusSectionID = try XCTUnwrap(outline.sections.first { $0.title == "Status" }?.sectionID)
 
@@ -638,7 +605,7 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
 
         let winner = try XCTUnwrap(winners.first)
         let loserConflict = try XCTUnwrap(conflicts.first)
-        let finalDiskRev = sha256(try Data(contentsOf: fileURL))
+        let finalDiskRev = DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: fileURL))
         XCTAssertEqual(winner.revision, finalDiskRev)
         XCTAssertEqual(loserConflict.reason, .revisionMismatch)
         XCTAssertEqual(loserConflict.expectedRevision, raceOutline.revision)
@@ -654,9 +621,9 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         let rootURL = libraryRoot!
         let initial = Data("# Plan\n\nInitial.\n".utf8)
         let external = Data("# Plan\n\nExternal writer committed during staging.\n".utf8)
-        let fileURL = try writeBytes(initial, relativePath: "plan.md")
-        let initialRev = sha256(initial)
-        let externalRev = sha256(external)
+        let fileURL = try writeBytes(initial, to: "plan.md", in: libraryRoot)
+        let initialRev = DocumentRevisionHasher.sha256Hex(data: initial)
+        let externalRev = DocumentRevisionHasher.sha256Hex(data: external)
         let sawTempFile = OSAllocatedUnfairLock(initialState: false)
 
         let hooks = MCPWriteHooks(
@@ -698,8 +665,8 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         let lib = library!
         let state = stateURL!
         let original = Data("# Rollback Test\n\nSafe original bytes.\n".utf8)
-        let fileURL = try writeBytes(original, relativePath: "notes/rollback.md")
-        let rev = sha256(original)
+        let fileURL = try writeBytes(original, to: "notes/rollback.md", in: libraryRoot)
+        let rev = DocumentRevisionHasher.sha256Hex(data: original)
 
         // 1. Failure after temp write before fsync
         XCTAssertThrowsError(
@@ -766,9 +733,9 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         let state = stateURL!
         let original = Data("# Note\n\nOriginal.\n".utf8)
         let altOriginal = Data("# Alternate\n\nMust stay untouched.\n".utf8)
-        let fileURL = try writeBytes(original, relativePath: "drafts/note.md")
-        let altFileURL = try writeBytes(altOriginal, relativePath: "drafts/note.md", in: altRoot)
-        let rev = sha256(original)
+        let fileURL = try writeBytes(original, to: "drafts/note.md", in: libraryRoot)
+        let altFileURL = try writeBytes(altOriginal, to: "drafts/note.md", in: altRoot)
+        let rev = DocumentRevisionHasher.sha256Hex(data: original)
 
         // 1. Unregistered before entry aborts before touching filesystem or probing existence.
         XCTAssertThrowsError(
@@ -931,34 +898,34 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         let state = stateURL!
 
         let existingMD = Data("# Valid\n".utf8)
-        let existingMDURL = try writeBytes(existingMD, relativePath: "notes/valid.md")
-        let validRev = sha256(existingMD)
+        let existingMDURL = try writeBytes(existingMD, to: "notes/valid.md", in: libraryRoot)
+        let validRev = DocumentRevisionHasher.sha256Hex(data: existingMD)
 
         let existingHTML = Data("<html><body>Report</body></html>\n".utf8)
-        let existingHTMLURL = try writeBytes(existingHTML, relativePath: "reports/bench.html")
-        let htmlRev = sha256(existingHTML)
+        let existingHTMLURL = try writeBytes(existingHTML, to: "reports/bench.html", in: libraryRoot)
+        let htmlRev = DocumentRevisionHasher.sha256Hex(data: existingHTML)
 
         let existingTXT = Data("Plain text.\n".utf8)
-        let existingTXTURL = try writeBytes(existingTXT, relativePath: "notes/plain.txt")
-        let txtRev = sha256(existingTXT)
+        let existingTXTURL = try writeBytes(existingTXT, to: "notes/plain.txt", in: libraryRoot)
+        let txtRev = DocumentRevisionHasher.sha256Hex(data: existingTXT)
 
         let excludedDoc = Data("# Private\n".utf8)
-        let excludedURL = try writeBytes(excludedDoc, relativePath: "private/secret.md")
-        let excludedRev = sha256(excludedDoc)
+        let excludedURL = try writeBytes(excludedDoc, to: "private/secret.md", in: libraryRoot)
+        let excludedRev = DocumentRevisionHasher.sha256Hex(data: excludedDoc)
 
         let bundleDoc = Data("# Bundle\n".utf8)
-        let bundleURL = try writeBytes(bundleDoc, relativePath: "Archive.bundle/note.md")
-        let bundleRev = sha256(bundleDoc)
+        let bundleURL = try writeBytes(bundleDoc, to: "Archive.bundle/note.md", in: libraryRoot)
+        let bundleRev = DocumentRevisionHasher.sha256Hex(data: bundleDoc)
 
         let customPkgDoc = Data("# CustomPkg\n".utf8)
-        let customPkgURL = try writeBytes(customPkgDoc, relativePath: "CustomPkg/note.md")
+        let customPkgURL = try writeBytes(customPkgDoc, to: "CustomPkg/note.md", in: libraryRoot)
         try markAsPackageDirectory(libraryRoot.appendingPathComponent("CustomPkg", isDirectory: true))
-        let customPkgRev = sha256(customPkgDoc)
+        let customPkgRev = DocumentRevisionHasher.sha256Hex(data: customPkgDoc)
 
         // Outside target for symlink escape checks
         let outsideMD = Data("# Outside Secret\n".utf8)
-        let outsideFileURL = try writeBytes(outsideMD, relativePath: "secret.md", in: outsideRoot)
-        let outsideRev = sha256(outsideMD)
+        let outsideFileURL = try writeBytes(outsideMD, to: "secret.md", in: outsideRoot)
+        let outsideRev = DocumentRevisionHasher.sha256Hex(data: outsideMD)
 
         // Symlink leaf inside library
         let leafLinkURL = libraryRoot.appendingPathComponent("notes/link.md", isDirectory: false)
@@ -1175,8 +1142,8 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         let lib = library!
         let state = stateURL!
         let initial = Data("# Journal\n\n## Sunday\nQuiet reading.\n".utf8)
-        let fileURL = try writeBytes(initial, relativePath: "journal/sunday.md")
-        let initialRev = sha256(initial)
+        let fileURL = try writeBytes(initial, to: "journal/sunday.md", in: libraryRoot)
+        let initialRev = DocumentRevisionHasher.sha256Hex(data: initial)
 
         // Persist library in app state with NO MCP grants (private library).
         let persistence = PersistenceStore(fileURL: state)
@@ -1283,14 +1250,14 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         let caseInsensitive = isCaseInsensitiveVolume(for: libraryRoot)
 
         let migrationInitial = Data("# Migration\n\nInitial.\n".utf8)
-        let migrationURL = try writeBytes(migrationInitial, relativePath: "Plans/Migration.md")
-        let migrationRev = sha256(migrationInitial)
+        let migrationURL = try writeBytes(migrationInitial, to: "Plans/Migration.md", in: libraryRoot)
+        let migrationRev = DocumentRevisionHasher.sha256Hex(data: migrationInitial)
 
         let cafeInitial = Data("# Cafe\n\nEspresso.\n".utf8)
         let cafeNFDPath = "Plans/Cafe\u{0301}.md"
         let cafeNFCPath = "Plans/Caf\u{00E9}.md"
-        _ = try writeBytes(cafeInitial, relativePath: cafeNFDPath)
-        let cafeRev = sha256(cafeInitial)
+        _ = try writeBytes(cafeInitial, to: cafeNFDPath, in: libraryRoot)
+        let cafeRev = DocumentRevisionHasher.sha256Hex(data: cafeInitial)
 
         let plansDir = libraryRoot.appendingPathComponent("Plans", isDirectory: true)
         let originalCafeEntry = try XCTUnwrap(
@@ -1360,8 +1327,8 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         let lib = library!
         let state = stateURL!
         let initialMD = "# Plan\n\n## Rollout\nStep 1.\n"
-        let mdURL = try writeUTF8(initialMD, relativePath: "docs/plan.md")
-        let mdRev = sha256(Data(initialMD.utf8))
+        let mdURL = try writeUTF8(initialMD, to: "docs/plan.md", in: libraryRoot)
+        let mdRev = DocumentRevisionHasher.sha256Hex(data: Data(initialMD.utf8))
 
         // Full-file Markdown replacement via MCPWriteService MUST still be rejected in both preview and commit modes.
         for preview in [true, false] {
@@ -1404,8 +1371,8 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: mdURL, encoding: .utf8), "# Plan\n\n## Rollout\nStep 1 and Step 2.\n")
 
         let initialHTML = "<html><body><h1>v1</h1></body></html>\n"
-        let htmlURL = try writeUTF8(initialHTML, relativePath: "docs/report.html")
-        let htmlRev = sha256(Data(initialHTML.utf8))
+        let htmlURL = try writeUTF8(initialHTML, to: "docs/report.html", in: libraryRoot)
+        let htmlRev = DocumentRevisionHasher.sha256Hex(data: Data(initialHTML.utf8))
         let htmlResult = try MCPWriteService.apply(
             library: lib,
             path: "docs/report.html",

@@ -71,10 +71,6 @@ public actor WikiImages {
         }
     }
 
-    func thumbnail(_ link: WikiLink) -> CGImage? {
-        display(link.href)?.image
-    }
-
     func display(_ href: String) -> AttachmentDisplay? {
         ICloudDrive.$current.withValue(drive) { resolve(href) }
     }

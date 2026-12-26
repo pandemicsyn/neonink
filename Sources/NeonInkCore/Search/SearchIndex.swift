@@ -16,10 +16,6 @@ public struct SearchRecord: Sendable, Equatable {
     var references: [String: [IndexedLinkReference]] = [:]
     var resolvedHrefs: [String: String] = [:]
 
-    public var documentID: DocumentID {
-        DocumentID(libraryID: libraryID, relativePath: relativePath)
-    }
-
     public init(
         libraryID: UUID,
         relativePath: String,
@@ -116,14 +112,6 @@ public actor SearchIndex {
         onSyncActivity = observer
     }
 
-    public static func defaultDatabaseURL() -> URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        return appSupport
-            .appendingPathComponent("NeonInk", isDirectory: true)
-            .appendingPathComponent("search.sqlite", isDirectory: false)
-    }
-
     public static func deleteDatabase(at databaseURL: URL) throws {
         try SearchDatabase.removeDatabaseFiles(at: databaseURL)
     }
@@ -176,15 +164,6 @@ public actor SearchIndex {
     public func delete(libraryID: UUID, relativePath: String) throws {
         try database.transaction {
             try erase(libraryID, relativePath)
-        }
-    }
-
-    public func delete(libraryID: UUID, relativePaths: [String]) throws {
-        guard !relativePaths.isEmpty else { return }
-        try database.transaction {
-            for relativePath in relativePaths {
-                try erase(libraryID, relativePath)
-            }
         }
     }
 

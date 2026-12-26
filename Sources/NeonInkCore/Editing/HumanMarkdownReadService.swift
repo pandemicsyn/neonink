@@ -288,80 +288,6 @@ public enum HumanMarkdownReadService {
         )
     }
 
-    /// Safely resolves the `(dev, ino)` identity of an existing regular Markdown file via pinned
-    /// descriptors without following symlinks or bypassing registration, root identity, or exclusions.
-    ///
-    /// Note: Post-save callers should prefer `DocumentWriteResult.filesystemIdentity` returned directly by
-    /// `HumanMarkdownSaveService.save(...)`, which is captured from the committed descriptor inside
-    /// the write lock and cannot race with a subsequent competing write.
-    public static func verifiedRegularFileIdentity(
-        library: LibraryRecord,
-        path: String,
-        reauthorize: @Sendable () throws -> LibraryRecord
-    ) -> FilesystemIdentity? {
-        guard let target = try? validateMarkdownTarget(path: path),
-              let liveLibrary = try? reauthorize(),
-              liveLibrary.id == library.id,
-              let pinnedLive = try? openPinnedAuthorizedRoot(for: liveLibrary, expectedLibraryID: library.id) else {
-            return nil
-        }
-        defer { pinnedLive.close() }
-
-        guard let liveRootIdentity = DocumentWritePathGuard.directoryIdentity(of: pinnedLive.fd) else {
-            return nil
-        }
-        let caseInsensitive = DocumentWritePathGuard.isRootCaseInsensitive(rootFD: pinnedLive.fd)
-
-        do {
-            try PinnedRootIdentityGuard.verifyBoundRootIdentity(
-                callerLibrary: library,
-                authorizedLibrary: liveLibrary,
-                pinnedRootFD: pinnedLive.fd,
-                expectedLibraryID: library.id
-            )
-            try verifyRootMatchesPinned(
-                library: library,
-                expectedLibraryID: library.id,
-                expectedRealPath: pinnedLive.realPath,
-                expectedIdentity: liveRootIdentity,
-                caseInsensitive: caseInsensitive
-            )
-            try DocumentWritePathGuard.enforceExclusions(
-                relativePath: target.relativePath,
-                components: target.components,
-                exclusions: library.exclusions,
-                caseInsensitive: caseInsensitive
-            )
-            try DocumentWritePathGuard.enforceExclusions(
-                relativePath: target.relativePath,
-                components: target.components,
-                exclusions: liveLibrary.exclusions,
-                caseInsensitive: caseInsensitive
-            )
-            guard let parentDir = try DocumentWritePathGuard.walkToParentDirectory(
-                rootFD: pinnedLive.fd,
-                target: target,
-                createMissing: false,
-                stopOnMissingForPreview: false
-            ) else {
-                return nil
-            }
-            defer { parentDir.close() }
-
-            var st = stat()
-            guard Darwin.fstatat(parentDir.fd, target.fileName, &st, AT_SYMLINK_NOFOLLOW) == 0,
-                  (st.st_mode & S_IFMT) == S_IFREG else {
-                return nil
-            }
-            return FilesystemIdentity(
-                systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
-                fileNumber: UInt64(st.st_ino)
-            )
-        } catch {
-            return nil
-        }
-    }
-
     // MARK: - Lightweight State Registration Decode & Cache
 
     private struct StateFileSignature: Equatable, Sendable {
@@ -507,7 +433,7 @@ public enum HumanMarkdownReadService {
         guard target.format == .markdown else {
             throw DocumentWriteError.unsupportedFileType(path: target.relativePath)
         }
-        if PinnedFileAccess.hasPackageAncestorComponent(target.components, includeLeaf: false) {
+        if DocumentPathUtilities.hasPackageAncestorComponent(target.components, includeLeaf: false) {
             throw DocumentWriteError.excludedPath(path: target.relativePath)
         }
         return target

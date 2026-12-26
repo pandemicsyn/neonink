@@ -5,92 +5,7 @@ import Foundation
 import XCTest
 
 @MainActor
-final class EditorRenameLifecycleTests: XCTestCase {
-    // MARK: - Helpers
-
-    private func makeTempDirectory(prefix: String = "NeonInkEditorRenameLifecycle") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func makeStore(
-        appSupportDir: URL,
-        libraries: [LibraryRecord],
-        currentDocument: DocumentID? = nil
-    ) throws -> (store: AppStore, persistence: PersistenceStore, reviewStore: ReviewInboxStore) {
-        let persistence = PersistenceStore(fileURL: appSupportDir.appendingPathComponent("state.json"))
-        try persistence.save(
-            AppStateSnapshot(
-                libraries: libraries,
-                selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
-                currentDocument: currentDocument,
-                appearance: .default,
-                libraryBaselines: [:]
-            )
-        )
-        let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
-        let store = AppStore(
-            persistence: persistence,
-            changeMonitor: LibraryChangeMonitor(),
-            reviewInboxStore: reviewStore,
-            autoLaunchRestore: false
-        )
-        return (store, persistence, reviewStore)
-    }
-
-    private func scanSnapshot(for library: LibraryRecord) async throws -> LibrarySnapshot {
-        let scanner = LibrarySnapshotScanner()
-        return try await scanner.scanSnapshot(for: library).get()
-    }
-
-    private func flushDocumentWork(_ store: AppStore) async {
-        for _ in 0..<6 {
-            let load = store.loadTask
-            await load?.value
-            let render = store.renderTask
-            await render?.value
-            let markRead = store.markReadTask
-            await markRead?.value
-            if store.loadTask == nil
-                || (store.loadTask == load && store.renderTask == render && store.markReadTask == markRead) {
-                break
-            }
-        }
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 5.0,
-        condition: @MainActor () -> Bool
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() {
-                return true
-            }
-            try? await Task.sleep(nanoseconds: 20_000_000)
-        }
-        return condition()
-    }
-
-    private func openAndLoad(_ docID: DocumentID, in store: AppStore) async {
-        store.openDocument(docID, recordHistory: false, userInitiated: true)
-        await flushDocumentWork(store)
-        store.sourceEditor.documentDidLoad()
-    }
-
+final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
     // MARK: - 1. Active Dirty Editor Rename With Pre-Existing Stale Draft
 
     func testActiveDirtyEditorRenameWithStaleDraftOnDiskRelocatesLatestOnceWithoutTouchingFile() async throws {
@@ -725,27 +640,11 @@ final class EditorRenameLifecycleTests: XCTestCase {
         let (store, persistence, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
 
-        let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
-        let releaseSave = DispatchSemaphore(value: 0)
-        defer { releaseSave.signal() }
-
-        let gatedSession = MarkdownEditorSession(
+        let (gatedSession, enteredStream, releaseSave) = makeGatedSaveSession(
             stateURL: persistence.fileURL,
-            draftStore: store.editorDraftStore,
-            draftDebounceNanoseconds: 10_000_000,
-            saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
-                enteredContinuation.yield()
-                _ = releaseSave.wait(timeout: .now() + 5)
-                return try HumanMarkdownSaveService.save(
-                    library: library,
-                    path: path,
-                    expectedRevision: expectedRevision,
-                    data: data,
-                    stateURL: stateURL,
-                    reauthorize: reauthorize
-                )
-            }
+            draftStore: store.editorDraftStore
         )
+        defer { releaseSave.signal() }
         store.sourceEditor = AppEditorController(store: store, session: gatedSession)
         let editor = store.sourceEditor
 

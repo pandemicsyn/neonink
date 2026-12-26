@@ -43,7 +43,7 @@ struct FolderContentsView: View {
                     Text("Checking files…")
                 } else if inventory == nil {
                     Text("Can’t list files here. Try Finder.")
-                } else if let inventory, let summary = Self.summaryText(for: inventory) {
+                } else if let inventory, let summary = Self.summaryText(count: inventory.count) {
                     Text(summary)
                         .foregroundStyle(colors.mutedText.swiftUIColor)
                 }
@@ -87,10 +87,6 @@ struct FolderContentsView: View {
                 loaded = context
             }
         }
-    }
-
-    static func summaryText(for inventory: FolderInventory) -> String? {
-        summaryText(count: inventory.count)
     }
 
     static func summaryText(count: Int?) -> String? {

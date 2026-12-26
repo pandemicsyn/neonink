@@ -24,8 +24,6 @@ struct ReviewInboxRowView: View {
     var location: String = ""
     let isKeyboardSelected: Bool
     let isOpenInReader: Bool
-    let emphasizeDisambiguation: Bool
-    let isDuplicateFileName: Bool
     let referenceDate: Date
     let colors: ThemePaletteColors
     let canOpenExternalURL: (URL) -> Bool
@@ -194,7 +192,7 @@ struct ReviewInboxRowView: View {
         .padding(.leading, contentIndent)
     }
 
-    // MARK: - Action Bar (Narrow-Width Safe via ViewThatFits)
+    // MARK: - Conversation Action
 
     private func conversationActionButton(for action: ReviewInboxConversationAction) -> some View {
         let presentation = resolvedConversationPresentation(for: action)

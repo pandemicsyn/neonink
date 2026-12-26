@@ -260,14 +260,6 @@ public enum FullTextSearchPresentation {
             return nil
         }
     }
-
-    public static func duplicateFileNames(in results: [SearchResultRowItem]) -> Set<String> {
-        var counts: [String: Int] = [:]
-        for item in results {
-            counts[item.fileName.lowercased(), default: 0] += 1
-        }
-        return Set(counts.filter { $0.value > 1 }.keys)
-    }
 }
 
 // MARK: - Backlinks Presentation
@@ -303,7 +295,6 @@ public struct BacklinkRowItem: Identifiable, Hashable, Sendable {
     public let contextSnippet: String?
     public let sourceHeading: String?
     public let sourceHeadingSlug: String?
-    public let occurrenceCount: Int
     public let isCrossLibrary: Bool
     public let isDuplicateFileName: Bool
 
@@ -320,7 +311,6 @@ public struct BacklinkRowItem: Identifiable, Hashable, Sendable {
         contextSnippet: String? = nil,
         sourceHeading: String? = nil,
         sourceHeadingSlug: String? = nil,
-        occurrenceCount: Int = 1,
         isCrossLibrary: Bool = false,
         isDuplicateFileName: Bool = false
     ) {
@@ -340,7 +330,6 @@ public struct BacklinkRowItem: Identifiable, Hashable, Sendable {
         self.contextSnippet = contextSnippet
         self.sourceHeading = sourceHeading
         self.sourceHeadingSlug = sourceHeadingSlug
-        self.occurrenceCount = max(1, occurrenceCount)
         self.isCrossLibrary = isCrossLibrary
         self.isDuplicateFileName = isDuplicateFileName
     }
@@ -357,7 +346,6 @@ public struct BacklinkSourceGroup: Identifiable, Hashable, Sendable {
     public let isCrossLibrary: Bool
     public let isDuplicateFileName: Bool
     public let mentions: [BacklinkRowItem]
-    public let totalOccurrences: Int
 
     public init(
         sourceDocumentID: DocumentID,
@@ -379,7 +367,6 @@ public struct BacklinkSourceGroup: Identifiable, Hashable, Sendable {
         self.isCrossLibrary = isCrossLibrary
         self.isDuplicateFileName = isDuplicateFileName
         self.mentions = mentions
-        self.totalOccurrences = mentions.reduce(0) { $0 + $1.occurrenceCount }
     }
 }
 
@@ -522,12 +509,6 @@ public struct LibraryExclusionsDraft: Equatable, Sendable {
         return patterns != normalizedOriginal
     }
 
-    /// Evaluates whether a library-relative path would be excluded by the draft patterns
-    /// using the shared `LibraryFileSystem.isPathExcluded` rules.
-    public func excludes(relativePath: String) -> Bool {
-        LibraryFileSystem.isPathExcluded(relativePath: relativePath, exclusions: patterns)
-    }
-
     public static func normalizePattern(_ raw: String) -> String {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while value.hasPrefix("./") {
@@ -640,25 +621,11 @@ public struct LibraryExclusionsDraft: Equatable, Sendable {
 public enum ReviewInboxReadState: String, Codable, Hashable, Sendable {
     case unread
     case read
-
-    public var displayName: String {
-        switch self {
-        case .unread: return "Unread"
-        case .read: return "Read"
-        }
-    }
 }
 
 public enum ReviewInboxReviewState: String, Codable, Hashable, Sendable {
     case needsReview
     case reviewed
-
-    public var displayName: String {
-        switch self {
-        case .needsReview: return "Needs Review"
-        case .reviewed: return "Reviewed"
-        }
-    }
 }
 
 /// Independent per-revision reading and inbox-review state.
@@ -739,65 +706,10 @@ public struct ReviewInboxRevisionState: Codable, Equatable, Hashable, Sendable {
         readState == .unread && reviewState == .needsReview
     }
 
-    /// True when an earlier revision was reviewed and a newer revision has arrived since.
-    public var hasUpdatedSinceLastReview: Bool {
-        guard let lastReviewedRevisionID else { return false }
-        return lastReviewedRevisionID != currentRevisionID
-    }
-
     /// True when an earlier revision was read and a newer revision has arrived since.
     public var hasUpdatedSinceLastRead: Bool {
         guard let lastReadRevisionID else { return false }
         return lastReadRevisionID != currentRevisionID
-    }
-
-    /// Marks the current revision as read without changing review state.
-    public func markingCurrentRevisionRead(at date: Date? = nil) -> ReviewInboxRevisionState {
-        ReviewInboxRevisionState(
-            currentRevisionID: currentRevisionID,
-            lastReadRevisionID: currentRevisionID,
-            lastReviewedRevisionID: lastReviewedRevisionID,
-            lastReadAt: date ?? lastReadAt,
-            lastReviewedAt: lastReviewedAt
-        )
-    }
-
-    /// Explicitly marks the current revision as reviewed in the inbox without altering
-    /// reading history and without implying formal human approval.
-    public func markingCurrentRevisionReviewed(at date: Date? = nil) -> ReviewInboxRevisionState {
-        ReviewInboxRevisionState(
-            currentRevisionID: currentRevisionID,
-            lastReadRevisionID: lastReadRevisionID,
-            lastReviewedRevisionID: currentRevisionID,
-            lastReadAt: lastReadAt,
-            lastReviewedAt: date ?? lastReviewedAt
-        )
-    }
-
-    /// Reopens review for the current revision while preserving reading history (`lastReadRevisionID` and `lastReadAt`).
-    public func reopeningCurrentRevisionReview() -> ReviewInboxRevisionState {
-        let updatedReviewedRevisionID = (lastReviewedRevisionID == currentRevisionID) ? nil : lastReviewedRevisionID
-        let updatedReviewedAt = (lastReviewedRevisionID == currentRevisionID) ? nil : lastReviewedAt
-        return ReviewInboxRevisionState(
-            currentRevisionID: currentRevisionID,
-            lastReadRevisionID: lastReadRevisionID,
-            lastReviewedRevisionID: updatedReviewedRevisionID,
-            lastReadAt: lastReadAt,
-            lastReviewedAt: updatedReviewedAt
-        )
-    }
-
-    /// Advances to a later revision while retaining prior read/review history.
-    /// If `newRevisionID` differs from prior read/reviewed revisions, the new revision
-    /// is automatically `.unread` and `.needsReview`.
-    public func advancing(toRevision newRevisionID: String) -> ReviewInboxRevisionState {
-        ReviewInboxRevisionState(
-            currentRevisionID: newRevisionID,
-            lastReadRevisionID: lastReadRevisionID,
-            lastReviewedRevisionID: lastReviewedRevisionID,
-            lastReadAt: lastReadAt,
-            lastReviewedAt: lastReviewedAt
-        )
     }
 }
 
@@ -910,18 +822,6 @@ public struct ReviewInboxConversationAction: Equatable, Hashable, Sendable {
         }
     }
 
-    /// Direct clipboard value for copy-based actions (nil for `.openInCodex`, which prefers opening first).
-    public var directCopyValue: String? {
-        switch kind {
-        case .openInCodex:
-            return nil
-        case .copyClaudeResumeCommand(let command):
-            return command
-        case .copySessionID(let sessionID):
-            return sessionID
-        }
-    }
-
     public var primaryHelpText: String {
         switch kind {
         case .openInCodex:
@@ -995,26 +895,6 @@ public enum ReviewInboxChangeKind: Hashable, Codable, Sendable {
     case renamed(previousRelativePath: String?)
     case deleted
     case reviewRequested
-
-    public var badgeLabel: String {
-        switch self {
-        case .added: return "New"
-        case .modified: return "Changed"
-        case .renamed: return "Renamed"
-        case .deleted: return "Removed"
-        case .reviewRequested: return "Requested"
-        }
-    }
-
-    public var systemImage: String {
-        switch self {
-        case .added: return "plus.circle.fill"
-        case .modified: return "pencil.circle.fill"
-        case .renamed: return "arrow.right.circle.fill"
-        case .deleted: return "minus.circle.fill"
-        case .reviewRequested: return "tray.and.arrow.down.fill"
-        }
-    }
 }
 
 public enum ReviewInboxPresentationFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
@@ -1027,16 +907,6 @@ public enum ReviewInboxPresentationFilter: String, CaseIterable, Identifiable, H
     public static let defaultFilter: ReviewInboxPresentationFilter = .needsReview
 
     public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .needsReview: return "Needs Review"
-        case .unread: return "Unread"
-        case .readPending: return "Read · Pending"
-        case .reviewed: return "Reviewed"
-        case .all: return "All"
-        }
-    }
 }
 
 public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
@@ -1217,8 +1087,6 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
     public var isReviewed: Bool { revisionState.isReviewed }
     public var isReadPendingReview: Bool { revisionState.isReadPendingReview }
     public var isUnreadPendingReview: Bool { revisionState.isUnreadPendingReview }
-    public var readAt: Date? { revisionState.lastReadAt }
-    public var reviewedAt: Date? { revisionState.lastReviewedAt }
 
     /// Preferred timestamp for displaying when this item entered Inbox (prefers `submittedAt`).
     public var activityTimestamp: Date? {
@@ -1227,25 +1095,6 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
 
     public var canOpenDocument: Bool {
         changeKind != .deleted
-    }
-
-    /// Single-line plain-text preview of `title` with whitespace runs collapsed for compact rows.
-    /// Preserves all characters; visual clipping is applied by SwiftUI line limits while the full
-    /// `title` stays available for tooltips and accessibility.
-    public var titlePreview: String {
-        Self.collapsedSingleLinePreview(title)
-    }
-
-    /// Single-line plain-text preview of `agentName` for compact rows.
-    public var agentNamePreview: String? {
-        agentName.map(Self.collapsedSingleLinePreview)
-    }
-
-    /// Single-line plain-text preview of `submissionMessage` with newlines and whitespace runs
-    /// collapsed so compact row previews stay dense while the full `submissionMessage` remains
-    /// accessible via help and VoiceOver.
-    public var submissionMessagePreview: String? {
-        submissionMessage.map(Self.collapsedSingleLinePreview)
     }
 
     /// Accurate status indicator tooltip that never claims a reviewed document was never opened
@@ -1304,45 +1153,11 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
             return "Reviewed in Inbox without opening"
         }
     }
-
-    private static func collapsedSingleLinePreview(_ text: String) -> String {
-        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    }
-
-    public func updatingRevisionState(_ next: ReviewInboxRevisionState, revisionLabel: String? = nil) -> ReviewInboxRowItem {
-        ReviewInboxRowItem(
-            documentID: documentID,
-            title: title,
-            fileName: fileName,
-            relativePath: relativePath,
-            libraryName: libraryName,
-            format: format,
-            revisionState: next,
-            changeKind: changeKind,
-            revisionLabel: revisionLabel ?? self.revisionLabel,
-            changeSummary: changeSummary,
-            detectedAt: detectedAt,
-            isDuplicateFileName: isDuplicateFileName,
-            isReviewRequested: isReviewRequested,
-            documentTitle: documentTitle,
-            submittedTitle: submittedTitle,
-            submissionMessage: submissionMessage,
-            agentName: agentName,
-            conversationAction: conversationAction,
-            isAutomaticSubmission: isAutomaticSubmission,
-            isModifiedSinceSubmission: isModifiedSinceSubmission,
-            submittedAt: submittedAt,
-            submittedRevision: submittedRevision
-        )
-    }
 }
 
 public struct ReviewInboxPresentationCounts: Equatable, Sendable {
     /// Total entries awaiting explicit review (`unreadNeedsReview + readNeedsReview`).
     public let needsReview: Int
-    /// Total pending entries whose current revision has not yet been opened/read (`unreadNeedsReview`),
-    /// matching store Inbox unread counts and excluding reviewed submissions.
-    public let unread: Int
     /// Entries whose current revision is unopened and still awaiting explicit review.
     public let unreadNeedsReview: Int
     /// Entries whose current revision has been opened/read and still awaits explicit review.
@@ -1354,13 +1169,11 @@ public struct ReviewInboxPresentationCounts: Equatable, Sendable {
 
     public init(
         needsReview: Int,
-        unread: Int,
         unreadNeedsReview: Int,
         readNeedsReview: Int,
         reviewed: Int
     ) {
         self.needsReview = max(0, needsReview)
-        self.unread = max(0, unread)
         self.unreadNeedsReview = max(0, unreadNeedsReview)
         self.readNeedsReview = max(0, readNeedsReview)
         self.reviewed = max(0, reviewed)
@@ -1406,7 +1219,6 @@ public enum ReviewInboxPresentation {
         } ?? entries
 
         var needsReviewCount = 0
-        var unreadCount = 0
         var unreadPendingCount = 0
         var readPendingCount = 0
         var reviewedCount = 0
@@ -1415,7 +1227,6 @@ public enum ReviewInboxPresentation {
             if entry.needsReview {
                 needsReviewCount += 1
                 if entry.isUnread {
-                    unreadCount += 1
                     unreadPendingCount += 1
                 } else {
                     readPendingCount += 1
@@ -1427,7 +1238,6 @@ public enum ReviewInboxPresentation {
 
         return ReviewInboxPresentationCounts(
             needsReview: needsReviewCount,
-            unread: unreadCount,
             unreadNeedsReview: unreadPendingCount,
             readNeedsReview: readPendingCount,
             reviewed: reviewedCount

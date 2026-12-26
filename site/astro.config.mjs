@@ -20,7 +20,7 @@ export default defineConfig({
 			customCss: ['./src/styles/theme.css'],
 			components: {
 				// Appearance follows the app: System / Light / Dark plus a theme pick per appearance.
-				ThemeProvider: './src/components/ThemeProvider.astro',
+				ThemeProvider: './src/components/ThemeBoot.astro',
 				ThemeSelect: './src/components/ThemePicker.astro',
 			},
 			// Updated to the active theme's window color by src/scripts/theme.ts.

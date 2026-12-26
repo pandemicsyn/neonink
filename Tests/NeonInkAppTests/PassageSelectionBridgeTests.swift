@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import MarkdownKit
 @testable import NeonInk
 import NeonInkCore
 @testable import NeonInkRendering
@@ -8,55 +7,14 @@ import WebKit
 import XCTest
 
 @MainActor
-final class PassageSelectionBridgeTests: XCTestCase {
+final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
     // MARK: - Helpers
-
-    private func makeTempDirectory(prefix: String = "NeonInkPassageTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func sha256Hex(of url: URL) throws -> String {
-        let data = try Data(contentsOf: url)
-        return DocumentRevisionHasher.sha256Hex(data: data)
-    }
 
     private func makeThemeSnapshot() -> ResolvedThemeSnapshot {
         AppearancePreferences.default.snapshot(for: .light)
     }
 
-    private func renderMarkdown(_ markdown: String, in root: URL, name: String = "note.md") async throws -> (
-        loaded: LoadedDocument,
-        rendered: RenderedMarkdownDocument
-    ) {
-        _ = try writeUTF8(markdown, to: name, in: root)
-        let library = LibraryRecord(displayName: "PassageLib", rootPath: root.path)
-        let docID = DocumentID(libraryID: library.id, relativePath: name)
-        let loaded = try DocumentLoader.load(documentID: docID, in: library)
-        let parsed = try XCTUnwrap(loaded.parsedDocument)
-        let rendered = await MarkdownDocumentRenderer.render(
-            document: parsed,
-            outline: loaded.outline,
-            snapshot: makeThemeSnapshot(),
-            contentWidth: 680
-        )
-        return (loaded, rendered)
-    }
-
-    private func makeSelectableReaderHarness(
+    private func makeSelectableReaderView(
         documentID: DocumentID? = nil,
         documentURL: URL? = nil,
         renderedDocument: RenderedMarkdownDocument?,
@@ -69,8 +27,8 @@ final class PassageSelectionBridgeTests: XCTestCase {
         activeFindMatchIndex: Int = 0,
         findRevision: Int = 0,
         controller: PassageSelectionController?
-    ) -> (view: SelectableReaderView, coordinator: SelectableReaderView.Coordinator, scrollView: NSScrollView) {
-        let view = SelectableReaderView(
+    ) -> SelectableReaderView {
+        SelectableReaderView(
             documentID: documentID,
             documentURL: documentURL,
             renderedDocument: renderedDocument,
@@ -88,6 +46,36 @@ final class PassageSelectionBridgeTests: XCTestCase {
             onContentWidthChange: { _ in },
             onReadingPositionChange: { _, _ in },
             onLinkTap: { _ in }
+        )
+    }
+
+    private func makeSelectableReaderHarness(
+        documentID: DocumentID? = nil,
+        documentURL: URL? = nil,
+        renderedDocument: RenderedMarkdownDocument?,
+        sourceText: String?,
+        sourceRevision: String?,
+        documentFormat: DocumentFormat = .markdown,
+        isSourceMode: Bool = false,
+        themeSnapshot: ResolvedThemeSnapshot? = nil,
+        findMatches: [NSRange] = [],
+        activeFindMatchIndex: Int = 0,
+        findRevision: Int = 0,
+        controller: PassageSelectionController?
+    ) -> (view: SelectableReaderView, coordinator: SelectableReaderView.Coordinator, scrollView: NSScrollView) {
+        let view = makeSelectableReaderView(
+            documentID: documentID,
+            documentURL: documentURL,
+            renderedDocument: renderedDocument,
+            sourceText: sourceText,
+            sourceRevision: sourceRevision,
+            documentFormat: documentFormat,
+            isSourceMode: isSourceMode,
+            themeSnapshot: themeSnapshot,
+            findMatches: findMatches,
+            activeFindMatchIndex: activeFindMatchIndex,
+            findRevision: findRevision,
+            controller: controller
         )
         let coordinator = view.makeCoordinator()
         let scrollView = coordinator.makeScrollView()
@@ -190,20 +178,6 @@ final class PassageSelectionBridgeTests: XCTestCase {
         for _ in 0..<4 {
             await Task.yield()
         }
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 5.0,
-        condition: @MainActor () -> Bool
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() {
-                return true
-            }
-            try? await Task.sleep(nanoseconds: 25_000_000)
-        }
-        return condition()
     }
 
     // MARK: - Markdown NSTextView Selection, Focus Loss, Highlights & Jump
@@ -349,22 +323,13 @@ final class PassageSelectionBridgeTests: XCTestCase {
         XCTAssertEqual(applied.skippedOutOfBoundsCount, 1)
 
         // Update Find highlights and confirm passage highlights survive on layoutManager.
-        let findUpdatedView = SelectableReaderView(
+        let findUpdatedView = makeSelectableReaderView(
             renderedDocument: rendered1,
             sourceText: loaded1.sourceText,
             sourceRevision: loaded1.contentRevision,
-            documentFormat: .markdown,
-            isSourceMode: false,
-            themeSnapshot: makeThemeSnapshot(),
             findMatches: [findRange],
-            activeFindMatchIndex: 0,
             findRevision: 1,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: controller,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
+            controller: controller
         )
         coordinator.applyViewUpdate(findUpdatedView)
 
@@ -397,22 +362,12 @@ final class PassageSelectionBridgeTests: XCTestCase {
         XCTAssertTrue(controller.hasActionableSelection)
         let genBeforeReplace = controller.documentGeneration
 
-        let replacedView = SelectableReaderView(
+        let replacedView = makeSelectableReaderView(
             renderedDocument: rendered2,
             sourceText: loaded2.sourceText,
             sourceRevision: loaded2.contentRevision,
-            documentFormat: .markdown,
-            isSourceMode: false,
-            themeSnapshot: makeThemeSnapshot(),
-            findMatches: [],
-            activeFindMatchIndex: 0,
             findRevision: 1,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: controller,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
+            controller: controller
         )
         coordinator.applyViewUpdate(replacedView)
 
@@ -488,22 +443,11 @@ final class PassageSelectionBridgeTests: XCTestCase {
 
         controller.scheduleJumpToRenderedParagraph(target, expectedRevision: loaded.contentRevision)
 
-        let readyView = SelectableReaderView(
+        let readyView = makeSelectableReaderView(
             renderedDocument: rendered,
             sourceText: loaded.sourceText,
             sourceRevision: loaded.contentRevision,
-            documentFormat: .markdown,
-            isSourceMode: false,
-            themeSnapshot: makeThemeSnapshot(),
-            findMatches: [],
-            activeFindMatchIndex: 0,
-            findRevision: 0,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: controller,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
+            controller: controller
         )
         coordinator.applyViewUpdate(readyView)
 
@@ -553,7 +497,6 @@ final class PassageSelectionBridgeTests: XCTestCase {
           <p id="target">Final rollback checklist verified.</p>
           <script>
             document.getElementById('status').textContent = 'SCRIPT_EXECUTED';
-            window.__pageSawWebkit = typeof window.webkit;
           </script>
         </body>
         </html>
@@ -572,7 +515,7 @@ final class PassageSelectionBridgeTests: XCTestCase {
 
         let report1URL = try writeUTF8(report1HTML, to: "reports/bench1.html", in: libraryRoot)
         let report2URL = try writeUTF8(report2HTML, to: "reports/bench2.html", in: libraryRoot)
-        let report1HashBefore = try sha256Hex(of: report1URL)
+        let report1HashBefore = DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: report1URL))
 
         let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: ruleStoreDir))
         let config = HTMLIsolation.makeIsolatedWebViewConfiguration()
@@ -610,7 +553,7 @@ final class PassageSelectionBridgeTests: XCTestCase {
         XCTAssertTrue(report1Ready, "Isolated HTML bridge should become ready after navigation finishes.")
         XCTAssertEqual(selectionController.activeSurface, .isolatedHTML)
 
-        // 1. Verify page scripts remained completely blocked and page world has no bridge/webkit exposure.
+        // 1. Verify page scripts remained completely blocked.
         let statusText = try await webView.evaluateJavaScript(
             "document.getElementById('status').textContent",
             in: nil,
@@ -725,7 +668,11 @@ final class PassageSelectionBridgeTests: XCTestCase {
             return XCTFail("Expected post-highlight visible text capture, got \(afterVisible)")
         }
         XCTAssertEqual(visibleAfterHL.visibleText, visibleSnap.visibleText, "Highlights must never mutate visible text.")
-        XCTAssertEqual(try sha256Hex(of: report1URL), report1HashBefore, "HTML file on disk must never be mutated.")
+        XCTAssertEqual(
+            DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: report1URL)),
+            report1HashBefore,
+            "HTML file on disk must never be mutated."
+        )
 
         // 6. Document replacement resets generation, clears selection & highlights, and loads report 2.
         let gen1 = selectionController.documentGeneration
@@ -1022,24 +969,14 @@ final class PassageSelectionBridgeTests: XCTestCase {
         )
 
         // 1. Theme reflow on the exact same document preserves generation, highlights, and selection.
-        let reflowedViewA = SelectableReaderView(
+        let reflowedViewA = makeSelectableReaderView(
             documentID: loadedA.id,
             documentURL: loadedA.fileURL,
             renderedDocument: renderedADark,
             sourceText: loadedA.sourceText,
             sourceRevision: loadedA.contentRevision,
-            documentFormat: .markdown,
-            isSourceMode: false,
             themeSnapshot: darkTheme,
-            findMatches: [],
-            activeFindMatchIndex: 0,
-            findRevision: 0,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: controller,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
+            controller: controller
         )
         coordinator.applyViewUpdate(reflowedViewA)
 
@@ -1053,24 +990,14 @@ final class PassageSelectionBridgeTests: XCTestCase {
         )
 
         // 2. Switching to b.md with identical bytes clears private highlights, selection, and updates identity.
-        let viewB = SelectableReaderView(
+        let viewB = makeSelectableReaderView(
             documentID: loadedB.id,
             documentURL: loadedB.fileURL,
             renderedDocument: renderedB,
             sourceText: loadedB.sourceText,
             sourceRevision: loadedB.contentRevision,
-            documentFormat: .markdown,
-            isSourceMode: false,
             themeSnapshot: darkTheme,
-            findMatches: [],
-            activeFindMatchIndex: 0,
-            findRevision: 0,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: controller,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
+            controller: controller
         )
         coordinator.applyViewUpdate(viewB)
 
@@ -1088,24 +1015,15 @@ final class PassageSelectionBridgeTests: XCTestCase {
         )
 
         // 3. Same-byte switch in source mode also clears highlights while source-mode theme reflow preserves.
-        let sourceViewA = SelectableReaderView(
+        let sourceViewA = makeSelectableReaderView(
             documentID: loadedA.id,
             documentURL: loadedA.fileURL,
             renderedDocument: nil,
             sourceText: loadedA.sourceText,
             sourceRevision: loadedA.contentRevision,
-            documentFormat: .markdown,
             isSourceMode: true,
             themeSnapshot: lightTheme,
-            findMatches: [],
-            activeFindMatchIndex: 0,
-            findRevision: 0,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: controller,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
+            controller: controller
         )
         coordinator.applyViewUpdate(sourceViewA)
         let sourceRange = (loadedA.sourceText as NSString).range(of: "Private rollout note target")
@@ -1116,48 +1034,30 @@ final class PassageSelectionBridgeTests: XCTestCase {
         textView.setSelectedRange(sourceRange)
         let genSourceA = controller.documentGeneration
 
-        let sourceReflowA = SelectableReaderView(
+        let sourceReflowA = makeSelectableReaderView(
             documentID: loadedA.id,
             documentURL: loadedA.fileURL,
             renderedDocument: nil,
             sourceText: loadedA.sourceText,
             sourceRevision: loadedA.contentRevision,
-            documentFormat: .markdown,
             isSourceMode: true,
             themeSnapshot: darkTheme,
-            findMatches: [],
-            activeFindMatchIndex: 0,
-            findRevision: 0,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: controller,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
+            controller: controller
         )
         coordinator.applyViewUpdate(sourceReflowA)
         XCTAssertEqual(controller.documentGeneration, genSourceA)
         XCTAssertEqual(controller.persistentHighlights.count, 1)
         XCTAssertTrue(controller.hasActionableSelection)
 
-        let sourceViewB = SelectableReaderView(
+        let sourceViewB = makeSelectableReaderView(
             documentID: loadedB.id,
             documentURL: loadedB.fileURL,
             renderedDocument: nil,
             sourceText: loadedB.sourceText,
             sourceRevision: loadedB.contentRevision,
-            documentFormat: .markdown,
             isSourceMode: true,
             themeSnapshot: darkTheme,
-            findMatches: [],
-            activeFindMatchIndex: 0,
-            findRevision: 0,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: controller,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
+            controller: controller
         )
         coordinator.applyViewUpdate(sourceViewB)
         XCTAssertGreaterThan(controller.documentGeneration, genSourceA)
@@ -1236,24 +1136,13 @@ final class PassageSelectionBridgeTests: XCTestCase {
         XCTAssertNil(controller.lastNavigationResult, "Jump scoped to a.md must not fire on same-byte b.md.")
 
         // Even if a.md is later opened, the cancelled jump must not unexpectedly fire.
-        let viewA = SelectableReaderView(
+        let viewA = makeSelectableReaderView(
             documentID: loadedA.id,
             documentURL: loadedA.fileURL,
             renderedDocument: renderedA,
             sourceText: loadedA.sourceText,
             sourceRevision: loadedA.contentRevision,
-            documentFormat: .markdown,
-            isSourceMode: false,
-            themeSnapshot: makeThemeSnapshot(),
-            findMatches: [],
-            activeFindMatchIndex: 0,
-            findRevision: 0,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: controller,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
+            controller: controller
         )
         coordinator.applyViewUpdate(viewA)
         XCTAssertEqual(coordinator.currentDocumentIdentity?.documentURL, loadedA.fileURL.standardizedFileURL)
@@ -1325,24 +1214,13 @@ final class PassageSelectionBridgeTests: XCTestCase {
         await flushMainActorTasks()
         XCTAssertNil(urlOnlyController.lastNavigationResult, "URL-scoped jump must not fire when adapter has no URL.")
 
-        let matchingViewA = SelectableReaderView(
+        let matchingViewA = makeSelectableReaderView(
             documentID: loadedA.id,
             documentURL: loadedA.fileURL,
             renderedDocument: renderedA,
             sourceText: loadedA.sourceText,
             sourceRevision: loadedA.contentRevision,
-            documentFormat: .markdown,
-            isSourceMode: false,
-            themeSnapshot: makeThemeSnapshot(),
-            findMatches: [],
-            activeFindMatchIndex: 0,
-            findRevision: 0,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: urlOnlyController,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
+            controller: urlOnlyController
         )
         urlOnlyCoordinator.applyViewUpdate(matchingViewA)
         let didFire = await waitUntil(timeout: 2.0) { urlOnlyController.lastNavigationResult != nil }
@@ -1397,24 +1275,15 @@ final class PassageSelectionBridgeTests: XCTestCase {
         )
 
         // Detaching via controller nil update clears passage highlight attributes while retaining Find.
-        let detachedView = SelectableReaderView(
+        let detachedView = makeSelectableReaderView(
             documentID: loaded.id,
             documentURL: loaded.fileURL,
             renderedDocument: rendered,
             sourceText: loaded.sourceText,
             sourceRevision: loaded.contentRevision,
-            documentFormat: .markdown,
-            isSourceMode: false,
-            themeSnapshot: makeThemeSnapshot(),
             findMatches: [findRange],
-            activeFindMatchIndex: 0,
             findRevision: 1,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: nil,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
+            controller: nil
         )
         coordinator.applyViewUpdate(detachedView)
 
@@ -1432,24 +1301,15 @@ final class PassageSelectionBridgeTests: XCTestCase {
         )
 
         // Re-attach, apply highlight again, and test explicit detachFromPassageController().
-        let reattachedView = SelectableReaderView(
+        let reattachedView = makeSelectableReaderView(
             documentID: loaded.id,
             documentURL: loaded.fileURL,
             renderedDocument: rendered,
             sourceText: loaded.sourceText,
             sourceRevision: loaded.contentRevision,
-            documentFormat: .markdown,
-            isSourceMode: false,
-            themeSnapshot: makeThemeSnapshot(),
             findMatches: [findRange],
-            activeFindMatchIndex: 0,
             findRevision: 1,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: controller,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
+            controller: controller
         )
         coordinator.applyViewUpdate(reattachedView)
         _ = await controller.setHighlights([

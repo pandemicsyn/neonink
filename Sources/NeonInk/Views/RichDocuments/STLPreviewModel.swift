@@ -12,16 +12,18 @@ enum STLPreviewRequest: Identifiable, Equatable, Hashable, Sendable {
 
     var libraryID: UUID? { if case .libraryAsset(let id, _, _) = self { id } else { nil } }
     var sourceDocumentID: DocumentID? { if case .libraryAsset(_, _, let doc) = self { doc } else { nil } }
-    var subtitle: String { if case .libraryAsset(_, let path, _) = self { path } else if case .standalone(let url) = self { url.path } else { "" } }
+    var subtitle: String {
+        switch self {
+        case .libraryAsset(_, let path, _): path
+        case .standalone(let url): url.path
+        }
+    }
+
     var displayTitle: String { (subtitle as NSString).lastPathComponent }
     static var contentType: UTType { UTType(filenameExtension: "stl") ?? .data }
 
-    static func isLocalSTLReference(_ rawHref: String) -> Bool {
-        STLMeshLoader.isLocalSTLReference(rawHref)
-    }
-
     static func resolve(rawHref: String, from document: DocumentID) throws -> STLPreviewRequest? {
-        guard isLocalSTLReference(rawHref) else { return nil }
+        guard STLMeshLoader.isLocalSTLReference(rawHref) else { return nil }
         let path = try STLMeshLoader.resolveRelativePath(reference: rawHref, relativeToDocumentPath: document.relativePath)
         return .libraryAsset(libraryID: document.libraryID, relativePath: path, sourceDocumentID: document)
     }

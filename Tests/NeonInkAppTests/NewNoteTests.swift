@@ -73,14 +73,6 @@ final class NewNoteTests: XCTestCase {
     private var root: URL { base.appendingPathComponent("Northlight") }
     private var folder: URL { root.appendingPathComponent("Journal") }
 
-    private func waitFor(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
-        for _ in 0..<250 {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTFail("The expected note state didn’t appear", file: file, line: line)
-    }
-
     private func fixture() async throws -> (AppStore, LibraryRecord) {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         addTeardownBlock { [base] in try? FileManager.default.removeItem(at: base) }

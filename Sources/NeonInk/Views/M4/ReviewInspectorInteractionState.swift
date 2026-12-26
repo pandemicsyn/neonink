@@ -340,7 +340,6 @@ public struct ReviewComposerDraft: Equatable, Sendable {
     var anchor: TextQuoteAnchor?
     var keepOriginal = false
     public var capturedQuote: String?
-    public var capturedLocationLabel: String?
     public var pendingOperationID: UUID?
 
     public init(
@@ -348,14 +347,12 @@ public struct ReviewComposerDraft: Equatable, Sendable {
         audience: ReviewAnnotationAudience = .privateNote,
         body: String = "",
         capturedQuote: String? = nil,
-        capturedLocationLabel: String? = nil,
         pendingOperationID: UUID? = nil
     ) {
         self.isExpanded = isExpanded
         self.audience = audience
         self.body = body
         self.capturedQuote = capturedQuote
-        self.capturedLocationLabel = capturedLocationLabel
         self.pendingOperationID = pendingOperationID
     }
 
@@ -364,7 +361,6 @@ public struct ReviewComposerDraft: Equatable, Sendable {
         keepOriginal = false
         capturedSelection = selection
         capturedQuote = selection.quote
-        capturedLocationLabel = selection.sectionHeading ?? selection.locationLabel
     }
 
     public var hasUnsentText: Bool {

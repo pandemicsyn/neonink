@@ -479,7 +479,6 @@ public final class PassageSelectionController {
                 : .preparing(surface: adapter.surfaceKind)
         )
         if isReady {
-            status = .ready(surface: adapter.surfaceKind, documentGeneration: generation)
             emit(
                 .surfaceReady(
                     surface: adapter.surfaceKind,

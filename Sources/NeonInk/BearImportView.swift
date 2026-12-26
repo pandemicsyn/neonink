@@ -20,10 +20,8 @@ struct BearImportView: View {
     @State private var imported: LibraryRecord?
     @State private var showWarnings = false
 
-    init(store: AppStore, plan: BearConversionPlan? = nil) {
+    init(store: AppStore) {
         self.store = store
-        _plan = State(initialValue: plan)
-        _showWarnings = State(initialValue: plan?.warnings.isEmpty == false)
     }
 
     private var importTitle: String {

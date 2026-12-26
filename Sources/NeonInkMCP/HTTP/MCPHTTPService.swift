@@ -1,4 +1,3 @@
-import Foundation
 import Synchronization
 
 /// A synchronous file operation can outlive its HTTP connection while waiting

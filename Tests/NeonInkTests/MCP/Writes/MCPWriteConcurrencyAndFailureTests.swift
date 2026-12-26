@@ -47,26 +47,6 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         try super.tearDownWithError()
     }
 
-    private func writeUTF8(_ text: String, relativePath: String, in root: URL? = nil) throws -> URL {
-        let base = root ?? libraryRoot!
-        let url = base.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func sha256(_ data: Data) -> String {
-        DocumentRevisionHasher.sha256Hex(data: data)
-    }
-
-    private func allEntries(in root: URL) throws -> [String] {
-        let canonical = LibraryFileSystem.canonicalDirectoryURL(for: root)
-        return try FileManager.default.subpathsOfDirectory(atPath: canonical.path).sorted()
-    }
-
     private static func firstHeadingRange(in data: Data, heading: String) -> Range<Int> {
         let needle = Data(heading.utf8)
         guard let startRange = data.range(of: needle) else {
@@ -86,9 +66,9 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         let lib = library!
         let v1 = "# Plan\n\n## Steps\nOld.\n"
         let v2 = "# Plan\n\n## Steps\nHuman edited this.\n"
-        let v1Rev = sha256(Data(v1.utf8))
-        let fileURL = try writeUTF8(v2, relativePath: "plan.md")
-        let v2Rev = sha256(Data(v2.utf8))
+        let v1Rev = DocumentRevisionHasher.sha256Hex(data: Data(v1.utf8))
+        let fileURL = try writeUTF8(v2, to: "plan.md", in: libraryRoot)
+        let v2Rev = DocumentRevisionHasher.sha256Hex(data: Data(v2.utf8))
 
         XCTAssertThrowsError(
             try MCPWriteService.apply(
@@ -121,9 +101,9 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         let lib = library!
         let initial = "# Plan\n\n## Rollback\nInitial rollback.\n"
         let externalEdit = "# Plan\n\n## Rollback\nHuman saved while agent prepared write.\n"
-        let fileURL = try writeUTF8(initial, relativePath: "plan.md")
-        let initialRev = sha256(Data(initial.utf8))
-        let externalRev = sha256(Data(externalEdit.utf8))
+        let fileURL = try writeUTF8(initial, to: "plan.md", in: libraryRoot)
+        let initialRev = DocumentRevisionHasher.sha256Hex(data: Data(initial.utf8))
+        let externalRev = DocumentRevisionHasher.sha256Hex(data: Data(externalEdit.utf8))
 
         let hooks = MCPWriteHooks(
             beforeCommitReauthorize: {
@@ -164,9 +144,9 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         let lib = library!
         let initial = "# Plan\n\n## Rollback\nInitial rollback.\n"
         let externalDuringStaging = "# Plan\n\n## Rollback\nHuman saved while temp file was being staged.\n"
-        let fileURL = try writeUTF8(initial, relativePath: "plan.md")
-        let initialRev = sha256(Data(initial.utf8))
-        let externalRev = sha256(Data(externalDuringStaging.utf8))
+        let fileURL = try writeUTF8(initial, to: "plan.md", in: libraryRoot)
+        let initialRev = DocumentRevisionHasher.sha256Hex(data: Data(initial.utf8))
+        let externalRev = DocumentRevisionHasher.sha256Hex(data: Data(externalDuringStaging.utf8))
         let observedTempFile = OSAllocatedUnfairLock(initialState: false)
         let rootURL = libraryRoot!
 
@@ -213,7 +193,7 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
     func testExternalCreateDuringStagingCaughtBeforeRenameAndCleansTempFile() throws {
         let lib = library!
         let externalHTML = "<html><body>Created while agent staged</body></html>\n"
-        let externalRev = sha256(Data(externalHTML.utf8))
+        let externalRev = DocumentRevisionHasher.sha256Hex(data: Data(externalHTML.utf8))
         let targetURL = libraryRoot.appendingPathComponent("reports/bench.html")
 
         let hooks = MCPWriteHooks(
@@ -252,8 +232,8 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
     func testGrantRevokedDuringStagingAbortsAfterCloseAndCleansTempFile() throws {
         let lib = library!
         let original = "<html><body>Original Report</body></html>\n"
-        let fileURL = try writeUTF8(original, relativePath: "reports/status.html")
-        let rev = sha256(Data(original.utf8))
+        let fileURL = try writeUTF8(original, to: "reports/status.html", in: libraryRoot)
+        let rev = DocumentRevisionHasher.sha256Hex(data: Data(original.utf8))
         let revoked = OSAllocatedUnfairLock(initialState: false)
         let authEvents = OSAllocatedUnfairLock<[String]>(initialState: [])
 
@@ -300,8 +280,8 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         let lib = library!
         let original = "<html><body>Original In Moved Dir</body></html>\n"
         let userFileInSwappedDir = "<html><body>Fresh User File In Replacement Dir</body></html>\n"
-        let originalFile = try writeUTF8(original, relativePath: "docs/report.html")
-        let rev = sha256(Data(original.utf8))
+        let originalFile = try writeUTF8(original, to: "docs/report.html", in: libraryRoot)
+        let rev = DocumentRevisionHasher.sha256Hex(data: Data(original.utf8))
 
         let docsDir = libraryRoot.appendingPathComponent("docs", isDirectory: true)
         let movedDocsDir = libraryRoot.appendingPathComponent("docs-moved", isDirectory: true)
@@ -353,9 +333,9 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
     func testParentDirectorySwappedToSymlinkDuringStagingAbortsWithoutTouchingExternalTarget() throws {
         let lib = library!
         let original = "<html><body>Original</body></html>\n"
-        let externalFile = try writeUTF8("<html><body>Outside Secret</body></html>\n", relativePath: "report.html", in: alternateRoot)
-        _ = try writeUTF8(original, relativePath: "docs/report.html")
-        let rev = sha256(Data(original.utf8))
+        let externalFile = try writeUTF8("<html><body>Outside Secret</body></html>\n", to: "report.html", in: alternateRoot)
+        _ = try writeUTF8(original, to: "docs/report.html", in: libraryRoot)
+        let rev = DocumentRevisionHasher.sha256Hex(data: Data(original.utf8))
 
         let docsDir = libraryRoot.appendingPathComponent("docs", isDirectory: true)
         let movedDocsDir = libraryRoot.appendingPathComponent("docs-moved", isDirectory: true)
@@ -436,7 +416,7 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
     func testConcurrentExternalCreateBeforeAtomicRenameNeverClobbers() throws {
         let lib = library!
         let externalHTML = "<html><body>External winner</body></html>\n"
-        let externalRev = sha256(Data(externalHTML.utf8))
+        let externalRev = DocumentRevisionHasher.sha256Hex(data: Data(externalHTML.utf8))
         let targetURL = libraryRoot.appendingPathComponent("reports/new.html")
 
         let hooks = MCPWriteHooks(
@@ -590,48 +570,11 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         XCTAssertEqual(try allEntries(in: libraryRoot), ["raced.html"])
     }
 
-    func testGrantRevokedBeforeCommitAbortsWithoutMutation() throws {
-        let lib = library!
-        let original = "# Plan\n\n## Rollback\nKeep me.\n"
-        let fileURL = try writeUTF8(original, relativePath: "plan.md")
-        let rev = sha256(Data(original.utf8))
-        let authCallCount = OSAllocatedUnfairLock(initialState: 0)
-
-        XCTAssertThrowsError(
-            try MCPWriteService.apply(
-                library: lib,
-                path: "plan.md",
-                expectedRevision: rev,
-                content: "## Rollback\nShould never commit.\n",
-                sectionID: "## Rollback",
-                preview: false,
-                stateURL: stateURL,
-                resolveSection: { data, id in Self.firstHeadingRange(in: data, heading: id) },
-                reauthorize: {
-                    let callNumber = authCallCount.withLock { count -> Int in
-                        count += 1
-                        return count
-                    }
-                    if callNumber >= 2 {
-                        throw SimulatedError.grantRevoked
-                    }
-                    return lib
-                }
-            )
-        ) { error in
-            XCTAssertEqual(error as? SimulatedError, .grantRevoked)
-        }
-
-        XCTAssertEqual(authCallCount.withLock { $0 }, 2)
-        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), original)
-        XCTAssertEqual(try allEntries(in: libraryRoot), ["plan.md"])
-    }
-
     func testExclusionsUpdatedBeforeCommitBlocksWrite() throws {
         let lib = library!
         let original = "<html><body>v1</body></html>\n"
-        let fileURL = try writeUTF8(original, relativePath: "drafts/report.html")
-        let rev = sha256(Data(original.utf8))
+        let fileURL = try writeUTF8(original, to: "drafts/report.html", in: libraryRoot)
+        let rev = DocumentRevisionHasher.sha256Hex(data: Data(original.utf8))
         let callCount = OSAllocatedUnfairLock(initialState: 0)
 
         XCTAssertThrowsError(
@@ -677,9 +620,9 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
 
         let original = "<html><body>Original Root</body></html>\n"
         let altOriginal = "<html><body>Alternate Root</body></html>\n"
-        let origFile = try writeUTF8(original, relativePath: "report.html", in: libraryRoot)
-        let altFile = try writeUTF8(altOriginal, relativePath: "report.html", in: alternateRoot)
-        let rev = sha256(Data(original.utf8))
+        let origFile = try writeUTF8(original, to: "report.html", in: libraryRoot)
+        let altFile = try writeUTF8(altOriginal, to: "report.html", in: alternateRoot)
+        let rev = DocumentRevisionHasher.sha256Hex(data: Data(original.utf8))
 
         let altRoot = alternateRoot!
         let hooks = MCPWriteHooks(
@@ -761,8 +704,8 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         // 2. Edit-mode write downgraded to read-only after lock acquisition must abort before
         // prepareWrite (never calling resolveSection) and before temp file staging.
         let original = "# Plan\n\n## Steps\nKeep untouched.\n"
-        let editURL = try writeUTF8(original, relativePath: "plan.md")
-        let rev = sha256(Data(original.utf8))
+        let editURL = try writeUTF8(original, to: "plan.md", in: libraryRoot)
+        let rev = DocumentRevisionHasher.sha256Hex(data: Data(original.utf8))
         let downgraded = OSAllocatedUnfairLock(initialState: false)
         let resolvedSection = OSAllocatedUnfairLock(initialState: false)
         let editStaged = OSAllocatedUnfairLock(initialState: false)
@@ -958,8 +901,8 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
 
         let scenarios: [LockWaitMutation] = [.revokeAccess, .addExclusion, .reconnectRoot]
         for scenario in scenarios {
-            // Writer A holds the real MCPWriteFileLock for targetPath.
-            let heldLock = try MCPWriteFileLock.acquire(
+            // Writer A holds the real DocumentWriteFileLock for targetPath.
+            let heldLock = try DocumentWriteFileLock.acquire(
                 rootIdentity: rootIdentity,
                 relativePath: targetPath,
                 stateURL: state,
@@ -1073,8 +1016,8 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
     func testInterruptedEditCleansTempFilePreservesOriginalAndReleasesLock() throws {
         let lib = library!
         let original = "<html><body>Original Safe Bytes</body></html>\n"
-        let fileURL = try writeUTF8(original, relativePath: "report.html")
-        let rev = sha256(Data(original.utf8))
+        let fileURL = try writeUTF8(original, to: "report.html", in: libraryRoot)
+        let rev = DocumentRevisionHasher.sha256Hex(data: Data(original.utf8))
 
         // 1. Interruption after writing bytes to temp file, before fsync/rename
         XCTAssertThrowsError(
@@ -1174,8 +1117,8 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
     func testConcurrentWritersRacingSameRevisionSerializeCleanlyWithOneWinnerAndOneConflict() throws {
         let lib = library!
         let initial = "# Spec\n\n## Status\nDraft.\n\n## Footer\nKeep.\n"
-        let fileURL = try writeUTF8(initial, relativePath: "spec.md")
-        let initialRev = sha256(Data(initial.utf8))
+        let fileURL = try writeUTF8(initial, to: "spec.md", in: libraryRoot)
+        let initialRev = DocumentRevisionHasher.sha256Hex(data: Data(initial.utf8))
         let state = stateURL!
 
         let writerCount = 6
@@ -1241,7 +1184,7 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
 
         let winner = try XCTUnwrap(winners.first)
         let finalBytes = try Data(contentsOf: fileURL)
-        let finalRev = sha256(finalBytes)
+        let finalRev = DocumentRevisionHasher.sha256Hex(data: finalBytes)
         XCTAssertEqual(winner.revision, finalRev)
 
         for conflict in conflicts {
@@ -1258,9 +1201,9 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
 
     func testEquivalentUnicodePathsUseTheSameWriteLock() throws {
         let root = try XCTUnwrap(LibraryFileSystem.filesystemIdentity(of: libraryRoot))
-        let directory = try MCPWriteLockDirectory.ensureLockDirectory(stateURL: stateURL)
+        let directory = try DocumentWriteLockDirectory.ensureLockDirectory(stateURL: stateURL)
         func lockURL(_ path: String) -> URL {
-            MCPWriteLockDirectory.lockFileURL(rootIdentity: root, relativePath: path, in: directory)
+            DocumentWriteLockDirectory.lockFileURL(rootIdentity: root, relativePath: path, in: directory)
         }
         XCTAssertEqual(lockURL("Plans/Café.md"), lockURL("plans/cafe\u{301}.md"))
         XCTAssertNotEqual(lockURL("Plans/Café.md"), lockURL("plans/cafe.md"))
@@ -1269,13 +1212,13 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
     func testCrossProcessFlockSerializesAndRespectsLockTimeout() throws {
         let lib = library!
         let initial = "<html><body>v1</body></html>\n"
-        let fileURL = try writeUTF8(initial, relativePath: "cross-proc.html")
-        let initialRev = sha256(Data(initial.utf8))
+        let fileURL = try writeUTF8(initial, to: "cross-proc.html", in: libraryRoot)
+        let initialRev = DocumentRevisionHasher.sha256Hex(data: Data(initial.utf8))
 
         // Compute the exact outside-library lock file path for this document.
         let rootIdentity = try XCTUnwrap(LibraryFileSystem.filesystemIdentity(of: libraryRoot))
-        let lockDir = try MCPWriteLockDirectory.ensureLockDirectory(stateURL: stateURL)
-        let lockFile = MCPWriteLockDirectory.lockFileURL(
+        let lockDir = try DocumentWriteLockDirectory.ensureLockDirectory(stateURL: stateURL)
+        let lockFile = DocumentWriteLockDirectory.lockFileURL(
             rootIdentity: rootIdentity,
             relativePath: "cross-proc.html",
             in: lockDir

@@ -33,7 +33,7 @@ enum ReviewPresentationMapper {
 
         case .staleOnDisk(let liveDiskRevision):
             let generation = reviewState?.revisionGeneration ?? 0
-            let shortLive = DocumentReviewFormatting.shortRevision(liveDiskRevision)
+            let shortLive = ReviewInboxPresentationAdapter.shortRevisionLabel(liveDiskRevision)
             return (
                 .staleOnDisk(
                     detail: "This file changed on disk (now \(shortLive)). Wait for reload before approving or changing review state."
@@ -222,7 +222,7 @@ enum ReviewPresentationMapper {
 
                 case .staleAuthority(_, let lastObserved):
                     approval = .staleRevision(
-                        detail: "A newer revision (\(DocumentReviewFormatting.shortRevision(lastObserved.revision))) has already been observed."
+                        detail: "A newer revision (\(ReviewInboxPresentationAdapter.shortRevisionLabel(lastObserved.revision))) has already been observed."
                     )
                     canApprove = false
 
@@ -290,7 +290,6 @@ enum ReviewPresentationMapper {
                     id: baselineID,
                     title: label,
                     revision: baselineToken,
-                    detail: capturedLabel,
                     isSelected: true,
                     canSelect: false
                 )
@@ -384,30 +383,30 @@ enum ReviewPresentationMapper {
         var entries: [SortableEntry] = []
         entries.reserveCapacity(privateNotes.count + sharedThreads.count)
 
+        func resolveAnchorStatus(
+            for target: ReviewAnnotationTarget
+        ) -> (resolved: ResolvedAnnotationAnchor?, status: ReviewAnchorStatus, canNavigate: Bool) {
+            let resolved = resolutions[target]
+            if let resolved {
+                return (resolved, resolved.status, resolved.navigableRange != nil)
+            }
+            if isSurfacePending {
+                return (nil, .attached(locationLabel: "Locating…"), false)
+            }
+            return (nil, .missing(detail: "We couldn’t find this passage in this version."), false)
+        }
+
         for note in privateNotes {
             let target = ReviewAnnotationTarget(id: note.id, kind: .privateNote)
-            let resolved = resolutions[target]
-            let anchorStatus: ReviewAnchorStatus
-            let canNavigate: Bool
-            if let resolved {
-                anchorStatus = resolved.status
-                canNavigate = resolved.navigableRange != nil
-            } else if isSurfacePending {
-                anchorStatus = .attached(locationLabel: "Locating…")
-                canNavigate = false
-            } else {
-                anchorStatus = .missing(detail: "We couldn’t find this passage in this version.")
-                canNavigate = false
-            }
+            let anchor = resolveAnchorStatus(for: target)
 
             let item = ReviewPrivateNoteItem(
                 id: note.id,
                 quote: note.anchor.quote,
                 body: note.body,
-                anchorStatus: anchorStatus,
-                anchoredRevisionLabel: DocumentReviewFormatting.shortRevision(note.anchor.anchoredRevision),
+                anchorStatus: anchor.status,
                 timestampLabel: DocumentReviewFormatting.formatTimestamp(note.updatedAt, relativeTo: now),
-                canNavigate: canNavigate,
+                canNavigate: anchor.canNavigate,
                 canEdit: availability.isAvailable,
                 canReattach: canReattachOnSurface,
                 canDelete: availability.isAvailable
@@ -415,7 +414,7 @@ enum ReviewPresentationMapper {
 
             entries.append(
                 SortableEntry(
-                    location: resolved?.navigableRange?.location ?? note.anchor.utf16Range.location,
+                    location: anchor.resolved?.navigableRange?.location ?? note.anchor.utf16Range.location,
                     createdAt: note.createdAt,
                     idString: note.id.uuidString,
                     item: .privateNote(item)
@@ -425,19 +424,7 @@ enum ReviewPresentationMapper {
 
         for thread in sharedThreads {
             let target = ReviewAnnotationTarget(id: thread.id, kind: .sharedComment)
-            let resolved = resolutions[target]
-            let anchorStatus: ReviewAnchorStatus
-            let canNavigate: Bool
-            if let resolved {
-                anchorStatus = resolved.status
-                canNavigate = resolved.navigableRange != nil
-            } else if isSurfacePending {
-                anchorStatus = .attached(locationLabel: "Locating…")
-                canNavigate = false
-            } else {
-                anchorStatus = .missing(detail: "We couldn’t find this passage in this version.")
-                canNavigate = false
-            }
+            let anchor = resolveAnchorStatus(for: target)
 
             let messages = thread.messages.map { message in
                 ReviewThreadMessageItem(
@@ -452,14 +439,10 @@ enum ReviewPresentationMapper {
                 id: thread.id,
                 quote: thread.anchor.quote,
                 messages: messages,
-                anchorStatus: anchorStatus,
-                anchoredRevisionLabel: DocumentReviewFormatting.shortRevision(thread.anchor.anchoredRevision),
+                anchorStatus: anchor.status,
                 isResolved: thread.isResolved,
-                resolvedAtLabel: thread.resolvedAt.map {
-                    DocumentReviewFormatting.formatTimestamp($0, relativeTo: now)
-                },
                 updatedAtLabel: DocumentReviewFormatting.formatTimestamp(thread.updatedAt, relativeTo: now),
-                canNavigate: canNavigate,
+                canNavigate: anchor.canNavigate,
                 canReply: availability.isAvailable,
                 canToggleResolution: availability.isAvailable,
                 canReattach: canReattachOnSurface,
@@ -468,7 +451,7 @@ enum ReviewPresentationMapper {
 
             entries.append(
                 SortableEntry(
-                    location: resolved?.navigableRange?.location ?? thread.anchor.utf16Range.location,
+                    location: anchor.resolved?.navigableRange?.location ?? thread.anchor.utf16Range.location,
                     createdAt: thread.createdAt,
                     idString: thread.id.uuidString,
                     item: .sharedThread(item)

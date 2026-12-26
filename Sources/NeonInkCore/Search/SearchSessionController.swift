@@ -159,7 +159,6 @@ public final class SearchSessionController {
         }
 
         let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
-        let exclusionsByLibraryID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.exclusions) })
 
         setSearchState(.searching)
 
@@ -173,18 +172,8 @@ public final class SearchSessionController {
                     limit: 150
                 )
                 guard !Task.isCancelled, self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
-                // Defensively enforce shared LibraryFileSystem.isPathExcluded so excluded paths never leak.
-                let filtered = rawMatches.filter { match in
-                    guard let exclusions = exclusionsByLibraryID[match.result.libraryID] else {
-                        return false
-                    }
-                    return !LibraryFileSystem.isPathExcluded(
-                        relativePath: match.result.relativePath,
-                        exclusions: exclusions
-                    )
-                }
                 let rows = SearchPresentationAdapter.makeSearchResultRowItems(
-                    from: filtered,
+                    from: rawMatches,
                     libraryNamesByID: libraryNamesByID,
                     modifiedDatesByDocumentID: modifiedDatesByDocumentID
                 )

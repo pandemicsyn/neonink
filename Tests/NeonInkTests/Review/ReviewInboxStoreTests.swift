@@ -5,44 +5,6 @@ import XCTest
 final class ReviewInboxStoreTests: XCTestCase {
     // MARK: - Synthetic Fixture Helpers
 
-    private struct DirectoryEntrySnapshot: Equatable {
-        let isDirectory: Bool
-        let size: Int64
-        let sha256Hex: String?
-    }
-
-    private func makeTempDirectory(prefix: String = "ReviewInboxTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    private func writeUTF8(_ content: String, to relativePath: String, in root: URL) throws -> URL {
-        let fileURL = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(content.utf8).write(to: fileURL, options: .atomic)
-        return fileURL
-    }
-
-    private func fileIdentity(of url: URL) -> FilesystemIdentity? {
-        let canonical = url.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: canonical.path),
-              let sysNum = (attrs[.systemNumber] as? NSNumber)?.uint64Value,
-              let fileNum = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value else {
-            return nil
-        }
-        return FilesystemIdentity(systemNumber: sysNum, fileNumber: fileNum)
-    }
-
-    private func sha256Revision(of url: URL) throws -> String {
-        let data = try Data(contentsOf: url)
-        return DocumentRevisionHasher.sha256Hex(data: data)
-    }
-
     /// Scans a synthetic library folder into a `ReviewLibrarySnapshot` using SHA-256 content revisions
     /// and real filesystem device/inode identities.
     private func scanSyntheticSnapshot(
@@ -57,8 +19,8 @@ final class ReviewInboxStoreTests: XCTestCase {
             let fileURL = try XCTUnwrap(
                 LibraryFileSystem.resolveDocumentURL(relativePath: item.relativePath, in: rootURL)
             )
-            let revision = try sha256Revision(of: fileURL)
-            let identity = fileIdentity(of: fileURL)
+            let revision = DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: fileURL))
+            let identity = LibraryFileSystem.fileIdentity(of: fileURL)
             return ReviewSnapshotDocument(
                 id: item.id,
                 title: item.title,
@@ -77,40 +39,6 @@ final class ReviewInboxStoreTests: XCTestCase {
             activeExclusions: library.exclusions,
             capturedAt: capturedAt
         )
-    }
-
-    private func snapshotDirectoryInventory(at root: URL) throws -> [String: DirectoryEntrySnapshot] {
-        let canonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: root)
-        let rootCount = canonicalRoot.pathComponents.count
-        var inventory: [String: DirectoryEntrySnapshot] = [:]
-
-        guard let enumerator = FileManager.default.enumerator(
-            at: canonicalRoot,
-            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
-            options: []
-        ) else {
-            XCTFail("Failed to enumerate \(canonicalRoot.path)")
-            return [:]
-        }
-
-        for case let url as URL in enumerator {
-            let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-            let relPath = url.standardizedFileURL.pathComponents.dropFirst(rootCount).joined(separator: "/")
-            guard !relPath.isEmpty else { continue }
-
-            if values.isDirectory == true {
-                inventory[relPath] = DirectoryEntrySnapshot(isDirectory: true, size: 0, sha256Hex: nil)
-            } else {
-                let data = try Data(contentsOf: url)
-                let digest = DocumentRevisionHasher.sha256Hex(data: data)
-                inventory[relPath] = DirectoryEntrySnapshot(
-                    isDirectory: false,
-                    size: Int64(data.count),
-                    sha256Hex: digest
-                )
-            }
-        }
-        return inventory
     }
 
     private func makeDoc(
@@ -246,7 +174,7 @@ final class ReviewInboxStoreTests: XCTestCase {
             _ = try await store.reconcile(ReviewLibrarySnapshot(libraryID: libID, documents: documents, capturedAt: t0.addingTimeInterval(seconds)))
         }
         // Every commit replaces the file, so its identity shows whether one happened.
-        func saved() throws -> FilesystemIdentity { try XCTUnwrap(fileIdentity(of: store.stateFileURL)) }
+        func saved() throws -> FilesystemIdentity { try XCTUnwrap(LibraryFileSystem.fileIdentity(of: store.stateFileURL)) }
 
         try await scan([plan, notes], after: 0)
         guard DocumentFileStat.verifiable(at: store.stateFileURL) != nil else { throw XCTSkip("This volume has no write counter.") }
@@ -421,13 +349,10 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(unreviewedReport.documentState?.status, .unread)
         XCTAssertEqual(unreviewedReport.documentState?.isPendingInInbox, true)
 
-        // Toggle read -> unread on planV1 after reopening.
+        // Reopen planV1 for review -> preserves read status as readPendingReview.
         _ = try await store.markUnreviewed(documentID: planV1.id, expectedRevision: "plan-v1", at: t0.addingTimeInterval(41))
         let planReopened = try await XCTUnwrapAsync(store.documentState(for: planV1.id))
         XCTAssertEqual(planReopened.status, .readPendingReview)
-        let unreadPlan = try await store.markUnread(documentID: planV1.id, expectedRevision: "plan-v1", at: t0.addingTimeInterval(42))
-        XCTAssertEqual(unreadPlan.documentState?.status, .unread)
-        XCTAssertEqual(unreadPlan.documentState?.isCurrentRevisionRead, false)
 
         // Re-read & re-review both before testing later changes.
         _ = try await store.markRead(documentID: planV1.id, expectedRevision: "plan-v1", sourceText: "# v1", at: t0.addingTimeInterval(45))
@@ -546,21 +471,15 @@ final class ReviewInboxStoreTests: XCTestCase {
             )
         )
 
-        // Stale markRead / markReviewed / markUnread / markUnreviewed / retainLastReadSource / applyReviewRequest on A with rev-1.
+        // Stale markRead / markReviewed / markUnreviewed / applyReviewRequest on A with rev-1.
         let staleRead = try await store.markRead(documentID: docA.id, expectedRevision: "rev-1", sourceText: "old")
         XCTAssertEqual(staleRead, .rejected(.staleRevision(documentID: docA.id, expectedRevision: "rev-1", currentRevision: "rev-2")))
 
         let staleReview = try await store.markReviewed(documentID: docA.id, expectedRevision: "rev-1")
         XCTAssertEqual(staleReview, .rejected(.staleRevision(documentID: docA.id, expectedRevision: "rev-1", currentRevision: "rev-2")))
 
-        let staleUnread = try await store.markUnread(documentID: docA.id, expectedRevision: "rev-1")
-        XCTAssertEqual(staleUnread, .rejected(.staleRevision(documentID: docA.id, expectedRevision: "rev-1", currentRevision: "rev-2")))
-
         let staleUnreview = try await store.markUnreviewed(documentID: docA.id, expectedRevision: "rev-1")
         XCTAssertEqual(staleUnreview, .rejected(.staleRevision(documentID: docA.id, expectedRevision: "rev-1", currentRevision: "rev-2")))
-
-        let staleRetain = try await store.retainLastReadSource("old", for: docA.id, revision: "rev-1")
-        XCTAssertEqual(staleRetain, .rejected(.staleRevision(documentID: docA.id, expectedRevision: "rev-1", currentRevision: "rev-2")))
 
         let staleRequest = try await store.applyReviewRequest(documentID: docA.id, expectedRevision: "rev-1")
         XCTAssertEqual(staleRequest, .rejected(.staleRevision(documentID: docA.id, expectedRevision: "rev-1", currentRevision: "rev-2")))
@@ -1084,10 +1003,10 @@ final class ReviewInboxStoreTests: XCTestCase {
         // Reconnect with full scan:
         // - baseUnchanged unchanged -> stays baseline
         // - pendingBeforeDisconnect unchanged -> returns as unread
-        // - baseModified changed -> enters inbox with retained "Before disconnect" source
+        // - baseModified changed -> stays baseline with retained "Before disconnect" source
         // - baseRenamed moved offline -> matched by FilesystemIdentity, stays baseline
         // - baseDeleted missing -> transitions to .deleted
-        // - newWhileOffline added -> enters inbox as unread
+        // - newWhileOffline added -> stays baseline out of inbox
         let editedV2 = makeDoc(libraryID: libID, path: "EditedWhileOffline.md", revision: "e-2")
         let movedTarget = makeDoc(libraryID: libID, path: "Moved.md", revision: "m-1", identity: idRenamed)
         let newWhileOffline = makeDoc(libraryID: libID, path: "AddedOffline.html", revision: "new-1")
@@ -1207,18 +1126,18 @@ final class ReviewInboxStoreTests: XCTestCase {
         // Read doc2 (35 bytes) -> total 70 <= 80, count 2 <= 2.
         let doc2Text = String(repeating: "c", count: 35)
         _ = try await store.markRead(documentID: doc2.id, expectedRevision: "2-v1", sourceText: doc2Text, at: t0.addingTimeInterval(6))
-        let usageAfterDoc2 = await store.retentionUsage()
-        XCTAssertEqual(usageAfterDoc2.snapshotCount, 2)
-        XCTAssertEqual(usageAfterDoc2.totalBytes, 70)
+        let stateAfterDoc2 = try await XCTUnwrapAsync(store.libraryState(for: libID))
+        XCTAssertEqual(stateAfterDoc2.retainedSourceCount, 2)
+        XCTAssertEqual(stateAfterDoc2.retainedSourceBytes, 70)
         XCTAssertEqual(snapshotFileCount(in: store), 2)
 
         // Read doc3 (30 bytes) -> exceeds both count (3 > 2) and totalBytes (100 > 80) -> evicts oldest (doc1)!
         let doc3Text = String(repeating: "d", count: 30)
         _ = try await store.markRead(documentID: doc3.id, expectedRevision: "3-v1", sourceText: doc3Text, at: t0.addingTimeInterval(7))
 
-        let usageAfterDoc3 = await store.retentionUsage()
-        XCTAssertEqual(usageAfterDoc3.snapshotCount, 2)
-        XCTAssertEqual(usageAfterDoc3.totalBytes, 65)
+        let stateAfterDoc3 = try await XCTUnwrapAsync(store.libraryState(for: libID))
+        XCTAssertEqual(stateAfterDoc3.retainedSourceCount, 2)
+        XCTAssertEqual(stateAfterDoc3.retainedSourceBytes, 65)
         XCTAssertEqual(snapshotFileCount(in: store), 2)
 
         let doc1EvictedSource = await store.retainedLastReadSource(for: doc1.id)
@@ -1241,25 +1160,25 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertNil(doc2ClearedSource)
         XCTAssertEqual(snapshotFileCount(in: store), 1)
 
-        // Attach source asynchronously via retainLastReadSource when revision matches lastReadRevision.
-        let asyncAttach = try await store.retainLastReadSource("doc2 v2 body", for: doc2v2.id, revision: "2-v2", at: t0.addingTimeInterval(10))
-        XCTAssertTrue(asyncAttach.isApplied)
+        // Attach source via markRead(sourceText:) for the current revision.
+        let attachedRead = try await store.markRead(documentID: doc2v2.id, expectedRevision: "2-v2", sourceText: "doc2 v2 body", at: t0.addingTimeInterval(10))
+        XCTAssertTrue(attachedRead.isApplied)
         let doc2Attached = await store.retainedLastReadSource(for: doc2v2.id)
         XCTAssertEqual(doc2Attached?.text, "doc2 v2 body")
 
         // Explicit clearRetainedSources clears snapshot files while keeping read/review status intact.
         try await store.clearRetainedSources(forLibraryID: libID)
-        let usageAfterClear = await store.retentionUsage()
-        XCTAssertEqual(usageAfterClear.snapshotCount, 0)
+        let stateAfterClear = try await XCTUnwrapAsync(store.libraryState(for: libID))
+        XCTAssertEqual(stateAfterClear.retainedSourceCount, 0)
         XCTAssertEqual(snapshotFileCount(in: store), 0)
         let doc2AfterClear = await store.documentState(for: doc2v2.id)
         XCTAssertEqual(doc2AfterClear?.lastReadRevision, "2-v2")
         XCTAssertEqual(doc2AfterClear?.retainedSourceUnavailableReason, .clearedByUser)
 
         // Age expiry test (> 3600 seconds later).
-        _ = try await store.retainLastReadSource("fresh", for: doc2v2.id, revision: "2-v2", at: t0.addingTimeInterval(100))
-        let usageBeforeExpiry = await store.retentionUsage()
-        XCTAssertEqual(usageBeforeExpiry.snapshotCount, 1)
+        _ = try await store.markRead(documentID: doc2v2.id, expectedRevision: "2-v2", sourceText: "fresh", at: t0.addingTimeInterval(100))
+        let stateBeforeExpiry = try await XCTUnwrapAsync(store.libraryState(for: libID))
+        XCTAssertEqual(stateBeforeExpiry.retainedSourceCount, 1)
         _ = try await store.reconcile(
             ReviewLibrarySnapshot(
                 libraryID: libID,
@@ -1267,8 +1186,8 @@ final class ReviewInboxStoreTests: XCTestCase {
                 capturedAt: t0.addingTimeInterval(4_000)
             )
         )
-        let usageAfterExpiry = await store.retentionUsage()
-        XCTAssertEqual(usageAfterExpiry.snapshotCount, 0)
+        let stateAfterExpiry = try await XCTUnwrapAsync(store.libraryState(for: libID))
+        XCTAssertEqual(stateAfterExpiry.retainedSourceCount, 0)
         let doc2AfterExpiry = await store.documentState(for: doc2v2.id)
         XCTAssertEqual(doc2AfterExpiry?.retainedSourceUnavailableReason, .expired)
     }
@@ -1670,9 +1589,9 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(recoveredAState.retainedSourceUnavailableReason, .missingFromStorage)
         let recoveredSource = await recovered.retainedLastReadSource(for: docARenamed.id)
         XCTAssertNil(recoveredSource)
-        let recoveredUsage = await recovered.retentionUsage()
-        XCTAssertEqual(recoveredUsage.snapshotCount, 0)
-        XCTAssertEqual(recoveredUsage.totalBytes, 0)
+        let recoveredLibState = try await XCTUnwrapAsync(recovered.libraryState(for: libID))
+        XCTAssertEqual(recoveredLibState.retainedSourceCount, 0)
+        XCTAssertEqual(recoveredLibState.retainedSourceBytes, 0)
 
         // The next scan saves the correction, even when no document changed.
         func savedReason() throws -> Bool { try String(contentsOf: recovered.stateFileURL, encoding: .utf8).contains("missingFromStorage") }

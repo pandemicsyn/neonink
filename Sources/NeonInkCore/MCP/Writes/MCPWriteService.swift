@@ -8,15 +8,10 @@ import Foundation
 ///   preserving all untouched bytes verbatim and preserving line endings.
 /// - `expectedRevision != nil`, `sectionID == nil`: complete HTML document replacement only.
 ///
-/// Delegates pinned-descriptor verification, outside-library `MCPWriteFileLock` serialization,
+/// Delegates pinned-descriptor verification, outside-library `DocumentWriteFileLock` serialization,
 /// three-gate reauthorization, and atomic staging/rename to `PinnedDocumentWriteTransaction`.
 public enum MCPWriteService {
     private static let maxSectionIDBytes = 1024
-
-    /// Returns the outside-library lock directory derived from the app `stateURL`.
-    public static func lockDirectoryURL(stateURL: URL) -> URL {
-        MCPWriteLockDirectory.lockDirectoryURL(stateURL: stateURL)
-    }
 
     /// Applies or previews a write using the default outside-library lock directory and safety limits.
     public static func apply(
@@ -118,7 +113,7 @@ public enum MCPWriteService {
             throw MCPWriteError.inputTooLarge(actualBytes: contentByteCount, limitBytes: limits.maxInputBytes)
         }
 
-        let target = try MCPWritePathGuard.validateTargetSyntaxAndFormat(path: path)
+        let target = try DocumentWritePathGuard.validateTargetSyntaxAndFormat(path: path)
         let operation = try validateContract(
             format: target.format,
             expectedRevision: expectedRevision,
@@ -167,10 +162,12 @@ public enum MCPWriteService {
             limits: limits,
             hooks: hooks,
             validatePinnedRoot: { original, active, fd in
-                guard PinnedRootIdentityGuard.matchesBoundRootIdentity(original.rootIdentity, pinnedRootFD: fd),
-                      PinnedRootIdentityGuard.matchesBoundRootIdentity(active.rootIdentity, pinnedRootFD: fd) else {
-                    throw DocumentWriteError.rootIdentityChanged(libraryID: original.id)
-                }
+                try PinnedRootIdentityGuard.verifyBoundRootIdentity(
+                    callerLibrary: original,
+                    authorizedLibrary: active,
+                    pinnedRootFD: fd,
+                    expectedLibraryID: original.id
+                )
             },
             reauthorize: reauthorize
         )

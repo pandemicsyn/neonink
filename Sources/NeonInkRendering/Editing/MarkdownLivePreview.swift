@@ -345,8 +345,6 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         return (MarkdownAttachment.href(for: path), (path as NSString).lastPathComponent)
     }
 
-    public var selectedImage: WikiLink? { selectedAttachment.flatMap { WikiLink.decode($0.href) } }
-
     public var canToggleTaskAtSelection: Bool { selectedTask() != nil }
 
     @discardableResult

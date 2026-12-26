@@ -326,11 +326,6 @@ public struct LibraryBaseline: Equatable, Codable, Sendable {
     private(set) var unlistedFolders: Set<String> = []
     private(set) var unlistedIdentities: [String: CloudFileIdentity] = [:]
 
-    public init(libraryID: UUID, documents: [DocumentID: DocumentRevisionMetadata] = [:]) {
-        self.libraryID = libraryID
-        self.documents = documents.filter { $0.key.libraryID == libraryID }
-    }
-
     public init(libraryID: UUID, metadata: [DocumentRevisionMetadata]) {
         self.libraryID = libraryID
         var map: [DocumentID: DocumentRevisionMetadata] = [:]

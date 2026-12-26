@@ -134,13 +134,18 @@ final class LinkImpactTests: XCTestCase {
         XCTAssertEqual(longer, wrapped, accuracy: 1)
     }
 
+    private func makeBaselinedStore(for f: Fixture) async throws -> AppStore {
+        let store = AppStore(persistence: PersistenceStore(fileURL: f.state), autoLaunchRestore: false)
+        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        return store
+    }
+
     func testLockedConflictReopensReviewWithNameAndNoStaleChoices() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
-        let store = AppStore(persistence: PersistenceStore(fileURL: f.state), autoLaunchRestore: false)
+        let store = try await makeBaselinedStore(for: f)
         defer { store.shutdownMonitoring() }
-        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
-        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
         let model = MoveReview(
             store: store, library: f.library,
             source: DocumentID(libraryID: f.library.id, relativePath: "West/Brief.md"),
@@ -222,10 +227,8 @@ final class LinkImpactTests: XCTestCase {
     func testLibraryChangeBeforeCommitKeepsMoveDestinationAndCanCancel() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
-        let store = AppStore(persistence: PersistenceStore(fileURL: f.state), autoLaunchRestore: false)
+        let store = try await makeBaselinedStore(for: f)
         defer { store.shutdownMonitoring() }
-        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
-        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
         let source = DocumentID(libraryID: f.library.id, relativePath: "West/Brief.md")
         let model = MoveReview(store: store, library: f.library, source: source, directory: "Journal", rename: false)
         let preview = try LinkImpact(plan: f.plan(source.relativePath, "Journal/Brief.md"))
@@ -386,10 +389,8 @@ final class LinkImpactTests: XCTestCase {
         let f = try Fixture()
         defer { f.cleanup() }
         try f.write("West/Other.md", "Other")
-        let store = AppStore(persistence: PersistenceStore(fileURL: f.state), autoLaunchRestore: false)
+        let store = try await makeBaselinedStore(for: f)
         defer { store.shutdownMonitoring() }
-        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
-        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
         func model(_ path: String) -> MoveReview {
             let id = DocumentID(libraryID: f.library.id, relativePath: path)
             return MoveReview(store: store, library: f.library, source: id, directory: id.directoryPath, rename: true)
@@ -420,10 +421,8 @@ final class LinkImpactTests: XCTestCase {
         let f = try Fixture()
         defer { f.cleanup() }
         try f.write("West/Cove.md", "Existing")
-        let store = AppStore(persistence: PersistenceStore(fileURL: f.state), autoLaunchRestore: false)
+        let store = try await makeBaselinedStore(for: f)
         defer { store.shutdownMonitoring() }
-        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
-        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
 
         let id = DocumentID(libraryID: f.library.id, relativePath: "West/Brief.md")
         let review = MoveReview(store: store, library: f.library, source: id, directory: "West", rename: true)
@@ -561,10 +560,8 @@ final class LinkImpactTests: XCTestCase {
         defer { f.cleanup() }
         try f.write("A.md", "[First](West/Brief.md)")
         try f.write("Cloud.md", "Cloud content")
-        let store = AppStore(persistence: PersistenceStore(fileURL: f.state), autoLaunchRestore: false)
+        let store = try await makeBaselinedStore(for: f)
         defer { store.shutdownMonitoring() }
-        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
-        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
 
         let cloudProvider = ICloudDrive(
             metadata: { url in
@@ -628,10 +625,6 @@ final class LinkImpactTests: XCTestCase {
         XCTAssertTrue(renameSheet.repairs.isEmpty)
         XCTAssertEqual(
             renameSheet.error,
-            "“Journal/Route.md” changed. Nothing was renamed. Check the links again and reselect any updates."
-        )
-        XCTAssertEqual(
-            renameSheet.staleMessage(for: "Journal/Route.md", hadSelections: true),
             "“Journal/Route.md” changed. Nothing was renamed. Check the links again and reselect any updates."
         )
         XCTAssertTrue(FileManager.default.fileExists(atPath: f.file("West/Brief.md").path))

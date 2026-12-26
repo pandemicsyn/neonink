@@ -1,5 +1,4 @@
 import CoreGraphics
-import Foundation
 import NeonInkCore
 
 // MARK: - Responsive Workspace Layout
@@ -38,7 +37,6 @@ struct ReaderWorkspaceCapabilities: Equatable, Sendable {
     let documentFormat: DocumentFormat?
     let isEditing: Bool
     let canBeginEditing: Bool
-    let isStandardSaveEnabled: Bool
     let canReturnToReaderState: Bool
     let hasRecoverableDraft: Bool
     let isDistractionFree: Bool
@@ -62,18 +60,8 @@ struct ReaderWorkspaceCapabilities: Equatable, Sendable {
         isEditing && !isHTMLDocument
     }
 
-    /// Mirrors `EditorPaneState.isStandardSaveEnabled` so menu `Cmd+S` never bypasses conflict review.
-    var canSaveInEditor: Bool {
-        shouldDisplayEditorPane && isStandardSaveEnabled
-    }
-
     var canReturnToReader: Bool {
         shouldDisplayEditorPane && canReturnToReaderState
-    }
-
-    /// Reader-specific controls stay hidden while `EditorPane` owns the toolbar.
-    var showsReaderOnlyToolbarControls: Bool {
-        !shouldDisplayEditorPane
     }
 
     /// Quiet recovery banner shown in Reader mode when a Markdown document has a recoverable draft.
@@ -93,16 +81,8 @@ struct ReaderWorkspaceCapabilities: Equatable, Sendable {
             && !(isReviewInspectorVisible && hasActiveReviewSelection)
     }
 
-    var canCapturePassageForReview: Bool {
-        hasDocument && !shouldDisplayEditorPane && hasActionableSelection
-    }
-
     var canFindInDocument: Bool {
         hasDocument && !hasEditorConflict
-    }
-
-    func canToggleSourceView(storeCanToggleSourceView: Bool) -> Bool {
-        !shouldDisplayEditorPane && storeCanToggleSourceView
     }
 }
 
@@ -111,18 +91,15 @@ struct ReaderWorkspaceCapabilities: Equatable, Sendable {
 /// Compact counts derived from `ReviewInspectorState` for inspector tab badges and toolbar cues.
 struct ReaderWorkspaceReviewSummary: Equatable, Sendable {
     let itemCount: Int
-    let openSharedCount: Int
     let needsAttentionCount: Int
 
     static let empty = ReaderWorkspaceReviewSummary(
         itemCount: 0,
-        openSharedCount: 0,
         needsAttentionCount: 0
     )
 
-    init(itemCount: Int, openSharedCount: Int, needsAttentionCount: Int) {
+    init(itemCount: Int, needsAttentionCount: Int) {
         self.itemCount = max(0, itemCount)
-        self.openSharedCount = max(0, openSharedCount)
         self.needsAttentionCount = max(0, needsAttentionCount)
     }
 
@@ -133,7 +110,6 @@ struct ReaderWorkspaceReviewSummary: Equatable, Sendable {
         }
         self.init(
             itemCount: document.items.count,
-            openSharedCount: document.openSharedThreadCount,
             needsAttentionCount: document.needsReattachmentCount
         )
     }
@@ -196,9 +172,4 @@ enum ReaderWorkspaceCopy {
         let bounded = ReviewInspectorPresentation.boundedQuote(raw, maxCharacters: maxCharacters)
         return bounded.isEmpty ? "Selected passage" : bounded
     }
-
-    static let passageCaptureHelp =
-        "Capture this passage in Review as a private note or shared comment (⌥⌘N). Nothing is shared until you choose Share."
-    static let passageCaptureAccessibilityHint =
-        "Opens the Review inspector with this passage ready for a private note or optional shared comment"
 }

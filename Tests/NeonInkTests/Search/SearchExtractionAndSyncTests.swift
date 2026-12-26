@@ -162,26 +162,12 @@ struct SearchExtractionAndSyncTests {
 
     // MARK: - Synthetic Fixture Helpers
 
-    private struct DirectoryEntrySnapshot: Equatable {
-        let isDirectory: Bool
-        let size: Int64
-        let sha256Hex: String?
-    }
-
     private func withTempWorkspace(_ test: (URL) async throws -> Void) async throws {
         let workspace = FileManager.default.temporaryDirectory
             .appendingPathComponent("NeonInkSearch-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workspace) }
         try await test(workspace)
-    }
-
-    @discardableResult
-    private func writeUTF8(_ content: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(content.utf8).write(to: url, options: .atomic)
-        return url
     }
 
     private func makeItem(relativePath: String, in library: LibraryRecord) -> DocumentItem {
@@ -198,44 +184,6 @@ struct SearchExtractionAndSyncTests {
             fileSize: 0,
             modifiedAt: nil
         )
-    }
-
-    private func snapshotDirectoryInventory(at root: URL) throws -> [String: DirectoryEntrySnapshot] {
-        let canonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: root)
-        let rootCount = canonicalRoot.pathComponents.count
-        var inventory: [String: DirectoryEntrySnapshot] = [:]
-
-        guard let enumerator = FileManager.default.enumerator(
-            at: canonicalRoot,
-            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
-            options: []
-        ) else {
-            return [:]
-        }
-
-        for case let url as URL in enumerator {
-            let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-            let relPath = url.standardizedFileURL.pathComponents.dropFirst(rootCount).joined(separator: "/")
-            guard !relPath.isEmpty else { continue }
-
-            if values.isSymbolicLink == true {
-                let dest = try FileManager.default.destinationOfSymbolicLink(atPath: url.path)
-                let digest = DocumentRevisionHasher.sha256Hex(data: Data(dest.utf8))
-                inventory[relPath] = DirectoryEntrySnapshot(isDirectory: false, size: Int64(dest.utf8.count), sha256Hex: "symlink:\(digest)")
-                enumerator.skipDescendants()
-                continue
-            }
-
-            if values.isDirectory == true {
-                inventory[relPath] = DirectoryEntrySnapshot(isDirectory: true, size: 0, sha256Hex: nil)
-            } else {
-                let data = try Data(contentsOf: url)
-                let digest = DocumentRevisionHasher.sha256Hex(data: data)
-                inventory[relPath] = DirectoryEntrySnapshot(isDirectory: false, size: Int64(data.count), sha256Hex: digest)
-            }
-        }
-
-        return inventory
     }
 
     // MARK: - Markdown Extraction & Link Resolution
@@ -695,12 +643,12 @@ struct SearchExtractionAndSyncTests {
             #expect(SearchLinkResolver.candidateTargets(forHref: "/\(marked)", from: id, in: library) == [marked])
             #expect(SearchLinkResolver.resolveLocalLink(href: "./\(marked)", from: id, in: library) == "Trips/\(marked)")
             #expect(SearchLinkResolver.resolveLocalLink(href: "../\(marked)", from: id, in: library) == marked)
-            #expect(SearchExclusions.isExcluded(relativePath: "A/Private/\(marked)", exclusions: ["A/Private"]))
-            #expect(SearchExclusions.isExcluded(relativePath: "Trips/\(marked)", exclusions: ["Trips/\(marked)"]))
+            #expect(LibraryFileSystem.isPathExcluded(relativePath: "A/Private/\(marked)", exclusions: ["A/Private"]))
+            #expect(LibraryFileSystem.isPathExcluded(relativePath: "Trips/\(marked)", exclusions: ["Trips/\(marked)"]))
             #expect(SearchExclusions.isExcluded(relativePath: "Private/\(marked)", in: library))
-            #expect(SearchExclusions.isExcluded(relativePath: "Trips/\(marked)", exclusions: ["Trips/**"]))
-            #expect(SearchExclusions.isExcluded(relativePath: ".\(marked)", exclusions: []))
-            #expect(SearchExclusions.isExcluded(relativePath: marked, exclusions: ["./\(marked)"]))
+            #expect(LibraryFileSystem.isPathExcluded(relativePath: "Trips/\(marked)", exclusions: ["Trips/**"]))
+            #expect(LibraryFileSystem.isPathExcluded(relativePath: ".\(marked)", exclusions: []))
+            #expect(LibraryFileSystem.isPathExcluded(relativePath: marked, exclusions: ["./\(marked)"]))
         }
     }
 
@@ -909,7 +857,7 @@ struct SearchExtractionAndSyncTests {
             _ = try await index.syncLibrary(library, snapshot: snapshot)
             #expect(activity.withLock { $0 } == [.read("Plan.md"), .hash("Plan.md")])
             let current = try await index.search("edited", in: [library])
-            #expect(current.map(\.revision) == [SearchRecord.contentRevision(for: "edited")])
+            #expect(current.map(\.revision) == [DocumentRevisionHasher.sha256Hex(data: Data("edited".utf8))])
             library.exclusions.append("Plan.md")
             try writeUTF8("included", to: "New.md", in: root)
             _ = try await index.syncLibrary(library, snapshot: snapshot)
@@ -1042,11 +990,11 @@ struct SearchExtractionAndSyncTests {
     }
 
     @Test func `exclusions and custom revision provider work across sync operations`() async throws {
-        #expect(SearchExclusions.isExcluded(relativePath: ".hidden/note.md", exclusions: []))
-        #expect(SearchExclusions.isExcluded(relativePath: "docs/.secret.md", exclusions: []))
-        #expect(SearchExclusions.isExcluded(relativePath: "docs/private/spec.md", exclusions: ["docs/private"]))
-        #expect(SearchExclusions.isExcluded(relativePath: "docs/secret.md", exclusions: ["secret.md"]))
-        #expect(!SearchExclusions.isExcluded(relativePath: "docs/public/spec.md", exclusions: ["docs/private", "secret.md"]))
+        #expect(LibraryFileSystem.isPathExcluded(relativePath: ".hidden/note.md", exclusions: []))
+        #expect(LibraryFileSystem.isPathExcluded(relativePath: "docs/.secret.md", exclusions: []))
+        #expect(LibraryFileSystem.isPathExcluded(relativePath: "docs/private/spec.md", exclusions: ["docs/private"]))
+        #expect(LibraryFileSystem.isPathExcluded(relativePath: "docs/secret.md", exclusions: ["secret.md"]))
+        #expect(!LibraryFileSystem.isPathExcluded(relativePath: "docs/public/spec.md", exclusions: ["docs/private", "secret.md"]))
 
         try await withTempWorkspace { workspace in
             let libRoot = workspace.appendingPathComponent("CustomRev", isDirectory: true)
@@ -1248,17 +1196,17 @@ struct SearchExtractionAndSyncTests {
             try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: refMDURL.path)
             defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: refMDURL.path) }
 
-            let revisionCallCount = LockedCounter()
+            let revisionCallCount = Mutex(0)
             let updatedDraft = try await index.syncDocument(
                 relativePath: "drafts/spec.md",
                 in: library,
                 revisionProvider: { _, data in
-                    revisionCallCount.increment()
-                    return SearchRecord.contentRevision(for: data)
+                    revisionCallCount.withLock { $0 += 1 }
+                    return DocumentRevisionHasher.sha256Hex(data: data)
                 }
             )
             #expect(updatedDraft == true)
-            #expect(revisionCallCount.value == 1)
+            #expect(revisionCallCount.withLock { $0 } == 1)
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "drafts/spec.md", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["notes/ref-md.md", "reports/ref-html.html"])
 
             // Restore permissions before clean rebuild comparison.
@@ -1398,22 +1346,5 @@ struct SearchExtractionAndSyncTests {
             #expect(try await index.backlinks(libraryID: libB.id, relativePath: "fail-target.md", allowedLibraryIDs: [libB.id]).map(\.relativePath) == ["zz-trigger.md"])
             #expect(try await index.integrityCheck() == true)
         }
-    }
-}
-
-private final class LockedCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage = 0
-
-    var value: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return storage
-    }
-
-    func increment() {
-        lock.lock()
-        storage += 1
-        lock.unlock()
     }
 }

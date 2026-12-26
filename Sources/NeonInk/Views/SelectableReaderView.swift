@@ -5,10 +5,8 @@ import SwiftUI
 
 final class NeonInkLayoutManager: NSLayoutManager {
     var codeBlockRanges: [NSRange] = []
-    var blockquoteRanges: [NSRange] = []
     var codeBackgroundColor: NSColor = .quaternaryLabelColor
     var codeBorderColor: NSColor = .separatorColor
-    var blockquoteTintColor: NSColor = .clear
 
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
@@ -549,11 +547,9 @@ struct SelectableReaderView: NSViewRepresentable {
                         snapshot: view.themeSnapshot
                     )
                     layoutManager.codeBlockRanges = []
-                    layoutManager.blockquoteRanges = []
                     textView.textStorage?.setAttributedString(attr)
                 } else if let renderedDocument = effectiveRenderedDocument {
                     layoutManager.codeBlockRanges = renderedDocument.codeBlockRanges
-                    layoutManager.blockquoteRanges = renderedDocument.blockquoteRanges
                     textView.textStorage?.setAttributedString(renderedDocument.attributedString)
                     if let storage = textView.textStorage, !renderedDocument.mermaidDiagrams.isEmpty {
                         MermaidReaderController.installIgnoredPlaceholderAttachments(
@@ -563,7 +559,6 @@ struct SelectableReaderView: NSViewRepresentable {
                     }
                 } else {
                     layoutManager.codeBlockRanges = []
-                    layoutManager.blockquoteRanges = []
                     textView.textStorage?.setAttributedString(NSAttributedString())
                 }
                 // For ordinary notes, lay out a continuous document so outline jumps

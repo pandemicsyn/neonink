@@ -1,5 +1,3 @@
-import Foundation
-
 /// A fence introduced by a list item or quotation stays literal within
 /// that container. An unindented paragraph can end it without a closer.
 package struct MarkdownContainerFence {

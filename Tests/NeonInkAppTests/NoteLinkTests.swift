@@ -94,7 +94,7 @@ final class NoteLinkTests: XCTestCase {
             await Task.yield()
         }
         XCTAssertTrue(store.isLoadingDocument || store.isRenderingDocument)
-        store.reloadCurrentDocumentPreservingAnchor(for: id, expectedRevision: nil)
+        store.reloadCurrentDocumentPreservingAnchor(for: id)
         await store.loadTask?.value
         await store.renderTask?.value
         XCTAssertEqual(store.pendingScrollTarget, .characterOffset(second.range.location))

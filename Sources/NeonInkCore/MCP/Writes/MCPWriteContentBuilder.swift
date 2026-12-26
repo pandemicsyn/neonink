@@ -1,23 +1,7 @@
 import Foundation
 
-enum LineEndingStyle: Equatable, Sendable {
-    case lf
-    case crlf
-    case cr
-
-    var bytes: [UInt8] {
-        switch self {
-        case .lf: return [0x0A]
-        case .crlf: return [0x0D, 0x0A]
-        case .cr: return [0x0D]
-        }
-    }
-}
-
 enum MCPWriteContentBuilder {
-    private static let utf8BOM: [UInt8] = [0xEF, 0xBB, 0xBF]
-
-    static func detectLineEnding(in data: Data) -> LineEndingStyle? {
+    static func detectLineEnding(in data: Data) -> SourceLineEnding? {
         var crlfCount = 0
         var lfCount = 0
         var crCount = 0
@@ -45,15 +29,6 @@ enum MCPWriteContentBuilder {
         if crlfCount == 0 && lfCount == 0 && crCount == 0 {
             return nil
         }
-        if crlfCount > 0 && lfCount == 0 && crCount == 0 {
-            return .crlf
-        }
-        if lfCount > 0 && crlfCount == 0 && crCount == 0 {
-            return .lf
-        }
-        if crCount > 0 && crlfCount == 0 && lfCount == 0 {
-            return .cr
-        }
         if crlfCount > lfCount && crlfCount >= crCount {
             return .crlf
         }
@@ -63,8 +38,8 @@ enum MCPWriteContentBuilder {
         return .cr
     }
 
-    static func normalizeLineEndings(of utf8Bytes: Data, to style: LineEndingStyle) -> Data {
-        let replacement = style.bytes
+    static func normalizeLineEndings(of utf8Bytes: Data, to style: SourceLineEnding) -> Data {
+        let replacement = style.utf8Bytes
         var output = Data()
         output.reserveCapacity(utf8Bytes.count + 16)
 
@@ -157,7 +132,7 @@ enum MCPWriteContentBuilder {
            endsWithLineBreak(Data(replacedSlice)),
            !endsWithLineBreak(replacementBytes) {
             let lineEnding = targetStyle ?? .lf
-            replacementBytes.append(contentsOf: lineEnding.bytes)
+            replacementBytes.append(contentsOf: lineEnding.utf8Bytes)
         }
 
         var result = Data()
@@ -180,12 +155,12 @@ enum MCPWriteContentBuilder {
             replacementBytes = normalizeLineEndings(of: replacementBytes, to: targetStyle)
         }
 
-        let existingHasBOM = existingData.count >= 3 && existingData.prefix(3).elementsEqual(utf8BOM)
-        let replacementHasBOM = replacementBytes.count >= 3 && replacementBytes.prefix(3).elementsEqual(utf8BOM)
+        let existingHasBOM = existingData.count >= 3 && existingData.prefix(3).elementsEqual(SourceTextCodec.utf8BOM)
+        let replacementHasBOM = replacementBytes.count >= 3 && replacementBytes.prefix(3).elementsEqual(SourceTextCodec.utf8BOM)
 
         if existingHasBOM && !replacementHasBOM {
             var withBOM = Data(capacity: 3 + replacementBytes.count)
-            withBOM.append(contentsOf: utf8BOM)
+            withBOM.append(contentsOf: SourceTextCodec.utf8BOM)
             withBOM.append(replacementBytes)
             return withBOM
         }

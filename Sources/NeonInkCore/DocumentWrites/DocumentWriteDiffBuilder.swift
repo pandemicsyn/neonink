@@ -40,7 +40,7 @@ enum DocumentWriteDiffBuilder {
 
         if engineResult.summary.hasLineEndingOnlyChanges {
             let note = fromHeader + toHeader + "# Only line endings changed\n"
-            let (bounded, wasTruncated) = truncateUTF8(note, maxBytes: maxDiffBytes)
+            let (bounded, wasTruncated) = truncateUTF8Scalars(note, maxBytes: maxDiffBytes)
             return DocumentWriteDiff(
                 unifiedDiff: bounded,
                 truncated: wasTruncated,
@@ -55,7 +55,7 @@ enum DocumentWriteDiffBuilder {
 
         if engineResult.isBoundedFallback {
             let summaryNote = fromHeader + toHeader + "# Diff preview truncated (document exceeds inline diff budget)\n"
-            let (bounded, _) = truncateUTF8(summaryNote, maxBytes: maxDiffBytes)
+            let (bounded, _) = truncateUTF8Scalars(summaryNote, maxBytes: maxDiffBytes)
             return DocumentWriteDiff(
                 unifiedDiff: bounded,
                 truncated: true,
@@ -71,7 +71,7 @@ enum DocumentWriteDiffBuilder {
         if engineResult.hunks.isEmpty {
             // Bytes differed (e.g. BOM-only change) even though decoded lines matched.
             let note = fromHeader + toHeader + "# Document metadata or byte encoding changed\n"
-            let (bounded, wasTruncated) = truncateUTF8(note, maxBytes: maxDiffBytes)
+            let (bounded, wasTruncated) = truncateUTF8Scalars(note, maxBytes: maxDiffBytes)
             return DocumentWriteDiff(
                 unifiedDiff: bounded,
                 truncated: wasTruncated || engineResult.isTruncated,
@@ -126,22 +126,5 @@ enum DocumentWriteDiffBuilder {
             priorBytes: priorBytesCount,
             newBytes: newBytesCount
         )
-    }
-
-    private static func truncateUTF8(_ text: String, maxBytes: Int) -> (String, Bool) {
-        if text.utf8.count <= maxBytes {
-            return (text, false)
-        }
-        var result = ""
-        var used = 0
-        for scalar in text.unicodeScalars {
-            let scalarLen = scalar.utf8.count
-            if used + scalarLen > maxBytes {
-                break
-            }
-            result.unicodeScalars.append(scalar)
-            used += scalarLen
-        }
-        return (result, true)
     }
 }

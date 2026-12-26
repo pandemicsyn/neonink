@@ -172,8 +172,8 @@ public actor STLAssetWatcher {
             watched: handles,
             hasValidRevision: hasValidRevision
         )
-        guard !Task.isCancelled, generation == gen else {
-            if generation == gen { stop() }
+        guard !Task.isCancelled else {
+            stop()
             return .unarmed
         }
         guard case .unchanged(let stamp) = outcome else {
@@ -253,7 +253,7 @@ public actor STLAssetWatcher {
         debounceTask = nil
 
         let inspection = Self.inspect(target: target)
-        guard !Task.isCancelled, gen == generation else { return }
+        guard !Task.isCancelled else { return }
 
         guard hasChanged(
             inspection: inspection,
@@ -289,7 +289,7 @@ public actor STLAssetWatcher {
             gen: gen
         )
         onChange()
-        if needsFollowUp, gen == generation {
+        if needsFollowUp {
             noteEvent(gen: gen, isFileWrite: true)
         }
     }
@@ -394,7 +394,7 @@ public actor STLAssetWatcher {
         let fd = Darwin.openat(directoryFD, path, flags)
         guard fd >= 0 else { return nil }
         guard let identity = STLFileIdentity.captureDirectory(fd: fd),
-              let realPath = PinnedFileAccess.realPathForFD(fd),
+              let realPath = DocumentPathUtilities.realPathForFD(fd),
               DocumentWritePathGuard.pathsMatch(realPath, expectedRealPath, isCaseSensitive: isCaseSensitive) else {
             _ = Darwin.close(fd)
             return nil

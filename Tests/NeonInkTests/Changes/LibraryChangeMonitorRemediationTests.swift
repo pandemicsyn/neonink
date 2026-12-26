@@ -8,34 +8,6 @@ import XCTest
 final class LibraryChangeMonitorRemediationTests: XCTestCase {
     // MARK: - Helpers
 
-    private func makeTempDirectory(prefix: String) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(
-        _ content: String,
-        to relativePath: String,
-        in root: URL,
-        atomic: Bool = true
-    ) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        let data = Data(content.utf8)
-        if atomic {
-            try data.write(to: url, options: .atomic)
-        } else {
-            try data.write(to: url)
-        }
-        return url
-    }
-
     /// Overwrites an existing file IN PLACE (preserving inode and exact byte count) and restores its
     /// exact original `(atime, mtime)` timestamps down to the nanosecond via `utimensat`.
     private func overwriteInPlacePreservingSizeAndMtime(
@@ -484,8 +456,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
             [
                 RawFileSystemEvent(
                     path: canonicalDocPath,
-                    flags: UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified),
-                    eventID: 1
+                    flags: UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified)
                 )
             ],
             libraryID: library.id
@@ -548,7 +519,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
                 of: libRoot.appendingPathComponent(trigger.relativePath).path
             )
             await monitor.ingestRawFSEventsForTesting(
-                [RawFileSystemEvent(path: eventPath, flags: trigger.flags, eventID: UInt64(index + 1))],
+                [RawFileSystemEvent(path: eventPath, flags: trigger.flags)],
                 libraryID: library.id
             )
 
@@ -615,8 +586,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
             [
                 RawFileSystemEvent(
                     path: canonicalDocPath,
-                    flags: UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified),
-                    eventID: 10
+                    flags: UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified)
                 )
             ],
             libraryID: library.id

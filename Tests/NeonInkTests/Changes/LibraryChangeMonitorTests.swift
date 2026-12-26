@@ -1,5 +1,4 @@
 import CoreServices
-import CryptoKit
 import Foundation
 @testable import NeonInkCore
 import Synchronization
@@ -10,7 +9,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
         let flags = UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemCreated)
         func classify(_ path: String) -> LibraryInvalidation {
             FSEventsEventClassifier.classify(
-                events: [RawFileSystemEvent(path: "/Notes/" + path, flags: flags, eventID: 1)],
+                events: [RawFileSystemEvent(path: "/Notes/" + path, flags: flags)],
                 canonicalRootPath: "/Notes", normalizedExclusions: ["Trips/Secret.md"]
             )
         }
@@ -26,7 +25,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
         let flags = UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified)
         func classify(_ path: String, root: String = "/tmp/Notes") -> LibraryInvalidation {
             FSEventsEventClassifier.classify(
-                events: [RawFileSystemEvent(path: path, flags: flags, eventID: 1)],
+                events: [RawFileSystemEvent(path: path, flags: flags)],
                 canonicalRootPath: root, normalizedExclusions: ["Private"]
             )
         }
@@ -91,7 +90,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
 
         let flags = UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemCreated)
         await monitor.ingestRawFSEventsForTesting([
-            RawFileSystemEvent(path: FSEventsEventClassifier.realPath(of: url.path), flags: flags, eventID: 1)
+            RawFileSystemEvent(path: FSEventsEventClassifier.realPath(of: url.path), flags: flags)
         ], libraryID: library.id)
         let deadline = ContinuousClock.now + .seconds(5)
         while await monitor.snapshot(for: library.id)?.capturedAt == save.snapshot.capturedAt, ContinuousClock.now < deadline {
@@ -107,7 +106,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
         let recorder = await EventRecorder.start(stream: monitor.events(replayLatest: false))
         try writeUTF8("external", to: path, in: root)
         await monitor.ingestRawFSEventsForTesting([
-            RawFileSystemEvent(path: FSEventsEventClassifier.realPath(of: url.path), flags: flags, eventID: 2)
+            RawFileSystemEvent(path: FSEventsEventClassifier.realPath(of: url.path), flags: flags)
         ], libraryID: library.id)
         let intervening = await nextEvent(from: recorder)
         XCTAssertEqual(intervening?.snapshot?.documents[id]?.revision, DocumentRevisionHasher.sha256Hex(data: Data("external".utf8)))
@@ -119,7 +118,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
     func testLinkAndWrappedEventFlagsRequireDiscoveryEvenWithFileFlag() {
         for flag in [kFSEventStreamEventFlagItemIsSymlink, kFSEventStreamEventFlagItemIsHardlink,
                      kFSEventStreamEventFlagItemIsLastHardlink, kFSEventStreamEventFlagEventIdsWrapped] {
-            let event = RawFileSystemEvent(path: "/Notes/A.md", flags: UInt32(kFSEventStreamEventFlagItemIsFile | flag), eventID: 1)
+            let event = RawFileSystemEvent(path: "/Notes/A.md", flags: UInt32(kFSEventStreamEventFlagItemIsFile | flag))
             XCTAssertEqual(FSEventsEventClassifier.classify(events: [event], canonicalRootPath: "/Notes", normalizedExclusions: []),
                            .fullRescan(rootChanged: false))
         }
@@ -339,34 +338,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
     }
 
     // MARK: - Helpers
-
-    private func makeTempDirectory(prefix: String = "NeonInkChangesMonitor") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(
-        _ content: String,
-        to relativePath: String,
-        in root: URL,
-        atomic: Bool = true
-    ) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        let data = Data(content.utf8)
-        if atomic {
-            try data.write(to: url, options: .atomic)
-        } else {
-            try data.write(to: url)
-        }
-        return url
-    }
 
     private func makeFastMonitor(debounceMs: Int = 80) -> LibraryChangeMonitor {
         LibraryChangeMonitor(
@@ -711,23 +682,19 @@ final class LibraryChangeMonitorTests: XCTestCase {
                 events: [
                     RawFileSystemEvent(
                         path: FSEventsEventClassifier.realPath(of: libRoot.appendingPathComponent("generated").path),
-                        flags: dirCreatedFlags,
-                        eventID: 1
+                        flags: dirCreatedFlags
                     ),
                     RawFileSystemEvent(
                         path: FSEventsEventClassifier.realPath(of: excludedGenerated.path),
-                        flags: fileCreatedFlags,
-                        eventID: 2
+                        flags: fileCreatedFlags
                     ),
                     RawFileSystemEvent(
                         path: FSEventsEventClassifier.realPath(of: excludedNodeModules.path),
-                        flags: fileCreatedFlags,
-                        eventID: 3
+                        flags: fileCreatedFlags
                     ),
                     RawFileSystemEvent(
                         path: FSEventsEventClassifier.realPath(of: nonDocumentText.path),
-                        flags: fileCreatedFlags,
-                        eventID: 4
+                        flags: fileCreatedFlags
                     )
                 ],
                 canonicalRootPath: canonicalRoot,
@@ -1057,8 +1024,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
             [
                 RawFileSystemEvent(
                     path: FSEventsEventClassifier.realPath(of: editedA.path),
-                    flags: UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified),
-                    eventID: 1
+                    flags: UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified)
                 )
             ],
             libraryID: libA.id
@@ -1105,8 +1071,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
 
         // Invoke from @MainActor to confirm async scanning works seamlessly without blocking or crashing.
         let snapshot: LibrarySnapshot = try await MainActor.run {
-            XCTAssertTrue(Thread.isMainThread)
-            return Task {
+            Task {
                 try await scanner.scanSnapshot(for: library).get()
             }
         }.value

@@ -1,5 +1,4 @@
 import CoreGraphics
-import Foundation
 
 // MARK: - Conflict Display Mode
 
@@ -18,8 +17,6 @@ public enum EditorConflictDisplayMode: String, CaseIterable, Identifiable, Senda
             return "Diff"
         }
     }
-
-    var compactTitle: String { title }
 }
 
 // MARK: - Adaptive Conflict Layout
@@ -41,10 +38,8 @@ struct EditorConflictLayout: Equatable, Sendable {
     static let regularThreshold: CGFloat = 840
 
     let tier: EditorConflictLayoutTier
-    let containerWidth: CGFloat
 
     init(containerWidth: CGFloat) {
-        self.containerWidth = containerWidth
         if containerWidth <= 0 || containerWidth >= Self.regularThreshold {
             self.tier = .regular
         } else if containerWidth >= Self.compactThreshold {
@@ -139,10 +134,6 @@ struct EditorConflictLayout: Equatable, Sendable {
         }
     }
 
-    var usesTwoRowDiffCardHeader: Bool {
-        tier == .narrow || tier == .compact
-    }
-
     var diffCardCopyButtonTitle: String {
         switch tier {
         case .narrow: return ""
@@ -150,8 +141,6 @@ struct EditorConflictLayout: Equatable, Sendable {
         case .regular: return "Copy Saved Text"
         }
     }
-
-    var diffCardMergeButtonTitle: String { "Use Saved Change" }
 
     var diffLineNumberWidth: CGFloat {
         switch tier {
@@ -171,14 +160,6 @@ struct EditorConflictLayout: Equatable, Sendable {
         }
     }
 
-    var diffColumnHeaderHorizontalPadding: CGFloat {
-        switch tier {
-        case .narrow: return 6
-        case .compact: return 8
-        case .medium, .regular: return 10
-        }
-    }
-
     var stacksIncompleteDiffBanner: Bool {
         tier == .narrow || tier == .compact
     }
@@ -188,10 +169,6 @@ struct EditorConflictLayout: Equatable, Sendable {
     }
 
     // MARK: - Resolution Footer
-
-    var usesTwoRowFooter: Bool {
-        tier != .regular
-    }
 
     var reviewConfirmationLineLimit: Int {
         tier == .narrow ? 3 : 2
@@ -216,8 +193,4 @@ struct EditorConflictLayout: Equatable, Sendable {
     var footerFontSize: CGFloat {
         tier == .narrow ? 11.5 : 12
     }
-
-    var useDiskButtonTitle: String { "Discard Draft and Use Saved File…" }
-
-    var saveReviewedButtonTitle: String { "Save Draft to File" }
 }

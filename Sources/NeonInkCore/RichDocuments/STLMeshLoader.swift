@@ -316,7 +316,7 @@ public enum STLMeshLoader {
     /// and subsequent `STLAssetWatcher` revalidation.
     private static func verifyStandaloneDescriptor(fd: Int32, canonicalPath: String, label: String) throws -> String {
         _ = try statRegularFile(fd: fd, label: label)
-        guard let realPath = PinnedFileAccess.realPathForFD(fd) else {
+        guard let realPath = DocumentPathUtilities.realPathForFD(fd) else {
             throw STLMeshError.ioFailure("Could not verify canonical file path.")
         }
         let isCaseSensitive = Darwin.fpathconf(fd, _PC_CASE_SENSITIVE) == 1
@@ -363,20 +363,20 @@ public enum STLMeshLoader {
         isCaseSensitive: Bool
     ) throws -> (relativePath: String, fileURL: URL) {
         guard PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, pinnedRootFD: pinnedRoot.fd),
-              let currentRoot = PinnedFileAccess.realPathForFD(pinnedRoot.fd),
+              let currentRoot = DocumentPathUtilities.realPathForFD(pinnedRoot.fd),
               DocumentWritePathGuard.pathsMatch(currentRoot, pinnedRoot.realPath, isCaseSensitive: isCaseSensitive) else {
             throw STLMeshError.rootIdentityMismatch(libraryID: library.id)
         }
-        guard let realFile = PinnedFileAccess.realPathForFD(fileFD) else {
+        guard let realFile = DocumentPathUtilities.realPathForFD(fileFD) else {
             throw STLMeshError.ioFailure("Could not verify canonical file path.")
         }
-        guard let rel = PinnedFileAccess.relativePath(fromRootRealPath: pinnedRoot.realPath, toFileRealPath: realFile, isCaseSensitive: isCaseSensitive),
+        guard let rel = DocumentPathUtilities.relativePath(fromRootRealPath: pinnedRoot.realPath, toFileRealPath: realFile, isCaseSensitive: isCaseSensitive),
               DocumentWritePathGuard.pathsMatch(rel, requestedPath, isCaseSensitive: isCaseSensitive) else {
             throw STLMeshError.pathTraversal(requestedPath)
         }
         let comps = LibraryFileSystem.pathComponents(rel)
         try enforceExclusions(relativePath: rel, components: comps, exclusions: library.exclusions, isCaseSensitive: isCaseSensitive)
-        if PinnedFileAccess.hasPackageAncestorOnDisk(realRelativePath: rel, pinnedRootRealPath: pinnedRoot.realPath, includeLeaf: false) {
+        if DocumentPathUtilities.hasPackageAncestorOnDisk(realRelativePath: rel, pinnedRootRealPath: pinnedRoot.realPath, includeLeaf: false) {
             throw STLMeshError.excludedPath(rel)
         }
         guard isSTLExtension((rel as NSString).pathExtension) else { throw STLMeshError.unsupportedFileType(rel) }
@@ -442,7 +442,7 @@ public enum STLMeshLoader {
                 throw STLMeshError.invalidPath("Invalid path component.")
             }
         }
-        if comps.contains(where: { $0.unicodeScalars.first == "." }) || PinnedFileAccess.hasPackageAncestorComponent(comps, includeLeaf: false) {
+        if comps.contains(where: { $0.unicodeScalars.first == "." }) || DocumentPathUtilities.hasPackageAncestorComponent(comps, includeLeaf: false) {
             throw STLMeshError.excludedPath(path)
         }
         guard isSTLExtension((comps[comps.count - 1] as NSString).pathExtension) else {

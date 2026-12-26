@@ -7,41 +7,6 @@ import XCTest
 final class AppStoreMCPAccessTests: XCTestCase {
     // MARK: - Helpers
 
-    private func makeTempDirectory(prefix: String = "AppStoreMCPAccessTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func directorySnapshot(at root: URL) throws -> [String: Data] {
-        var result: [String: Data] = [:]
-        let enumerator = FileManager.default.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: []
-        )
-        while let url = enumerator?.nextObject() as? URL {
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey])
-            if values.isRegularFile == true {
-                let relative = url.path.replacingOccurrences(of: root.path + "/", with: "")
-                result[relative] = try Data(contentsOf: url)
-            }
-        }
-        return result
-    }
-
     private func makeStore(appSupportDir: URL) throws -> (store: AppStore, persistence: PersistenceStore) {
         let persistence = PersistenceStore(fileURL: appSupportDir.appendingPathComponent("state.json"))
         let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
@@ -592,12 +557,6 @@ final class AppStoreMCPAccessTests: XCTestCase {
         XCTAssertEqual(store.mcpAccessStoreError, .invalidState)
         XCTAssertNotNil(store.mcpAccessStoreErrorMessage)
         XCTAssertFalse(store.canResetMCPAccessGrants, "state.json corruption must not offer access.json reset.")
-        XCTAssertFalse(
-            LibrarySharingViewLogic.canResetGrants(
-                storeError: store.mcpAccessStoreError,
-                storeErrorMessage: store.mcpAccessStoreErrorMessage
-            )
-        )
         XCTAssertEqual(store.mcpAccessLevel(for: lib.id), .off)
 
         // Calling resetAllMCPAccessGrants() while state.json is invalid must NOT report misleading info success.
@@ -617,12 +576,6 @@ final class AppStoreMCPAccessTests: XCTestCase {
 
         XCTAssertEqual(store.mcpAccessStoreError, .invalidGrantState)
         XCTAssertTrue(store.canResetMCPAccessGrants)
-        XCTAssertTrue(
-            LibrarySharingViewLogic.canResetGrants(
-                storeError: store.mcpAccessStoreError,
-                storeErrorMessage: store.mcpAccessStoreErrorMessage
-            )
-        )
         XCTAssertTrue(store.resetAllMCPAccessGrants())
         XCTAssertNil(store.mcpAccessStoreError)
         XCTAssertNil(store.mcpAccessStoreErrorMessage)

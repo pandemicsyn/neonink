@@ -203,7 +203,6 @@ public struct ReviewInboxView: View {
     public var body: some View {
         let currentAvailable = availableEntries
         let currentVisible = visibleEntries
-        let duplicates = ReviewInboxPresentation.duplicateFileNames(in: currentVisible)
         let currentCounts = counts
         let currentOfflineState = offlineState
         let currentOfflineNotice = offlineNoticeMessage
@@ -236,14 +235,14 @@ public struct ReviewInboxView: View {
             Divider()
 
             if let errorMessage, !errorMessage.isEmpty {
-                errorBanner(message: errorMessage)
+                warningBanner(message: errorMessage, accessibilityPrefix: "Inbox storage error")
                 Rectangle()
                     .fill(colors.border.swiftUIColor)
                     .frame(height: 1)
             }
 
             if let currentOfflineNotice {
-                offlineNoticeBanner(message: currentOfflineNotice)
+                warningBanner(message: currentOfflineNotice, accessibilityPrefix: "Offline library notice")
                 Rectangle()
                     .fill(colors.border.swiftUIColor)
                     .frame(height: 1)
@@ -251,7 +250,6 @@ public struct ReviewInboxView: View {
 
             contentArea(
                 visible: currentVisible,
-                duplicates: duplicates,
                 offlineState: currentOfflineState,
                 hasOfflineLibrariesInAllScope: currentOfflineNotice != nil,
                 emptyKind: emptyKind
@@ -412,7 +410,7 @@ public struct ReviewInboxView: View {
         .accessibilityLabel("Filter Inbox by library")
     }
 
-    private func offlineNoticeBanner(message: String) -> some View {
+    private func warningBanner(message: String, accessibilityPrefix: String) -> some View {
         HStack(alignment: .center, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 12, weight: .semibold))
@@ -430,28 +428,7 @@ public struct ReviewInboxView: View {
         .padding(.vertical, 8)
         .background(Color.orange.opacity(0.12))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Offline library notice: \(message)")
-    }
-
-    private func errorBanner(message: String) -> some View {
-        HStack(alignment: .center, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.orange)
-                .accessibilityHidden(true)
-
-            Text(verbatim: message)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(colors.text.swiftUIColor)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 4)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color.orange.opacity(0.12))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Inbox storage error: \(message)")
+        .accessibilityLabel("\(accessibilityPrefix): \(message)")
     }
 
     // MARK: - Content Area
@@ -459,7 +436,6 @@ public struct ReviewInboxView: View {
     @ViewBuilder
     private func contentArea(
         visible: [ReviewInboxRowItem],
-        duplicates: Set<String>,
         offlineState: ReviewInboxOfflineState?,
         hasOfflineLibrariesInAllScope: Bool,
         emptyKind: ReviewInboxEmptyStateKind?
@@ -491,12 +467,31 @@ public struct ReviewInboxView: View {
                 hasOfflineLibrariesInAllScope: hasOfflineLibrariesInAllScope
             )
         } else if let fixedDate = referenceDate {
-            rowsList(visible: visible, duplicates: duplicates, now: fixedDate)
+            rowsList(visible: visible, now: fixedDate)
         } else {
             TimelineView(.everyMinute) { context in
-                rowsList(visible: visible, duplicates: duplicates, now: context.date)
+                rowsList(visible: visible, now: context.date)
             }
         }
+    }
+
+    private func reconnectFolderButton(
+        libraryID: UUID,
+        libraryName: String,
+        action: @escaping (UUID) -> Void
+    ) -> some View {
+        Button {
+            action(libraryID)
+        } label: {
+            M2SecondaryButtonLabel(
+                "Reconnect Folder…",
+                systemImage: "arrow.triangle.2.circlepath",
+                colors: colors,
+                tint: .orange
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Reconnect \(libraryName)")
     }
 
     @ViewBuilder
@@ -514,18 +509,11 @@ public struct ReviewInboxView: View {
                 if onReconnectLibrary != nil || showAllLibrariesButton {
                     HStack(spacing: 8) {
                         if let onReconnectLibrary {
-                            Button {
-                                onReconnectLibrary(libraryID)
-                            } label: {
-                                M2SecondaryButtonLabel(
-                                    "Reconnect Folder…",
-                                    systemImage: "arrow.triangle.2.circlepath",
-                                    colors: colors,
-                                    tint: .orange
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Reconnect \(libraryName)")
+                            reconnectFolderButton(
+                                libraryID: libraryID,
+                                libraryName: libraryName,
+                                action: onReconnectLibrary
+                            )
                         }
 
                         if showAllLibrariesButton, let scopeBinding {
@@ -554,18 +542,11 @@ public struct ReviewInboxView: View {
                 colors: colors
             ) {
                 if let singleLibraryID, let singleLibraryName, let onReconnectLibrary {
-                    Button {
-                        onReconnectLibrary(singleLibraryID)
-                    } label: {
-                        M2SecondaryButtonLabel(
-                            "Reconnect Folder…",
-                            systemImage: "arrow.triangle.2.circlepath",
-                            colors: colors,
-                            tint: .orange
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Reconnect \(singleLibraryName)")
+                    reconnectFolderButton(
+                        libraryID: singleLibraryID,
+                        libraryName: singleLibraryName,
+                        action: onReconnectLibrary
+                    )
                 }
             }
         }
@@ -573,25 +554,19 @@ public struct ReviewInboxView: View {
 
     private func rowsList(
         visible: [ReviewInboxRowItem],
-        duplicates: Set<String>,
         now: Date
     ) -> some View {
         let safeIndex = M2KeyboardNavigation.clampedIndex(keyboardSelection.index, count: visible.count) ?? 0
-        let showLibraryDisambiguation = (scopeLibraryID == nil)
 
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(visible.enumerated()), id: \.element.id) { index, entry in
-                        let isDuplicate = entry.isDuplicateFileName || duplicates.contains(entry.fileName.lowercased())
-
                         ReviewInboxRowView(
                             entry: entry,
                             location: store?.displayLocation(entry.documentID) ?? entry.libraryName,
                             isKeyboardSelected: index == safeIndex,
                             isOpenInReader: selectedDocumentID == entry.documentID,
-                            emphasizeDisambiguation: showLibraryDisambiguation || isDuplicate,
-                            isDuplicateFileName: isDuplicate,
                             referenceDate: now,
                             colors: colors,
                             canOpenExternalURL: canOpenExternalURL,
@@ -619,6 +594,32 @@ public struct ReviewInboxView: View {
                 }
             }
         }
+    }
+
+    private func needsReviewFilterButton(count: Int) -> some View {
+        Button {
+            filter = .needsReview
+        } label: {
+            M2PrimaryButtonLabel(
+                "Needs Review (\(count))",
+                systemImage: "tray.full",
+                colors: colors
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func viewReviewedFilterButton(count: Int) -> some View {
+        Button {
+            filter = .reviewed
+        } label: {
+            M2SecondaryButtonLabel(
+                "View Reviewed (\(count))",
+                systemImage: "checkmark.circle",
+                colors: colors
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -654,16 +655,7 @@ public struct ReviewInboxView: View {
                 colors: colors
             ) {
                 if reviewedCount > 0 {
-                    Button {
-                        filter = .reviewed
-                    } label: {
-                        M2SecondaryButtonLabel(
-                            "View Reviewed (\(reviewedCount))",
-                            systemImage: "checkmark.circle",
-                            colors: colors
-                        )
-                    }
-                    .buttonStyle(.plain)
+                    viewReviewedFilterButton(count: reviewedCount)
                 }
             }
 
@@ -679,27 +671,9 @@ public struct ReviewInboxView: View {
             ) {
                 HStack(spacing: 8) {
                     if readPendingCount > 0 {
-                        Button {
-                            filter = .needsReview
-                        } label: {
-                            M2PrimaryButtonLabel(
-                                "Needs Review (\(readPendingCount))",
-                                systemImage: "tray.full",
-                                colors: colors
-                            )
-                        }
-                        .buttonStyle(.plain)
+                        needsReviewFilterButton(count: readPendingCount)
                     } else if reviewedCount > 0 {
-                        Button {
-                            filter = .reviewed
-                        } label: {
-                            M2SecondaryButtonLabel(
-                                "View Reviewed (\(reviewedCount))",
-                                systemImage: "checkmark.circle",
-                                colors: colors
-                            )
-                        }
-                        .buttonStyle(.plain)
+                        viewReviewedFilterButton(count: reviewedCount)
                     }
                 }
             }
@@ -714,27 +688,9 @@ public struct ReviewInboxView: View {
                 colors: colors
             ) {
                 if unreadPendingCount > 0 {
-                    Button {
-                        filter = .needsReview
-                    } label: {
-                        M2PrimaryButtonLabel(
-                            "Needs Review (\(unreadPendingCount))",
-                            systemImage: "tray.full",
-                            colors: colors
-                        )
-                    }
-                    .buttonStyle(.plain)
+                    needsReviewFilterButton(count: unreadPendingCount)
                 } else if reviewedCount > 0 {
-                    Button {
-                        filter = .reviewed
-                    } label: {
-                        M2SecondaryButtonLabel(
-                            "View Reviewed (\(reviewedCount))",
-                            systemImage: "checkmark.circle",
-                            colors: colors
-                        )
-                    }
-                    .buttonStyle(.plain)
+                    viewReviewedFilterButton(count: reviewedCount)
                 }
             }
 
@@ -746,16 +702,7 @@ public struct ReviewInboxView: View {
                 colors: colors
             ) {
                 if needsReviewCount > 0 {
-                    Button {
-                        filter = .needsReview
-                    } label: {
-                        M2PrimaryButtonLabel(
-                            "Needs Review (\(needsReviewCount))",
-                            systemImage: "tray.full",
-                            colors: colors
-                        )
-                    }
-                    .buttonStyle(.plain)
+                    needsReviewFilterButton(count: needsReviewCount)
                 }
             }
 

@@ -66,32 +66,6 @@ final class STLAssetWatcherTests: XCTestCase {
         }
     }
 
-    private func makeTempDirectory() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("NeonInkSTLWatcherTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    private func asciiSTL(scale: Int) -> Data {
-        Data("""
-        solid part
-          facet normal 0 0 1
-            outer loop
-              vertex 0 0 0
-              vertex \(scale) 0 0
-              vertex 0 \(scale) 0
-            endloop
-          endfacet
-        endsolid part
-        """.utf8)
-    }
-
-    private func writeAtomic(_ data: Data, to url: URL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
-    }
-
     private func overwriteInPlace(_ data: Data, at url: URL) throws {
         let fd = Darwin.open(url.path, O_WRONLY)
         XCTAssertGreaterThanOrEqual(fd, 0)
@@ -101,16 +75,6 @@ final class STLAssetWatcherTests: XCTestCase {
             return Darwin.pwrite(fd, base, raw.count, 0)
         }
         XCTAssertEqual(written, data.count)
-    }
-
-    private func makeLibrary(at dir: URL, exclusions: [String] = LibraryRecord.defaultExclusions) throws -> LibraryRecord {
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return LibraryRecord(
-            displayName: "CAD",
-            rootPath: dir.path,
-            exclusions: exclusions,
-            rootIdentity: LibraryRootIdentity.capture(at: dir)
-        )
     }
 
     func testFallbackHashRejectsBytesBeyondBudget() throws {
@@ -265,14 +229,6 @@ final class STLAssetWatcherTests: XCTestCase {
     }
 
     func testStandaloneLiveWatchingHandlesBaselineRefreshSlowWritesTruncateStopAndNoWriteGen() async throws {
-        XCTAssertEqual(
-            STLAssetWatcher.Timings.default,
-            STLAssetWatcher.Timings(
-                parentQuietPeriod: .milliseconds(80),
-                fileWriteQuietPeriod: .milliseconds(200),
-                settleDelay: .milliseconds(60)
-            )
-        )
         let tempRoot = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 

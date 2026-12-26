@@ -182,10 +182,6 @@ public final class AppStore {
     public var backlinksState: BacklinksPanelState = .noDocumentSelected
     public var selectedInspectorTab: ReaderInspectorTab = .outline
 
-    public var backlinksCount: Int {
-        BacklinksPresentation.groupedSources(from: backlinksState.items).count
-    }
-
     @ObservationIgnored lazy var inbox = ReviewInboxController(store: reviewInboxStore) { [weak self] in
         guard let self else { return .init() }
         return .init(documentID: currentDocumentID, loadedID: loadedDocument?.id, revision: currentDocumentRevision,
@@ -1068,7 +1064,7 @@ public final class AppStore {
         }
         if case .folder(libraryID, let path) = selectedSidebar,
            publication.previousFolders?.contains(path) != false, !snapshot.folders.contains(path),
-           !items.contains(where: { WorkspaceDocumentList.matchesFolderPrefix(path + "/", path: $0.relativePath) }) {
+           !items.contains(where: { LibraryFileSystem.pathSuffix($0.relativePath, afterFolderPrefix: path + "/") != nil }) {
             reconcileSidebar(.library(libraryID))
         }
         invalidateRecentlyChangedItems(purgeStaleCache: false)
@@ -1116,8 +1112,7 @@ public final class AppStore {
             loaded: loadedDocument
         )
         if update.reload {
-            reloadCurrentDocumentPreservingAnchor(for: activeDocID, expectedRevision: snapshot.documents[activeDocID]?.revision,
-                                                  skipEntryRootGuard: true)
+            reloadCurrentDocumentPreservingAnchor(for: activeDocID, skipEntryRootGuard: true)
         } else if renamed, loadedDocument == nil {
             // No replacement load will finish the pending view for a cloud-only rename.
             pipeline.isLoading = false
@@ -1424,20 +1419,12 @@ public final class AppStore {
         }
     }
 
-    public func updateRecentlyChangedScope(_ newScope: FullTextSearchScope) {
-        recentChanges.scope = newScope
-    }
-
     public func openRecentlyChangedItem(_ item: RecentlyChangedRowItem) {
         openDocument(
             item.documentID,
             recordHistory: true,
             keepMiddlePane: true
         )
-    }
-
-    public func rebuildRecentlyChangedItems() {
-        invalidateRecentlyChangedItems(purgeStaleCache: true)
     }
 
     func invalidateRecentlyChangedItems(purgeStaleCache: Bool) {
@@ -1814,11 +1801,6 @@ public final class AppStore {
         Task { [weak self] in
             await self?.refreshReviewInboxFromStore()
         }
-    }
-
-    public func moveLibraries(fromOffsets source: IndexSet, toOffset destination: Int) {
-        libraries.move(fromOffsets: source, toOffset: destination)
-        saveImmediately()
     }
 
     public func moveLibrary(id: UUID, offset: Int) {
@@ -2340,7 +2322,7 @@ public final class AppStore {
             if case .library(let scopedID) = selectedSidebar, scopedID != docID.libraryID {
                 reconcileSidebar(.library(docID.libraryID))
             } else if case .folder(let scopedID, let folderPath) = selectedSidebar {
-                if scopedID != docID.libraryID || !WorkspaceDocumentList.matchesFolderPrefix(folderPath + "/", path: docID.relativePath) {
+                if scopedID != docID.libraryID || LibraryFileSystem.pathSuffix(docID.relativePath, afterFolderPrefix: folderPath + "/") == nil {
                     reconcileSidebar(.library(docID.libraryID))
                 }
             }
@@ -2393,7 +2375,6 @@ public final class AppStore {
     /// prior last-read diff available.
     func reloadCurrentDocumentPreservingAnchor(
         for docID: DocumentID,
-        expectedRevision: String?,
         skipEntryRootGuard: Bool = false
     ) {
         guard currentDocumentID == docID, let library = library(for: docID.libraryID) else { return }
@@ -2793,17 +2774,21 @@ public final class AppStore {
         scrollRequestRevision += 1
     }
 
+    private func finishSourceViewToggle() {
+        remapAnchorAcrossSourceModeToggle(enteringSourceMode: showSourceView)
+        if showSourceView, let docID = currentDocumentID {
+            completeSuccessfulUserViewIfPending(for: docID, token: activeLoadToken)
+        }
+        if find.isPresented {
+            find.recompute()
+        }
+    }
+
     @discardableResult
     public func toggleSourceView() -> Bool {
         let changed = presentationState.toggleSourceView(for: loadedDocument)
         if changed {
-            remapAnchorAcrossSourceModeToggle(enteringSourceMode: showSourceView)
-            if showSourceView, let docID = currentDocumentID {
-                completeSuccessfulUserViewIfPending(for: docID, token: activeLoadToken)
-            }
-            if find.isPresented {
-                find.recompute()
-            }
+            finishSourceViewToggle()
         }
         return changed
     }
@@ -2813,13 +2798,7 @@ public final class AppStore {
         let previous = showSourceView
         let accepted = presentationState.setShowSourceView(showSource, for: loadedDocument)
         if showSourceView != previous {
-            remapAnchorAcrossSourceModeToggle(enteringSourceMode: showSourceView)
-            if showSourceView, let docID = currentDocumentID {
-                completeSuccessfulUserViewIfPending(for: docID, token: activeLoadToken)
-            }
-            if find.isPresented {
-                find.recompute()
-            }
+            finishSourceViewToggle()
         }
         return accepted
     }

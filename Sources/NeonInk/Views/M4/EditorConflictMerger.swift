@@ -1,4 +1,3 @@
-import Foundation
 import NeonInkCore
 import NeonInkKit
 
@@ -44,11 +43,6 @@ public struct EditorConflictDiffSnapshot: Equatable, Sendable {
     /// Returns true only when this snapshot matches the exact UTF-8 bytes of `currentPair`.
     public func matches(_ currentPair: EditorConflictDiffPair) -> Bool {
         inputPair == currentPair
-    }
-
-    /// Returns true only when this snapshot matches the exact LF-normalized UTF-8 bytes of `draftText` and `diskText`.
-    public func matches(draftText: String, diskText: String) -> Bool {
-        matches(EditorConflictDiffPair(draftText: draftText, diskText: diskText))
     }
 
     /// Calm, concise guidance shown when hunk-level merging is unavailable for an incomplete comparison.
@@ -143,25 +137,6 @@ public enum EditorConflictMerger {
         )
     }
 
-    /// Replaces the draft lines spanned by `hunk` (computed with `prior: draftText, current: diskText`)
-    /// with the corresponding disk lines, returning an exact LF-normalized merged draft.
-    /// If `hunk` is clipped, out of bounds, unanchored, or mismatched, returns the LF-normalized draft unchanged.
-    public static func applyDiskHunk(
-        _ hunk: DiffHunk,
-        toDraft draftText: String,
-        diskText: String
-    ) -> String {
-        let normalizedDraft = EditorSourceNormalizer.normalizeToLF(draftText)
-        let normalizedDisk = EditorSourceNormalizer.normalizeToLF(diskText)
-        return applyValidatedDiskHunk(
-            hunk,
-            normalizedDraft: normalizedDraft,
-            normalizedDisk: normalizedDisk,
-            expectedLineCounts: nil,
-            precedingLineDelta: nil
-        ) ?? normalizedDraft
-    }
-
     private struct ValidatedHunkRange {
         let priorRange: Range<Int>
         let diskRange: Range<Int>
@@ -171,14 +146,13 @@ public enum EditorConflictMerger {
         _ hunk: DiffHunk,
         normalizedDraft: String,
         normalizedDisk: String,
-        expectedLineCounts: (prior: Int, current: Int)?,
-        precedingLineDelta: Int?
+        expectedLineCounts: (prior: Int, current: Int),
+        precedingLineDelta: Int
     ) -> String? {
         let draftEntries = UTF16TextUtilities.splitLines(normalizedDraft).lines
         let diskEntries = UTF16TextUtilities.splitLines(normalizedDisk).lines
 
-        if let expectedLineCounts,
-           draftEntries.count != expectedLineCounts.prior || diskEntries.count != expectedLineCounts.current {
+        if draftEntries.count != expectedLineCounts.prior || diskEntries.count != expectedLineCounts.current {
             return nil
         }
 
@@ -248,7 +222,7 @@ public enum EditorConflictMerger {
         _ hunk: DiffHunk,
         draftEntries: [UTF16TextUtilities.LineEntry],
         diskEntries: [UTF16TextUtilities.LineEntry],
-        precedingLineDelta: Int?
+        precedingLineDelta: Int
     ) -> ValidatedHunkRange? {
         guard hasValidHunkHeader(
             hunk,
@@ -324,34 +298,18 @@ public enum EditorConflictMerger {
             priorEnd = priorStart + hunk.priorLineCount
             diskStart = hunk.currentStartLine - 1
             diskEnd = diskStart + hunk.currentLineCount
-            if let precedingLineDelta, diskStart - priorStart != precedingLineDelta {
+            if diskStart - priorStart != precedingLineDelta {
                 return nil
             }
         } else if hunk.priorLineCount == 0 && hunk.currentLineCount > 0 {
             diskStart = hunk.currentStartLine - 1
             diskEnd = diskStart + hunk.currentLineCount
-            if draftEntries.isEmpty {
-                priorStart = 0
-            } else if let precedingLineDelta {
-                priorStart = diskStart - precedingLineDelta
-            } else if hunk.index == 0 {
-                priorStart = diskStart
-            } else {
-                return nil
-            }
+            priorStart = draftEntries.isEmpty ? 0 : diskStart - precedingLineDelta
             priorEnd = priorStart
         } else if hunk.priorLineCount > 0 && hunk.currentLineCount == 0 {
             priorStart = hunk.priorStartLine - 1
             priorEnd = priorStart + hunk.priorLineCount
-            if diskEntries.isEmpty {
-                diskStart = 0
-            } else if let precedingLineDelta {
-                diskStart = priorStart + precedingLineDelta
-            } else if hunk.index == 0 {
-                diskStart = priorStart
-            } else {
-                return nil
-            }
+            diskStart = diskEntries.isEmpty ? 0 : priorStart + precedingLineDelta
             diskEnd = diskStart
         } else {
             return nil

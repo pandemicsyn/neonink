@@ -5,12 +5,10 @@ import Foundation
 import XCTest
 
 @MainActor
-final class EditorDraftCollisionTests: XCTestCase {
+final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
     // MARK: - Helpers
 
     private struct ScratchWorkspace {
-        let rootURL: URL
-        let appSupportURL: URL
         let stateURL: URL
         let libraryURL: URL
         let library: LibraryRecord
@@ -46,25 +44,12 @@ final class EditorDraftCollisionTests: XCTestCase {
         let draftStore = EditorDraftStore(stateURL: stateURL)
 
         return ScratchWorkspace(
-            rootURL: rootURL,
-            appSupportURL: appSupportURL,
             stateURL: stateURL,
             libraryURL: libraryURL,
             library: library,
             persistence: persistence,
             draftStore: draftStore
         )
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
     }
 
     private func loadDocument(
@@ -91,46 +76,6 @@ final class EditorDraftCollisionTests: XCTestCase {
             reviewInboxStore: reviewStore,
             autoLaunchRestore: false
         )
-    }
-
-    private func scanSnapshot(for library: LibraryRecord) async throws -> LibrarySnapshot {
-        let scanner = LibrarySnapshotScanner()
-        return try await scanner.scanSnapshot(for: library).get()
-    }
-
-    private func flushDocumentWork(_ store: AppStore) async {
-        for _ in 0..<6 {
-            let load = store.loadTask
-            await load?.value
-            let render = store.renderTask
-            await render?.value
-            let markRead = store.markReadTask
-            await markRead?.value
-            if store.loadTask == nil
-                || (store.loadTask == load && store.renderTask == render && store.markReadTask == markRead) {
-                break
-            }
-        }
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 5.0,
-        condition: @MainActor () -> Bool
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() {
-                return true
-            }
-            try? await Task.sleep(nanoseconds: 20_000_000)
-        }
-        return condition()
-    }
-
-    private func openAndLoad(_ docID: DocumentID, in store: AppStore) async {
-        store.openDocument(docID, recordHistory: false, userInitiated: true)
-        await flushDocumentWork(store)
-        store.sourceEditor.documentDidLoad()
     }
 
     // MARK: - 1. Objection 1: Dirty Rename Onto Deleted Document With Persisted Draft

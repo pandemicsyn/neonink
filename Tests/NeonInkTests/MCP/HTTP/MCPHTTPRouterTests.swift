@@ -9,29 +9,6 @@ final class MCPHTTPRouterTests: XCTestCase {
     private static let testPort = 49152
     private static let validToken = "nk_test_synthetic_token_0123456789abcdef"
 
-    private final class EventRecorder: Sendable {
-        private let events = Mutex<[MCPHTTPEvent]>([])
-
-        var observer: MCPHTTPObserver {
-            { [weak self] event in
-                self?.events.withLock { $0.append(event) }
-            }
-        }
-
-        var recorded: [MCPHTTPEvent] {
-            events.withLock { $0 }
-        }
-
-        func subscriptionCounts() -> [Int] {
-            recorded.compactMap { event in
-                if case .subscriptions(let count) = event {
-                    return count
-                }
-                return nil
-            }
-        }
-    }
-
     private struct SyntheticFailure: Error, LocalizedError {
         var errorDescription: String? {
             "SENSITIVE_FACTORY_ERROR_SECRET_DETAIL"
@@ -311,7 +288,7 @@ final class MCPHTTPRouterTests: XCTestCase {
 
     func testDiscoverAndToolCallViaHandlerInitializer() async throws {
         let handler = FakeMCPToolHandler()
-        let recorder = EventRecorder()
+        let recorder = MCPEventRecorder()
         let router = MCPHTTPRouter(handler: handler, token: Self.validToken, onEvent: recorder.observer)
 
         let discoverResponse = await router.handle(try makeDiscoverRequest(clientName: "claude-code"), port: Self.testPort)
@@ -356,10 +333,9 @@ final class MCPHTTPRouterTests: XCTestCase {
 
     func testSharedStatelessServerReusedAcrossConcurrentRequests() async throws {
         let factoryCalls = Mutex(0)
-        let recorder = EventRecorder()
         let router = MCPHTTPRouter(
             token: Self.validToken,
-            onEvent: recorder.observer,
+            onEvent: { _ in },
             keepAliveInterval: nil
         ) {
             factoryCalls.withLock { $0 += 1 }
@@ -382,7 +358,7 @@ final class MCPHTTPRouterTests: XCTestCase {
     }
 
     func testUnknownMethodUnknownToolAndUnsafeClientNamesSanitizedInEvents() async throws {
-        let recorder = EventRecorder()
+        let recorder = MCPEventRecorder()
         let router = MCPHTTPRouter(
             token: Self.validToken,
             onEvent: recorder.observer,
@@ -475,10 +451,9 @@ final class MCPHTTPRouterTests: XCTestCase {
 
     func testRejectsLegacyInitializeAndLegacyProtocolVersions() async throws {
         let factoryCalls = Mutex(0)
-        let recorder = EventRecorder()
         let router = MCPHTTPRouter(
             token: Self.validToken,
-            onEvent: recorder.observer,
+            onEvent: { _ in },
             keepAliveInterval: nil
         ) {
             factoryCalls.withLock { $0 += 1 }
@@ -603,10 +578,9 @@ final class MCPHTTPRouterTests: XCTestCase {
     }
 
     func testEnforces2026HeaderAndMetadataMatching() async throws {
-        let recorder = EventRecorder()
         let router = MCPHTTPRouter(
             token: Self.validToken,
-            onEvent: recorder.observer,
+            onEvent: { _ in },
             keepAliveInterval: nil
         ) {
             await Self.makeTestServer()
@@ -729,10 +703,9 @@ final class MCPHTTPRouterTests: XCTestCase {
     // MARK: - Security: Path, Host, Origin, Duplicate Headers, Bearer Auth, JSON Depth
 
     func testValidatesExactPathAndRejectsTokensInURL() async throws {
-        let recorder = EventRecorder()
         let router = MCPHTTPRouter(
             token: Self.validToken,
-            onEvent: recorder.observer,
+            onEvent: { _ in },
             keepAliveInterval: nil
         ) {
             await Self.makeTestServer()
@@ -767,10 +740,9 @@ final class MCPHTTPRouterTests: XCTestCase {
     }
 
     func testValidatesLoopbackHostAtActualPortAndOrigins() async throws {
-        let recorder = EventRecorder()
         let router = MCPHTTPRouter(
             token: Self.validToken,
-            onEvent: recorder.observer,
+            onEvent: { _ in },
             keepAliveInterval: nil
         ) {
             await Self.makeTestServer()
@@ -848,10 +820,9 @@ final class MCPHTTPRouterTests: XCTestCase {
     }
 
     func testRejectsDuplicateHeaders() async throws {
-        let recorder = EventRecorder()
         let router = MCPHTTPRouter(
             token: Self.validToken,
-            onEvent: recorder.observer,
+            onEvent: { _ in },
             keepAliveInterval: nil
         ) {
             await Self.makeTestServer()
@@ -931,7 +902,7 @@ final class MCPHTTPRouterTests: XCTestCase {
     }
 
     func testRequiresExactNonemptyBearerTokenOnEveryMethod() async throws {
-        let recorder = EventRecorder()
+        let recorder = MCPEventRecorder()
         let router = MCPHTTPRouter(
             token: Self.validToken,
             onEvent: recorder.observer,
@@ -1010,7 +981,7 @@ final class MCPHTTPRouterTests: XCTestCase {
 
     func testRejectsJSONDeeperThan32LevelsBeforeDecoding() async {
         let factoryCalls = Mutex(0)
-        let recorder = EventRecorder()
+        let recorder = MCPEventRecorder()
         let router = MCPHTTPRouter(
             token: Self.validToken,
             onEvent: recorder.observer,
@@ -1037,10 +1008,9 @@ final class MCPHTTPRouterTests: XCTestCase {
 
     func testFactoryErrorIsSanitizedAndRecoversOnRetry() async throws {
         let shouldFail = Mutex(true)
-        let recorder = EventRecorder()
         let router = MCPHTTPRouter(
             token: Self.validToken,
-            onEvent: recorder.observer,
+            onEvent: { _ in },
             keepAliveInterval: nil
         ) {
             if shouldFail.withLock({ $0 }) {
@@ -1064,7 +1034,7 @@ final class MCPHTTPRouterTests: XCTestCase {
     // MARK: - Subscriptions, notifyLibrariesChanged, Overflow, Cap, Cancellation & Stop
 
     func testSubscriptionListenReceivesLibrariesUpdateAndCountsAccurately() async throws {
-        let recorder = EventRecorder()
+        let recorder = MCPEventRecorder()
         let router = MCPHTTPRouter(
             token: Self.validToken,
             onEvent: recorder.observer,
@@ -1167,7 +1137,7 @@ final class MCPHTTPRouterTests: XCTestCase {
     }
 
     func testSlowConsumerOverflowClosesStreamPreservingAckAndReleasesCount() async throws {
-        let recorder = EventRecorder()
+        let recorder = MCPEventRecorder()
         let router = MCPHTTPRouter(
             token: Self.validToken,
             onEvent: recorder.observer,
@@ -1211,7 +1181,7 @@ final class MCPHTTPRouterTests: XCTestCase {
     func testCapsConcurrentSubscriptionStreamsAndReleasesOnCancel() async throws {
         XCTAssertEqual(MCPHTTPRouter.defaultMaxSubscriptionStreams, 16)
 
-        let recorder = EventRecorder()
+        let recorder = MCPEventRecorder()
         let router = MCPHTTPRouter(
             token: Self.validToken,
             onEvent: recorder.observer,
@@ -1287,7 +1257,7 @@ final class MCPHTTPRouterTests: XCTestCase {
     }
 
     func testRequestsDuringShutdownDoNotStartNewExchanges() async throws {
-        let recorder = EventRecorder()
+        let recorder = MCPEventRecorder()
         let entered = Mutex(false)
         let cancelled = Mutex(false)
         let gate = AsyncStream<Void>.makeStream()
@@ -1328,7 +1298,7 @@ final class MCPHTTPRouterTests: XCTestCase {
     }
 
     func testStopClosesStreamsIsIdempotentAndRejectsSubsequentAuthenticatedRequests() async throws {
-        let recorder = EventRecorder()
+        let recorder = MCPEventRecorder()
         let router = MCPHTTPRouter(
             token: Self.validToken,
             onEvent: recorder.observer,
@@ -1385,7 +1355,7 @@ final class MCPHTTPRouterTests: XCTestCase {
         }
 
         let handler = FakeMCPToolHandler()
-        let recorder = EventRecorder()
+        let recorder = MCPEventRecorder()
         let router = MCPHTTPRouter(handler: handler, token: Self.validToken, onEvent: recorder.observer)
         defer { Task { await router.stop() } }
 

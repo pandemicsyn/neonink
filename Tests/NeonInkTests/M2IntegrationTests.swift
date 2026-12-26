@@ -1,54 +1,8 @@
-import CryptoKit
 import Foundation
 import NeonInkCore
 import XCTest
 
 final class M2IntegrationTests: XCTestCase {
-    // MARK: - Helpers
-
-    private func makeTempDirectory(prefix: String = "NeonInkM2Integration") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ content: String, to relativePath: String, in root: URL) throws -> URL {
-        let fileURL = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(content.utf8).write(to: fileURL, options: .atomic)
-        return fileURL
-    }
-
-    private func directoryInventoryDigests(at root: URL) throws -> [String: String] {
-        let canonical = LibraryFileSystem.canonicalDirectoryURL(for: root)
-        let rootCount = canonical.pathComponents.count
-        var result: [String: String] = [:]
-        guard let enumerator = FileManager.default.enumerator(
-            at: canonical,
-            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
-            options: []
-        ) else {
-            return [:]
-        }
-        for case let url as URL in enumerator {
-            let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
-            let relPath = url.standardizedFileURL.pathComponents.dropFirst(rootCount).joined(separator: "/")
-            guard !relPath.isEmpty else { continue }
-            if values.isDirectory == true {
-                result[relPath] = "dir"
-            } else if values.isRegularFile == true {
-                let data = try Data(contentsOf: url)
-                result[relPath] = DocumentRevisionHasher.sha256Hex(data: data)
-            }
-        }
-        return result
-    }
-
     // MARK: - End-to-End Watcher + Baseline Persistence + ReviewInboxStore + Adapter
 
     func testColdStartPersistenceAdapterLifecycleAndPreAdvanceDiffCapture() async throws {
@@ -75,7 +29,7 @@ final class M2IntegrationTests: XCTestCase {
         _ = try writeUTF8(planV1, to: "plans/migration.md", in: libraryRoot)
         _ = try writeUTF8(reportV1, to: "reports/bench.html", in: libraryRoot)
 
-        let inventoryAfterInitialWrite = try directoryInventoryDigests(at: libraryRoot)
+        let inventoryAfterInitialWrite = try snapshotDirectoryInventory(at: libraryRoot)
 
         let stateURL = appSupportDir.appendingPathComponent("state.json")
         let persistence = PersistenceStore(fileURL: stateURL)
@@ -126,7 +80,7 @@ final class M2IntegrationTests: XCTestCase {
         await monitor1.shutdown()
 
         // Verify zero writes inside user library directory during baseline + persistence.
-        XCTAssertEqual(try directoryInventoryDigests(at: libraryRoot), inventoryAfterInitialWrite)
+        XCTAssertEqual(try snapshotDirectoryInventory(at: libraryRoot), inventoryAfterInitialWrite)
 
         // 2. While app is closed: edit plan.md, add a new HTML report, and rename bench.html -> bench-v1.html.
         let planV2 = """

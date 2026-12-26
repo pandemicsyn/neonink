@@ -878,7 +878,6 @@ public actor RevisionReviewStore {
                         .staleAuthority(documentID: reviewState.id, provided: authority, lastObserved: observed)
                     )
                 }
-                return .rejected(.documentUnavailable(documentID: reviewState.id, presence: .deleted))
             }
 
             return try observeRevision(

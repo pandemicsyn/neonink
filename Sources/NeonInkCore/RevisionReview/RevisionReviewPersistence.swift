@@ -120,16 +120,15 @@ enum PersistedBaselineTrigger: Codable, Equatable, Hashable, Sendable {
 ///
 /// Encoding preserves exact schema v1 JSON wire compatibility (`{"evictedForBudget":{}}`,
 /// `{"exceedsPerDocumentLimit":{"actualBytes":...,"limitBytes":...}}`) without relying on Swift's
-/// synthesized `Codable` for the public API enum. Decoding accepts both the v1 keyed-object wire
-/// format and compact string raw values, degrading unknown future cases to `.unknown` (surfaced
-/// per record as `.notCaptured`) rather than throwing `corruptedStateFile` for the whole store.
+/// synthesized `Codable` for the public API enum. Decoding accepts the v1 keyed-object wire
+/// format and degrades unknown future cases to `.unknown` (surfaced per record as `.notCaptured`)
+/// rather than throwing `corruptedStateFile` for the whole store.
 enum PersistedSnapshotUnavailableReason: Codable, Equatable, Hashable, Sendable {
     case notCaptured
     case exceedsPerDocumentLimit(actualBytes: Int, limitBytes: Int)
     case exceedsTotalBudget(actualBytes: Int, budgetBytes: Int)
     case evictedForBudget
     case expired
-    case clearedByUser
     case missingFromStorage
     case corruptedSnapshot
     case unknown
@@ -173,8 +172,6 @@ enum PersistedSnapshotUnavailableReason: Codable, Equatable, Hashable, Sendable 
             return .evictedForBudget
         case .expired:
             return .expired
-        case .clearedByUser:
-            return .clearedByUser
         case .missingFromStorage:
             return .missingFromStorage
         case .corruptedSnapshot:
@@ -183,12 +180,6 @@ enum PersistedSnapshotUnavailableReason: Codable, Equatable, Hashable, Sendable 
     }
 
     init(from decoder: Decoder) throws {
-        if let single = try? decoder.singleValueContainer(),
-           let raw = try? single.decode(String.self) {
-            self = Self.decodeRawName(raw)
-            return
-        }
-
         let container = try decoder.container(keyedBy: DynamicKey.self)
         guard container.allKeys.count == 1, let key = container.allKeys.first else {
             self = .unknown
@@ -202,8 +193,6 @@ enum PersistedSnapshotUnavailableReason: Codable, Equatable, Hashable, Sendable 
             self = .evictedForBudget
         case "expired":
             self = .expired
-        case "clearedByUser":
-            self = .clearedByUser
         case "missingFromStorage":
             self = .missingFromStorage
         case "corruptedSnapshot":
@@ -250,31 +239,10 @@ enum PersistedSnapshotUnavailableReason: Codable, Equatable, Hashable, Sendable 
             try container.encode(EmptyPayload(), forKey: DynamicKey(stringValue: "evictedForBudget"))
         case .expired:
             try container.encode(EmptyPayload(), forKey: DynamicKey(stringValue: "expired"))
-        case .clearedByUser:
-            try container.encode(EmptyPayload(), forKey: DynamicKey(stringValue: "clearedByUser"))
         case .missingFromStorage:
             try container.encode(EmptyPayload(), forKey: DynamicKey(stringValue: "missingFromStorage"))
         case .corruptedSnapshot:
             try container.encode(EmptyPayload(), forKey: DynamicKey(stringValue: "corruptedSnapshot"))
-        }
-    }
-
-    private static func decodeRawName(_ raw: String) -> PersistedSnapshotUnavailableReason {
-        switch raw {
-        case "notCaptured":
-            return .notCaptured
-        case "evictedForBudget":
-            return .evictedForBudget
-        case "expired":
-            return .expired
-        case "clearedByUser":
-            return .clearedByUser
-        case "missingFromStorage":
-            return .missingFromStorage
-        case "corruptedSnapshot":
-            return .corruptedSnapshot
-        default:
-            return .unknown
         }
     }
 }
@@ -643,7 +611,7 @@ struct RevisionReviewStorageEngine: Sendable {
         return decoded
     }
 
-    func saveState(_ store: PersistedRevisionReviewStore) throws {
+    private func openOrCreateStorageDirectoryFD() throws -> Int32 {
         guard let baseFD = try openBaseDirectory(createIfMissing: true) else {
             throw RevisionReviewStoreError.storageIOFailure(
                 operation: "open state directory",
@@ -665,6 +633,11 @@ struct RevisionReviewStorageEngine: Sendable {
                 underlyingDescription: "Revision review storage directory could not be opened."
             )
         }
+        return storageDirFD
+    }
+
+    func saveState(_ store: PersistedRevisionReviewStore) throws {
+        let storageDirFD = try openOrCreateStorageDirectoryFD()
         defer { _ = Darwin.close(storageDirFD) }
 
         let encoder = JSONEncoder()
@@ -704,27 +677,7 @@ struct RevisionReviewStorageEngine: Sendable {
     }
 
     func writeSnapshotText(_ text: String) throws -> (fileName: String, byteCount: Int, contentSHA256: String) {
-        guard let baseFD = try openBaseDirectory(createIfMissing: true) else {
-            throw RevisionReviewStoreError.storageIOFailure(
-                operation: "open state directory",
-                path: stateDirectoryURL.path,
-                underlyingDescription: "State directory could not be opened."
-            )
-        }
-        defer { _ = Darwin.close(baseFD) }
-
-        guard let storageDirFD = try openChildDirectory(
-            parentFD: baseFD,
-            name: Self.storageDirectoryName,
-            fullPath: storageDirectoryURL.path,
-            createIfMissing: true
-        ) else {
-            throw RevisionReviewStoreError.storageIOFailure(
-                operation: "create storage directory",
-                path: storageDirectoryURL.path,
-                underlyingDescription: "Revision review storage directory could not be opened."
-            )
-        }
+        let storageDirFD = try openOrCreateStorageDirectoryFD()
         defer { _ = Darwin.close(storageDirFD) }
 
         guard let snapshotsDirFD = try openChildDirectory(

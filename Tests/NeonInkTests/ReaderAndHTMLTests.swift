@@ -9,27 +9,6 @@ import XCTest
 final class ReaderAndHTMLTests: XCTestCase {
     // MARK: - Helpers
 
-    private func makeTempDirectory(prefix: String = "NeonInkReaderTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    private func writeData(_ data: Data, to relativePath: String, in root: URL) throws -> URL {
-        let fileURL = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: fileURL, options: .atomic)
-        return fileURL
-    }
-
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        try writeData(Data(text.utf8), to: relativePath, in: root)
-    }
-
     /// Generates a valid 1x1 RGBA PNG using AppKit so local image rendering tests need no external fixtures.
     private func makeTinyPNGData() throws -> Data {
         let rep = try XCTUnwrap(NSBitmapImageRep(
@@ -48,11 +27,6 @@ final class ReaderAndHTMLTests: XCTestCase {
         let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
         XCTAssertNotNil(NSImage(data: data), "Generated 1x1 PNG must decode as a valid NSImage.")
         return data
-    }
-
-    private func sha256Hex(of url: URL) throws -> String {
-        let data = try Data(contentsOf: url)
-        return DocumentRevisionHasher.sha256Hex(data: data)
     }
 
     private func colorsApproximatelyEqual(_ lhs: NSColor, _ rhs: NSColor, tolerance: CGFloat = 0.02) -> Bool {
@@ -87,12 +61,9 @@ final class ReaderAndHTMLTests: XCTestCase {
         // Each 64-byte sentence contains a 2-byte UTF-8 degree sign '°' at bytes 23..24.
         // 32 sentences form one 2048-byte paragraph so 65536 is cleanly aligned on an ASCII byte
         // and 2 MiB produces ~1023 realistic paragraphs.
-        let sentenceBody = "Sensor calibration 21.5°C: steady baseline readings verified.  " // 64 bytes? Check below.
+        let sentenceBody = "Sensor calibration 21.5°C: steady baseline readings verified.  "
         let sentenceEnd = "Sensor calibration 21.5°C: steady baseline readings verified.\n\n"
-        var bodySentenceBytes = Data(sentenceBody.utf8)
-        while bodySentenceBytes.count < 64 {
-            bodySentenceBytes.append(0x20) // ASCII space
-        }
+        let bodySentenceBytes = Data(sentenceBody.utf8)
         let endSentenceBytes = Data(sentenceEnd.utf8)
         XCTAssertEqual(bodySentenceBytes.count, 64)
         XCTAssertEqual(endSentenceBytes.count, 64)
@@ -104,16 +75,32 @@ final class ReaderAndHTMLTests: XCTestCase {
         paragraphChunk.append(endSentenceBytes)
         XCTAssertEqual(paragraphChunk.count, 2048)
 
+        try writeSyntheticFile(
+            exactByteCount: exactByteCount,
+            headerBytes: headerBytes,
+            chunk: paragraphChunk,
+            tailBytes: tailBytes,
+            at: fileURL
+        )
+    }
+
+    private func writeSyntheticFile(
+        exactByteCount: Int,
+        headerBytes: Data,
+        chunk: Data,
+        tailBytes: Data,
+        at fileURL: URL
+    ) throws {
         var output = Data(capacity: exactByteCount)
         output.append(headerBytes)
 
         let budgetForBody = exactByteCount - headerBytes.count - tailBytes.count
-        let fullChunks = budgetForBody / paragraphChunk.count
+        let fullChunks = budgetForBody / chunk.count
         for _ in 0..<fullChunks {
-            output.append(paragraphChunk)
+            output.append(chunk)
         }
 
-        let remainder = budgetForBody - (fullChunks * paragraphChunk.count)
+        let remainder = budgetForBody - (fullChunks * chunk.count)
         if remainder > 0 {
             if remainder == 1 {
                 output.append(0x0A) // '\n'
@@ -298,7 +285,7 @@ final class ReaderAndHTMLTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let pngData = try makeTinyPNGData()
-        _ = try writeData(pngData, to: "assets/pixel.png", in: root)
+        _ = try writeBytes(pngData, to: "assets/pixel.png", in: root)
         _ = try writeUTF8("# Linked Guide\n", to: "survey/Guide.md", in: root)
 
         let markdown = """
@@ -719,7 +706,7 @@ final class ReaderAndHTMLTests: XCTestCase {
         let rejected = DocumentFallbackReason.parserRejected(actualBytes: 101, limitBytes: 100)
         XCTAssertTrue(rejected.bannerMessage(for: .markdown).contains("Showing the source instead."))
         XCTAssertTrue(rejected.bannerMessage(for: .markdown, isTruncatedExcerpt: true).contains("64 KiB"))
-        XCTAssertEqual(DocumentFallbackReason.emptyDocument.title, "There’s nothing to format. Showing the source.")
+        XCTAssertEqual(DocumentFallbackReason.emptyDocument.bannerMessage(for: .markdown), "There’s nothing to format. Showing the source.")
     }
 
     func testParserSizeGuardAndTwoMiBBoundary() async throws {
@@ -770,17 +757,15 @@ final class ReaderAndHTMLTests: XCTestCase {
         )
         XCTAssertTrue(rendered1MiBPlus1.attributedString.string.contains(oneMiBPlus1Heading))
 
-        // 3. Exactly 2 MiB (2_097_152 bytes) with timing measurement
+        // 3. Exactly 2 MiB (2_097_152 bytes)
         let twoMiBHeading = "End of synthetic 2 MiB document"
         let twoMiBURL = root.appendingPathComponent("exact-2mib.md")
         try makeSyntheticMarkdownFile(exactByteCount: 2_097_152, finalHeading: twoMiBHeading, at: twoMiBURL)
 
-        let loadStart = CFAbsoluteTimeGetCurrent()
         let loaded2MiB = try DocumentLoader.load(
             documentID: DocumentID(libraryID: library.id, relativePath: "exact-2mib.md"),
             in: library
         )
-        let loadElapsed = CFAbsoluteTimeGetCurrent() - loadStart
 
         XCTAssertTrue(loaded2MiB.canRenderRichMarkdown)
         XCTAssertNil(loaded2MiB.fallbackReason)
@@ -788,21 +773,11 @@ final class ReaderAndHTMLTests: XCTestCase {
         XCTAssertEqual(loaded2MiB.fileSizeBytes, 2_097_152)
         XCTAssertEqual(loaded2MiB.outline.last?.title, twoMiBHeading)
 
-        let renderStart = CFAbsoluteTimeGetCurrent()
         let rendered2MiB = await MarkdownDocumentRenderer.render(
             document: try XCTUnwrap(loaded2MiB.parsedDocument),
             outline: loaded2MiB.outline,
             snapshot: snapshot,
             contentWidth: 720
-        )
-        let renderElapsed = CFAbsoluteTimeGetCurrent() - renderStart
-        print(
-            String(
-                format: "[NeonInkTests] 2 MiB Markdown load=%.3fs render=%.3fs chars=%d",
-                loadElapsed,
-                renderElapsed,
-                rendered2MiB.attributedString.length
-            )
         )
         XCTAssertTrue(rendered2MiB.attributedString.string.contains(twoMiBHeading))
 
@@ -813,7 +788,7 @@ final class ReaderAndHTMLTests: XCTestCase {
             finalHeading: "Should not be richly parsed",
             at: overLimitURL
         )
-        let hashBefore = try sha256Hex(of: overLimitURL)
+        let hashBefore = DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: overLimitURL))
 
         let loadedOverLimit = try DocumentLoader.load(
             documentID: DocumentID(libraryID: library.id, relativePath: "over-2mib.md"),
@@ -827,11 +802,11 @@ final class ReaderAndHTMLTests: XCTestCase {
             .fileTooLarge(actualBytes: 2_097_153, limitBytes: DocumentLoader.defaultMaxRenderBytes)
         )
         XCTAssertLessThanOrEqual(loadedOverLimit.sourceText.utf8.count, 65_536)
-        XCTAssertEqual(try sha256Hex(of: overLimitURL), hashBefore, "Over-limit file must remain untouched on disk.")
+        XCTAssertEqual(DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: overLimitURL)), hashBefore, "Over-limit file must remain untouched on disk.")
 
         // 5. Invalid UTF-8 file produces .invalidUTF8 fallback
         let invalidBytes = Data([0x23, 0x20, 0xFF, 0xFE, 0x80, 0x81, 0x0A])
-        _ = try writeData(invalidBytes, to: "broken-utf8.md", in: root)
+        _ = try writeBytes(invalidBytes, to: "broken-utf8.md", in: root)
         let loadedInvalidUTF8 = try DocumentLoader.load(
             documentID: DocumentID(libraryID: library.id, relativePath: "broken-utf8.md"),
             in: library
@@ -841,42 +816,7 @@ final class ReaderAndHTMLTests: XCTestCase {
         XCTAssertEqual(loadedInvalidUTF8.fallbackReason, .invalidUTF8)
     }
 
-    // MARK: - HTMLIsolation Sanitization, Navigation Policy & Live WKWebView Verification
-
-    func testPrepareIsolatedHTMLStripsScriptsAndMetaRefreshWhilePreservingStyles() {
-        let rawHTML = """
-        <!doctype html>
-        <html>
-        <head>
-          <meta charset="utf-8">
-          <meta http-equiv="refresh" content="0;url=https://evil.example/redirect">
-          <style>body { color: #123456; background: #FAF5EA; }</style>
-          <script>document.getElementById('status').textContent = 'Script ran';</script>
-          <script src="https://evil.example/tracker.js"/>
-        </head>
-        <body>
-          <p id="status">Script inactive</p>
-        </body>
-        </html>
-        """
-
-        let isolated = HTMLIsolation.prepareIsolatedHTML(rawHTML)
-
-        XCTAssertTrue(isolated.contains(HTMLIsolation.strictCSPMetaTag))
-        XCTAssertFalse(isolated.lowercased().contains("<script"))
-        XCTAssertFalse(isolated.lowercased().contains("</script"))
-        XCTAssertFalse(isolated.contains("Script ran"))
-        XCTAssertFalse(isolated.lowercased().contains("http-equiv=\"refresh\""))
-        XCTAssertTrue(isolated.contains("<style>body { color: #123456; background: #FAF5EA; }</style>"))
-        XCTAssertTrue(isolated.contains("<p id=\"status\">Script inactive</p>"))
-
-        // Document without <head> still gets strict CSP prepended and scripts stripped
-        let headlessHTML = "<script>alert(1)</script><p>Plain fragment</p>"
-        let isolatedHeadless = HTMLIsolation.prepareIsolatedHTML(headlessHTML)
-        XCTAssertTrue(isolatedHeadless.hasPrefix(HTMLIsolation.strictCSPMetaTag))
-        XCTAssertFalse(isolatedHeadless.lowercased().contains("<script"))
-        XCTAssertTrue(isolatedHeadless.contains("<p>Plain fragment</p>"))
-    }
+    // MARK: - HTMLIsolation Navigation Policy & Live WKWebView Verification
 
     func testHTMLIsAllowedNavigationPolicy() throws {
         let workspace = try makeTempDirectory(prefix: "HTMLNavigation")
@@ -1005,23 +945,12 @@ final class ReaderAndHTMLTests: XCTestCase {
         let waiter = NavigationWaiter()
         webView.navigationDelegate = waiter
 
-        // 1. Load raw scripted HTML directly: allowsContentJavaScript == false alone must keep "Script inactive"
+        // Load raw scripted HTML directly: allowsContentJavaScript == false alone must keep "Script inactive"
+        // while preserving authored inline CSS.
         try await waiter.load {
             webView.loadHTMLString(scriptedHTML, baseURL: reportURL)
         }
         let rawStatus = try await webView.evaluateJavaScript(
-            "document.getElementById('status').textContent",
-            in: nil,
-            contentWorld: .defaultClient
-        ) as? String
-        XCTAssertEqual(rawStatus, "Script inactive", "Page <script> must not execute under isolated WKWebViewConfiguration.")
-
-        // 2. Load sanitized HTML via prepareIsolatedHTML: styles stay intact and status stays "Script inactive"
-        let isolatedHTML = HTMLIsolation.prepareIsolatedHTML(scriptedHTML)
-        try await waiter.load {
-            webView.loadHTMLString(isolatedHTML, baseURL: reportURL)
-        }
-        let isolatedStatus = try await webView.evaluateJavaScript(
             "document.getElementById('status').textContent",
             in: nil,
             contentWorld: .defaultClient
@@ -1031,8 +960,7 @@ final class ReaderAndHTMLTests: XCTestCase {
             in: nil,
             contentWorld: .defaultClient
         ) as? String
-
-        XCTAssertEqual(isolatedStatus, "Script inactive")
+        XCTAssertEqual(rawStatus, "Script inactive", "Page <script> must not execute under isolated WKWebViewConfiguration.")
         XCTAssertEqual(computedColor, "rgb(18, 52, 86)", "Authored inline CSS must remain intact inside isolated HTML preview.")
     }
 
@@ -1164,113 +1092,92 @@ final class ReaderAndHTMLTests: XCTestCase {
         )
         let realRuleList = try XCTUnwrap(compiledRuleList)
 
-        // Scenario A: Stale first completion resolves BEFORE second completion -> old file must NOT load
-        do {
+        @MainActor
+        final class PreviewControllerHarness {
             var pendingCompletions: [@MainActor (ContentRuleCompilationResult) -> Void] = []
             var loadedURLs: [URL] = []
             let webView = WKWebView(frame: .zero, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
-            let controller = IsolatedHTMLPreviewController(
-                ruleCompiler: { _, _, completion in
-                    pendingCompletions.append(completion)
-                },
-                loadHandler: { _, url, _ in
-                    loadedURLs.append(url)
-                }
-            )
-            controller.attach(webView: webView)
+            lazy var controller: IsolatedHTMLPreviewController = {
+                let controller = IsolatedHTMLPreviewController(
+                    ruleCompiler: { [unowned self] _, _, completion in
+                        self.pendingCompletions.append(completion)
+                    },
+                    loadHandler: { [unowned self] _, url, _ in
+                        self.loadedURLs.append(url)
+                    }
+                )
+                controller.attach(webView: webView)
+                return controller
+            }()
+        }
+
+        // Scenario A: Stale first completion resolves BEFORE second completion -> old file must NOT load
+        do {
+            let harness = PreviewControllerHarness()
+            let controller = harness.controller
 
             controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
             controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
-            XCTAssertEqual(pendingCompletions.count, 2)
+            XCTAssertEqual(harness.pendingCompletions.count, 2)
 
             // Fire stale completion #1 (oldURL)
-            pendingCompletions[0](.compiled(realRuleList))
-            XCTAssertTrue(loadedURLs.isEmpty, "Stale completion for old.html must not load old.html.")
+            harness.pendingCompletions[0](.compiled(realRuleList))
+            XCTAssertTrue(harness.loadedURLs.isEmpty, "Stale completion for old.html must not load old.html.")
             XCTAssertEqual(controller.state, .preparing)
             XCTAssertFalse(controller.hasInstalledContentRules)
 
             // Fire current completion #2 (newURL)
-            pendingCompletions[1](.compiled(realRuleList))
-            XCTAssertEqual(loadedURLs, [newURL])
+            harness.pendingCompletions[1](.compiled(realRuleList))
+            XCTAssertEqual(harness.loadedURLs, [newURL])
             XCTAssertEqual(controller.state, .loaded(newURL))
             XCTAssertTrue(controller.hasInstalledContentRules)
         }
 
         // Scenario B: Newer completion resolves first, then late stale completion arrives -> must NOT overwrite
         do {
-            var pendingCompletions: [@MainActor (ContentRuleCompilationResult) -> Void] = []
-            var loadedURLs: [URL] = []
-            let webView = WKWebView(frame: .zero, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
-            let controller = IsolatedHTMLPreviewController(
-                ruleCompiler: { _, _, completion in
-                    pendingCompletions.append(completion)
-                },
-                loadHandler: { _, url, _ in
-                    loadedURLs.append(url)
-                }
-            )
-            controller.attach(webView: webView)
+            let harness = PreviewControllerHarness()
+            let controller = harness.controller
 
             controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
             controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
-            XCTAssertEqual(pendingCompletions.count, 2)
+            XCTAssertEqual(harness.pendingCompletions.count, 2)
 
-            pendingCompletions[1](.compiled(realRuleList))
-            XCTAssertEqual(loadedURLs, [newURL])
+            harness.pendingCompletions[1](.compiled(realRuleList))
+            XCTAssertEqual(harness.loadedURLs, [newURL])
             XCTAssertEqual(controller.state, .loaded(newURL))
 
             // Late stale completion #1 arrives after newURL is already loaded
-            pendingCompletions[0](.compiled(realRuleList))
-            XCTAssertEqual(loadedURLs, [newURL], "Late stale completion must never load old.html after new.html loaded.")
+            harness.pendingCompletions[0](.compiled(realRuleList))
+            XCTAssertEqual(harness.loadedURLs, [newURL], "Late stale completion must never load old.html after new.html loaded.")
             XCTAssertEqual(controller.state, .loaded(newURL))
         }
 
         // Scenario C: Stale failure must NOT fail a newer active request
         do {
-            var pendingCompletions: [@MainActor (ContentRuleCompilationResult) -> Void] = []
-            var loadedURLs: [URL] = []
-            let webView = WKWebView(frame: .zero, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
-            let controller = IsolatedHTMLPreviewController(
-                ruleCompiler: { _, _, completion in
-                    pendingCompletions.append(completion)
-                },
-                loadHandler: { _, url, _ in
-                    loadedURLs.append(url)
-                }
-            )
-            controller.attach(webView: webView)
+            let harness = PreviewControllerHarness()
+            let controller = harness.controller
 
             controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
             controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
 
-            pendingCompletions[0](.failed("stale transient error"))
+            harness.pendingCompletions[0](.failed("stale transient error"))
             XCTAssertEqual(controller.state, .preparing, "Stale error must not put newer request into failed state.")
-            XCTAssertTrue(loadedURLs.isEmpty)
+            XCTAssertTrue(harness.loadedURLs.isEmpty)
 
-            pendingCompletions[1](.compiled(realRuleList))
-            XCTAssertEqual(loadedURLs, [newURL])
+            harness.pendingCompletions[1](.compiled(realRuleList))
+            XCTAssertEqual(harness.loadedURLs, [newURL])
             XCTAssertEqual(controller.state, .loaded(newURL))
         }
 
         // Scenario D: Completion firing after invalidate() must NOT load anything
         do {
-            var pendingCompletions: [@MainActor (ContentRuleCompilationResult) -> Void] = []
-            var loadedURLs: [URL] = []
-            let webView = WKWebView(frame: .zero, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
-            let controller = IsolatedHTMLPreviewController(
-                ruleCompiler: { _, _, completion in
-                    pendingCompletions.append(completion)
-                },
-                loadHandler: { _, url, _ in
-                    loadedURLs.append(url)
-                }
-            )
-            controller.attach(webView: webView)
+            let harness = PreviewControllerHarness()
+            let controller = harness.controller
             controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
             controller.invalidate()
 
-            pendingCompletions[0](.compiled(realRuleList))
-            XCTAssertTrue(loadedURLs.isEmpty, "Invalidated controller must ignore late async completion.")
+            harness.pendingCompletions[0](.compiled(realRuleList))
+            XCTAssertTrue(harness.loadedURLs.isEmpty, "Invalidated controller must ignore late async completion.")
             XCTAssertFalse(controller.hasInstalledContentRules)
             XCTAssertEqual(controller.state, .idle)
         }
@@ -1581,29 +1488,13 @@ final class ReaderAndHTMLTests: XCTestCase {
         }
         XCTAssertEqual(chunk.count, 2048)
 
-        var output = Data(capacity: exactByteCount)
-        output.append(headerBytes)
-
-        let budgetForBody = exactByteCount - headerBytes.count - tailBytes.count
-        let fullChunks = budgetForBody / chunk.count
-        for _ in 0..<fullChunks {
-            output.append(chunk)
-        }
-        let remainder = budgetForBody - (fullChunks * chunk.count)
-        if remainder > 0 {
-            output.append(Data(repeating: 0x78, count: remainder)) // 'x'
-        }
-        output.append(tailBytes)
-        XCTAssertEqual(output.count, exactByteCount)
-
-        let decoded = try XCTUnwrap(String(data: output, encoding: .utf8))
-        XCTAssertLessThan(decoded.count, decoded.utf8.count)
-
-        try FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
+        try writeSyntheticFile(
+            exactByteCount: exactByteCount,
+            headerBytes: headerBytes,
+            chunk: chunk,
+            tailBytes: tailBytes,
+            at: fileURL
         )
-        try output.write(to: fileURL, options: .atomic)
     }
 
     func testHTMLSizeBoundariesAndAllFallbackReasonsLockBoundedSourceAndBlockWebKit() throws {
@@ -1642,7 +1533,7 @@ final class ReaderAndHTMLTests: XCTestCase {
         //    original file untouched & accessible via fileURL, NO toggling into WebKit!
         let overLimitURL = root.appendingPathComponent("over-2mib.html")
         try makeSyntheticHTMLFile(exactByteCount: 2_097_153, marker: "SHOULD_NOT_LOAD_IN_WEBKIT", at: overLimitURL)
-        let hashBefore = try sha256Hex(of: overLimitURL)
+        let hashBefore = DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: overLimitURL))
 
         let loadedOverLimit = try DocumentLoader.load(
             documentID: DocumentID(libraryID: library.id, relativePath: "over-2mib.html"),
@@ -1657,7 +1548,7 @@ final class ReaderAndHTMLTests: XCTestCase {
         XCTAssertLessThanOrEqual(loadedOverLimit.sourceText.utf8.count, DocumentLoader.fallbackExcerptBytes)
         XCTAssertFalse(loadedOverLimit.sourceText.contains("SHOULD_NOT_LOAD_IN_WEBKIT"))
         XCTAssertEqual(loadedOverLimit.fileURL.resolvingSymlinksInPath(), overLimitURL.resolvingSymlinksInPath())
-        XCTAssertEqual(try sha256Hex(of: overLimitURL), hashBefore, "Oversized HTML file must remain untouched on disk.")
+        XCTAssertEqual(DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: overLimitURL)), hashBefore, "Oversized HTML file must remain untouched on disk.")
         XCTAssertFalse(loadedOverLimit.canRenderIsolatedHTML)
         XCTAssertFalse(loadedOverLimit.canRenderDocument)
         XCTAssertTrue(loadedOverLimit.forcesSourceFallback)
@@ -1672,7 +1563,7 @@ final class ReaderAndHTMLTests: XCTestCase {
         XCTAssertEqual(state.presentationMode(for: loadedOverLimit), .source(isForcedFallback: true))
 
         // 3. Invalid UTF-8 HTML (both small and > 64 KiB) -> .invalidUTF8 bounded source, NO WebKit!
-        let smallInvalidURL = try writeData(Data([0x3C, 0x70, 0x3E, 0xFF, 0xFE, 0x80]), to: "invalid-small.html", in: root)
+        let smallInvalidURL = try writeBytes(Data([0x3C, 0x70, 0x3E, 0xFF, 0xFE, 0x80]), to: "invalid-small.html", in: root)
         let loadedSmallInvalid = try DocumentLoader.load(
             documentID: DocumentID(libraryID: library.id, relativePath: "invalid-small.html"),
             in: library
@@ -1687,7 +1578,7 @@ final class ReaderAndHTMLTests: XCTestCase {
         var largeInvalidData = Data("<!doctype html><html><body>".utf8)
         largeInvalidData.append(Data(repeating: 0x61, count: 100_000))
         largeInvalidData.append(Data([0xFF, 0xFE]))
-        _ = try writeData(largeInvalidData, to: "invalid-large.html", in: root)
+        _ = try writeBytes(largeInvalidData, to: "invalid-large.html", in: root)
         let loadedLargeInvalid = try DocumentLoader.load(
             documentID: DocumentID(libraryID: library.id, relativePath: "invalid-large.html"),
             in: library
@@ -1751,7 +1642,7 @@ final class ReaderAndHTMLTests: XCTestCase {
 
         // 6. Markdown fallback documents also lock source view and refuse toggling into rich render
         let invalidMDBytes = Data([0x23, 0x20, 0xFF, 0xFE])
-        _ = try writeData(invalidMDBytes, to: "broken.md", in: root)
+        _ = try writeBytes(invalidMDBytes, to: "broken.md", in: root)
         let loadedInvalidMD = try DocumentLoader.load(
             documentID: DocumentID(libraryID: library.id, relativePath: "broken.md"),
             in: library

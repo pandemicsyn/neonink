@@ -142,7 +142,6 @@ final class M2IntegrationAdaptersTests: XCTestCase {
             counts,
             ReviewInboxPresentationCounts(
                 needsReview: 0,
-                unread: 0,
                 unreadNeedsReview: 0,
                 readNeedsReview: 0,
                 reviewed: 1
@@ -218,7 +217,6 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         XCTAssertEqual(pendingStoreCounts.pending, 1)
         XCTAssertEqual(pendingStoreCounts.unread, 1)
         XCTAssertEqual(pendingPresentationCounts.needsReview, 1)
-        XCTAssertEqual(pendingPresentationCounts.unread, 1)
         XCTAssertEqual(pendingPresentationCounts.unreadNeedsReview, 1)
         XCTAssertEqual(ReviewInboxPresentation.filteredEntries(pendingRows, filter: .unread).map(\.documentID), [docID])
 
@@ -237,7 +235,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         )
         let readPendingCounts = ReviewInboxPresentation.counts(for: readPendingRows)
         XCTAssertEqual(readPendingCounts.needsReview, 1)
-        XCTAssertEqual(readPendingCounts.unread, 0)
+        XCTAssertEqual(readPendingCounts.unreadNeedsReview, 0)
         XCTAssertEqual(readPendingCounts.readNeedsReview, 1)
 
         let reviewResult = try await store.markReviewed(
@@ -278,7 +276,6 @@ final class M2IntegrationAdaptersTests: XCTestCase {
             afterPersonalEditCounts,
             ReviewInboxPresentationCounts(
                 needsReview: 0,
-                unread: 0,
                 unreadNeedsReview: 0,
                 readNeedsReview: 0,
                 reviewed: 1
@@ -337,7 +334,6 @@ final class M2IntegrationAdaptersTests: XCTestCase {
             freshCounts,
             ReviewInboxPresentationCounts(
                 needsReview: 1,
-                unread: 1,
                 unreadNeedsReview: 1,
                 readNeedsReview: 0,
                 reviewed: 0
@@ -419,7 +415,6 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         XCTAssertTrue(rows[0].isUnread)
         XCTAssertTrue(rows[0].needsReview)
         XCTAssertTrue(rows[0].revisionState.hasUpdatedSinceLastRead)
-        XCTAssertTrue(rows[0].revisionState.hasUpdatedSinceLastReview)
 
         XCTAssertTrue(rows[1].isRead)
         XCTAssertTrue(rows[1].isReadPendingReview)
@@ -610,15 +605,9 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         let fullRow = rows[0]
         XCTAssertEqual(fullRow.submittedTitle, title160)
         XCTAssertEqual(fullRow.title, title160)
-        XCTAssertEqual(fullRow.titlePreview, title160)
         XCTAssertEqual(fullRow.documentTitle, docTitle160)
         XCTAssertEqual(fullRow.agentName, agent80)
-        XCTAssertEqual(fullRow.agentNamePreview, agent80)
         XCTAssertEqual(fullRow.submissionMessage, message1000)
-        XCTAssertEqual(
-            fullRow.submissionMessagePreview,
-            String(repeating: "m", count: 499) + " " + String(repeating: "n", count: 499)
-        )
         XCTAssertEqual(fullRow.conversationAction?.kind, .copySessionID(sessionID: sessionID256))
         XCTAssertEqual(fullRow.conversationAction?.providerLabel, provider64)
         XCTAssertEqual(fullRow.conversationAction?.safeSessionID, sessionID256)
@@ -626,7 +615,6 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         let maliciousRow = rows[1]
         XCTAssertEqual(maliciousRow.title, "Safe **plain** title")
         XCTAssertEqual(maliciousRow.submissionMessage, "Line 1\nLine 2")
-        XCTAssertEqual(maliciousRow.submissionMessagePreview, "Line 1 Line 2")
         XCTAssertEqual(maliciousRow.agentName, "Agent X")
         XCTAssertNil(maliciousRow.conversationAction)
     }

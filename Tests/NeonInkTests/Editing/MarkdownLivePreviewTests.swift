@@ -108,7 +108,7 @@ final class MarkdownLivePreviewTests: XCTestCase {
             await monitor.observe(href, line: href, forgetting: nil)
             let url = root.appendingPathComponent(name)
             try Data().write(to: url)
-            await monitor.changed([RawFileSystemEvent(path: url.path, flags: UInt32(kFSEventStreamEventFlagItemIsFile), eventID: 1)])
+            await monitor.changed([RawFileSystemEvent(path: url.path, flags: UInt32(kFSEventStreamEventFlagItemIsFile))])
             XCTAssertTrue(invalidated.contains(href))
         }
     }

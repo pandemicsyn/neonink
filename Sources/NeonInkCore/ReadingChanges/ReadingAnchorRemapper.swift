@@ -15,7 +15,6 @@ public struct ReadingAnchorContext: Equatable, Hashable, Sendable {
     public let snippetOccurrenceInDocument: Int?
     public let sourceLineIndex: Int?
     public let inLineUTF16Offset: Int
-    public let documentUTF16Length: Int
 
     public init(
         anchor: ReadingAnchor,
@@ -26,8 +25,7 @@ public struct ReadingAnchorContext: Equatable, Hashable, Sendable {
         snippetOccurrenceInSection: Int? = nil,
         snippetOccurrenceInDocument: Int? = nil,
         sourceLineIndex: Int? = nil,
-        inLineUTF16Offset: Int = 0,
-        documentUTF16Length: Int = 0
+        inLineUTF16Offset: Int = 0
     ) {
         self.anchor = anchor
         self.beforeContext = beforeContext
@@ -38,7 +36,6 @@ public struct ReadingAnchorContext: Equatable, Hashable, Sendable {
         self.snippetOccurrenceInDocument = snippetOccurrenceInDocument
         self.sourceLineIndex = sourceLineIndex
         self.inLineUTF16Offset = max(0, inLineUTF16Offset)
-        self.documentUTF16Length = max(0, documentUTF16Length)
     }
 }
 
@@ -72,8 +69,6 @@ public struct AnchorRemapResult: Equatable, Sendable {
     public let wasPassageRemoved: Bool
     /// `true` when multiple candidates tied closely in score and tie-breaking was required.
     public let wasAmbiguous: Bool
-    /// Top candidate UTF-16 offsets considered during scoring (useful for diagnostics or future reattachment UI).
-    public let candidateOffsets: [Int]
 
     public init(
         anchor: ReadingAnchor,
@@ -82,8 +77,7 @@ public struct AnchorRemapResult: Equatable, Sendable {
         strategy: AnchorRemapStrategy,
         confidence: Double,
         wasPassageRemoved: Bool,
-        wasAmbiguous: Bool,
-        candidateOffsets: [Int]
+        wasAmbiguous: Bool
     ) {
         self.anchor = anchor
         self.utf16Offset = max(0, utf16Offset)
@@ -92,7 +86,6 @@ public struct AnchorRemapResult: Equatable, Sendable {
         self.confidence = min(max(0, confidence), 1)
         self.wasPassageRemoved = wasPassageRemoved
         self.wasAmbiguous = wasAmbiguous
-        self.candidateOffsets = candidateOffsets
     }
 }
 
@@ -117,7 +110,7 @@ public enum ReadingAnchorRemapper {
         in snapshot: AnchorDocumentSnapshot
     ) -> ReadingAnchorContext {
         guard snapshot.utf16Length > 0 else {
-            return ReadingAnchorContext(anchor: anchor, documentUTF16Length: 0)
+            return ReadingAnchorContext(anchor: anchor)
         }
 
         let nsString = snapshot.text as NSString
@@ -226,8 +219,7 @@ public enum ReadingAnchorRemapper {
             snippetOccurrenceInSection: snippetOccurrenceInSection,
             snippetOccurrenceInDocument: snippetOccurrenceInDocument,
             sourceLineIndex: sourceLineIndex,
-            inLineUTF16Offset: inLineOffset,
-            documentUTF16Length: snapshot.utf16Length
+            inLineUTF16Offset: inLineOffset
         )
     }
 
@@ -286,8 +278,7 @@ public enum ReadingAnchorRemapper {
                 strategy: .emptyDocument,
                 confidence: 0,
                 wasPassageRemoved: !trimmedSnippet.isEmpty,
-                wasAmbiguous: false,
-                candidateOffsets: []
+                wasAmbiguous: false
             )
         }
 
@@ -365,22 +356,6 @@ public enum ReadingAnchorRemapper {
         )
     }
 
-    // MARK: - Convenience Overloads
-
-    /// Remaps an anchor between two raw source texts (`.markdown` or `.html`).
-    public static func remap(
-        anchor: ReadingAnchor,
-        fromSource priorText: String,
-        toSource currentText: String,
-        format: DocumentFormat
-    ) -> AnchorRemapResult {
-        remap(
-            anchor: anchor,
-            from: .source(text: priorText, format: format),
-            to: .source(text: currentText, format: format)
-        )
-    }
-
     // MARK: - Internal Pipeline Helpers
 
     private enum MatchTier {
@@ -411,11 +386,8 @@ public enum ReadingAnchorRemapper {
     }
 
     private struct LineProjection {
-        let exactCurrentLine: Int?
-        let projectedCurrentLine: Int
         let projectedUTF16Offset: Int
         let exactCurrentLineRange: NSRange?
-        let currentLines: [UTF16TextUtilities.LineEntry]
     }
 
     private static func computeProjection(
@@ -475,11 +447,8 @@ public enum ReadingAnchorRemapper {
         let exactRange = exactLine.map { currentLines[$0].fullRange }
 
         return LineProjection(
-            exactCurrentLine: exactLine,
-            projectedCurrentLine: projectedLine,
             projectedUTF16Offset: safeProjectedOffset,
-            exactCurrentLineRange: exactRange,
-            currentLines: currentLines
+            exactCurrentLineRange: exactRange
         )
     }
 
@@ -850,10 +819,7 @@ public enum ReadingAnchorRemapper {
             strategy: strategy,
             confidence: confidence,
             wasPassageRemoved: false,
-            wasAmbiguous: isAmbiguous,
-            candidateOffsets: scored.prefix(5).map {
-                UTF16TextUtilities.snapToCharacterBoundary($0.range.location, in: currentNS)
-            }
+            wasAmbiguous: isAmbiguous
         )
     }
 
@@ -898,8 +864,7 @@ public enum ReadingAnchorRemapper {
                             strategy: .fuzzyParagraphMatch,
                             confidence: 0.78,
                             wasPassageRemoved: false,
-                            wasAmbiguous: false,
-                            candidateOffsets: [safeOffset]
+                            wasAmbiguous: false
                         )
                     }
                 }
@@ -954,10 +919,7 @@ public enum ReadingAnchorRemapper {
             strategy: .fuzzyParagraphMatch,
             confidence: min(0.84, best.score),
             wasPassageRemoved: false,
-            wasAmbiguous: isAmbiguous,
-            candidateOffsets: scoredBlocks.prefix(5).map {
-                UTF16TextUtilities.snapToCharacterBoundary($0.range.location, in: currentNS)
-            }
+            wasAmbiguous: isAmbiguous
         )
     }
 
@@ -1035,8 +997,7 @@ public enum ReadingAnchorRemapper {
                     strategy: .removedPassageNeighbor,
                     confidence: 0.68,
                     wasPassageRemoved: passageRemoved,
-                    wasAmbiguous: false,
-                    candidateOffsets: [safeOffset]
+                    wasAmbiguous: false
                 )
             }
         }
@@ -1056,8 +1017,7 @@ public enum ReadingAnchorRemapper {
                     strategy: .removedPassageNeighbor,
                     confidence: 0.62,
                     wasPassageRemoved: passageRemoved,
-                    wasAmbiguous: false,
-                    candidateOffsets: [safeOffset]
+                    wasAmbiguous: false
                 )
             }
         }
@@ -1075,8 +1035,7 @@ public enum ReadingAnchorRemapper {
                 strategy: .projectedOffsetFallback,
                 confidence: 0.56,
                 wasPassageRemoved: passageRemoved,
-                wasAmbiguous: false,
-                candidateOffsets: [safeOffset]
+                wasAmbiguous: false
             )
         }
 
@@ -1100,10 +1059,7 @@ public enum ReadingAnchorRemapper {
                 strategy: .headingFallback,
                 confidence: headingMatch.kind == .exactPath ? 0.50 : 0.40,
                 wasPassageRemoved: passageRemoved,
-                wasAmbiguous: headingMatch.indices.count > 1,
-                candidateOffsets: headingMatch.indices.prefix(5).map {
-                    UTF16TextUtilities.snapToCharacterBoundary(current.headings[$0].utf16Range.location, in: currentNS)
-                }
+                wasAmbiguous: headingMatch.indices.count > 1
             )
         }
 
@@ -1119,8 +1075,7 @@ public enum ReadingAnchorRemapper {
                 strategy: .scrollFractionFallback,
                 confidence: 0.25,
                 wasPassageRemoved: passageRemoved,
-                wasAmbiguous: false,
-                candidateOffsets: [safeOffset]
+                wasAmbiguous: false
             )
         }
 
@@ -1133,8 +1088,7 @@ public enum ReadingAnchorRemapper {
             strategy: .projectedOffsetFallback,
             confidence: 0.20,
             wasPassageRemoved: passageRemoved,
-            wasAmbiguous: false,
-            candidateOffsets: [safeOffset]
+            wasAmbiguous: false
         )
     }
 

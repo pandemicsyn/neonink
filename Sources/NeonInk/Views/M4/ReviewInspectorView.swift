@@ -462,16 +462,7 @@ public struct ReviewInspectorView: View {
                     : "Shared comment message",
                 isDisabled: isInFlight,
                 colors: colors,
-                isFocused: Binding(
-                    get: { activeEditor == .composer },
-                    set: { isFocused in
-                        if isFocused {
-                            activeEditor = .composer
-                        } else if activeEditor == .composer {
-                            activeEditor = nil
-                        }
-                    }
-                )
+                isFocused: focus(.composer)
             )
 
             if let failure {

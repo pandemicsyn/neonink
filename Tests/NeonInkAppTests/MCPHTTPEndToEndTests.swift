@@ -105,10 +105,6 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             at: readOnlyRoot.appendingPathComponent("guide.md"),
             contents: "# Handbook\n\n## Architecture\n\nReference rollback checklist.\n"
         )
-        try writeFile(
-            at: readOnlyRoot.appendingPathComponent("status.html"),
-            contents: "<!doctype html><html><head><title>Status</title></head><body><h1>All Green</h1></body></html>\n"
-        )
 
         // Read-write library files including ambiguous repeated headings, backlinks, excluded dir, and symlink escape
         try writeFile(
@@ -137,10 +133,6 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             Preserve these exact bytes verbatim!
 
             """
-        )
-        try writeFile(
-            at: readWriteRoot.appendingPathComponent("reports/bench.html"),
-            contents: "<!doctype html><html><head><title>Bench v1</title></head><body><h1>Latency 12ms</h1></body></html>\n"
         )
         try writeFile(
             at: readWriteRoot.appendingPathComponent(".git/internal.md"),
@@ -376,26 +368,8 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             XCTAssertFalse((serverName ?? "").isEmpty)
 
             // 3. Tool discovery covers reads, writes and review tools.
-            let expectedTools: Set<String> = [
-                "list_libraries",
-                "list_documents",
-                "list_tags",
-                "search",
-                "research_web",
-                "get_metadata",
-                "get_outline",
-                "read_document",
-                "read_section",
-                "get_backlinks",
-                "create_document",
-                "update_section",
-                "replace_report",
-                "request_review",
-                "get_comments",
-                "reply_to_comment"
-            ]
             let listedTools = try await Set(client.listTools())
-            XCTAssertEqual(listedTools, expectedTools)
+            XCTAssertEqual(listedTools, LoopbackMCPClient.expectedToolNames)
 
             // 4. Call a tool over loopback HTTP and trigger libraries-changed notification.
             let libs = try await client.callTool("list_libraries")

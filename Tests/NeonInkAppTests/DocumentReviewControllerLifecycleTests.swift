@@ -107,7 +107,7 @@ final class DocumentReviewControllerLifecycleTests: XCTestCase {
             let review = store.documentReview
             let identity = PassageDocumentIdentity(surface: .isolatedHTML, documentURL: loaded.fileURL,
                                                    contentRevision: loaded.contentRevision, contentToken: "report")
-            let adapter = DocumentReviewControllerTests.StubHTMLPassageAdapter(visibleText: "Report", identity: identity)
+            let adapter = StubHTMLPassageAdapter(visibleText: "Report", identity: identity)
             let bridge = store.passageSelection
             bridge.attachAdapter(adapter, identity: identity, isReady: true)
             await review.waitForPendingTasks()
@@ -126,12 +126,12 @@ final class DocumentReviewControllerLifecycleTests: XCTestCase {
             XCTAssertTrue(bridge.persistentHighlights.isEmpty)
 
             review.markDraftQuote(anchor)
-            let reloaded = DocumentReviewControllerTests.StubHTMLPassageAdapter(visibleText: "Report", identity: identity)
+            let reloaded = StubHTMLPassageAdapter(visibleText: "Report", identity: identity)
             bridge.attachAdapter(reloaded, identity: identity, isReady: true)
             await review.waitForPendingTasks()
             XCTAssertEqual(bridge.persistentHighlights.map(\.id), ["draft-original"])
             review.markDraftQuote(nil)
-            let replacement = DocumentReviewControllerTests.StubHTMLPassageAdapter(visibleText: "Report", identity: identity)
+            let replacement = StubHTMLPassageAdapter(visibleText: "Report", identity: identity)
             bridge.attachAdapter(replacement, identity: identity, isReady: true)
             await review.waitForPendingTasks()
             XCTAssertTrue(replacement.appliedHighlightsHistory.allSatisfy(\.isEmpty))

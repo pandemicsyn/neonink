@@ -17,7 +17,6 @@ public struct STLVertex: Equatable, Hashable, Sendable {
     public let px, py, pz: Float
     public let nx, ny, nz: Float
 
-    public var position: SIMD3<Float> { SIMD3(px, py, pz) }
     public var normal: SIMD3<Float> { SIMD3(nx, ny, nz) }
 
     public init(position: SIMD3<Float>, normal: SIMD3<Float>) {
@@ -60,7 +59,6 @@ public struct STLMesh: Equatable, Sendable {
     public let bounds: STLBounds
 
     public var triangleCount: Int { vertices.count / 3 }
-    public var vertexCount: Int { vertices.count }
     public var vertexBufferByteCount: Int { vertices.count * STLVertex.byteStride }
 
     public init(format: STLFormat, vertices: [STLVertex], bounds: STLBounds) {

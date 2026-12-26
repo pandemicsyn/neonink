@@ -139,18 +139,15 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         view.performFindPanelAction(request)
     }
 
-    func jump(_ heading: String?, fragment: Bool = false) throws {
-        guard let heading else { return }
-        let matches = document.outline.filter { fragment ? $0.slug == heading : $0.title == heading }
-        guard !session.isOpen, matches.count == 1, let match = matches.first else {
-            throw FileOpenError("Choose a unique heading in the reader.")
-        }
+    func jump(_ heading: String) {
+        let matches = document.outline.filter { $0.slug == heading }
+        guard !session.isOpen, matches.count == 1, let match = matches.first else { return }
         destination = .headingSlug(match.slug)
         revision += 1
     }
 
     func handleLinkTap(_ target: String) {
-        if target.hasPrefix("#") { try? jump(String(target.dropFirst()), fragment: true) }
+        if target.hasPrefix("#") { jump(String(target.dropFirst())) }
         else if !store.enqueueNoteLink(target) { store.handleWhatsNewLinkTap(target) }
     }
 

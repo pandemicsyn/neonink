@@ -162,28 +162,21 @@ import Testing
     }
 
     @Test func `copy distinguishes pickers accessibility privacy and retries`() {
-        #expect(BearImportCopy.reassurance == "Convert notes to Markdown in a new folder. Your originals stay untouched.")
         #expect(BearImportCopy.pickerLabel(selectSource: true) == "Import from")
         #expect(BearImportCopy.pickerPlaceholder(selectSource: true) == "Bear backup or export")
         #expect(BearImportCopy.pickerButtonTitle(selectSource: true) == "Choose Export…")
         #expect(BearImportCopy.pickerLabel(selectSource: false) == "Save in")
         #expect(BearImportCopy.pickerPlaceholder(selectSource: false) == "Folder for your copies")
         #expect(BearImportCopy.pickerButtonTitle(selectSource: false) == "Choose Folder…")
-        #expect(BearImportCopy.attachmentTip == "For Markdown with attachments, choose the whole export folder. You can also open a Bear backup (.bear2bk), a TextBundle or a Markdown file.")
         #expect(BearImportCopy.pickerAccessibilityLabel(selectSource: true) == "Choose a Bear backup or export")
         #expect(BearImportCopy.pickerAccessibilityLabel(selectSource: false) == "Choose where to save the copies")
         #expect(BearImportCopy.pickerAccessibilityValue(for: nil).isEmpty)
         #expect(BearImportCopy.pickerAccessibilityValue(for: URL(fileURLWithPath: "/tmp/Archive.bear2bk")) == "Archive.bear2bk")
         #expect(BearImportCopy.pickerAccessibilityValue(for: URL(fileURLWithPath: "/tmp/Meadow.md")) == "Meadow.md")
         #expect(BearImportCopy.pickerAccessibilityValue(for: URL(fileURLWithPath: "/tmp/Notes")) == "Notes")
-        #expect(BearImportCopy.privacyNotice == "Importing won’t share your library with agents or add requests to your Inbox.")
-        #expect(BearImportCopy.previewNotice == "We’ll import the version you previewed. If you’ve changed the export, go back and preview it again.")
         #expect(BearImportCopy.actionTitle(hasImportedLibrary: false, hasPendingRegistration: false) == "Import")
         #expect(BearImportCopy.actionTitle(hasImportedLibrary: false, hasPendingRegistration: true) == "Retry Adding Library")
         #expect(BearImportCopy.actionTitle(hasImportedLibrary: true, hasPendingRegistration: false) == "Try Again")
-        #expect(BearImportCopy.recordMissingDescription == "Your notes are ready. We couldn’t save the list matching Bear notes to their new files.")
-        #expect(BearImportCopy.recordRetryNote == "This won’t import your notes again.")
-        #expect(BearImportCopy.recordRetryProblem == "Check free space and permissions for Neon Ink’s app data, then try again.")
     }
 
     @Test func `counts hide empty categories and keep zero notes`() async throws {

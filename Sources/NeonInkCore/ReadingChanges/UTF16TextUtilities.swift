@@ -242,14 +242,14 @@ public enum UTF16TextUtilities {
         return result
     }
 
-    /// Extracts lowercased alphanumeric/Unicode word tokens for fuzzy similarity comparisons.
-    public static func normalizedTokens(_ text: String) -> [String] {
-        let normalized = normalizeForMatching(text)
+    /// Splits already-normalized text into lowercased alphanumeric/Unicode word tokens.
+    public static func tokens(fromNormalized normalized: String) -> [String] {
         guard !normalized.isEmpty else { return [] }
+        let alphanumerics = CharacterSet.alphanumerics
         var tokens: [String] = []
         var current = ""
         for scalar in normalized.unicodeScalars {
-            if CharacterSet.alphanumerics.contains(scalar) {
+            if alphanumerics.contains(scalar) {
                 current.unicodeScalars.append(scalar)
             } else if !current.isEmpty {
                 tokens.append(current)
@@ -260,6 +260,11 @@ public enum UTF16TextUtilities {
             tokens.append(current)
         }
         return tokens
+    }
+
+    /// Extracts lowercased alphanumeric/Unicode word tokens for fuzzy similarity comparisons.
+    public static func normalizedTokens(_ text: String) -> [String] {
+        tokens(fromNormalized: normalizeForMatching(text))
     }
 
     /// Computes Jaccard + overlap similarity in `0...1` between two token multisets.
@@ -357,26 +362,16 @@ public struct AnchorBlockEntry: Equatable, Hashable, Sendable {
 /// Normalized snapshot of either a rendered Markdown document or raw Markdown/HTML/plain source text,
 /// using the same UTF-16 coordinate space as `NSTextStorage` and `ReadingAnchor.characterOffset`.
 public struct AnchorDocumentSnapshot: Sendable {
-    public enum Representation: Equatable, Sendable {
-        case renderedMarkdown
-        case markdownSource
-        case htmlSource
-        case plainText
-    }
-
-    public let representation: Representation
     public let text: String
     public let utf16Length: Int
     public let headings: [AnchorHeadingEntry]
     public let blocks: [AnchorBlockEntry]
 
     public init(
-        representation: Representation,
         text: String,
         headings: [AnchorHeadingEntry] = [],
         blocks: [AnchorBlockEntry] = []
     ) {
-        self.representation = representation
         self.text = text
         self.utf16Length = (text as NSString).length
         self.headings = headings
@@ -399,7 +394,6 @@ public struct AnchorDocumentSnapshot: Sendable {
         let headings = SourceHeadingExtractor.extractMarkdownHeadings(from: text)
         let blocks = SourceHeadingExtractor.extractParagraphBlocks(from: text)
         return AnchorDocumentSnapshot(
-            representation: .markdownSource,
             text: text,
             headings: headings,
             blocks: blocks
@@ -412,20 +406,8 @@ public struct AnchorDocumentSnapshot: Sendable {
         let headings = SourceHeadingExtractor.extractHTMLHeadings(from: text)
         let blocks = SourceHeadingExtractor.extractParagraphBlocks(from: text)
         return AnchorDocumentSnapshot(
-            representation: .htmlSource,
             text: text,
             headings: headings,
-            blocks: blocks
-        )
-    }
-
-    /// Creates a plain text snapshot without heading extraction.
-    public static func plainText(_ text: String) -> AnchorDocumentSnapshot {
-        let blocks = SourceHeadingExtractor.extractParagraphBlocks(from: text)
-        return AnchorDocumentSnapshot(
-            representation: .plainText,
-            text: text,
-            headings: [],
             blocks: blocks
         )
     }

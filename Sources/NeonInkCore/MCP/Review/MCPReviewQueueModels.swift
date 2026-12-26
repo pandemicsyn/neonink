@@ -18,10 +18,6 @@ public struct MCPReviewRequest: Codable, Equatable, Hashable, Identifiable, Send
         DocumentID(libraryID: libraryID, relativePath: path)
     }
 
-    public var format: DocumentFormat? {
-        DocumentFormat.from(fileExtension: (path as NSString).pathExtension)
-    }
-
     public init(
         id: String? = nil,
         libraryID: UUID,
@@ -157,9 +153,6 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
     let agent: String?
     let sessionProvider: String?
     let sessionID: String?
-    // Decode-only compatibility for receipts persisted before per-component session hashing.
-    let legacySession: String?
-    let legacySessionHasIdentity: Bool?
 
     var isEmpty: Bool {
         title == nil
@@ -167,7 +160,6 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
             && agent == nil
             && sessionProvider == nil
             && sessionID == nil
-            && legacySession == nil
     }
 
     init(
@@ -175,20 +167,13 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
         message: String? = nil,
         agent: String? = nil,
         sessionProvider: String? = nil,
-        sessionID: String? = nil,
-        legacySession: String? = nil,
-        legacySessionHasIdentity: Bool? = nil
+        sessionID: String? = nil
     ) {
         self.title = title
         self.message = message
         self.agent = agent
         self.sessionProvider = sessionProvider
         self.sessionID = sessionID
-        let hasModernSession = sessionProvider != nil || sessionID != nil
-        self.legacySession = hasModernSession ? nil : legacySession
-        self.legacySessionHasIdentity = (hasModernSession || legacySession == nil)
-            ? nil
-            : legacySessionHasIdentity
     }
 
     init(from decoder: any Decoder) throws {
@@ -198,9 +183,7 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
             message: try container.decodeIfPresent(String.self, forKey: .message),
             agent: try container.decodeIfPresent(String.self, forKey: .agent),
             sessionProvider: try container.decodeIfPresent(String.self, forKey: .sessionProvider),
-            sessionID: try container.decodeIfPresent(String.self, forKey: .sessionID),
-            legacySession: try container.decodeIfPresent(String.self, forKey: .legacySession),
-            legacySessionHasIdentity: try container.decodeIfPresent(Bool.self, forKey: .legacySessionHasIdentity)
+            sessionID: try container.decodeIfPresent(String.self, forKey: .sessionID)
         )
     }
 
@@ -276,28 +259,8 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
         let incomingIDHash = session.id.map { hashSessionID($0) }
 
         guard let existing,
-              existing.sessionProvider != nil || existing.sessionID != nil || existing.legacySession != nil else {
+              existing.sessionProvider != nil || existing.sessionID != nil else {
             return session
-        }
-
-        if let legacySession = existing.legacySession,
-           existing.sessionProvider == nil,
-           existing.sessionID == nil {
-            let incomingHasIdentity = incomingIDHash != nil
-            if preserveExisting {
-                guard existing.legacySessionHasIdentity != true, incomingHasIdentity else {
-                    return nil
-                }
-                if let provider = session.provider {
-                    let providerOnly = ReviewSessionReference(provider: provider)
-                    return hashLegacySession(providerOnly) == legacySession ? session : nil
-                }
-                return session
-            }
-            if existing.legacySessionHasIdentity == true && !incomingHasIdentity {
-                return nil
-            }
-            return hashLegacySession(session) != legacySession ? session : nil
         }
 
         let merged = mergeModernSessionHashes(
@@ -332,45 +295,18 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
 
         var mergedSessionProvider = existing.sessionProvider
         var mergedSessionID = existing.sessionID
-        var mergedLegacySession = existing.legacySession
-        var mergedLegacyHasIdentity = existing.legacySessionHasIdentity
 
         let incomingHasModernSession = incoming.sessionProvider != nil || incoming.sessionID != nil
         if incomingHasModernSession {
-            if existing.legacySession != nil,
-               existing.sessionProvider == nil,
-               existing.sessionID == nil {
-                let shouldUpgradeLegacy: Bool
-                if preserveExisting {
-                    shouldUpgradeLegacy = existing.legacySessionHasIdentity != true && incoming.sessionID != nil
-                } else {
-                    shouldUpgradeLegacy = incoming.sessionID != nil || existing.legacySessionHasIdentity != true
-                }
-                if shouldUpgradeLegacy {
-                    mergedSessionProvider = incoming.sessionProvider
-                    mergedSessionID = incoming.sessionID
-                    mergedLegacySession = nil
-                    mergedLegacyHasIdentity = nil
-                }
-            } else {
-                let mergedSession = mergeModernSessionHashes(
-                    existingProvider: existing.sessionProvider,
-                    existingID: existing.sessionID,
-                    incomingProvider: incoming.sessionProvider,
-                    incomingID: incoming.sessionID,
-                    preserveExisting: preserveExisting
-                )
-                mergedSessionProvider = mergedSession.provider
-                mergedSessionID = mergedSession.id
-                mergedLegacySession = nil
-                mergedLegacyHasIdentity = nil
-            }
-        } else if existing.sessionProvider == nil,
-                  existing.sessionID == nil,
-                  existing.legacySession == nil,
-                  incoming.legacySession != nil {
-            mergedLegacySession = incoming.legacySession
-            mergedLegacyHasIdentity = incoming.legacySessionHasIdentity
+            let mergedSession = mergeModernSessionHashes(
+                existingProvider: existing.sessionProvider,
+                existingID: existing.sessionID,
+                incomingProvider: incoming.sessionProvider,
+                incomingID: incoming.sessionID,
+                preserveExisting: preserveExisting
+            )
+            mergedSessionProvider = mergedSession.provider
+            mergedSessionID = mergedSession.id
         }
 
         let merged = PersistedMCPReviewMetadataHashes(
@@ -378,9 +314,7 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
             message: mergedMessage,
             agent: mergedAgent,
             sessionProvider: mergedSessionProvider,
-            sessionID: mergedSessionID,
-            legacySession: mergedLegacySession,
-            legacySessionHasIdentity: mergedLegacyHasIdentity
+            sessionID: mergedSessionID
         )
         return merged.isEmpty ? nil : merged
     }
@@ -473,12 +407,6 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
         hashField("session_id", value: value)
     }
 
-    static func hashLegacySession(_ session: ReviewSessionReference) -> String? {
-        guard !session.isEmpty else { return nil }
-        let payload = "\(session.provider ?? "")\0\(session.id ?? "")\0\(session.url ?? "")"
-        return hashField("session", value: payload)
-    }
-
     private static func hashField(_ field: String, value: String) -> String {
         let digest = DocumentRevisionHasher.sha256Hex(data: Data("\(field)\0\(value)".utf8))
         return String(digest.prefix(16))
@@ -490,8 +418,6 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
         case agent
         case sessionProvider = "session_provider"
         case sessionID = "session_id"
-        case legacySession = "session"
-        case legacySessionHasIdentity = "session_has_identity"
     }
 }
 

@@ -49,7 +49,7 @@ enum PinnedFileAccess {
         let components = try validateRelativeComponents(path, allowTrailingSlash: false)
 
         if LibraryFileSystem.isPathExcluded(relativePath: path, exclusions: exclusions)
-            || hasPackageAncestorComponent(components, includeLeaf: false) {
+            || DocumentPathUtilities.hasPackageAncestorComponent(components, includeLeaf: false) {
             throw DocumentReadError.excludedPath(path: path)
         }
 
@@ -216,7 +216,7 @@ enum PinnedFileAccess {
         }
 
         let isCaseSensitive = volumeIsCaseSensitive(atPath: realPath)
-        guard pathsMatch(realPath, expectedCanonicalPath, isCaseSensitive: isCaseSensitive) else {
+        guard DocumentWritePathGuard.pathsMatch(realPath, expectedCanonicalPath, isCaseSensitive: isCaseSensitive) else {
             _ = Darwin.close(currentFD)
             throw DocumentReadError.libraryUnavailable(libraryID: library.id)
         }
@@ -293,32 +293,6 @@ enum PinnedFileAccess {
         return values?.volumeSupportsCaseSensitiveNames ?? false
     }
 
-    // MARK: - Package Descendant Policy
-
-    static func isPackageDirectoryName(_ component: String) -> Bool {
-        DocumentPathUtilities.isPackageDirectoryName(component)
-    }
-
-    static func hasPackageAncestorComponent(_ components: [String], includeLeaf: Bool = false) -> Bool {
-        DocumentPathUtilities.hasPackageAncestorComponent(components, includeLeaf: includeLeaf)
-    }
-
-    static func isPackageDirectory(atRealPath path: String) -> Bool {
-        DocumentPathUtilities.isPackageDirectory(atRealPath: path)
-    }
-
-    static func hasPackageAncestorOnDisk(
-        realRelativePath: String,
-        pinnedRootRealPath: String,
-        includeLeaf: Bool = false
-    ) -> Bool {
-        DocumentPathUtilities.hasPackageAncestorOnDisk(
-            realRelativePath: realRelativePath,
-            pinnedRootRealPath: pinnedRootRealPath,
-            includeLeaf: includeLeaf
-        )
-    }
-
     // MARK: - Safe File Reads & Hashing
 
     /// Resolves the canonical, kernel-verified on-disk relative path (exact on-disk casing and
@@ -380,7 +354,7 @@ enum PinnedFileAccess {
             exclusions: library.exclusions,
             isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
             isDirectory: false
-        ) || hasPackageAncestorComponent(components, includeLeaf: false) {
+        ) || DocumentPathUtilities.hasPackageAncestorComponent(components, includeLeaf: false) {
             throw DocumentReadError.excludedPath(path: path)
         }
 
@@ -442,35 +416,6 @@ enum PinnedFileAccess {
         let canonicalPath: String
         let format: DocumentFormat
         let fileGeneration: String
-    }
-
-    static func hashFileUnderPinnedRoot(
-        pinnedRoot: PinnedRoot,
-        library: LibraryRecord,
-        path: String,
-        hooks: TestHooks = TestHooks()
-    ) throws -> String {
-        try inspectFileUnderPinnedRoot(
-            pinnedRoot: pinnedRoot,
-            library: library,
-            path: path,
-            hooks: hooks
-        ).revision
-    }
-
-    static func hashFileWithCanonicalPathUnderPinnedRoot(
-        pinnedRoot: PinnedRoot,
-        library: LibraryRecord,
-        path: String,
-        hooks: TestHooks = TestHooks()
-    ) throws -> (revision: String, canonicalPath: String) {
-        let inspected = try inspectFileUnderPinnedRoot(
-            pinnedRoot: pinnedRoot,
-            library: library,
-            path: path,
-            hooks: hooks
-        )
-        return (revision: inspected.revision, canonicalPath: inspected.canonicalPath)
     }
 
     /// Inspects a regular document under `pinnedRoot` on a single opened file descriptor, returning
@@ -608,7 +553,7 @@ enum PinnedFileAccess {
         hooks: TestHooks = TestHooks()
     ) throws {
         guard let currentRootRealPath = resolveRealPath(forFD: pinnedRoot.fd, hooks: hooks),
-              pathsMatch(currentRootRealPath, pinnedRoot.realPath, isCaseSensitive: pinnedRoot.isCaseSensitiveVolume) else {
+              DocumentWritePathGuard.pathsMatch(currentRootRealPath, pinnedRoot.realPath, isCaseSensitive: pinnedRoot.isCaseSensitiveVolume) else {
             throw DocumentReadError.libraryUnavailable(libraryID: pinnedRoot.libraryID)
         }
     }
@@ -626,7 +571,7 @@ enum PinnedFileAccess {
             throw DocumentReadError.unreadableDocument(path: requestedPath)
         }
 
-        guard let realRelPath = relativePath(
+        guard let realRelPath = DocumentPathUtilities.relativePath(
             fromRootRealPath: pinnedRoot.realPath,
             toFileRealPath: realFilePath,
             isCaseSensitive: pinnedRoot.isCaseSensitiveVolume
@@ -639,7 +584,7 @@ enum PinnedFileAccess {
             exclusions: exclusions,
             isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
             isDirectory: false
-        ) || hasPackageAncestorOnDisk(
+        ) || DocumentPathUtilities.hasPackageAncestorOnDisk(
             realRelativePath: realRelPath,
             pinnedRootRealPath: pinnedRoot.realPath,
             includeLeaf: false
@@ -652,7 +597,7 @@ enum PinnedFileAccess {
             throw DocumentReadError.unsupportedFileType(path: requestedPath)
         }
 
-        guard pathsMatch(realRelPath, requestedPath, isCaseSensitive: pinnedRoot.isCaseSensitiveVolume) else {
+        guard DocumentWritePathGuard.pathsMatch(realRelPath, requestedPath, isCaseSensitive: pinnedRoot.isCaseSensitiveVolume) else {
             throw DocumentReadError.unreadableDocument(path: requestedPath)
         }
 
@@ -673,13 +618,13 @@ enum PinnedFileAccess {
         }
 
         if expectedRelativeDir.isEmpty {
-            guard pathsMatch(realDirPath, pinnedRoot.realPath, isCaseSensitive: pinnedRoot.isCaseSensitiveVolume) else {
+            guard DocumentWritePathGuard.pathsMatch(realDirPath, pinnedRoot.realPath, isCaseSensitive: pinnedRoot.isCaseSensitiveVolume) else {
                 throw DocumentReadError.libraryUnavailable(libraryID: pinnedRoot.libraryID)
             }
             return true
         }
 
-        guard let realRelDir = relativePath(
+        guard let realRelDir = DocumentPathUtilities.relativePath(
             fromRootRealPath: pinnedRoot.realPath,
             toFileRealPath: realDirPath,
             isCaseSensitive: pinnedRoot.isCaseSensitiveVolume
@@ -687,8 +632,8 @@ enum PinnedFileAccess {
             return false
         }
 
-        if isExcluded(realRelDir, true) || isPackageDirectory(atRealPath: realDirPath)
-            || hasPackageAncestorOnDisk(
+        if isExcluded(realRelDir, true) || DocumentPathUtilities.isPackageDirectory(atRealPath: realDirPath)
+            || DocumentPathUtilities.hasPackageAncestorOnDisk(
                 realRelativePath: realRelDir,
                 pinnedRootRealPath: pinnedRoot.realPath,
                 includeLeaf: true
@@ -696,7 +641,7 @@ enum PinnedFileAccess {
             return false
         }
 
-        return pathsMatch(realRelDir, expectedRelativeDir, isCaseSensitive: pinnedRoot.isCaseSensitiveVolume)
+        return DocumentWritePathGuard.pathsMatch(realRelDir, expectedRelativeDir, isCaseSensitive: pinnedRoot.isCaseSensitiveVolume)
     }
 
     // MARK: - Pinned Directory Enumeration
@@ -759,7 +704,7 @@ enum PinnedFileAccess {
 
             // A directory can be present even while its listing is offloaded.
             // Never descend on behalf of an agent or claim that it is empty.
-            guard let directory = realPathForFD(directoryFD),
+            guard let directory = DocumentPathUtilities.realPathForFD(directoryFD),
                   ICloudDrive.current.metadata(at: URL(fileURLWithPath: directory, isDirectory: true)).isLocal else {
                 try requireCompletePreview()
                 return
@@ -811,7 +756,7 @@ enum PinnedFileAccess {
                     guard st.st_mode & S_IFMT == S_IFREG,
                           DocumentFormat.from(fileExtension: (name as NSString).pathExtension) != nil,
                           !isExcluded(relPath, isDirectory: false),
-                          let directory = realPathForFD(directoryFD),
+                          let directory = DocumentPathUtilities.realPathForFD(directoryFD),
                           ICloudDrive.current.metadata(at: URL(fileURLWithPath: directory + "/" + physicalName, isDirectory: false)).isUbiquitous
                     else { continue }
                     var real = stat()
@@ -830,7 +775,7 @@ enum PinnedFileAccess {
                         if case .agentAccess(let excluded) = localPreview { excluded(relPath + "/") }
                         continue
                     }
-                    if isPackageDirectoryName(name) { continue }
+                    if DocumentPathUtilities.isPackageDirectoryName(name) { continue }
 
                     // Prune subtrees that cannot possibly match `pathPrefix`.
                     if let pathPrefix, !pathPrefix.isEmpty {
@@ -1001,7 +946,7 @@ enum PinnedFileAccess {
                 throw DocumentReadError.unreadableDocument(path: relativePath)
             }
             guard DocumentPathUtilities.isFinderVisible(directoryFD: nextDirFD),
-                  !isPackageDirectory(atRealPath: dirRealPath) else {
+                  !DocumentPathUtilities.isPackageDirectory(atRealPath: dirRealPath) else {
                 _ = Darwin.close(nextDirFD)
                 if ownsCurrentDirFD {
                     _ = Darwin.close(currentDirFD)
@@ -1115,32 +1060,7 @@ enum PinnedFileAccess {
         if let override = hooks.realPathForFD {
             return override(fd)
         }
-        return realPathForFD(fd)
-    }
-
-    static func realPathForFD(_ fd: Int32) -> String? {
-        DocumentPathUtilities.realPathForFD(fd)
-    }
-
-    static func relativePath(
-        fromRootRealPath root: String,
-        toFileRealPath file: String,
-        isCaseSensitive: Bool = true
-    ) -> String? {
-        DocumentPathUtilities.relativePath(
-            fromRootRealPath: root,
-            toFileRealPath: file,
-            isCaseSensitive: isCaseSensitive
-        )
-    }
-
-    private static func pathsMatch(_ lhs: String, _ rhs: String, isCaseSensitive: Bool) -> Bool {
-        let normL = lhs.precomposedStringWithCanonicalMapping
-        let normR = rhs.precomposedStringWithCanonicalMapping
-        if isCaseSensitive {
-            return normL == normR
-        }
-        return normL.caseInsensitiveCompare(normR) == .orderedSame
+        return DocumentPathUtilities.realPathForFD(fd)
     }
 
     private static func modificationDate(from st: stat) -> Date {

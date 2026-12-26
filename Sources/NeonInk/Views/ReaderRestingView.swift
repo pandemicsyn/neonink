@@ -1,4 +1,3 @@
-import AppKit
 import NeonInkCore
 import NeonInkRendering
 import SwiftUI
@@ -215,7 +214,7 @@ struct ReaderRestingView: View {
             Text(name.map { "Markdown and HTML files in “\($0)” will appear here." }
                 ?? "Markdown and HTML files in your connected libraries will appear here.")
             if broaden {
-                Button("Show All Libraries") { store.updateRecentlyChangedScope(.allLibraries) }
+                Button("Show All Libraries") { store.recentChanges.scope = .allLibraries }
             } else {
                 Button("Browse Libraries") { store.selectSidebar(.allLibraries) }
             }

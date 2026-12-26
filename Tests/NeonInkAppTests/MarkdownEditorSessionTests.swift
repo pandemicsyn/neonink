@@ -12,7 +12,6 @@ final class MarkdownEditorSessionTests: XCTestCase {
 
     private struct ScratchWorkspace {
         let rootURL: URL
-        let appSupportURL: URL
         let stateURL: URL
         let libraryURL: URL
         let library: LibraryRecord
@@ -21,8 +20,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
     }
 
     private func makeScratchWorkspace(
-        prefix: String = "MarkdownEditorSessionTests",
-        exclusions: [String] = LibraryRecord.defaultExclusions
+        prefix: String = "MarkdownEditorSessionTests"
     ) throws -> ScratchWorkspace {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
@@ -38,8 +36,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let stateURL = appSupportURL.appendingPathComponent("state.json", isDirectory: false)
         let library = LibraryRecord(
             displayName: "Scratch Notes",
-            rootPath: libraryURL.path,
-            exclusions: exclusions
+            rootPath: libraryURL.path
         )
         let persistence = PersistenceStore(fileURL: stateURL)
         try persistence.save(
@@ -52,7 +49,6 @@ final class MarkdownEditorSessionTests: XCTestCase {
 
         return ScratchWorkspace(
             rootURL: rootURL,
-            appSupportURL: appSupportURL,
             stateURL: stateURL,
             libraryURL: libraryURL,
             library: library,
@@ -62,39 +58,22 @@ final class MarkdownEditorSessionTests: XCTestCase {
     }
 
     @discardableResult
-    private func writeBytes(
-        _ data: Data,
-        to relativePath: String,
-        in workspace: ScratchWorkspace
-    ) throws -> URL {
-        let url = workspace.libraryURL.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: url, options: .atomic)
-        return url
-    }
-
-    @discardableResult
     private func writeUTF8(
         _ text: String,
         to relativePath: String,
         in workspace: ScratchWorkspace
     ) throws -> URL {
-        try writeBytes(Data(text.utf8), to: relativePath, in: workspace)
+        try writeData(Data(text.utf8), to: relativePath, in: workspace.libraryURL)
     }
 
     private func loadDocument(
         relativePath: String,
-        in workspace: ScratchWorkspace,
-        maxRenderBytes: Int = DocumentLoader.defaultMaxRenderBytes
+        in workspace: ScratchWorkspace
     ) throws -> LoadedDocument {
         let docID = DocumentID(libraryID: workspace.library.id, relativePath: relativePath)
         return try DocumentLoader.load(
             documentID: docID,
-            in: workspace.library,
-            maxRenderBytes: maxRenderBytes
+            in: workspace.library
         )
     }
 
@@ -104,7 +83,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let workspace = try makeScratchWorkspace()
         var originalBytes = Data(SourceTextCodec.utf8BOM)
         originalBytes.append(Data("# Mixed Endings\r\nLine two\nLine three\rFinal line without newline".utf8))
-        let fileURL = try writeBytes(originalBytes, to: "notes/mixed.md", in: workspace)
+        let fileURL = try writeData(originalBytes, to: "notes/mixed.md", in: workspace.libraryURL)
         let originalRevision = DocumentRevisionHasher.sha256Hex(data: originalBytes)
         let originalAttrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
         let originalModDate = originalAttrs[.modificationDate] as? Date
@@ -154,7 +133,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let workspace = try makeScratchWorkspace()
         var originalBytes = Data(SourceTextCodec.utf8BOM)
         originalBytes.append(Data("# Plan\r\nAlpha line\nBeta line\rGamma line".utf8))
-        let fileURL = try writeBytes(originalBytes, to: "plan.md", in: workspace)
+        let fileURL = try writeData(originalBytes, to: "plan.md", in: workspace.libraryURL)
 
         let loaded = try loadDocument(relativePath: "plan.md", in: workspace)
         let session = MarkdownEditorSession(stateURL: workspace.stateURL, draftStore: workspace.draftStore)
@@ -215,7 +194,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let workspace = try makeScratchWorkspace()
         _ = try writeUTF8("<html><body><h1>Benchmark</h1></body></html>", to: "report.html", in: workspace)
         _ = try writeUTF8("# Valid\nBody\n", to: "valid.md", in: workspace)
-        _ = try writeBytes(Data([0xFF, 0xFE, 0x00, 0x80]), to: "corrupt.md", in: workspace)
+        _ = try writeData(Data([0xFF, 0xFE, 0x00, 0x80]), to: "corrupt.md", in: workspace.libraryURL)
 
         let outsideURL = workspace.rootURL.appendingPathComponent("outside.md", isDirectory: false)
         try Data("# Outside\n".utf8).write(to: outsideURL, options: .atomic)
@@ -494,7 +473,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
     func testAutosaveDrainsTypingDuringWriteAndPreservesEncodingOnClose() async throws {
         let workspace = try makeScratchWorkspace()
         let original = Data(SourceTextCodec.utf8BOM) + Data("First\r\n".utf8)
-        let url = try writeBytes(original, to: "Field.md", in: workspace)
+        let url = try writeData(original, to: "Field.md", in: workspace.libraryURL)
         let loaded = try loadDocument(relativePath: "Field.md", in: workspace)
         let entered = OSAllocatedUnfairLock(initialState: 0)
         let resume = DispatchSemaphore(value: 0)
@@ -677,27 +656,12 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let fileURL = try writeUTF8("# Notes\n\nStart.\n", to: "notes.md", in: workspace)
         let loaded = try loadDocument(relativePath: "notes.md", in: workspace)
 
-        let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
-        let releaseSave = DispatchSemaphore(value: 0)
-        defer { releaseSave.signal() }
-
-        let session = MarkdownEditorSession(
+        let (session, enteredStream, releaseSave) = makeGatedSaveSession(
             stateURL: workspace.stateURL,
             draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000,
-            saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
-                enteredContinuation.yield()
-                _ = releaseSave.wait(timeout: .now() + 5)
-                return try HumanMarkdownSaveService.save(
-                    library: library,
-                    path: path,
-                    expectedRevision: expectedRevision,
-                    data: data,
-                    stateURL: stateURL,
-                    reauthorize: reauthorize
-                )
-            }
+            draftDebounceNanoseconds: 10_000_000
         )
+        defer { releaseSave.signal() }
 
         var completions: [MarkdownEditorSaveCompletion] = []
         session.onSaveCompleted = { completions.append($0) }
@@ -1288,27 +1252,12 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let docA = try loadDocument(relativePath: "switch-save-a.md", in: workspace)
         let docB = try loadDocument(relativePath: "switch-save-b.md", in: workspace)
 
-        let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
-        let releaseSave = DispatchSemaphore(value: 0)
-        defer { releaseSave.signal() }
-
-        let session = MarkdownEditorSession(
+        let (session, enteredStream, releaseSave) = makeGatedSaveSession(
             stateURL: workspace.stateURL,
             draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000_000,
-            saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
-                enteredContinuation.yield()
-                _ = releaseSave.wait(timeout: .now() + 5)
-                return try HumanMarkdownSaveService.save(
-                    library: library,
-                    path: path,
-                    expectedRevision: expectedRevision,
-                    data: data,
-                    stateURL: stateURL,
-                    reauthorize: reauthorize
-                )
-            }
+            draftDebounceNanoseconds: 10_000_000_000
         )
+        defer { releaseSave.signal() }
 
         _ = await session.open(document: docA, in: workspace.library)
         session.updateText("# Doc A\n\nSaved A1.\n")
@@ -1357,27 +1306,12 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let docOld = try loadDocument(relativePath: "old-name.md", in: workspace)
         let docNewID = DocumentID(libraryID: workspace.library.id, relativePath: "new-name.md")
 
-        let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
-        let releaseSave = DispatchSemaphore(value: 0)
-        defer { releaseSave.signal() }
-
-        let session = MarkdownEditorSession(
+        let (session, enteredStream, releaseSave) = makeGatedSaveSession(
             stateURL: workspace.stateURL,
             draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000_000,
-            saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
-                enteredContinuation.yield()
-                _ = releaseSave.wait(timeout: .now() + 5)
-                return try HumanMarkdownSaveService.save(
-                    library: library,
-                    path: path,
-                    expectedRevision: expectedRevision,
-                    data: data,
-                    stateURL: stateURL,
-                    reauthorize: reauthorize
-                )
-            }
+            draftDebounceNanoseconds: 10_000_000_000
         )
+        defer { releaseSave.signal() }
 
         _ = await session.open(document: docOld, in: workspace.library)
         session.updateText("# Rename Me\n\nSaved snapshot.\n")
@@ -1687,47 +1621,6 @@ final class MarkdownEditorSessionTests: XCTestCase {
             .userFacingMessage
         XCTAssertTrue(tooLargeMessage.contains("2 MiB"))
         XCTAssertTrue(tooLargeMessage.contains("3.00 MiB"))
-    }
-
-    // MARK: - 16. @MainActor Session Callbacks Without assumeIsolated
-
-    func testMainActorCallbacksReceiveSaveAndReturnEventsDirectly() async throws {
-        let workspace = try makeScratchWorkspace()
-        _ = try writeUTF8("# Callbacks\n\nBody.\n", to: "callbacks.md", in: workspace)
-        let loaded = try loadDocument(relativePath: "callbacks.md", in: workspace)
-
-        let session = MarkdownEditorSession(
-            stateURL: workspace.stateURL,
-            draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000_000
-        )
-
-        var saveEvents: [(DocumentID, Bool)] = []
-        var returnEvents: [(DocumentID, Int, Bool)] = []
-        session.onSaveCompleted = { completion in
-            saveEvents.append((completion.documentID, Thread.isMainThread))
-        }
-        session.onReturnToReader = { request in
-            returnEvents.append((request.documentID, request.sourceUTF16Offset, Thread.isMainThread))
-        }
-
-        _ = await session.open(document: loaded, in: workspace.library)
-        session.updateText("# Callbacks\n\nUpdated body.\n")
-
-        guard case .saved = await session.save() else {
-            return XCTFail("Expected save to succeed")
-        }
-        let returnReq = await session.returnToReader(sourceUTF16Offset: 5)
-        XCTAssertNotNil(returnReq)
-
-        XCTAssertEqual(saveEvents.count, 1)
-        XCTAssertEqual(saveEvents.first?.0, loaded.id)
-        XCTAssertEqual(saveEvents.first?.1, true)
-
-        XCTAssertEqual(returnEvents.count, 1)
-        XCTAssertEqual(returnEvents.first?.0, loaded.id)
-        XCTAssertEqual(returnEvents.first?.1, 5)
-        XCTAssertEqual(returnEvents.first?.2, true)
     }
 
     // MARK: - 17. Permission Changes & Interrupted Atomic Save Recovery

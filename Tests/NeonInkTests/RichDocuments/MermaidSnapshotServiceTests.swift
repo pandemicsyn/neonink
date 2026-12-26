@@ -5,7 +5,7 @@ import NeonInkCore
 @testable import NeonInkRendering
 import XCTest
 
-private actor ControllableMermaidRenderer: MermaidSnapshotRendering {
+actor ControllableMermaidRenderer: MermaidSnapshotRendering {
     nonisolated let rendererVersion: String
     private var startedSources: [String] = []
     private var failNext = false
@@ -75,13 +75,6 @@ private actor ControllableMermaidRenderer: MermaidSnapshotRendering {
 }
 
 final class MermaidSnapshotServiceTests: XCTestCase {
-    private func makeTempDir() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("NeonInkMermaid-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
-        return url
-    }
-
     func testCacheKeyVariesAcrossSourceVersionThemeScaleAndWidth() {
         let base = MermaidCacheKey(source: "graph TD\nA-->B", rendererVersion: "v1", theme: .lightDefault, scale: 2.0, width: 720)
         XCTAssertNotEqual(base, MermaidCacheKey(source: "graph TD\nA-->B ", rendererVersion: "v1", theme: .lightDefault, scale: 2.0, width: 720))
@@ -93,7 +86,7 @@ final class MermaidSnapshotServiceTests: XCTestCase {
 
     @MainActor
     func testRepeatedReadsUseMemoryAndPersistentDiskCache() async throws {
-        let cacheDir = try makeTempDir().appendingPathComponent("MermaidCache", isDirectory: true)
+        let cacheDir = try makeAutoCleaningTempDirectory(prefix: "NeonInkMermaid").appendingPathComponent("MermaidCache", isDirectory: true)
         let renderer1 = ControllableMermaidRenderer()
         let service1 = MermaidSnapshotService(renderer: renderer1, cacheDirectoryURL: cacheDir)
         let req = MermaidSnapshotRequest(source: "graph LR\nA-->B", theme: .lightDefault, targetWidth: 680, scale: 2.0)
@@ -163,7 +156,7 @@ final class MermaidSnapshotServiceTests: XCTestCase {
 
     @MainActor
     func testInvalidInputAndRenderFailureFallbackToSourceWithoutCaching() async throws {
-        let cacheDir = try makeTempDir().appendingPathComponent("FailCache", isDirectory: true)
+        let cacheDir = try makeAutoCleaningTempDirectory(prefix: "NeonInkMermaid").appendingPathComponent("FailCache", isDirectory: true)
         let renderer = ControllableMermaidRenderer()
         let service = MermaidSnapshotService(
             renderer: renderer,
@@ -238,7 +231,7 @@ final class MermaidSnapshotServiceTests: XCTestCase {
     }
 
     func testDiskCacheBoundsPermissionsSymlinkRefusalAndCorruptionRecovery() async throws {
-        let root = try makeTempDir()
+        let root = try makeAutoCleaningTempDirectory(prefix: "NeonInkMermaid")
         let cacheDir = root.appendingPathComponent("PrivateCache", isDirectory: true)
         let cfg = MermaidSnapshotConfiguration(maxDiskEntries: 2, maxDiskBytes: 64 * 1024 * 1024)
         let cache = MermaidSnapshotDiskCache(cacheDirectoryURL: cacheDir, configuration: cfg)
@@ -285,7 +278,7 @@ final class MermaidSnapshotServiceTests: XCTestCase {
     }
 
     func testCacheValidatesDimensionsAndEntryOwnership() async throws {
-        let root = try makeTempDir()
+        let root = try makeAutoCleaningTempDirectory(prefix: "NeonInkMermaid")
         let cache = MermaidSnapshotDiskCache(cacheDirectoryURL: root, configuration: .init(maxDiskEntries: 1))
         let snapshot = try XCTUnwrap(ControllableMermaidRenderer.makeSnapshot(width: 100, height: 60, scale: 1, rgb: (40, 80, 120)))
         func key(_ width: CGFloat) -> MermaidCacheKey {

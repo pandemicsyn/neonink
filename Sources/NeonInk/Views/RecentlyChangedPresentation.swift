@@ -279,56 +279,6 @@ public enum RecentlyChangedPresentation {
         )
     }
 
-    /// Builds a sorted Recently Changed list across all currently connected libraries.
-    /// Offline libraries are excluded so stale catalog entries never surface.
-    public static func buildItems(
-        libraries: [LibraryRecord],
-        documentsByLibrary: [UUID: [DocumentItem]],
-        offlineLibraryIDs: Set<UUID>
-    ) -> [RecentlyChangedRowItem] {
-        var rows: [RecentlyChangedRowItem] = []
-        for library in libraries where !offlineLibraryIDs.contains(library.id) {
-            guard let items = documentsByLibrary[library.id], !items.isEmpty else { continue }
-            rows.reserveCapacity(rows.count + items.count)
-            for item in items {
-                rows.append(RecentlyChangedRowItem(item: item, libraryName: library.displayName))
-            }
-        }
-        rows.sort(by: areInNewestFirstOrder)
-        return rows
-    }
-
-    /// Filters a pre-sorted Recently Changed list to the resolved library scope without re-sorting.
-    public static func filteredItems(
-        _ sortedItems: [RecentlyChangedRowItem],
-        scope: FullTextSearchScope,
-        availableLibraries: [SearchLibraryOption]
-    ) -> [RecentlyChangedRowItem] {
-        let effectiveScope = FullTextSearchPresentation.resolvedScope(
-            scope,
-            availableLibraries: availableLibraries
-        )
-        switch effectiveScope {
-        case .allLibraries:
-            return sortedItems
-        case .library(let libraryID):
-            return sortedItems.filter { $0.documentID.libraryID == libraryID }
-        }
-    }
-
-    public static func duplicateFileNames(in items: [RecentlyChangedRowItem]) -> Set<String> {
-        var seen: Set<String> = []
-        seen.reserveCapacity(items.count)
-        var duplicates: Set<String> = []
-        for item in items {
-            let lowered = item.fileName.lowercased()
-            if !seen.insert(lowered).inserted {
-                duplicates.insert(lowered)
-            }
-        }
-        return duplicates
-    }
-
     public static func emptyState(
         libraries: [SearchLibraryOption],
         scope: FullTextSearchScope,
@@ -391,53 +341,6 @@ public enum RecentlyChangedPresentation {
         }
 
         return showOnlyChangesSinceReading ? .noNewChanges : .noDocuments(scopedLibraryName: nil, canBroadenToAllLibraries: false)
-    }
-
-    public static func formattedTimestamp(
-        for date: Date?,
-        relativeTo referenceDate: Date = Date(),
-        calendar: Calendar = .current,
-        locale: Locale = .current
-    ) -> String? {
-        guard let date else { return nil }
-        let delta = referenceDate.timeIntervalSince(date)
-        if delta >= -60 && delta < 60 {
-            return "Just now"
-        }
-        if delta >= 60 && delta < 3600 {
-            let minutes = Int(delta / 60)
-            return "\(minutes)m ago"
-        }
-        if delta >= 3600 && delta < 86400 && calendar.isDate(date, inSameDayAs: referenceDate) {
-            let hours = Int(delta / 3600)
-            return "\(hours)h ago"
-        }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: referenceDate),
-           calendar.isDate(date, inSameDayAs: yesterday) {
-            return "Yesterday"
-        }
-
-        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: referenceDate)
-        let formatStyle: Date.FormatStyle
-        if sameYear {
-            formatStyle = Date.FormatStyle(
-                locale: locale,
-                calendar: calendar,
-                timeZone: calendar.timeZone
-            )
-            .month(.abbreviated)
-            .day()
-        } else {
-            formatStyle = Date.FormatStyle(
-                locale: locale,
-                calendar: calendar,
-                timeZone: calendar.timeZone
-            )
-            .month(.abbreviated)
-            .day()
-            .year()
-        }
-        return date.formatted(formatStyle)
     }
 
     public static func fullTimestampDescription(

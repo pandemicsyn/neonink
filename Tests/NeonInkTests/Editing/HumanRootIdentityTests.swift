@@ -29,29 +29,9 @@ final class HumanRootIdentityTests: XCTestCase {
 
     // MARK: - Helpers
 
-    @discardableResult
-    private func writeBytes(_ data: Data, relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: url, options: .atomic)
-        return url
-    }
-
     private func persistLibrary(_ library: LibraryRecord) throws {
         let persistence = PersistenceStore(fileURL: stateURL)
         try persistence.save(AppStateSnapshot(libraries: [library]))
-    }
-
-    private func allEntries(in root: URL) throws -> [String] {
-        let canonical = LibraryFileSystem.canonicalDirectoryURL(for: root)
-        return try FileManager.default.subpathsOfDirectory(atPath: canonical.path).sorted()
-    }
-
-    private func sha256(_ data: Data) -> String {
-        DocumentRevisionHasher.sha256Hex(data: data)
     }
 
     // MARK: - Swapped Root Before Open / Save / Verify (Byte-Identical Plan)
@@ -64,9 +44,9 @@ final class HumanRootIdentityTests: XCTestCase {
         try FileManager.default.createDirectory(at: stagingUnrelatedURL, withIntermediateDirectories: true)
 
         let planBytes = Data("# Migration Plan\n\nRoll back using snapshot restore.\n".utf8)
-        let expectedRevision = sha256(planBytes)
-        _ = try writeBytes(planBytes, relativePath: "plan.md", in: rootPathURL)
-        _ = try writeBytes(planBytes, relativePath: "plan.md", in: stagingUnrelatedURL)
+        let expectedRevision = DocumentRevisionHasher.sha256Hex(data: planBytes)
+        _ = try writeBytes(planBytes, to: "plan.md", in: rootPathURL)
+        _ = try writeBytes(planBytes, to: "plan.md", in: stagingUnrelatedURL)
 
         let identityA = try XCTUnwrap(LibraryRootIdentity.capture(at: rootPathURL))
         let library = LibraryRecord(
@@ -102,16 +82,7 @@ final class HumanRootIdentityTests: XCTestCase {
             XCTAssertEqual(error as? MCPWriteError, .rootIdentityChanged(libraryID: library.id))
         }
 
-        // 2. HumanMarkdownReadService.verifiedRegularFileIdentity must refuse to resolve B's inode.
-        XCTAssertNil(
-            HumanMarkdownReadService.verifiedRegularFileIdentity(
-                library: library,
-                path: "plan.md",
-                reauthorize: reauthorize
-            )
-        )
-
-        // 3. HumanMarkdownSaveService.save must reject and leave folder B and folder A untouched.
+        // 2. HumanMarkdownSaveService.save must reject and leave folder B and folder A untouched.
         let attemptedEdit = Data("# Migration Plan\n\nOverwritten into wrong folder.\n".utf8)
         XCTAssertThrowsError(
             try HumanMarkdownSaveService.save(
@@ -149,9 +120,9 @@ final class HumanRootIdentityTests: XCTestCase {
         try FileManager.default.createDirectory(at: unrelatedURL, withIntermediateDirectories: true)
 
         let planBytes = Data("# Plan\n\nIdentical bytes.\n".utf8)
-        let revision = sha256(planBytes)
-        _ = try writeBytes(planBytes, relativePath: "plan.md", in: rootPathURL)
-        _ = try writeBytes(planBytes, relativePath: "plan.md", in: unrelatedURL)
+        let revision = DocumentRevisionHasher.sha256Hex(data: planBytes)
+        _ = try writeBytes(planBytes, to: "plan.md", in: rootPathURL)
+        _ = try writeBytes(planBytes, to: "plan.md", in: unrelatedURL)
 
         let identityA = try XCTUnwrap(LibraryRootIdentity.capture(at: rootPathURL))
         let libraryID = UUID()
@@ -188,13 +159,6 @@ final class HumanRootIdentityTests: XCTestCase {
         ) { error in
             XCTAssertEqual(error as? MCPWriteError, .rootIdentityChanged(libraryID: libraryID))
         }
-        XCTAssertNil(
-            HumanMarkdownReadService.verifiedRegularFileIdentity(
-                library: legacyCallerLibrary,
-                path: "plan.md",
-                reauthorize: persistedReauthorize
-            )
-        )
         XCTAssertThrowsError(
             try HumanMarkdownSaveService.save(
                 library: legacyCallerLibrary,
@@ -225,13 +189,6 @@ final class HumanRootIdentityTests: XCTestCase {
         ) { error in
             XCTAssertEqual(error as? MCPWriteError, .rootIdentityChanged(libraryID: libraryID))
         }
-        XCTAssertNil(
-            HumanMarkdownReadService.verifiedRegularFileIdentity(
-                library: boundLibrary,
-                path: "plan.md",
-                reauthorize: legacyReauthorize
-            )
-        )
         XCTAssertThrowsError(
             try HumanMarkdownSaveService.save(
                 library: boundLibrary,
@@ -256,8 +213,8 @@ final class HumanRootIdentityTests: XCTestCase {
 
         let originalBytes = Data("# Legacy Plan\n\nOriginal content.\n".utf8)
         let updatedBytes = Data("# Legacy Plan\n\nUpdated content.\n".utf8)
-        let originalRevision = sha256(originalBytes)
-        _ = try writeBytes(originalBytes, relativePath: "plan.md", in: rootURL)
+        let originalRevision = DocumentRevisionHasher.sha256Hex(data: originalBytes)
+        _ = try writeBytes(originalBytes, to: "plan.md", in: rootURL)
 
         let legacyLibrary = LibraryRecord(
             id: UUID(),
@@ -280,14 +237,6 @@ final class HumanRootIdentityTests: XCTestCase {
         XCTAssertEqual(readResult.data, originalBytes)
         XCTAssertEqual(readResult.revision, originalRevision)
 
-        XCTAssertNotNil(
-            HumanMarkdownReadService.verifiedRegularFileIdentity(
-                library: legacyLibrary,
-                path: "plan.md",
-                reauthorize: reauthorize
-            )
-        )
-
         let docID = DocumentID(libraryID: legacyLibrary.id, relativePath: "plan.md")
         XCTAssertEqual(
             ReviewDocumentVerifier.verify(
@@ -307,7 +256,7 @@ final class HumanRootIdentityTests: XCTestCase {
             reauthorize: reauthorize
         )
         XCTAssertTrue(saveResult.applied)
-        XCTAssertEqual(saveResult.revision, sha256(updatedBytes))
+        XCTAssertEqual(saveResult.revision, DocumentRevisionHasher.sha256Hex(data: updatedBytes))
         XCTAssertEqual(try Data(contentsOf: rootURL.appendingPathComponent("plan.md")), updatedBytes)
     }
 
@@ -318,8 +267,8 @@ final class HumanRootIdentityTests: XCTestCase {
 
         let originalBytes = Data("# Moved Plan\n\nStable inode.\n".utf8)
         let updatedBytes = Data("# Moved Plan\n\nSaved after move.\n".utf8)
-        let originalRevision = sha256(originalBytes)
-        _ = try writeBytes(originalBytes, relativePath: "plan.md", in: originalRootURL)
+        let originalRevision = DocumentRevisionHasher.sha256Hex(data: originalBytes)
+        _ = try writeBytes(originalBytes, to: "plan.md", in: originalRootURL)
 
         let boundIdentity = try XCTUnwrap(LibraryRootIdentity.capture(at: originalRootURL))
         try FileManager.default.moveItem(at: originalRootURL, to: movedRootURL)
@@ -345,14 +294,6 @@ final class HumanRootIdentityTests: XCTestCase {
         XCTAssertEqual(readResult.data, originalBytes)
         XCTAssertEqual(readResult.revision, originalRevision)
 
-        XCTAssertNotNil(
-            HumanMarkdownReadService.verifiedRegularFileIdentity(
-                library: movedLibrary,
-                path: "plan.md",
-                reauthorize: reauthorize
-            )
-        )
-
         let docID = DocumentID(libraryID: movedLibrary.id, relativePath: "plan.md")
         XCTAssertEqual(
             ReviewDocumentVerifier.verify(
@@ -372,7 +313,7 @@ final class HumanRootIdentityTests: XCTestCase {
             reauthorize: reauthorize
         )
         XCTAssertTrue(saveResult.applied)
-        XCTAssertEqual(saveResult.revision, sha256(updatedBytes))
+        XCTAssertEqual(saveResult.revision, DocumentRevisionHasher.sha256Hex(data: updatedBytes))
         XCTAssertEqual(try Data(contentsOf: movedRootURL.appendingPathComponent("plan.md")), updatedBytes)
     }
 
@@ -382,8 +323,8 @@ final class HumanRootIdentityTests: XCTestCase {
 
         let originalBytes = Data("# Remount Plan\n\nVolume UUID semantics.\n".utf8)
         let updatedBytes = Data("# Remount Plan\n\nSaved after remount.\n".utf8)
-        let originalRevision = sha256(originalBytes)
-        _ = try writeBytes(originalBytes, relativePath: "plan.md", in: rootURL)
+        let originalRevision = DocumentRevisionHasher.sha256Hex(data: originalBytes)
+        _ = try writeBytes(originalBytes, to: "plan.md", in: rootURL)
 
         let realIdentity = try XCTUnwrap(LibraryRootIdentity.capture(at: rootURL))
         let canonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: rootURL)
@@ -419,14 +360,6 @@ final class HumanRootIdentityTests: XCTestCase {
             )
             XCTAssertEqual(readResult.data, originalBytes)
 
-            XCTAssertNotNil(
-                HumanMarkdownReadService.verifiedRegularFileIdentity(
-                    library: remountedLibrary,
-                    path: "plan.md",
-                    reauthorize: remountReauthorize
-                )
-            )
-
             let docID = DocumentID(libraryID: remountedLibrary.id, relativePath: "plan.md")
             XCTAssertEqual(
                 ReviewDocumentVerifier.verify(
@@ -449,7 +382,7 @@ final class HumanRootIdentityTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: rootURL.appendingPathComponent("plan.md")), updatedBytes)
 
             // Restore original bytes for negative checks below.
-            _ = try writeBytes(originalBytes, relativePath: "plan.md", in: rootURL)
+            _ = try writeBytes(originalBytes, to: "plan.md", in: rootURL)
 
             // 2. Negative control: same st_dev + same inode, DIFFERENT volumeUUID must be rejected.
             let distinctVolumeUUID = realVolumeUUID == "11111111-2222-3333-4444-555555555555"
@@ -482,13 +415,6 @@ final class HumanRootIdentityTests: XCTestCase {
             ) { error in
                 XCTAssertEqual(error as? MCPWriteError, .rootIdentityChanged(libraryID: wrongVolumeLibrary.id))
             }
-            XCTAssertNil(
-                HumanMarkdownReadService.verifiedRegularFileIdentity(
-                    library: wrongVolumeLibrary,
-                    path: "plan.md",
-                    reauthorize: wrongVolReauthorize
-                )
-            )
             XCTAssertEqual(
                 ReviewDocumentVerifier.verify(
                     documentID: DocumentID(libraryID: wrongVolumeLibrary.id, relativePath: "plan.md"),
@@ -598,8 +524,8 @@ final class HumanRootIdentityTests: XCTestCase {
         try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
 
         let originalBytes = Data("# Mid-flight Plan\n\nOriginal.\n".utf8)
-        let expectedRevision = sha256(originalBytes)
-        _ = try writeBytes(originalBytes, relativePath: "plan.md", in: rootA)
+        let expectedRevision = DocumentRevisionHasher.sha256Hex(data: originalBytes)
+        _ = try writeBytes(originalBytes, to: "plan.md", in: rootA)
 
         let identityA = try XCTUnwrap(LibraryRootIdentity.capture(at: rootA))
         let identityB = try XCTUnwrap(LibraryRootIdentity.capture(at: rootB))

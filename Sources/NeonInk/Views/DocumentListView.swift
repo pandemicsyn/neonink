@@ -7,7 +7,6 @@ struct DocumentListView: View {
     @Bindable var store: AppStore
     @FocusState private var isFilterFocused: Bool
     @FocusState private var focusedItem: DocumentID?
-    @Environment(AppSceneCoordinator.self) private var coordinator: AppSceneCoordinator?
     private var keyboardSelection: DocumentID? {
         get { store.documentsCursor }
         nonmutating set { store.documentsCursor = newValue }

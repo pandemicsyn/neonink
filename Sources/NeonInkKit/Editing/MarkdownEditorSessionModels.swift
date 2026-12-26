@@ -96,7 +96,6 @@ public struct MarkdownEditorSaveCompletion: Equatable, Sendable {
     public let writeResult: DocumentWriteResult
     public let savedData: Data
     public let savedText: String
-    public let encodingProfile: SourceEncodingProfile
     public let hasRemainingUnsavedChanges: Bool
 
     public init(
@@ -104,14 +103,12 @@ public struct MarkdownEditorSaveCompletion: Equatable, Sendable {
         writeResult: DocumentWriteResult,
         savedData: Data,
         savedText: String,
-        encodingProfile: SourceEncodingProfile,
         hasRemainingUnsavedChanges: Bool
     ) {
         self.documentID = documentID
         self.writeResult = writeResult
         self.savedData = savedData
         self.savedText = savedText
-        self.encodingProfile = encodingProfile
         self.hasRemainingUnsavedChanges = hasRemainingUnsavedChanges
     }
 }

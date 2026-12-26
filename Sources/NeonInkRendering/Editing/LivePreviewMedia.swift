@@ -102,10 +102,6 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         images.totalCostLimit = 64 * 1024 * 1024
     }
 
-    func index(_ text: NSString) {
-        indexFences(text)
-    }
-
     isolated deinit {
         for task in loading.values { task.cancel() }
     }
@@ -143,7 +139,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
               range.length >= 0,
               NSMaxRange(range) <= textLength else {
             pendingImageRanges.removeAll(keepingCapacity: true)
-            indexFences(text)
+            index(text)
             return
         }
 
@@ -151,7 +147,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         let oldEnd = NSMaxRange(range) - delta
         guard oldEnd >= oldStart else {
             pendingImageRanges.removeAll(keepingCapacity: true)
-            indexFences(text)
+            index(text)
             return
         }
 
@@ -416,8 +412,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
                     targetWidth: Self.defaultMermaidTargetWidth,
                     scale: Self.defaultMermaidScale
                 )
-                if case .success(let snapshot) = rendered,
-                   Self.isValidMermaidSnapshot(snapshot) {
+                if case .success(let snapshot) = rendered {
                     image = snapshot.makeNSImage()
                 } else {
                     image = nil
@@ -545,7 +540,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         let before = fences
         let oldStart = fenceIndex(at: range.location).map { fences[$0].range.location } ?? range.location
         let text = storage.mutableString
-        indexFences(text)
+        index(text)
         guard range.length < text.length, !before.isEmpty || !fences.isEmpty, pendingFenceRefresh == nil else { return }
         let lineStart = text.paragraphRange(for: range).location
         let start = min(oldStart, lineStart, fenceIndex(at: lineStart).map { fences[$0].range.location } ?? lineStart)
@@ -584,7 +579,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         return nil
     }
 
-    private func indexFences(_ text: NSString) {
+    func index(_ text: NSString) {
         indexCount += 1
         fences.removeAll(keepingCapacity: true)
         let totalLength = text.length
@@ -788,18 +783,6 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
             return String(last)
         }
         return ""
-    }
-
-    private static func isValidMermaidSnapshot(_ snapshot: MermaidSnapshot) -> Bool {
-        let maxPixels = MermaidSnapshotConfiguration.maxPixelDimension
-        return snapshot.intrinsicSize.width.isFinite
-            && snapshot.intrinsicSize.height.isFinite
-            && snapshot.intrinsicSize.width > 0
-            && snapshot.intrinsicSize.height > 0
-            && snapshot.cgImage.width > 0
-            && snapshot.cgImage.height > 0
-            && snapshot.cgImage.width <= maxPixels
-            && snapshot.cgImage.height <= maxPixels
     }
 
     @concurrent

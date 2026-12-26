@@ -1,13 +1,11 @@
 import Foundation
-import MarkdownKit
 @testable import NeonInkCore
 import NeonInkMCP
 @testable import NeonInkRendering
 import XCTest
 
 /// Lean, deterministic end-to-end M4 acceptance tests spanning real core stores and
-/// live `MCPLiveToolHandler` directly (without HTTP/MCP clients or unfinished
-/// `AppStore` M4 UI lifecycle controllers).
+/// live `MCPLiveToolHandler` directly (without HTTP/MCP clients).
 final class M4ReviewAcceptanceTests: XCTestCase {
     // MARK: - Integrated Core Harness
 
@@ -16,8 +14,6 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         let libraryRoot: URL
         let stateURL: URL
         let library: LibraryRecord
-        let persistence: PersistenceStore
-        let accessStore: MCPAccessStore
         let reviewQueue: MCPReviewQueue
         let reviewInboxStore: ReviewInboxStore
         let revisionReviewStore: RevisionReviewStore
@@ -89,8 +85,6 @@ final class M4ReviewAcceptanceTests: XCTestCase {
                 libraryRoot: canonicalLibraryRoot,
                 stateURL: stateURL,
                 library: library,
-                persistence: persistence,
-                accessStore: accessStore,
                 reviewQueue: reviewQueue,
                 reviewInboxStore: reviewInboxStore,
                 revisionReviewStore: revisionReviewStore,
@@ -114,7 +108,6 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         /// `RevisionReviewStore`, and drains validated `MCPReviewQueue` submissions.
         @discardableResult
         mutating func reconcileAndDeliver(
-            deliverQueuedReviews: Bool = true,
             file: StaticString = #filePath,
             line: UInt = #line
         ) async throws -> ReviewReconcileSummary {
@@ -135,30 +128,28 @@ final class M4ReviewAcceptanceTests: XCTestCase {
                 _ = try await revisionReviewStore.observeDocumentState(docState)
             }
 
-            if deliverQueuedReviews {
-                for request in try reviewQueue.pendingRequests(forLibraryID: library.id) {
-                    switch MCPReviewQueue.validateOnDisk(request, in: library) {
-                    case .matchesCurrentDisk:
-                        let outcome = try await reviewInboxStore.applyReviewRequest(
-                            documentID: request.documentID,
-                            expectedRevision: request.revision,
-                            at: request.requestedAt,
-                            metadata: request.metadata,
-                            isAutomatic: request.isAutomatic
-                        )
-                        switch outcome {
-                        case .requested, .alreadyRequested:
-                            try reviewQueue.complete(request, resolution: .applied)
-                        case .alreadyReviewed:
-                            try reviewQueue.complete(request, resolution: .alreadyReviewed)
-                        case .rejected(let rejection):
-                            XCTFail("Unexpected inbox rejection for \(request.path): \(rejection)", file: file, line: line)
-                        }
-                    case .stale:
-                        try reviewQueue.complete(request, resolution: .stale)
-                    case .libraryUnavailable:
-                        XCTFail("Library unexpectedly unavailable during delivery.", file: file, line: line)
+            for request in try reviewQueue.pendingRequests(forLibraryID: library.id) {
+                switch MCPReviewQueue.validateOnDisk(request, in: library) {
+                case .matchesCurrentDisk:
+                    let outcome = try await reviewInboxStore.applyReviewRequest(
+                        documentID: request.documentID,
+                        expectedRevision: request.revision,
+                        at: request.requestedAt,
+                        metadata: request.metadata,
+                        isAutomatic: request.isAutomatic
+                    )
+                    switch outcome {
+                    case .requested, .alreadyRequested:
+                        try reviewQueue.complete(request, resolution: .applied)
+                    case .alreadyReviewed:
+                        try reviewQueue.complete(request, resolution: .alreadyReviewed)
+                    case .rejected(let rejection):
+                        XCTFail("Unexpected inbox rejection for \(request.path): \(rejection)", file: file, line: line)
                     }
+                case .stale:
+                    try reviewQueue.complete(request, resolution: .stale)
+                case .libraryUnavailable:
+                    XCTFail("Library unexpectedly unavailable during delivery.", file: file, line: line)
                 }
             }
 
@@ -208,24 +199,6 @@ final class M4ReviewAcceptanceTests: XCTestCase {
             return (loaded.sourceText, loaded.contentRevision, visibleText)
         }
 
-        func captureAnchor(
-            in visibleText: String,
-            quote: String,
-            surface: AnchorSurfaceKind,
-            revision: String,
-            file: StaticString = #filePath,
-            line: UInt = #line
-        ) throws -> TextQuoteAnchor {
-            let range = (visibleText as NSString).range(of: quote)
-            XCTAssertNotEqual(range.location, NSNotFound, "Quote not found in visible text: \(quote)", file: file, line: line)
-            return try XCTUnwrap(
-                TextQuoteAnchor.capture(in: visibleText, range: range, surface: surface, revision: revision),
-                "Failed to capture TextQuoteAnchor for quote: \(quote)",
-                file: file,
-                line: line
-            )
-        }
-
         func assertCommentsPrivacy(
             _ response: MCPGetCommentsResponse,
             expectedThreadID: UUID,
@@ -252,19 +225,6 @@ final class M4ReviewAcceptanceTests: XCTestCase {
                     file: file,
                     line: line
                 )
-            }
-        }
-
-        func assertNoMetadataLeakedIntoLibrary(file: StaticString = #filePath, line: UInt = #line) throws {
-            let forbiddenTopLevel = ["MCP", "Review", "Annotations", "RevisionReview", "state.json", "search.sqlite"]
-            let topEntries = try FileManager.default.contentsOfDirectory(atPath: libraryRoot.path)
-            for name in forbiddenTopLevel {
-                XCTAssertFalse(topEntries.contains(name), "Metadata '\(name)' leaked into library root.", file: file, line: line)
-            }
-            let enumerator = FileManager.default.enumerator(atPath: libraryRoot.path)
-            while let relPath = enumerator?.nextObject() as? String {
-                let leaf = (relPath as NSString).lastPathComponent
-                XCTAssertFalse(leaf.hasPrefix(".neonink-tmp-"), "Temp file leaked into library: \(relPath)", file: file, line: line)
             }
         }
     }
@@ -340,7 +300,7 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         let loadedV1 = try await loadSurface(harness, spec.path)
         XCTAssertEqual(loadedV1.revision, rev1, file: file, line: line)
 
-        let sharedAnchor = try harness.captureAnchor(
+        let sharedAnchor = try captureAnchor(
             in: loadedV1.visibleText,
             quote: spec.sharedQuote,
             surface: spec.surface,
@@ -370,7 +330,7 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         XCTAssertEqual(pinnedMeta.authority, authV1, file: file, line: line)
         XCTAssertTrue(pinnedMeta.hasRetainedSnapshot, file: file, line: line)
 
-        let privateNoteAnchor = try harness.captureAnchor(
+        let privateNoteAnchor = try captureAnchor(
             in: loadedV1.visibleText,
             quote: spec.privateQuote,
             surface: spec.surface,
@@ -582,7 +542,7 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         let statusAtV4 = await harness.revisionReviewStore.currentApprovalStatus(for: stateV4)
         XCTAssertEqual(statusAtV4, .invalidatedByChange(previousApproval: approvalRecord, current: authV4), file: file, line: line)
 
-        try harness.assertNoMetadataLeakedIntoLibrary(file: file, line: line)
+        try assertNoMetadataLeaked(inside: [harness.libraryRoot], file: file, line: line)
     }
 
     // MARK: - 1. Markdown End-to-End M4 Review Journey
@@ -806,7 +766,7 @@ final class M4ReviewAcceptanceTests: XCTestCase {
 
         let mdSurfaceV1 = try await harness.loadRenderedMarkdown(at: mdPath)
         let repeatedQuote = "Run automated rollback verification."
-        let mdAnchorV1 = try harness.captureAnchor(
+        let mdAnchorV1 = try captureAnchor(
             in: mdSurfaceV1.visibleText,
             quote: repeatedQuote,
             surface: .renderedMarkdown,
@@ -924,7 +884,7 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         _ = try await harness.reconcileAndDeliver()
 
         let htmlSurfaceV1 = try harness.loadExtractedHTML(at: htmlPath)
-        let htmlAnchorV1 = try harness.captureAnchor(
+        let htmlAnchorV1 = try captureAnchor(
             in: htmlSurfaceV1.visibleText,
             quote: "Legacy pool saturated at 18ms under burst load.",
             surface: .htmlVisibleText,
@@ -1012,6 +972,6 @@ final class M4ReviewAcceptanceTests: XCTestCase {
             ]
         )
 
-        try harness.assertNoMetadataLeakedIntoLibrary()
+        try assertNoMetadataLeaked(inside: [harness.libraryRoot])
     }
 }

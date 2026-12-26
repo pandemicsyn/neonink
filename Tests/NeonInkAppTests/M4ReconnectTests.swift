@@ -5,88 +5,7 @@ import Foundation
 import XCTest
 
 @MainActor
-final class M4ReconnectTests: XCTestCase {
-    // MARK: - Helpers
-
-    private func makeTempDirectory(prefix: String = "M4ReconnectTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func sha256(_ text: String) -> String {
-        DocumentRevisionHasher.sha256Hex(data: Data(text.utf8))
-    }
-
-    private func makeAnchor(quote: String, in text: String, revision: String) throws -> TextQuoteAnchor {
-        let nsText = text as NSString
-        let range = nsText.range(of: quote)
-        XCTAssertNotEqual(range.location, NSNotFound)
-        return try XCTUnwrap(
-            TextQuoteAnchor.capture(
-                in: text,
-                range: range,
-                surface: .markdownSource,
-                revision: revision
-            )
-        )
-    }
-
-    private func makeStore(
-        appSupportDir: URL,
-        libraries: [LibraryRecord] = [],
-        currentDocument: DocumentID? = nil,
-        baselines: [UUID: LibraryBaseline] = [:]
-    ) throws -> (store: AppStore, persistence: PersistenceStore, reviewStore: ReviewInboxStore) {
-        let persistence = PersistenceStore(fileURL: appSupportDir.appendingPathComponent("state.json"))
-        if !libraries.isEmpty || !baselines.isEmpty || currentDocument != nil {
-            try persistence.save(
-                AppStateSnapshot(
-                    libraries: libraries,
-                    selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
-                    currentDocument: currentDocument,
-                    appearance: .default,
-                    libraryBaselines: baselines
-                )
-            )
-        }
-        let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
-        let store = AppStore(
-            persistence: persistence,
-            changeMonitor: LibraryChangeMonitor(),
-            reviewInboxStore: reviewStore,
-            autoLaunchRestore: false
-        )
-        return (store, persistence, reviewStore)
-    }
-
-    private func waitUntil(
-        timeoutSeconds: TimeInterval = 3.0,
-        pollIntervalMilliseconds: Int = 20,
-        condition: @escaping @MainActor () async -> Bool
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while Date() < deadline {
-            if await condition() {
-                return true
-            }
-            try? await Task.sleep(for: .milliseconds(pollIntervalMilliseconds))
-        }
-        return await condition()
-    }
-
+final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
     // MARK: - 1. Safe Real Moved Root Across Relaunch
 
     func testSafeRealMovedRootPreservesM4DataAcrossRelaunchAndRevokesMCPGrant() async throws {
@@ -125,8 +44,8 @@ final class M4ReconnectTests: XCTestCase {
             }
             XCTAssertTrue(indexed)
 
-            let planAnchor = try makeAnchor(quote: "snapshot restore", in: planText, revision: sha256(planText))
-            let extraAnchor = try makeAnchor(quote: "private checklist", in: extraText, revision: sha256(extraText))
+            let planAnchor = try captureAnchor(in: planText, quote: "snapshot restore", surface: .markdownSource, revision: sha256(planText))
+            let extraAnchor = try captureAnchor(in: extraText, quote: "private checklist", surface: .markdownSource, revision: sha256(extraText))
             _ = try await store.privateNoteStore.createNote(documentID: planDocID, anchor: planAnchor, body: "Private plan note")
             _ = try await store.privateNoteStore.createNote(documentID: extraDocID, anchor: extraAnchor, body: "Private extra note")
             _ = try await store.sharedCommentStore.startThread(documentID: planDocID, anchor: planAnchor, body: "Shared rollout question")
@@ -246,8 +165,8 @@ final class M4ReconnectTests: XCTestCase {
             }
             XCTAssertTrue(indexed)
 
-            let planAnchor = try makeAnchor(quote: "Confidential architecture", in: planAText, revision: sha256(planAText))
-            let extraAnchor = try makeAnchor(quote: "Only exists in DirA", in: extraAText, revision: sha256(extraAText))
+            let planAnchor = try captureAnchor(in: planAText, quote: "Confidential architecture", surface: .markdownSource, revision: sha256(planAText))
+            let extraAnchor = try captureAnchor(in: extraAText, quote: "Only exists in DirA", surface: .markdownSource, revision: sha256(extraAText))
             _ = try await store.privateNoteStore.createNote(documentID: planDocID, anchor: planAnchor, body: "DirA private note")
             _ = try await store.privateNoteStore.createNote(documentID: extraDocID, anchor: extraAnchor, body: "DirA extra private note")
             _ = try await store.sharedCommentStore.startThread(documentID: planDocID, anchor: planAnchor, body: "DirA shared comment")
@@ -352,7 +271,7 @@ final class M4ReconnectTests: XCTestCase {
             }
             XCTAssertTrue(indexed)
 
-            let anchorA = try makeAnchor(quote: "Internal rollback", in: planAText, revision: sha256(planAText))
+            let anchorA = try captureAnchor(in: planAText, quote: "Internal rollback", surface: .markdownSource, revision: sha256(planAText))
             _ = try await store.privateNoteStore.createNote(documentID: docAID, anchor: anchorA, body: "Private secret note")
             _ = try await store.sharedCommentStore.startThread(documentID: docAID, anchor: anchorA, body: "DirA-only shared feedback")
             _ = try await store.editorDraftStore.save(
@@ -428,7 +347,7 @@ final class M4ReconnectTests: XCTestCase {
         let lib = try XCTUnwrap(store.addLibrary(url: dirA))
         await store.lastMonitoringTask?.value
         let docID = DocumentID(libraryID: lib.id, relativePath: "plan.md")
-        let anchor = try makeAnchor(quote: "Original paragraph", in: planAText, revision: sha256(planAText))
+        let anchor = try captureAnchor(in: planAText, quote: "Original paragraph", surface: .markdownSource, revision: sha256(planAText))
         _ = try await store.privateNoteStore.createNote(documentID: docID, anchor: anchor, body: "Pinned private note")
 
         // Swap directory in-place: move real DirA to DirABackup and create a new DirA at the same path.
@@ -498,7 +417,7 @@ final class M4ReconnectTests: XCTestCase {
         let libClean = try XCTUnwrap(store.addLibrary(url: dirCleanA))
         await store.lastMonitoringTask?.value
 
-        let anchor = try makeAnchor(quote: "Rollout section", in: planText, revision: sha256(planText))
+        let anchor = try captureAnchor(in: planText, quote: "Rollout section", surface: .markdownSource, revision: sha256(planText))
         let authority = DocumentRevisionAuthority(revision: sha256(planText), revisionGeneration: 1)
 
         _ = try await store.privateNoteStore.createNote(
@@ -584,7 +503,7 @@ final class M4ReconnectTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let planText = "# Legacy\n\nImportant clause.\n"
-        let anchor = try makeAnchor(quote: "Important clause", in: planText, revision: sha256(planText))
+        let anchor = try captureAnchor(in: planText, quote: "Important clause", surface: .markdownSource, revision: sha256(planText))
 
         // Subcase A: Corrupted notes.json fails closed on cross-root reconnect, while real move still succeeds.
         do {

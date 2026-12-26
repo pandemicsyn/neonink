@@ -4,89 +4,7 @@ import Foundation
 import XCTest
 
 @MainActor
-final class M4ReplacedRootTests: XCTestCase {
-    // MARK: - Helpers
-
-    private func makeTempDirectory(prefix: String = "M4ReplacedRootTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func sha256(_ text: String) -> String {
-        DocumentRevisionHasher.sha256Hex(data: Data(text.utf8))
-    }
-
-    private func makeAnchor(quote: String, in text: String, revision: String) throws -> TextQuoteAnchor {
-        let nsText = text as NSString
-        let range = nsText.range(of: quote)
-        XCTAssertNotEqual(range.location, NSNotFound)
-        return try XCTUnwrap(
-            TextQuoteAnchor.capture(
-                in: text,
-                range: range,
-                surface: .markdownSource,
-                revision: revision
-            )
-        )
-    }
-
-    private func makeStore(
-        appSupportDir: URL,
-        libraries: [LibraryRecord] = [],
-        currentDocument: DocumentID? = nil,
-        baselines: [UUID: LibraryBaseline] = [:],
-        autoLaunchRestore: Bool = false
-    ) throws -> (store: AppStore, persistence: PersistenceStore, reviewStore: ReviewInboxStore) {
-        let persistence = PersistenceStore(fileURL: appSupportDir.appendingPathComponent("state.json"))
-        if !libraries.isEmpty || !baselines.isEmpty || currentDocument != nil {
-            try persistence.save(
-                AppStateSnapshot(
-                    libraries: libraries,
-                    selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
-                    currentDocument: currentDocument,
-                    appearance: .default,
-                    libraryBaselines: baselines
-                )
-            )
-        }
-        let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
-        let store = AppStore(
-            persistence: persistence,
-            changeMonitor: LibraryChangeMonitor(),
-            reviewInboxStore: reviewStore,
-            autoLaunchRestore: autoLaunchRestore
-        )
-        return (store, persistence, reviewStore)
-    }
-
-    private func waitUntil(
-        timeoutSeconds: TimeInterval = 3.0,
-        pollIntervalMilliseconds: Int = 20,
-        condition: @escaping @MainActor () async -> Bool
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while Date() < deadline {
-            if await condition() {
-                return true
-            }
-            try? await Task.sleep(for: .milliseconds(pollIntervalMilliseconds))
-        }
-        return await condition()
-    }
-
+final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
     // MARK: - 1. Automatic Snapshot Blocks Replaced Root With M4 State & Recovers on Original Restore
 
     func testInPlaceReplacedRootBlocksAutomaticSnapshotPreservesM4DataAndRecoversOnOriginalRestore() async throws {
@@ -125,8 +43,8 @@ final class M4ReplacedRootTests: XCTestCase {
         XCTAssertEqual(store.loadedDocument?.sourceText, planAText)
 
         // Seed all M4 durable stores on DirA.
-        let planAnchor = try makeAnchor(quote: "Confidential migration", in: planAText, revision: sha256(planAText))
-        let extraAnchor = try makeAnchor(quote: "Private runbook", in: extraAText, revision: sha256(extraAText))
+        let planAnchor = try captureAnchor(in: planAText, quote: "Confidential migration", surface: .markdownSource, revision: sha256(planAText))
+        let extraAnchor = try captureAnchor(in: extraAText, quote: "Private runbook", surface: .markdownSource, revision: sha256(extraAText))
         _ = try await store.privateNoteStore.createNote(documentID: planDocID, anchor: planAnchor, body: "Private A plan")
         _ = try await store.privateNoteStore.createNote(documentID: extraDocID, anchor: extraAnchor, body: "Private A extra")
         _ = try await store.sharedCommentStore.startThread(documentID: planDocID, anchor: planAnchor, body: "Shared A plan")
@@ -254,8 +172,8 @@ final class M4ReplacedRootTests: XCTestCase {
             }
             XCTAssertTrue(indexed)
 
-            let anchor = try makeAnchor(quote: "Alpha private details", in: planAText, revision: sha256(planAText))
-            let extraAnchor = try makeAnchor(quote: "Only in Alpha", in: extraAText, revision: sha256(extraAText))
+            let anchor = try captureAnchor(in: planAText, quote: "Alpha private details", surface: .markdownSource, revision: sha256(planAText))
+            let extraAnchor = try captureAnchor(in: extraAText, quote: "Only in Alpha", surface: .markdownSource, revision: sha256(extraAText))
             _ = try await store.privateNoteStore.createNote(documentID: planDocID, anchor: anchor, body: "Alpha note")
             _ = try await store.privateNoteStore.createNote(documentID: extraDocID, anchor: extraAnchor, body: "Alpha extra note")
             _ = try await store.sharedCommentStore.startThread(documentID: planDocID, anchor: anchor, body: "Alpha shared comment")
@@ -364,7 +282,7 @@ final class M4ReplacedRootTests: XCTestCase {
         let docID = DocumentID(libraryID: lib.id, relativePath: "plan.md")
         await store.lastMonitoringTask?.value
 
-        let anchor = try makeAnchor(quote: "Internal rollback", in: planAText, revision: sha256(planAText))
+        let anchor = try captureAnchor(in: planAText, quote: "Internal rollback", surface: .markdownSource, revision: sha256(planAText))
         _ = try await store.privateNoteStore.createNote(documentID: docID, anchor: anchor, body: "Private secret")
         _ = try await store.sharedCommentStore.startThread(documentID: docID, anchor: anchor, body: "DirA shared feedback")
         XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: lib.id))
@@ -624,7 +542,7 @@ final class M4ReplacedRootTests: XCTestCase {
         XCTAssertTrue(indexed)
 
         // Seed M4 data and open plan.md so sidebar cache, baseline, and active selection exist.
-        let anchor = try makeAnchor(quote: "Important notes", in: planText, revision: sha256(planText))
+        let anchor = try captureAnchor(in: planText, quote: "Important notes", surface: .markdownSource, revision: sha256(planText))
         _ = try await store.privateNoteStore.createNote(documentID: planDocID, anchor: anchor, body: "External drive private note")
         _ = try await store.sharedCommentStore.startThread(documentID: planDocID, anchor: anchor, body: "External drive shared note")
         _ = try await store.editorDraftStore.save(
@@ -753,7 +671,7 @@ final class M4ReplacedRootTests: XCTestCase {
         let isMonitoringBeforeSwap = await store.changeMonitor.isMonitoring(libraryID: lib.id)
         XCTAssertTrue(isMonitoringBeforeSwap)
 
-        let anchor = try makeAnchor(quote: "Pinned paragraph", in: planAText, revision: sha256(planAText))
+        let anchor = try captureAnchor(in: planAText, quote: "Pinned paragraph", surface: .markdownSource, revision: sha256(planAText))
         _ = try await store.privateNoteStore.createNote(documentID: planDocID, anchor: anchor, body: "Protected note")
 
         // Swap in-place with an unrelated directory.
@@ -1008,7 +926,7 @@ final class M4ReplacedRootTests: XCTestCase {
             let before = try await scanner.scanSnapshot(for: library).get()
             let (store, _, inbox) = try makeStore(appSupportDir: support, libraries: [library])
             await store.applySuccessfulSnapshot(before, reconciliation: nil, isInitialBaseline: true)
-            let anchor = try makeAnchor(quote: "Rollback", in: text, revision: sha256(text))
+            let anchor = try captureAnchor(in: text, quote: "Rollback", surface: .markdownSource, revision: sha256(text))
             _ = try await store.sharedCommentStore.startThread(documentID: id, anchor: anchor, body: "Old feedback")
             store.saveImmediately()
             store.shutdownMonitoring()

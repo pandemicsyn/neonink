@@ -67,15 +67,6 @@ public enum EditorSaveState: Equatable, Sendable {
     case failed(String)
     case conflict
 
-    public var hasUnsavedChanges: Bool {
-        switch self {
-        case .dirty, .failed, .conflict:
-            return true
-        case .clean, .saving, .saved:
-            return false
-        }
-    }
-
     public var isSaving: Bool {
         if case .saving = self {
             return true
@@ -97,20 +88,17 @@ public enum EditorSaveState: Equatable, Sendable {
 public struct EditorDraftRecoveryState: Equatable, Sendable {
     public var summary: String
     public var draftSavedAt: Date?
-    public var draftByteCount: Int?
     public var canRecover: Bool
     public var canDiscard: Bool
 
     public init(
         summary: String = "An unsaved draft from an earlier edit was kept safely.",
         draftSavedAt: Date? = nil,
-        draftByteCount: Int? = nil,
         canRecover: Bool = true,
         canDiscard: Bool = true
     ) {
         self.summary = summary
         self.draftSavedAt = draftSavedAt
-        self.draftByteCount = draftByteCount
         self.canRecover = canRecover
         self.canDiscard = canDiscard
     }

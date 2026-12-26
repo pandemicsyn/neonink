@@ -1,4 +1,3 @@
-import Foundation
 import NeonInkCore
 
 /// Prepare scan-derived values together. Root authorization and the current

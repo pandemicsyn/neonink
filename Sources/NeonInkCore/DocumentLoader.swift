@@ -3,10 +3,6 @@ import Foundation
 import MarkdownKit
 
 public extension DocumentFallbackReason {
-    var title: String {
-        bannerMessage(for: .markdown)
-    }
-
     func bannerMessage(for format: DocumentFormat, isTruncatedExcerpt: Bool = false) -> String {
         let excerpt = "Showing up to the first 64 KiB of source."
         let tooLarge = format == .html ? "This HTML file is too large to preview." : "This document is too large to format."

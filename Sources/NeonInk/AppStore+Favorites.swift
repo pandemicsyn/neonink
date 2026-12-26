@@ -56,7 +56,7 @@ extension AppStore {
             let target = renamed[id] ?? id
             guard var identity = DocumentFavorite(target, library: library, snapshot: snapshot) else {
                 if snapshot.isAwaitingContent(target) || snapshot.unlistedFolders.contains(where: {
-                    $0.isEmpty || WorkspaceDocumentList.matchesFolderPrefix($0 + "/", path: target.relativePath)
+                    $0.isEmpty || LibraryFileSystem.pathSuffix(target.relativePath, afterFolderPrefix: $0 + "/") != nil
                 }) { next[target] = favorite }
                 continue
             }

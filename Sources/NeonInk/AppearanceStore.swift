@@ -14,8 +14,6 @@ import SwiftUI
         self.banners = banners
     }
 
-    var isAppearanceSettingsVisible = false
-
     var appearance: AppearancePreferences
     var systemColorScheme: ThemeAppearance = .light
     var livePreviewOverride: ResolvedThemeSnapshot?

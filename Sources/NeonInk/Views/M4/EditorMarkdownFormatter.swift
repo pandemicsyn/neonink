@@ -192,15 +192,6 @@ public enum EditorMarkdownFormatter {
 
             // Selection contained only whitespace/newlines: insert empty markers before it
             // rather than pulling whitespace or line breaks inside the markers.
-            return makeEmptyInlineWrapperEdit(
-                marker: marker,
-                markerLen: markerLen,
-                isItalicSpecialCase: isItalicSpecialCase,
-                isInlineCodeSpecialCase: isInlineCodeSpecialCase,
-                actionName: actionName,
-                in: nsString,
-                selection: NSRange(location: selection.location, length: 0)
-            )
         }
 
         return makeEmptyInlineWrapperEdit(
@@ -210,7 +201,7 @@ public enum EditorMarkdownFormatter {
             isInlineCodeSpecialCase: isInlineCodeSpecialCase,
             actionName: actionName,
             in: nsString,
-            selection: selection
+            selection: NSRange(location: selection.location, length: 0)
         )
     }
 

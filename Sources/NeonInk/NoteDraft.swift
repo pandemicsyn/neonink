@@ -175,8 +175,6 @@ final class NoteDraft: Identifiable {
         return nil
     }
 
-    var warning: String? { warningMessage() }
-
     func focus() {
         guard let editor, let window = editor.window else { return }
         window.makeFirstResponder(editor)

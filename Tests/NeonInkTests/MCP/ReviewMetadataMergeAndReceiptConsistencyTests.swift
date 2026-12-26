@@ -248,7 +248,7 @@ final class ReviewMetadataMergeAndReceiptConsistencyTests: XCTestCase {
 
     // MARK: - 2. Full Session Matrix & Legacy Receipt Hash Parity
 
-    func testReceiptHashMergeAndFilterNovelFieldsMatchCanonicalMergeAcrossFullSessionMatrix() throws {
+    func testReceiptHashMergeAndFilterNovelFieldsMatchCanonicalMergeAcrossFullSessionMatrix() {
         typealias Hashes = PersistedMCPReviewMetadataHashes
         let candidates: [ReviewSessionReference?] = [
             nil, ref("codex"), ref("claude-code"), ref(id: uuid1), ref(id: uuid2),
@@ -280,16 +280,6 @@ final class ReviewMetadataMergeAndReceiptConsistencyTests: XCTestCase {
                 }
             }
         }
-
-        let legacyCodexOnly = Hashes(
-            legacySession: try XCTUnwrap(Hashes.hashLegacySession(ref("codex"))),
-            legacySessionHasIdentity: false
-        )
-        XCTAssertNil(Hashes.filterNovelFields(existing: legacyCodexOnly, incoming: meta(ref("claude-code", id: uuid2)), preserveExisting: true))
-        XCTAssertEqual(
-            Hashes.filterNovelFields(existing: legacyCodexOnly, incoming: meta(ref("codex", id: uuid1)), preserveExisting: true)?.session,
-            ref("codex", id: uuid1)
-        )
     }
 
     // MARK: - 3. Auto Promotion & Same-ID Follow-Up

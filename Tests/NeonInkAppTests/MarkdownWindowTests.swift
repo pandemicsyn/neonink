@@ -135,8 +135,13 @@ final class MarkdownWindowTests: XCTestCase {
         coordinator.files.present = { _ in }
         try await coordinator.openMarkdownFile(url, heading: "Route")
         let file = try XCTUnwrap(coordinator.files.windows.values.first)
-        XCTAssertThrowsError(try file.jump("route"))
-        try file.jump("route", fragment: true)
+        file.follow(.init(title: "route"))
+        XCTAssertNotNil(file.notice)
+        file.notice = nil
+        let revisionBeforeJump = file.revision
+        file.jump("route")
+        XCTAssertEqual(file.destination, .headingSlug("route"))
+        XCTAssertEqual(file.revision, revisionBeforeJump + 1)
         await file.edit()
         file.session.text += "Unsaved"
         let alias = url.deletingLastPathComponent().appendingPathComponent("Alias.md")
@@ -245,9 +250,11 @@ final class MarkdownWindowTests: XCTestCase {
         let owner = MarkdownWindows()
         let target = try MarkdownTarget.resolve(url, libraries: [])
         let window = try MarkdownWindow(target: target, document: target.load(), store: store, owner: owner)
-        try window.jump("Route")
+        window.follow(.init(title: "Route"))
         XCTAssertEqual(window.destination, .headingSlug("route"))
-        XCTAssertThrowsError(try window.jump("Unknown"))
+        window.follow(.init(title: "Unknown"))
+        XCTAssertNotNil(window.notice)
+        window.notice = nil
         await window.edit()
         let editor = window.session
         XCTAssertTrue(editor.isEditable, window.notice ?? "")

@@ -249,7 +249,7 @@ final class WikiTests: XCTestCase {
         for (name, text) in files {
             try text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
             let old = MarkdownRecordExtractor.extract(source: text, fallbackTitle: name) { _ in }
-            try await original.upsert(SearchRecord(libraryID: library.id, relativePath: name, revision: SearchRecord.contentRevision(for: text), title: old.title, headings: old.headings, body: old.body, outboundLinks: []))
+            try await original.upsert(SearchRecord(libraryID: library.id, relativePath: name, revision: DocumentRevisionHasher.sha256Hex(data: Data(text.utf8)), title: old.title, headings: old.headings, body: old.body, outboundLinks: []))
         }
         let prior = try await original.syncLibrary(library)
         XCTAssertEqual(prior.unchangedCount, files.count)
@@ -290,7 +290,7 @@ final class WikiTests: XCTestCase {
         let original = try SearchIndex(databaseURL: url)
         for (name, text) in ["Map.md": "# Map", "Source.md": "---\r\ntags: [travel]\r\n---\r\nSee [[Map]]"] {
             try text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
-            try await original.upsert(SearchRecord(libraryID: library.id, relativePath: name, revision: SearchRecord.contentRevision(for: text), title: name, headings: [], body: text, outboundLinks: []))
+            try await original.upsert(SearchRecord(libraryID: library.id, relativePath: name, revision: DocumentRevisionHasher.sha256Hex(data: Data(text.utf8)), title: name, headings: [], body: text, outboundLinks: []))
         }
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
@@ -342,10 +342,10 @@ final class WikiTests: XCTestCase {
         let link = try XCTUnwrap(WikiLink.matches("![[Blue hour.png]]").first)
         let cancelled = Task.detached {
             withUnsafeCurrentTask { $0?.cancel() }
-            return await images.thumbnail(link)
+            return await images.display(link.href)?.image
         }
         _ = await cancelled.value
-        let fresh = await images.thumbnail(link)
+        let fresh = await images.display(link.href)?.image
         XCTAssertNotNil(fresh)
         let media = LivePreviewMedia(document: root.appendingPathComponent("Start.md"), libraryRoot: root, theme: .lightDefault)
         media.wikiImages = WikiImages(context)

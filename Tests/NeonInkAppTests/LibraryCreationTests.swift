@@ -165,10 +165,10 @@ final class LibraryCreationTests: XCTestCase {
         let file = root.appendingPathComponent("Log.md")
         try Data("Keep".utf8).write(to: file)
         await store.saveNote(draft)
-        XCTAssertNotNil(draft.warning)
+        XCTAssertNotNil(draft.warningMessage())
         XCTAssertEqual(try Data(contentsOf: file), Data("Keep".utf8))
         draft.buffer.name = "Other"
-        XCTAssertNil(draft.warning)
+        XCTAssertNil(draft.warningMessage())
         store.libraries[0].exclusions.append("Other.md")
         await store.saveNote(draft)
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Other.md").path))
@@ -515,7 +515,7 @@ final class LibraryCreationTests: XCTestCase {
         let note = try XCTUnwrap(store.noteDrafts.active)
         note.buffer.text = "Notes"
         await store.saveNote(note)
-        XCTAssertNotNil(note.warning)
+        XCTAssertNotNil(note.warningMessage())
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
         note.buffer.text = "```swift\nprint(1)\n```"
         XCTAssertEqual(note.filename, "Untitled.md")
@@ -540,11 +540,11 @@ final class LibraryCreationTests: XCTestCase {
         await store.saveNote(note)
         XCTAssertEqual(try Data(contentsOf: other), Data("Another".utf8))
         XCTAssertEqual(note.filename, "Log 3.md")
-        XCTAssertNotNil(note.warning)
+        XCTAssertNotNil(note.warningMessage())
         note.buffer.name = "Log"
-        XCTAssertNotNil(note.warning)
+        XCTAssertNotNil(note.warningMessage())
         note.buffer.name = "Report.html"
-        XCTAssertNil(note.warning)
+        XCTAssertNil(note.warningMessage())
         XCTAssertEqual(note.filename, "Report.html.md")
         XCTAssertEqual(DocumentLocations().title(DocumentID(libraryID: library.id, relativePath: note.filename)), note.filename)
         note.buffer.name = "Plan.markdown"
@@ -829,7 +829,7 @@ final class LibraryCreationTests: XCTestCase {
         // Automatic suggestion is informational, not a warning.
         draft.buffer.text = "# Cove\nBody"
         XCTAssertEqual(draft.filename, "Cove 2.md")
-        XCTAssertNil(draft.warning)
+        XCTAssertNil(draft.warningMessage())
         XCTAssertFalse(draft.isNameBlocked)
         XCTAssertEqual(draft.suggestionNotice, "“Cove.md” is taken. We’ll use “Cove 2.md”.")
 

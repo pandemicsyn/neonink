@@ -284,10 +284,6 @@ struct BearConversionPlan: Sendable {
         return library
     }
 
-    static func message(_ error: Error, destination: URL? = nil) -> String {
-        notice(for: error, destination: destination).message
-    }
-
     static func notice(for error: Error, destination: URL? = nil) -> BearProblemNotice {
         if let problem = error as? Problem {
             switch problem {
