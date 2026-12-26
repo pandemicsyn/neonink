@@ -4,6 +4,23 @@ Run the commands below from the repository root. They also work from other direc
 
 For a focused formatting pass, run `script/format.sh --files Sources/NeonInk/AppStore.swift --lint` from the repository root. Omit `--lint` to apply fixes to the listed files. Keep the full lint pass for verification.
 
+## Changing formatting rules
+
+Commit `.swiftformat` rule changes separately. Apply them with `script/format.sh` in a formatting-only commit, then add that commit to `.git-blame-ignore-revs`.
+
+## Screenshots
+
+Open a synthetic document in Neon Ink on an unlocked Mac. Run `script/screenshot` for a silent, shadowless PNG in a private temporary directory. The command prints its path. To choose a name, pass a new PNG path outside the checkout.
+
+```sh
+script/screenshot --list
+script/screenshot --window 123 /tmp/reader.png
+```
+
+If several windows are visible, choose an ID from the list. For an attached sheet, select its parent window. It shows process IDs and bounds in screen points without exposing document titles. Window capture includes attached windows by default. If a sheet is missing, bring the window forward, check the area for private content, then use `script/screenshot --area 100,100,1200,800` (x, y, width, height). This captures **everything visible** in that rectangle, including other apps. For negative coordinates use `--area=-1200,100,1000,700`.
+
+If macOS denies capture, check Screen & System Audio Recording under System Settings → Privacy & Security for the app running the command. Inspect the PNG before publishing. Upload it to `pr-assets` and embed the image in the PR body.
+
 ## Run from source
 
 On macOS 27 or later, open Xcode 27 or later once to finish setup. Then run these commands in Terminal.
