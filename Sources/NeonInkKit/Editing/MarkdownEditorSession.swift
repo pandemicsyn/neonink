@@ -33,21 +33,10 @@ public final class MarkdownEditorSession {
     }
 
     /// LF-normalized Markdown source text.
-    public var text: String = "" {
-        didSet {
-            guard !isApplyingProgrammaticState else { return }
-            handleUserTextChange(previousText: oldValue)
-        }
-    }
+    public private(set) var text = ""
 
     /// Drafts snapshot the current UTF-16 selection only when content needs persistence.
-    public var selection: EditorSelection = EditorSelection() {
-        didSet {
-            guard !isApplyingProgrammaticState else { return }
-            let clamped = Self.clampSelection(selection, in: text)
-            if selection != clamped { selection = clamped }
-        }
-    }
+    public private(set) var selection = EditorSelection()
 
     /// Save lifecycle state.
     public private(set) var saveState: EditorSaveState = .clean
@@ -247,7 +236,6 @@ public final class MarkdownEditorSession {
     @ObservationIgnored private var comparedDiskState: DiskDocumentSnapshot?
     @ObservationIgnored private var pendingRecoverableDraft: PendingRecoverableDraft?
 
-    @ObservationIgnored private var isApplyingProgrammaticState = false
     @ObservationIgnored private var isDiskFileMissing = false
     @ObservationIgnored package private(set) var sessionGeneration: UInt64 = 0
     @ObservationIgnored private var openTransitionToken: UInt64 = 0
@@ -568,9 +556,7 @@ public final class MarkdownEditorSession {
         let normalized = EditorSourceNormalizer.normalizeToLF(newText)
         guard !SourceTextCodec.utf8BytesEqual(text, normalized) else { return }
 
-        isApplyingProgrammaticState = true
         text = normalized
-        isApplyingProgrammaticState = false
 
         recordTextChange()
     }
@@ -580,9 +566,7 @@ public final class MarkdownEditorSession {
         let clamped = Self.clampSelection(newSelection, in: text)
         guard clamped.location != selection.location || clamped.length != selection.length else { return }
 
-        isApplyingProgrammaticState = true
         selection = clamped
-        isApplyingProgrammaticState = false
     }
 
     private static let reloadedMessage = "Reloaded changes from disk."
@@ -2156,42 +2140,9 @@ public final class MarkdownEditorSession {
 
     // MARK: - Private Edit & Debounced Draft Queue Handling
 
-    private func handleUserTextChange(previousText: String) {
-        guard activeDocument != nil,
-              isEditable,
-              pendingRecoverableDraft == nil else {
-            isApplyingProgrammaticState = true
-            text = previousText
-            isApplyingProgrammaticState = false
-            if let pending = pendingRecoverableDraft {
-                statusMessage = Self.pendingRecoveryEditBlockedMessage(for: pending)
-                activeStatusBannerIsDraftError = false
-            }
-            return
-        }
-
-        if EditorSourceNormalizer.containsNonLFLineEndings(text) {
-            let normalized = EditorSourceNormalizer.normalizeToLF(text)
-            isApplyingProgrammaticState = true
-            text = normalized
-            isApplyingProgrammaticState = false
-        }
-
-        guard !SourceTextCodec.utf8BytesEqual(previousText, text) else {
-            return
-        }
-
-        recordTextChange()
-    }
-
     private func recordTextChange() {
         guard let active = activeDocument else { return }
-        let clampedSelection = Self.clampSelection(selection, in: text)
-        if clampedSelection.location != selection.location || clampedSelection.length != selection.length {
-            isApplyingProgrammaticState = true
-            selection = clampedSelection
-            isApplyingProgrammaticState = false
-        }
+        updateSelection(selection)
 
         localEditSequence += 1
         hasEditedSinceOpenOrRecovery = true
@@ -2695,10 +2646,8 @@ public final class MarkdownEditorSession {
         selection newSelection: EditorSelection,
         resetUndo: Bool
     ) {
-        isApplyingProgrammaticState = true
         text = newText
         selection = Self.clampSelection(newSelection, in: newText)
-        isApplyingProgrammaticState = false
         if resetUndo {
             undoResetRevision += 1
         }
