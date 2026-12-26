@@ -117,7 +117,16 @@ final class NeonInkTextView: NSTextView {
         }
     }
 
+    var researchCovered = false {
+        didSet {
+            if researchCovered, window?.firstResponder === self { window?.makeFirstResponder(nil) }
+        }
+    }
+
+    override var acceptsFirstResponder: Bool { !researchCovered && super.acceptsFirstResponder }
+
     override func becomeFirstResponder() -> Bool {
+        guard !researchCovered else { return false }
         let accepted = super.becomeFirstResponder()
         if accepted {
             onFirstResponderChange?(true)
@@ -297,6 +306,7 @@ struct SelectableReaderView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        (scrollView.documentView as? NeonInkTextView)?.researchCovered = !context.environment.isEnabled
         context.coordinator.applyViewUpdate(self)
     }
 

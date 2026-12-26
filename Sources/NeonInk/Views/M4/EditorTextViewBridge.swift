@@ -30,6 +30,22 @@ public final class MarkdownSourceTextView: NSTextView {
     /// Dedicated fallback undo manager when not attached to a window or delegate.
     public var fallbackUndoManager: UndoManager?
 
+    var onResearchSelection: (() -> Void)?
+
+    override public func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event)
+        if selectedRange().length > 0, onResearchSelection != nil, let menu {
+            let item = NSMenuItem(title: "Research Selection…", action: #selector(researchSelectedText), keyEquivalent: "")
+            item.target = self
+            item.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+            menu.addItem(.separator())
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func researchSelectedText() { onResearchSelection?() }
+
     var onCancelDraft: (() -> Void)?
 
     override public func cancelOperation(_ sender: Any?) {
@@ -95,7 +111,16 @@ public final class MarkdownSourceTextView: NSTextView {
         position?.restore(in: self)
     }
 
+    var researchCovered = false {
+        didSet {
+            if researchCovered, window?.firstResponder === self { window?.makeFirstResponder(nil) }
+        }
+    }
+
+    override public var acceptsFirstResponder: Bool { !researchCovered && super.acceptsFirstResponder }
+
     override public func becomeFirstResponder() -> Bool {
+        guard !researchCovered else { return false }
         let accepted = super.becomeFirstResponder()
         if accepted { livePreview?.selectionDidChange() }
         return accepted
@@ -915,6 +940,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         }
         scrollView.backgroundColor = themeSnapshot.colors.readerBackground.nsColor
 
+        textView.researchCovered = !context.environment.isEnabled
         if textView.isEditable != isEditable {
             textView.isEditable = isEditable
         }

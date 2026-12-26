@@ -31,7 +31,7 @@ struct ReaderContainerView: View {
     }
 
     private var isReviewPanelVisible: Bool {
-        shouldShowInspectorPanel && store.selectedInspectorTab == .review
+        store.passageResearch == nil && shouldShowInspectorPanel && store.selectedInspectorTab == .review
     }
 
     private var isCompactToolbar: Bool {
@@ -52,7 +52,7 @@ struct ReaderContainerView: View {
             canReturnToReaderState: store.sourceEditor.paneState?.canReturnToReader ?? true,
             hasRecoverableDraft: store.sourceEditor.hasRecoverableDraft,
             isDistractionFree: store.isDistractionFree,
-            showInspector: store.showOutline,
+            showInspector: store.passageResearch == nil && store.showOutline,
             isReviewTabSelected: store.selectedInspectorTab == .review,
             hasActionableSelection: store.passageSelection.hasActionableSelection,
             hasActiveReviewSelection: store.documentReview.state.activeSelectionForCurrentDocument != nil,
@@ -303,7 +303,7 @@ struct ReaderContainerView: View {
                                     .labelStyle(.iconOnly).buttonStyle(.plain)
                             }.controlSize(.small).font(.callout).padding(.horizontal, 14).padding(.vertical, 6)
                         }
-                        if capabilities.showsPassageCaptureBar {
+                        if capabilities.showsPassageCaptureBar, store.passageResearch == nil {
                             Rectangle()
                                 .fill(colors.border.swiftUIColor)
                                 .frame(height: 1)
@@ -319,7 +319,12 @@ struct ReaderContainerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                if shouldShowInspectorPanel {
+                if let research = store.passageResearch, readerContainerWidth >= 760 {
+                    Divider()
+                    ResearchInspector(store: store, research: research)
+                        .frame(width: min(380, readerContainerWidth - 400))
+                        .id(ObjectIdentifier(research))
+                } else if store.passageResearch == nil, shouldShowInspectorPanel {
                     Rectangle()
                         .fill(colors.border.swiftUIColor)
                         .frame(width: 1)
@@ -330,6 +335,14 @@ struct ReaderContainerView: View {
             }
         }
         .background(colors.readerBackground.swiftUIColor)
+        .disabled(store.passageResearch != nil && readerContainerWidth < 760)
+        .accessibilityHidden(store.passageResearch != nil && readerContainerWidth < 760)
+        .overlay {
+            if let research = store.passageResearch, readerContainerWidth < 760 {
+                ResearchInspector(store: store, research: research)
+                    .id(ObjectIdentifier(research))
+            }
+        }
         .opacity(store.noteDrafts.active == nil ? 1 : 0)
         .disabled(store.noteDrafts.active != nil)
         .accessibilityHidden(store.noteDrafts.active != nil)
@@ -363,9 +376,16 @@ struct ReaderContainerView: View {
             await store.presentDefaultMarkdownMode()
         }
         .onChange(of: store.currentDocumentID) { _, _ in
+            store.closeResearch(restore: false)
             isolatedHTMLState = .idle
         }
-        .onChange(of: store.sourceEditor.mode) { _, _ in store.linkFeedback.clear() }
+        .onChange(of: store.sourceEditor.mode) { old, new in
+            store.linkFeedback.clear()
+            if old != .read || new != .source { store.passageResearch?.cancelCitation() }
+        }
+        .onChange(of: store.noteDrafts.active?.id) { _, id in
+            if id != nil { store.closeResearch(restore: false) }
+        }
         .onChange(of: store.presentationMode) { _, mode in
             if !mode.isIsolatedHTML {
                 isolatedHTMLState = .idle
@@ -398,6 +418,7 @@ struct ReaderContainerView: View {
             }
         }
         .onDisappear {
+            store.closeResearch(restore: false)
             if let handlerID = passageActionHandlerID {
                 store.passageSelection.removeEventHandler(handlerID)
                 passageActionHandlerID = nil
@@ -952,6 +973,7 @@ struct ReaderContainerView: View {
     @ViewBuilder
     private func editorWorkspaceBody(colors: ThemePaletteColors) -> some View {
         if let paneState = store.sourceEditor.paneState {
+            let citationID = store.passageResearch?.pending?.id
             EditorPane(
                 text: Binding(
                     get: { store.sourceEditor.text },
@@ -968,6 +990,10 @@ struct ReaderContainerView: View {
                 onOpenLink: { store.handleLinkTap(rawHref: $0) },
                 controller: store.sourceEditor
             )
+            .task(id: citationID) {
+                if let citationID { await store.insertPendingCitation(id: citationID) }
+            }
+            .onDisappear { store.passageResearch?.cancelCitation() }
         } else {
             ReaderAurora(accent: colors.accent.swiftUIColor, label: "Preparing Markdown editor") {
                 store.sourceEditor.returnToReader()
@@ -1039,6 +1065,10 @@ struct ReaderContainerView: View {
         guard !store.sourceEditor.isEditing,
               case .selectionActionRequested(let intent, _) = event,
               intent != .highlight else { return }
+        if intent == .research {
+            store.researchSelection()
+            return
+        }
         let audience: ReviewAnnotationAudience = intent == .sharedComment ? .sharedComment : .privateNote
         if openPrivateNoteComposerIfEligible(in: draftSession, state: store.documentReview.state, audience: audience) == .awaitingSelection {
             Task { @MainActor [weak store, weak draftSession] in

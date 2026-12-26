@@ -101,6 +101,9 @@ struct ReaderPassageCaptureBar: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Selected passage: \(boundedPreview)")
 
+            Button("Research", systemImage: "magnifyingglass") { onAction(.research) }
+                .labelStyle(.iconOnly).controlSize(.small).help("Research Selection (⌃⌘R)")
+                .accessibilityLabel("Research Selection")
             PassageActions(onAction: onAction)
         }
         .padding(.horizontal, 14)

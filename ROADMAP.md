@@ -142,8 +142,8 @@ Select a claim in a migration plan, find the original documentation and cite it 
 ### Find evidence for a passage
 
 - [x] Enable Exa per library with your own API key stored in macOS Keychain. Connect directly from the Mac without requiring a Neon Ink account or a separate language model.
-- [ ] Run a semantic web search on demand from a selected passage. Let the reader review and edit the exact query before sending it. Leave surrounding text and private annotations out of the request.
-- [ ] Show relevant excerpts, source links, publishers and dates in a research inspector when available. Compare primary sources and opposing views, insert a Markdown citation or open a result in Collect without losing the original reading position.
+- [x] Run a semantic web search on demand from a selected passage. Let the reader review and edit the exact query before sending it. Leave surrounding text and private annotations out of the request.
+- [x] Show relevant excerpts, source links, publishers and dates in a research inspector when available. Compare primary sources and opposing views, insert a Markdown citation or open a result in Collect without losing the original reading position.
 - [x] Show estimated usage and let people set a monthly budget. Pause paid requests when the local estimate reaches the limit. Keep usage, caches and research history outside library folders.
 
 ### Research with an agent
@@ -153,6 +153,8 @@ Select a claim in a migration plan, find the original documentation and cite it 
 **Native Collect in the source build** passed `script/verify`. The [article tests](Tests/NeonInkKitTests/NativeArticleTests.swift) cover static HTML and safe Markdown. The [Collect tests](Tests/NeonInkAppTests/CollectTests.swift) cover excerpts, bookmarks, retries, name conflicts and preserving an open draft.
 
 **Exa previews and spending controls in the source build** passed `script/verify`. [Provider tests](Tests/NeonInkKitTests/ExaResearchTests.swift) use sample responses and a test key store. A live paid request remains unverified.
+
+**Research Selection in the source build** passed `script/verify`. [Inspector tests](Tests/NeonInkAppTests/ResearchInspectorTests.swift) cover query edits, cancellation and placement. Use **Copy Citation** when a passage can’t be matched safely.
 
 **Ready when** someone can save an article without an API key, then enable Exa for one library, search from a passage and cite a primary source. Collect defaults to Exa in that library and still saves a permitted article natively if the budget runs out. Saved notes reopen offline after the key is removed. An agent with only library access cannot spend research credits.
 

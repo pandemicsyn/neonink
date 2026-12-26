@@ -292,7 +292,7 @@ final class DocumentReviewControllerTests: XCTestCase {
         // One-click highlights bypass composer state, retain the full quote and can be undone.
         let menu = NSMenu()
         store.passageSelection.appendSelectionActions(to: menu)
-        XCTAssertEqual(menu.items.map(\.title), ["Private Highlight", "Private Note…", "Shared Comment…"])
+        XCTAssertEqual(menu.items.map(\.title), ["Private Highlight", "Private Note…", "Shared Comment…", "Research Selection…"])
         let original = await controller.draftAnchor(for: selection)
         XCTAssertEqual(original?.quote, longRolloutParagraph)
         XCTAssertTrue(store.passageSelection.requestSelectionAction(.highlight))

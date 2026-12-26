@@ -45,6 +45,7 @@ public enum PassageSelectionSource: String, Codable, Equatable, Hashable, Sendab
 
 /// Intent attached to a selection action request from UI controls.
 public enum PassageActionIntent: String, Codable, Equatable, Hashable, Sendable {
+    case research
     case highlight
     case privateNote
     case sharedComment
