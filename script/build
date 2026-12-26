@@ -4,7 +4,7 @@
 import sys
 from pathlib import Path
 
-from swift_work import build_active, build_slot, checkout_lock, hardware, memory_pressure, run_swift
+from swift_work import build_job_flags, checkout_lock, hardware, memory_pressure, run_swift
 
 
 def has_job_override(args: list[str]) -> bool:
@@ -22,26 +22,17 @@ root = Path(__file__).absolute().parents[1]
 args = sys.argv[1:]
 if args == ["--show-budget"]:
     host = hardware()
-    jobs = host.build_jobs()
+    flags = build_job_flags()
     ram = f"{host.gib} GiB" if host.gib else "unknown (assuming 8 GiB)"
-    pressure = memory_pressure()
-    compiling = build_active()
-    if pressure:
-        jobs = jobs[-1:]
     print(f"Logical CPUs: {host.cpus or 'unknown (assuming 2)'}")
     print(f"Physical memory: {ram}")
-    print(f"Concurrent builds: {len(jobs)}")
-    counts = str(jobs[0]) if jobs[0] == jobs[-1] else ", ".join(map(str, jobs))
-    print(f"SwiftPM jobs per build: {counts}")
-    print(f"XCTest workers: {host.test_workers(pressure=pressure, compiling=compiling)}")
-    if compiling:
-        print("The build queue is active. Default XCTest workers leave room for compilation.")
-    if pressure:
-        print("Elevated memory pressure. New builds will run one at a time.")
+    print("Concurrent builds: unrestricted across worktrees")
+    print(f"SwiftPM jobs per build: {flags[-1] if flags else 'automatic (SwiftPM default)'}")
+    print(f"XCTest workers per suite: {host.test_workers(pressure=memory_pressure())}")
     raise SystemExit(0)
 
-# Forward a caller's explicit SwiftPM job count without adding a second
-# --jobs flag. Reserve the whole queue in case it exceeds one share.
-with checkout_lock(root), build_slot(reserve_only=has_job_override(args)) as flags:
-    cmd = ("swift", "build", *flags, "-Xswiftc", "-warnings-as-errors", *args)
+# Explicit SwiftPM flags take precedence over the environment.
+flags = () if has_job_override(args) else build_job_flags()
+cmd = ("swift", "build", *flags, "-Xswiftc", "-warnings-as-errors", *args)
+with checkout_lock(root):
     raise SystemExit(run_swift(cmd, root))

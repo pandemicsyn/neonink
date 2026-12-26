@@ -370,11 +370,10 @@ class BenchTests(unittest.TestCase):
             def runner(cmd, cwd, env):
                 calls.append((cmd, dict(env or {})))
                 if cmd[:2] in (["swift", "test"], ["xcrun", "xctest"]):
-                    cache = Path(os.environ["NEONINK_TOOL_CACHE_DIR"])
-                    for kind in ("build", "test"):
-                        with (cache / f"swift-{kind}.lock").open("a") as lock:
-                            with self.assertRaises(BlockingIOError):
-                                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    with (repo / ".build/neonink.lock").open("a") as lock:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self.assertFalse(list(Path(os.environ["NEONINK_TOOL_CACHE_DIR"]).glob("swift-*.lock")))
                 if cmd[:2] == ["swift", "test"]:
                     return cp(0, doc_line("synthetic_2mib", 999.0, 999.0) + mer_line(cold_ms=9999.0))
                 if cmd[:2] == ["xcrun", "xctest"]:

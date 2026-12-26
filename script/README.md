@@ -36,28 +36,13 @@ For a local build, run `"/path/to/Neon Ink.app/Contents/Helpers/neonink" open ./
 
 ## Sharing a Mac
 
-Use `script/build` for a warnings-as-errors build without tests. It forwards SwiftPM arguments such as `--target NeonInkKit` and `--build-tests`. Run `script/build --show-budget` to see the limits on this Mac without compiling. Each worktree keeps its own build products and runs one command at a time. Other worktrees can build concurrently up to the limit. The next build waits for any slot to open.
+Use `script/build` for a warnings-as-errors build without tests. It forwards SwiftPM arguments such as `--target NeonInkKit` and `--build-tests`. Run `script/build --show-budget` to inspect the settings without compiling.
 
-| Logical CPUs | RAM | Concurrent builds | SwiftPM jobs per build |
-| ---: | ---: | ---: | ---: |
-| 8 | 8 GiB | 1 | 2 |
-| 8 | 16 GiB | 1 | 4 |
-| 8 | 24 GiB | 2 | 3 and 2 |
-| 12 | 64 GiB | 2 | 4 |
-| 24 | 32 GiB | 2 | 4 |
-| 24 | 64 GiB | 4 | 4 |
+Separate worktrees start builds and tests independently, including checks run by the commit hook. Benchmarks and releases no longer reserve the Mac. Older worktrees keep their previous scheduling rules until updated.
 
-The default job budget is the smaller of two thirds of the logical CPUs and one job per 4 GiB of installed RAM, rounded down to at least one job. If memory detection fails, the helpers assume 8 GiB. Sharing starts at 24 GiB and four jobs. The queue then allows two builds, or one per four jobs if that allows more. It divides jobs evenly across slots and assigns leftover jobs to the first slots. SwiftPM fixes the job count at launch, so a lone build gets the first slot's share.
+Within a checkout, the helpers take turns using the same build products. `script/test` keeps the checkout locked from compilation through the last test, and a release keeps it locked through staging. Wait messages go to standard error. The OS releases the lock when the helper exits. Leave `.build/neonink.lock` in place.
 
-When macOS reports elevated memory pressure, the next shared build waits for active builds to finish and runs alone with the smallest share. The queue checks again for each new shared build. Running commands keep their job counts. If the pressure reading is unavailable, the hardware limits still apply.
-
-For a large build on an idle Mac, `NEONINK_BUILD_JOBS=8 script/build --build-tests` requests eight jobs. An override above the smallest share reserves the whole build queue, as does passing `--jobs` or `-j` directly to `script/build`.
-
-The demo and iOS builds share the same queue. A focused `script/check` holds a build slot for its SwiftPM command. `script/test` releases its build slot before taking the single full-suite slot. The checkout stays locked through both phases. `NEONINK_TEST_WORKERS` controls XCTest separately. Release builds reserve all build slots. Live `script/bench` runs reserve all build slots and the test slot, including during warmups. Comparing saved reports needs no slots.
-
-All participating checkouts need the same [tool cache](#local-development-scripts). Each checkout uses the scheduling rules in its own revision, so update older worktrees to get the same limits. Helpers with the earlier single build lock run exclusively. Direct SwiftPM commands and checkouts without locking bypass this coordination.
-
-Wait messages go to standard error. The OS releases file locks when their owners exit. Leave the lock files in place.
+SwiftPM chooses its own job count by default. Several fresh builds at once can drive up CPU and memory use and take longer individually. To limit one command, use `NEONINK_BUILD_JOBS=4 script/check smoke` or `script/build --jobs 4 --product NeonInk`. An explicit `--jobs` or `-j` on `script/build` overrides the environment setting. XCTest workers are configured separately.
 
 The build and test helpers omit the per-command `CODEX_TOOL_CALL_ID` from SwiftPM's environment so repeated agent calls can reuse compiled package manifests. SwiftPM still sees the toolchain, SDK, build settings and test inputs. This caches no test results.
 
@@ -71,7 +56,7 @@ Fast incremental checks with `-warnings-as-errors` during active work.
 - `script/check kit` builds and runs only the Kit test product and its dependencies. For one suite, use `script/check --test-product NeonInkKitTests --filter NativeArticleTests`. When all Swift edits are recognizable test suites in the same product, automatic checks infer this scope. SwiftPM still resolves the package dependencies in a fresh checkout.
 - `script/check --filter REGEX` runs an incremental `swift test` with a custom filter regex. Focused Swift checks use the pins in `Package.resolved` and fail if the lockfile is stale. After changing package dependencies, run `script/build` to resolve them first.
 
-To repeat an XCTest without rebuilding, run `script/check --rerun-xctest NeonInkTests.DocumentSourceTests`. Append `/testMethodName` to run one method. This takes the test slot and uses the existing debug bundle even if sources changed. Run `script/check --filter DocumentSourceTests` first and again after edits. Use the regular filter for Swift Testing or regex matches. Full PR verification stays the same.
+To repeat an XCTest without rebuilding, run `script/check --rerun-xctest NeonInkTests.DocumentSourceTests`. Append `/testMethodName` to run one method. This uses the existing debug bundle even if sources changed. Run `script/check --filter DocumentSourceTests` first and again after edits. Use the regular filter for Swift Testing or regex matches. Full PR verification stays the same.
 
 ## Portability
 
@@ -84,7 +69,7 @@ To repeat an XCTest without rebuilding, run `script/check --rerun-xctest NeonInk
 Full debug test run from a single warnings-as-errors build.
 
 - `script/test` builds debug tests once, then runs XCTest suites across concurrent `xcrun xctest` workers alongside a single Swift Testing pass (`swift test --skip-build --disable-xctest`). Even a one-shard bundle gets explicit XCTest selectors to avoid running Swift Testing twice. If a bundle has no safely discoverable XCTest suites, the runner falls back to one standard SwiftPM pass.
-- `script/test --workers N` (or `NEONINK_TEST_WORKERS=N`) sets the maximum number of active XCTest workers. The default is one worker per 4 GiB of RAM, capped at six and one fewer than the logical CPU count, with a minimum of one. If the build queue is active when the suite starts, XCTest leaves room for the full build budget. On a 12-core Mac with 64 GiB, this reduces the default from six workers to four. Elevated memory pressure limits the default to two. The runner splits longer bundles first and can queue a short bundle as an extra job. Swift Testing runs once alongside XCTest.
+- `script/test --workers N` (or `NEONINK_TEST_WORKERS=N`) sets the maximum number of active XCTest workers. The default is one worker per 4 GiB of RAM, capped at six and one fewer than the logical CPU count, with a minimum of one. Elevated memory pressure limits the default to two. Each suite chooses its workers independently. The runner splits longer bundles first and can queue a short bundle as an extra job. Swift Testing runs once alongside XCTest.
 - `script/test --serial` runs the canonical serial `swift test --skip-build` pass after building.
 - `script/test --skip-build` reuses prebuilt debug test products. Only use it when your current edits are already compiled.
 
@@ -132,6 +117,8 @@ Harbor and Ridge contain prose, lists, tables, code, Mermaid diagrams, local PNG
 Both generator commands accept an optional directory. Generation requires a new directory and never overwrites one. Validation checks bytes, filenames and local links, and prints a SHA-256 workload ID. Use the same ID for release comparisons. Keep the generated folder outside libraries and out of Git. Retain the included [Neon Ink License](../LICENSE) when sharing the synthetic corpus.
 
 ## `script/bench`
+
+Run benchmarks on an idle Mac. Other worktrees can compile and test during the run, which can skew the results.
 
 Build only the `NeonInkAppTests` product and its dependencies in release mode in `.build/bench`. Run one warmup followed by five fresh XCTest processes per workload. The default workloads measure a 2 MiB Markdown note and a document with diagrams. Add `--corpus` to measure Harbor’s dense survey and field guide too.
 

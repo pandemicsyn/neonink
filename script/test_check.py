@@ -94,7 +94,6 @@ class CheckTests(unittest.TestCase):
 
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(check, "git_changed_paths", return_value=git_paths))
-            stack.enter_context(patch("swift_work.memory_pressure", return_value=False))
             stack.enter_context(patch.object(subprocess, "Popen", side_effect=stream_command))
             stack.enter_context(patch.object(subprocess, "run", side_effect=run_command))
             stack.enter_context(contextlib.redirect_stdout(out))
@@ -168,6 +167,11 @@ class CheckTests(unittest.TestCase):
         passed = [f"Test Case '-[NeonInkAppTests.{suite} testExample]' passed (0.1 seconds).\n"
                   for suite in check.SMOKE_SUITES]
         summary = ["Executed 3 tests, with 0 failures\n"]
+        with patch.dict(os.environ, NEONINK_BUILD_JOBS=""):
+            code, _, err, calls = self._run(["smoke"], popen=fake_popen(passed + summary))
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("--jobs", calls[0][0])
+        self.assertFalse((self.root / "cache").exists())
         for argv, paths in (([], []), (["auto"], []), (["smoke"], ["Package.swift"]), ([], ["LICENSE"])):
             code, _, err, calls = self._run(argv, git_paths=paths, popen=fake_popen(passed + summary))
             self.assertEqual(code, 0, err)

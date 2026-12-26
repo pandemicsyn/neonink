@@ -17,9 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from swift_work import (
-    build_active, build_slot, checkout_lock, hardware, memory_pressure, run_swift, swift_environment, test_slot,
-)
+from swift_work import build_job_flags, checkout_lock, hardware, memory_pressure, run_swift, swift_environment
 
 ROOT = Path(os.path.abspath(__file__)).parents[1]
 BUILD_CMD = ("swift", "build", "--build-tests", "-Xswiftc", "-warnings-as-errors")
@@ -440,15 +438,13 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
 
     with checkout_lock(root):
         if not args.skip_build:
-            with build_slot() as flags:
-                cmd = (*BUILD_CMD, *flags)
-                print(f"==> {' '.join(cmd)}", flush=True)
-                rc = run_swift(cmd, root)
-                if rc != 0:
-                    return rc
+            cmd = (*BUILD_CMD, *build_job_flags())
+            print(f"==> {' '.join(cmd)}", flush=True)
+            rc = run_swift(cmd, root)
+            if rc != 0:
+                return rc
 
-        with test_slot():
-            return run_tests(args, root)
+        return run_tests(args, root)
 
 
 def run_tests(args: argparse.Namespace, root: Path) -> int:
@@ -456,7 +452,7 @@ def run_tests(args: argparse.Namespace, root: Path) -> int:
         print(f"==> {' '.join(SERIAL_CMD)}", flush=True)
         return run_swift(SERIAL_CMD, root)
 
-    workers = args.workers or hardware().test_workers(pressure=memory_pressure(), compiling=build_active())
+    workers = args.workers or hardware().test_workers(pressure=memory_pressure())
     jobs = build_jobs(root, workers)
     if jobs is None:
         print(
