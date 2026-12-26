@@ -60,6 +60,12 @@ import Observation
         isLoading = false
     }
 
+    func removeLibrary(_ id: UUID) {
+        clearCache()
+        if scope == .library(id) { scope = .allLibraries }
+        invalidate(purgeStaleCache: false)
+    }
+
     func invalidate(purgeStaleCache: Bool) {
         dataVersion &+= 1
         needsRebuild = true

@@ -84,19 +84,23 @@ final class FeatureStoreTests: XCTestCase {
         let queue = LibrarySnapshotQueue()
         let id = UUID()
         var events: [Int] = []
-        let tasks = await withCheckedContinuation { (ready: CheckedContinuation<[Task<Void, Never>], Never>) in
-            Task {
-                await queue.withTurn(for: id) {
-                    events.append(1)
-                    let cancelled = Task { await queue.withTurn(for: id) { events.append(2) } }
-                    let next = Task { await queue.withTurn(for: id) { events.append(4) } }
-                    await queue.withTurn(for: UUID()) { events.append(3) }
-                    cancelled.cancel()
-                    ready.resume(returning: [cancelled, next])
-                }
+        let gate = AsyncStream<Void>.makeStream()
+        let first = Task.immediate {
+            await queue.withTurn(for: id) {
+                events.append(1)
+                for await _ in gate.stream { break }
+                events.append(3)
             }
         }
-        for task in tasks { await task.value }
-        XCTAssertEqual(events, [1, 3, 4])
+        // Each immediate task runs up to its first suspension, inside the queue.
+        let cancelled = Task.immediate { await queue.withTurn(for: id) { events.append(-1) } }
+        let next = Task.immediate { await queue.withTurn(for: id) { events.append(4) } }
+        let last = Task.immediate { await queue.withTurn(for: id) { events.append(5) } }
+        await queue.withTurn(for: UUID()) { events.append(2) }
+        XCTAssertEqual(events, [1, 2])
+        cancelled.cancel()
+        gate.continuation.finish()
+        for task in [first, cancelled, next, last] { await task.value }
+        XCTAssertEqual(events, [1, 2, 3, 4, 5])
     }
 }

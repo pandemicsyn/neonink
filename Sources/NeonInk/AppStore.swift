@@ -2425,10 +2425,7 @@ public final class AppStore {
         if reviewInboxScope == .library(id) {
             reviewInboxScope = .allLibraries
         }
-        if recentChanges.scope == .library(id) {
-            recentChanges.scope = .allLibraries
-        }
-        invalidateRecentlyChangedItems(purgeStaleCache: true)
+        recentChanges.removeLibrary(id)
         reviewInboxRefreshToken &+= 1
         reviewInboxEntries.removeAll { $0.documentID.libraryID == id }
         if libraries.isEmpty {

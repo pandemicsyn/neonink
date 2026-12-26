@@ -48,7 +48,7 @@ import Observation
     /// Passive layout advances the scroll revision without superseding a Find jump.
     func advanceScrollRevision(preservingFind: Bool) {
         let prior = scroll.revision
-        scroll.revision += 1
+        scroll.revision &+= 1
         guard preservingFind else { return }
         if task != nil, requestedRevision == prior { requestedRevision = scroll.revision }
         if targetRevision == prior, case .range = scroll.target { targetRevision = scroll.revision }
@@ -73,7 +73,7 @@ import Observation
         isBacklinkHighlight = false
         matches = []
         currentIndex = 0
-        revision += 1
+        revision &+= 1
     }
 
     func updateQuery(_ query: String) {
