@@ -1873,6 +1873,11 @@ final class PassageSelectionBridgeTests: XCTestCase {
             "Test Expression A | B a || b"
         )
 
+        XCTAssertEqual(
+            PassageParagraphResolver.stripMarkdownSyntax("Use A | B with `x \\| y`\n\n| A | B |\n| --- | --- |\n| C | `x \\| y` |"),
+            "Use A | B with x \\| y A B C x | y"
+        )
+
         let root = try makeTempDirectory(prefix: "PassageIdentifiers")
         defer { try? FileManager.default.removeItem(at: root) }
 
