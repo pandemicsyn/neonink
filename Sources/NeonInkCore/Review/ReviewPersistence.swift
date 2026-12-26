@@ -70,80 +70,22 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
     var retainedSource: PersistedRetainedSource?
     var retainedSourceUnavailableReason: RetainedSourceUnavailableReason?
 
-    init(
-        id: DocumentID,
-        title: String,
-        format: DocumentFormat,
-        fileSize: Int64,
-        modifiedAt: Date?,
-        filesystemIdentity: PersistedFilesystemIdentity?,
-        presence: ReviewDocumentPresence,
-        origin: ReviewDocumentOrigin,
-        inboxReason: ReviewInboxReason?,
-        currentRevision: String,
-        previousRevision: String?,
-        baselineRevision: String?,
-        revisionGeneration: UInt64,
-        lastReadRevision: String?,
-        lastReadGeneration: UInt64?,
-        lastReadAt: Date?,
-        lastReviewedRevision: String?,
-        lastReviewedGeneration: UInt64?,
-        lastReviewedAt: Date?,
-        lastReviewRequestedRevision: String?,
-        lastReviewRequestedGeneration: UInt64?,
-        lastReviewRequestedAt: Date?,
-        submittedRevision: String? = nil,
-        submittedGeneration: UInt64? = nil,
-        submittedAt: Date? = nil,
-        submissionMetadata: ReviewSubmissionMetadata? = nil,
-        isAutomaticSubmission: Bool = false,
-        firstSeenAt: Date,
-        lastSeenAt: Date,
-        lastChangedAt: Date?,
-        renamedFrom: DocumentID?,
-        lastRenamedAt: Date?,
-        deletedAt: Date?,
-        excludedAt: Date?,
-        retainedSource: PersistedRetainedSource?,
-        retainedSourceUnavailableReason: RetainedSourceUnavailableReason?
-    ) {
-        self.id = id
-        self.title = title
-        self.format = format
-        self.fileSize = fileSize
-        self.modifiedAt = modifiedAt
-        self.filesystemIdentity = filesystemIdentity
-        self.presence = presence
+    init(_ document: ReviewSnapshotDocument, origin: ReviewDocumentOrigin, at timestamp: Date) {
+        self.id = document.id
+        self.title = document.title
+        self.format = document.format
+        self.fileSize = document.fileSize
+        self.modifiedAt = document.modifiedAt
+        self.filesystemIdentity = document.filesystemIdentity.map(PersistedFilesystemIdentity.init)
+        self.presence = .present
         self.origin = origin
-        self.inboxReason = inboxReason
-        self.currentRevision = currentRevision
-        self.previousRevision = previousRevision
-        self.baselineRevision = baselineRevision
-        self.revisionGeneration = revisionGeneration
-        self.lastReadRevision = lastReadRevision
-        self.lastReadGeneration = lastReadGeneration
-        self.lastReadAt = lastReadAt
-        self.lastReviewedRevision = lastReviewedRevision
-        self.lastReviewedGeneration = lastReviewedGeneration
-        self.lastReviewedAt = lastReviewedAt
-        self.lastReviewRequestedRevision = lastReviewRequestedRevision
-        self.lastReviewRequestedGeneration = lastReviewRequestedGeneration
-        self.lastReviewRequestedAt = lastReviewRequestedAt
-        self.submittedRevision = submittedRevision
-        self.submittedGeneration = submittedGeneration
-        self.submittedAt = submittedAt
-        self.submissionMetadata = submissionMetadata.flatMap { $0.isEmpty ? nil : $0 }
-        self.isAutomaticSubmission = isAutomaticSubmission
-        self.firstSeenAt = firstSeenAt
-        self.lastSeenAt = lastSeenAt
-        self.lastChangedAt = lastChangedAt
-        self.renamedFrom = renamedFrom
-        self.lastRenamedAt = lastRenamedAt
-        self.deletedAt = deletedAt
-        self.excludedAt = excludedAt
-        self.retainedSource = retainedSource
-        self.retainedSourceUnavailableReason = retainedSourceUnavailableReason
+        self.currentRevision = document.contentRevision
+        self.baselineRevision = origin == .baseline ? document.contentRevision : nil
+        self.revisionGeneration = 0
+        self.isAutomaticSubmission = false
+        self.firstSeenAt = timestamp
+        self.lastSeenAt = timestamp
+        self.lastChangedAt = origin == .baseline ? nil : timestamp
     }
 
     init(from decoder: any Decoder) throws {

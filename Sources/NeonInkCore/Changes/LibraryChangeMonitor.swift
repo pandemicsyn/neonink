@@ -97,11 +97,16 @@ public actor LibraryChangeMonitor {
         let continuation: AsyncStream<LibraryChangeEvent>.Continuation
     }
 
+    private struct ActiveScan {
+        let task: Task<Result<LibrarySnapshot, LibraryScanError>, Never>
+        let dirtyPaths: Set<String>?
+        let isReplacement: Bool
+    }
+
     private struct LibraryMonitorState {
         var library: LibraryRecord
         var normalizedExclusions: [String]
-        var generation: UInt64 = 0
-        var activeScanID: UInt64 = 0
+        let generation = UUID()
         var watchedRootPath: String?
         var watchedRootIdentity: FilesystemIdentity?
         var watcher: (any LibraryObservation)?
@@ -109,16 +114,40 @@ public actor LibraryChangeMonitor {
         var pendingColdStartBaseline: LibraryBaseline?
         var unavailableError: LibraryScanError?
         var latestEvent: (sequence: UInt64, event: LibraryChangeEvent)?
-        var isScanning: Bool = false
-        var activeScanTask: Task<Result<LibrarySnapshot, LibraryScanError>, Never>?
-        var activeScanNeedsFullScan: Bool = false
-        var activeScanIsReplacement = false
-        var activeScanDirtyPaths: Set<String> = []
+        var activeScan: ActiveScan?
         var debounceTask: Task<Void, Never>?
         var hasPendingEventRescan: Bool = false
         var pendingNeedsFullScan: Bool = false
         var pendingRequiresDiscovery = false
         var pendingDirtyPaths: Set<String> = []
+
+        func stop() {
+            debounceTask?.cancel()
+            activeScan?.task.cancel()
+            watcher?.stop()
+        }
+
+        mutating func stopWatcher() {
+            watcher?.stop()
+            watcher = nil
+            watchedRootPath = nil
+            watchedRootIdentity = nil
+        }
+
+        /// A nil scope forces a full hash, including when superseding an active full scan.
+        mutating func takePendingPaths(forceFullHash: Bool = false) -> Set<String>? {
+            defer {
+                hasPendingEventRescan = false
+                pendingNeedsFullScan = false
+                pendingDirtyPaths.removeAll()
+            }
+            guard !forceFullHash, !pendingNeedsFullScan, unavailableError == nil, watcher != nil else { return nil }
+            if let activeScan {
+                guard let paths = activeScan.dirtyPaths else { return nil }
+                pendingDirtyPaths.formUnion(paths)
+            }
+            return pendingDirtyPaths
+        }
     }
 
     public init(configuration: LibraryChangeMonitorConfiguration = LibraryChangeMonitorConfiguration()) {
@@ -149,9 +178,7 @@ public actor LibraryChangeMonitor {
 
     deinit {
         for state in states.values {
-            state.debounceTask?.cancel()
-            state.activeScanTask?.cancel()
-            state.watcher?.stop()
+            state.stop()
         }
         for subscriber in subscribers.values {
             subscriber.continuation.finish()
@@ -282,20 +309,10 @@ public actor LibraryChangeMonitor {
         _ library: LibraryRecord,
         baseline: LibraryBaseline? = nil
     ) async -> Result<LibraryScanOutcome, LibraryScanError> {
-        let nextGeneration: UInt64
-        if let existing = states[library.id] {
-            existing.debounceTask?.cancel()
-            existing.activeScanTask?.cancel()
-            existing.watcher?.stop()
-            nextGeneration = existing.generation &+ 1
-        } else {
-            nextGeneration = 1
-        }
-
+        states[library.id]?.stop()
         var state = LibraryMonitorState(
             library: library,
-            normalizedExclusions: LibraryFileSystem.normalizedExclusions(library.exclusions),
-            generation: nextGeneration
+            normalizedExclusions: LibraryFileSystem.normalizedExclusions(library.exclusions)
         )
         state.pendingColdStartBaseline = baseline
         states[library.id] = state
@@ -303,7 +320,7 @@ public actor LibraryChangeMonitor {
         let preScanEventID = eventSource?.currentEventID()
         return await executeScan(
             libraryID: library.id,
-            expectedGeneration: nextGeneration,
+            expectedGeneration: state.generation,
             dirtyRelativePaths: nil,
             preScanEventIDForWatcher: preScanEventID,
             alwaysEmitUnavailable: true,
@@ -370,30 +387,16 @@ public actor LibraryChangeMonitor {
             return .failure(.folderUnavailable("Library \(libraryID.uuidString) is not monitored."))
         }
 
-        let hadFullScan = state.pendingNeedsFullScan
-            || (state.isScanning && state.activeScanNeedsFullScan)
-            || state.unavailableError != nil
-            || state.watcher == nil
-        var preservedDirtyPaths = state.pendingDirtyPaths
-        if state.isScanning && !state.activeScanNeedsFullScan {
-            preservedDirtyPaths.formUnion(state.activeScanDirtyPaths)
-        }
-        preservedDirtyPaths.formUnion(dirtyRelativePaths)
+        var effectiveDirtyPaths = state.takePendingPaths(forceFullHash: forceFullHash)
+        effectiveDirtyPaths?.formUnion(dirtyRelativePaths)
 
-        let canReplace = allowReplacement && (!state.isScanning || state.activeScanIsReplacement)
+        let canReplace = allowReplacement && (state.activeScan?.isReplacement ?? true)
         state.debounceTask?.cancel()
         state.debounceTask = nil
-        state.hasPendingEventRescan = false
-        state.pendingNeedsFullScan = false
-        state.pendingDirtyPaths.removeAll()
-        state.activeScanTask?.cancel()
-        state.activeScanNeedsFullScan = false
-        state.activeScanIsReplacement = false
-        state.activeScanDirtyPaths.removeAll()
+        state.activeScan?.task.cancel()
         let generation = state.generation
         states[libraryID] = state
 
-        let effectiveDirtyPaths: Set<String>? = (forceFullHash || hadFullScan) ? nil : preservedDirtyPaths
         let preScanEventID = state.watcher == nil ? eventSource?.currentEventID() : nil
         return await executeScan(
             libraryID: libraryID,
@@ -412,42 +415,28 @@ public actor LibraryChangeMonitor {
         _ updatedLibrary: LibraryRecord,
         baseline: LibraryBaseline? = nil
     ) async -> Result<LibraryScanOutcome, LibraryScanError> {
-        if var existing = states[updatedLibrary.id] {
-            existing.debounceTask?.cancel()
-            existing.debounceTask = nil
-            existing.activeScanTask?.cancel()
-            existing.activeScanTask = nil
-            existing.watcher?.stop()
-            existing.watcher = nil
-            existing.watchedRootPath = nil
-            existing.watchedRootIdentity = nil
-            existing.hasPendingEventRescan = false
-            existing.pendingNeedsFullScan = false
-            existing.pendingDirtyPaths.removeAll()
-            existing.isScanning = false
-            existing.activeScanNeedsFullScan = false
-            existing.activeScanIsReplacement = false
-            existing.activeScanDirtyPaths.removeAll()
-            existing.generation &+= 1
-            existing.library = updatedLibrary
-            existing.normalizedExclusions = LibraryFileSystem.normalizedExclusions(updatedLibrary.exclusions)
-            if existing.currentSnapshot == nil && existing.pendingColdStartBaseline == nil {
-                existing.pendingColdStartBaseline = baseline
-            }
-            let generation = existing.generation
-            states[updatedLibrary.id] = existing
-
-            let preScanEventID = eventSource?.currentEventID()
-            return await executeScan(
-                libraryID: updatedLibrary.id,
-                expectedGeneration: generation,
-                dirtyRelativePaths: nil,
-                preScanEventIDForWatcher: preScanEventID,
-                alwaysEmitUnavailable: true
-            )
-        } else {
+        guard let existing = states[updatedLibrary.id] else {
             return await startMonitoring(updatedLibrary, baseline: baseline)
         }
+        existing.stop()
+        // Carry only the last known result across generations. A full scan replaces all queued work.
+        var state = LibraryMonitorState(
+            library: updatedLibrary,
+            normalizedExclusions: LibraryFileSystem.normalizedExclusions(updatedLibrary.exclusions)
+        )
+        state.currentSnapshot = existing.currentSnapshot
+        state.pendingColdStartBaseline = existing.pendingColdStartBaseline ?? (existing.currentSnapshot == nil ? baseline : nil)
+        state.unavailableError = existing.unavailableError
+        state.latestEvent = existing.latestEvent
+        states[updatedLibrary.id] = state
+
+        return await executeScan(
+            libraryID: updatedLibrary.id,
+            expectedGeneration: state.generation,
+            dirtyRelativePaths: nil,
+            preScanEventIDForWatcher: eventSource?.currentEventID(),
+            alwaysEmitUnavailable: true
+        )
     }
 
     /// Updates a monitored library's metadata (such as exclusions or root path).
@@ -466,57 +455,22 @@ public actor LibraryChangeMonitor {
         let rootChanged = newCanonicalRoot != oldCanonicalRoot
         let exclusionsChanged = newExclusions != existing.normalizedExclusions
 
-        if rootChanged {
+        if rootChanged || exclusionsChanged {
             return await reconnectLibrary(updatedLibrary)
         }
 
         existing.library = updatedLibrary
-        existing.normalizedExclusions = newExclusions
-
-        if !exclusionsChanged {
-            states[updatedLibrary.id] = existing
-            if let snapshot = existing.currentSnapshot {
-                return .success(LibraryScanOutcome(snapshot: snapshot, reconciliation: .empty(libraryID: updatedLibrary.id)))
-            }
-            return await rescan(libraryID: updatedLibrary.id, forceFullHash: true)
-        }
-
-        // Exclusions changed: cancel pending work, restart watcher for the new generation,
-        // and run a fresh full scan under the updated rules.
-        existing.debounceTask?.cancel()
-        existing.debounceTask = nil
-        existing.activeScanTask?.cancel()
-        existing.activeScanTask = nil
-        existing.watcher?.stop()
-        existing.watcher = nil
-        existing.watchedRootPath = nil
-        existing.watchedRootIdentity = nil
-        existing.hasPendingEventRescan = false
-        existing.pendingNeedsFullScan = false
-        existing.pendingDirtyPaths.removeAll()
-        existing.isScanning = false
-        existing.activeScanNeedsFullScan = false
-        existing.activeScanIsReplacement = false
-        existing.activeScanDirtyPaths.removeAll()
-        existing.generation &+= 1
-        let generation = existing.generation
         states[updatedLibrary.id] = existing
-
-        return await executeScan(
-            libraryID: updatedLibrary.id,
-            expectedGeneration: generation,
-            dirtyRelativePaths: nil,
-            preScanEventIDForWatcher: eventSource?.currentEventID(),
-            alwaysEmitUnavailable: true
-        )
+        if let snapshot = existing.currentSnapshot {
+            return .success(LibraryScanOutcome(snapshot: snapshot, reconciliation: .empty(libraryID: updatedLibrary.id)))
+        }
+        return await rescan(libraryID: updatedLibrary.id, forceFullHash: true)
     }
 
     /// Stops monitoring a single library, cancelling any in-flight scan or debounce timer.
     public func stopMonitoring(libraryID: UUID) {
         guard let existing = states.removeValue(forKey: libraryID) else { return }
-        existing.debounceTask?.cancel()
-        existing.activeScanTask?.cancel()
-        existing.watcher?.stop()
+        existing.stop()
         emit(.stopped(libraryID: libraryID))
     }
 
@@ -551,7 +505,7 @@ public actor LibraryChangeMonitor {
     private func handleInvalidation(
         _ disposition: LibraryInvalidation,
         libraryID: UUID,
-        generation: UInt64
+        generation: UUID
     ) {
         guard var state = states[libraryID], state.generation == generation, state.watcher != nil else { return }
 
@@ -574,7 +528,7 @@ public actor LibraryChangeMonitor {
         scheduleDebouncedRescan(libraryID: libraryID, generation: generation)
     }
 
-    private func scheduleDebouncedRescan(libraryID: UUID, generation: UInt64) {
+    private func scheduleDebouncedRescan(libraryID: UUID, generation: UUID) {
         guard var state = states[libraryID], state.generation == generation else { return }
         state.debounceTask?.cancel()
 
@@ -591,34 +545,23 @@ public actor LibraryChangeMonitor {
         states[libraryID] = state
     }
 
-    private func runDebouncedRescanIfReady(libraryID: UUID, generation: UInt64) async {
+    private func runDebouncedRescanIfReady(libraryID: UUID, generation: UUID) async {
         guard var state = states[libraryID], state.generation == generation else { return }
         state.debounceTask = nil
 
-        guard state.hasPendingEventRescan else {
+        // The active scan reschedules pending events when it completes.
+        guard state.hasPendingEventRescan, state.activeScan == nil else {
             states[libraryID] = state
             return
         }
 
-        if state.isScanning {
-            // Leave `hasPendingEventRescan == true`; the active scan will re-schedule when it completes.
-            states[libraryID] = state
-            return
-        }
-
-        let needsFullScan = state.pendingNeedsFullScan
-            || state.unavailableError != nil
-            || state.watcher == nil
-        let dirtyPaths = state.pendingDirtyPaths
-        state.hasPendingEventRescan = false
-        state.pendingNeedsFullScan = false
-        state.pendingDirtyPaths.removeAll()
+        let dirtyPaths = state.takePendingPaths()
         states[libraryID] = state
 
         _ = await executeScan(
             libraryID: libraryID,
             expectedGeneration: generation,
-            dirtyRelativePaths: needsFullScan ? nil : dirtyPaths,
+            dirtyRelativePaths: dirtyPaths,
             allowReplacement: true,
             preScanEventIDForWatcher: nil,
             alwaysEmitUnavailable: false
@@ -629,7 +572,7 @@ public actor LibraryChangeMonitor {
 
     private func executeScan(
         libraryID: UUID,
-        expectedGeneration: UInt64,
+        expectedGeneration: UUID,
         dirtyRelativePaths: Set<String>?,
         allowReplacement: Bool = false,
         preScanEventIDForWatcher: UInt64?,
@@ -640,23 +583,13 @@ public actor LibraryChangeMonitor {
             return .failure(.cancelled)
         }
 
-        state.activeScanID &+= 1
-        let myScanID = state.activeScanID
-        let thisScanNeedsFullScan = (dirtyRelativePaths == nil)
-        let thisScanDirtyPaths = dirtyRelativePaths ?? []
-        state.isScanning = true
-        state.activeScanNeedsFullScan = thisScanNeedsFullScan
-        state.activeScanDirtyPaths = thisScanDirtyPaths
-
         let library = state.library
-        state.activeScanIsReplacement = false
         let cache: LibrarySnapshotScanner.RevisionCache?
         if let launchBaseline {
             cache = .coldStart(launchBaseline)
         } else if let dirtyRelativePaths, let previous = state.currentSnapshot {
             if allowReplacement, !state.pendingRequiresDiscovery, dirtyRelativePaths.count == 1, let path = dirtyRelativePaths.first,
                state.watchedRootIdentity == previous.scannedRootIdentity {
-                state.activeScanIsReplacement = true
                 cache = .replacement(previous, path: path)
             } else {
                 cache = .live(previous, dirtyPaths: dirtyRelativePaths)
@@ -665,12 +598,12 @@ public actor LibraryChangeMonitor {
             // Explicit refresh, dropped events and error recovery always rehash.
             cache = nil
         }
-        let isReplacement = state.activeScanIsReplacement
         state.pendingRequiresDiscovery = false
         let scanTask = Task { [scanner] in
             await scanner.scanSnapshot(for: library, reusing: cache)
         }
-        state.activeScanTask = scanTask
+        let isReplacement = if case .replacement = cache { true } else { false }
+        state.activeScan = ActiveScan(task: scanTask, dirtyPaths: dirtyRelativePaths, isReplacement: isReplacement)
         states[libraryID] = state
 
         let scanResult = await withTaskCancellationHandler {
@@ -679,21 +612,10 @@ public actor LibraryChangeMonitor {
             scanTask.cancel()
         }
 
-        guard var updatedState = states[libraryID], updatedState.generation == expectedGeneration else {
+        guard var updatedState = states[libraryID], updatedState.activeScan?.task == scanTask else {
             return .failure(.cancelled)
         }
-
-        let isStillActiveScan = (updatedState.activeScanID == myScanID)
-        if isStillActiveScan {
-            updatedState.isScanning = false
-            updatedState.activeScanTask = nil
-            updatedState.activeScanNeedsFullScan = false
-            updatedState.activeScanIsReplacement = false
-            updatedState.activeScanDirtyPaths.removeAll()
-        } else {
-            // A newer scan superseded this one; discard stale completion without mutating state.
-            return .failure(.cancelled)
-        }
+        updatedState.activeScan = nil
 
         let finalResult: Result<LibraryScanOutcome, LibraryScanError>
 
@@ -701,12 +623,12 @@ public actor LibraryChangeMonitor {
         case .failure(.cancelled):
             // Preserve invalidation scope if this scan was cancelled without being superseded
             // so a subsequent incremental rescan cannot skip paths this scan needed to rehash.
-            if thisScanNeedsFullScan {
-                updatedState.pendingNeedsFullScan = true
-            } else {
+            if let dirtyRelativePaths {
                 // A cancelled structural refresh still needs discovery even with just one dirty path.
                 updatedState.pendingRequiresDiscovery = !isReplacement
-                updatedState.pendingDirtyPaths.formUnion(thisScanDirtyPaths)
+                updatedState.pendingDirtyPaths.formUnion(dirtyRelativePaths)
+            } else {
+                updatedState.pendingNeedsFullScan = true
             }
             states[libraryID] = updatedState
             finalResult = .failure(.cancelled)
@@ -717,10 +639,7 @@ public actor LibraryChangeMonitor {
             // if a nested folder/file hit a transient permission error while the root stays valid,
             // keep watching so restoring permissions triggers automatic recovery.
             if !LibraryFileSystem.isDirectoryAvailable(updatedState.library.rootURL) {
-                updatedState.watcher?.stop()
-                updatedState.watcher = nil
-                updatedState.watchedRootPath = nil
-                updatedState.watchedRootIdentity = nil
+                updatedState.stopWatcher()
             }
             // Require a full hash on recovery so no stale cache entry survives an error window.
             updatedState.pendingNeedsFullScan = true
@@ -787,7 +706,7 @@ public actor LibraryChangeMonitor {
         if let postState = states[libraryID],
            postState.generation == expectedGeneration,
            postState.hasPendingEventRescan,
-           !postState.isScanning {
+           postState.activeScan == nil {
             scheduleDebouncedRescan(libraryID: libraryID, generation: expectedGeneration)
         }
 
@@ -806,10 +725,7 @@ public actor LibraryChangeMonitor {
 
         guard needsRestart else { return }
 
-        state.watcher?.stop()
-        state.watcher = nil
-        state.watchedRootPath = nil
-        state.watchedRootIdentity = nil
+        state.stopWatcher()
 
         let libraryID = state.library.id
         let generation = state.generation
