@@ -295,7 +295,7 @@ public actor SearchIndex {
                 // Only a numbered title can collide with an earlier generated slug.
                 guard base.last?.isNumber == true, base.contains("-") else { return base }
                 var slugs = MarkdownSource.HeadingSlugs()
-                for heading in SearchDatabase.text(statement, 6).split(separator: "\n") {
+                for heading in SearchDatabase.text(statement, 6).split(separator: "\n", omittingEmptySubsequences: false) {
                     let slug = slugs.next(for: String(heading))
                     if heading == title { return slug }
                 }

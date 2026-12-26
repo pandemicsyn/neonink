@@ -115,6 +115,18 @@ struct SearchExtractionAndSyncTests {
         }
     }
 
+    @Test func `empty headings reserve outline slugs in search results`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            try writeUTF8("# Untitled Heading\n#\n# Untitled Heading 1", to: "Plan.md", in: root)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            _ = try await index.syncLibrary(library)
+            let hits = try await index.searchWithSnippets("1", allowedLibraryIDs: [library.id])
+            #expect(hits.first?.matchedHeadingSlug == "untitled-heading-1-1")
+        }
+    }
+
     @Test func `numbered heading search and upgraded backlinks agree after reopening`() async throws {
         try await withTempWorkspace { workspace in
             let root = workspace.appendingPathComponent("Notes")
