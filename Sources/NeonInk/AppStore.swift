@@ -2644,7 +2644,7 @@ public final class AppStore {
         }
 
         discardFavorites(in: id)
-        try? researchService.setEnabled(false, for: id)
+        try? researchService.revokeFolderGrant(for: id)
         libraries = candidateLibraries
         documentsByLibrary[id] = nil
         folderTreesByLibrary[id] = nil

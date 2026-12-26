@@ -144,7 +144,7 @@ Metadata uses the same 2 MiB input limit as a document read. A title can take up
 
 ### On-demand web research
 
-To let an agent search the web with `research_web`, grant **Read Only** or **Read & Write**, then open **Settings → Research**. [Set up Exa](features.md#use-exa-for-previews) for that library and turn on **Let agents spend my Exa credits**.
+To let an agent search the web with `research_web`, grant **Read Only** or **Read & Write**, then open **Settings → Research**. [Saving an Exa key](features.md#use-exa-for-previews) turns on Exa by default for current and future libraries. Agent spending starts off in each library. Find the shared library, make sure **Use Exa** is on and turn on **Let agents spend my Exa credits**.
 
 Every client with the token shares this permission. Agents can include note text in searches without asking each time. To stop paid searches while keeping library access, turn off the spending switch.
 

@@ -38,7 +38,7 @@ struct ResearchSettingsView: View {
                                     }
                                 }
                             } message: {
-                                Text("This removes the Exa key, turns off research for all libraries and agents, and clears the spending estimate. The monthly limit will be zero. Charges from Exa still apply.")
+                                Text("This removes the Exa key, turns off research for all libraries and agents, and clears the spending estimate. The monthly limit will be zero. If library settings can’t be recovered, saving a new key turns on Exa for all libraries. Charges from Exa still apply.")
                             }
                     } else if service.hasKey {
                         HStack {
@@ -46,7 +46,11 @@ struct ResearchSettingsView: View {
                             Spacer()
                             Button("Remove Key", role: .destructive) { changeKey(nil) }
                         }
-                        detail("Removing the key turns off Exa for all libraries. Saved notes stay on your Mac.")
+                        if service.removalFailed {
+                            detail("Exa is paused. Choose Remove Key again to finish removing your key.")
+                        } else {
+                            detail("Removing the key turns off Exa everywhere. Your notes stay on your Mac.")
+                        }
                     } else {
                         HStack {
                             SecureField("Paste your Exa API key", text: $key)
@@ -75,13 +79,12 @@ struct ResearchSettingsView: View {
                     detail("This Mac shares one limit across libraries and agents. We count at least $0.007 per search and $0.001 per preview, even if the request fails. Estimates reset on the first of each month (UTC). Exa’s bill may differ.")
                 }.disabled(service.storageFailed)
                 card("Libraries") {
-                    if store.libraries.isEmpty { detail("Add a library to choose where to use Exa.") }
-                    else if !service.hasKey { detail("Save a key first, then turn on Exa for each library you choose.") }
+                    detail("With a saved key, Exa is on for all current and future libraries unless you turn it off here. Agents need separate permission to spend credits.")
                     ForEach(store.libraries) { library in
                         libraryRow(library)
                         if library.id != store.libraries.last?.id { Divider() }
                     }
-                }.disabled(!service.hasKey || service.changingKey || service.storageFailed)
+                }.disabled(!service.hasKey || service.removalFailed || service.changingKey || service.storageFailed)
             }.padding(24)
         }
         .onAppear { resetLimit() }
