@@ -603,7 +603,7 @@ def run_benchmark(
     }
     active = CORPUS_WORKLOADS if corpus_dir else DEFAULT_WORKLOADS
     # Keep other local builds and full suites out of timed samples.
-    with checkout_lock(repo_root), slot("build"), slot("test"):
+    with checkout_lock(repo_root), slot("build", exclusive=True), slot("test"):
         if args.skip_build:
             if not (repo_root / BUNDLE).exists():
                 raise BenchError(f"--skip-build requested, but {repo_root / BUNDLE} is missing. Run once without --skip-build.")
@@ -611,7 +611,7 @@ def run_benchmark(
                 _run_and_parse(f"{key} warmup", ["xcrun", "xctest", "-XCTest", WORKLOAD_SPECS[key][2], BUNDLE], (key,), args.frame_budget_ms, repo_root, run_env, runner, err)
         else:
             cmd = [
-                "swift", "test", *build_flags(), "--scratch-path", SCRATCH, "-c", "release",
+                "swift", "test", *build_flags(exclusive=True), "--scratch-path", SCRATCH, "-c", "release",
                 "-Xswiftc", "-warnings-as-errors", "--test-product", Path(BUNDLE).stem,
                 "--filter", CORPUS_WARMUP_FILTER if corpus_dir else DEFAULT_WARMUP_FILTER,
             ]

@@ -8,8 +8,9 @@ import signal
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from typing import TextIO
 
 
 def swift_environment(env: dict[str, str] | None = None) -> dict[str, str]:
@@ -20,14 +21,22 @@ def swift_environment(env: dict[str, str] | None = None) -> dict[str, str]:
     return child
 
 
-def build_flags() -> tuple[str, ...]:
-    # Leave room for the desktop and a suite testing a different checkout.
-    jobs = max(1, min(8, (os.cpu_count() or 2) * 2 // 3))
+def _build_plan(exclusive: bool = False) -> tuple[int, bool]:
+    """Return the job count and whether a second build can share the budget."""
+    # SwiftPM cannot lend jobs to a second build once the first has started.
+    budget = max(1, min(8, (os.cpu_count() or 2) * 2 // 3))
+    share = not exclusive and budget >= 4
+    jobs = budget // 2 if share else budget
     override = os.environ.get("NEONINK_BUILD_JOBS", "").strip()
     if override:
         if not override.isdecimal() or int(override) < 1:
             raise SystemExit("error: NEONINK_BUILD_JOBS must be a positive integer")
         jobs = int(override)
+    return jobs, share and jobs <= budget // 2
+
+
+def build_flags(*, exclusive: bool = False) -> tuple[str, ...]:
+    jobs, _ = _build_plan(exclusive)
     return ("--jobs", str(jobs))
 
 
@@ -40,17 +49,24 @@ def tool_cache() -> Path:
 
 
 @contextmanager
-def _lock(path: Path, label: str):
+def _waiting_for(label: str):
+    start = time.monotonic()
+    print(f"==> Waiting for {label}...", file=sys.stderr, flush=True)
+    yield
+    print(f"==> Acquired {label} after {time.monotonic() - start:.1f}s", file=sys.stderr, flush=True)
+
+
+@contextmanager
+def _lock(path: Path, label: str, *, shared: bool = False):
     # Never unlink a lock file. A queued process may already have it open.
     path.parent.mkdir(parents=True, exist_ok=True)
+    mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
     with path.open("a") as handle:
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle, mode | fcntl.LOCK_NB)
         except BlockingIOError:
-            start = time.monotonic()
-            print(f"==> Waiting for {label}...", file=sys.stderr, flush=True)
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            print(f"==> Acquired {label} after {time.monotonic() - start:.1f}s", file=sys.stderr, flush=True)
+            with _waiting_for(label):
+                fcntl.flock(handle, mode)
         yield
 
 
@@ -59,8 +75,46 @@ def checkout_lock(root: Path):
     return _lock(root / ".build/neonink.lock", "this checkout")
 
 
-def slot(kind: str):
-    return _lock(tool_cache() / f"swift-{kind}.lock", f"the Neon Ink {kind} slot")
+def _try_build_slot(handles: list[TextIO]) -> bool:
+    for handle in handles:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            continue
+    return False
+
+
+def _take_build_slot(held: ExitStack, cache: Path, label: str) -> None:
+    handles = [held.enter_context((cache / f"swift-build-{i}.lock").open("a")) for i in (1, 2)]
+    if _try_build_slot(handles):
+        return
+    # Blocking on one file would miss the other finishing first.
+    with _waiting_for(label):
+        while not _try_build_slot(handles):
+            time.sleep(0.1)
+
+
+@contextmanager
+def slot(kind: str, *, exclusive: bool = False):
+    cache = tool_cache()
+    path = cache / f"swift-{kind}.lock"
+    label = f"the Neon Ink {kind} slot"
+    if kind != "build":
+        with _lock(path, label):
+            yield
+        return
+
+    share = not exclusive and _build_plan()[1]
+    with ExitStack() as held:
+        # Only one waiter scans the two slots. An exclusive request that
+        # reaches the front prevents new arrivals from slipping past it.
+        with _lock(cache / "swift-build-queue.lock", "the Neon Ink build queue"):
+            if share:
+                _take_build_slot(held, cache, label)
+            # Older helpers take this same lock exclusively.
+            held.enter_context(_lock(path, label, shared=share))
+        yield
 
 
 def run_swift(cmd, root: Path, on_line=None) -> int:

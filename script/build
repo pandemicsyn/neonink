@@ -6,7 +6,24 @@ from pathlib import Path
 
 from swift_work import build_flags, checkout_lock, run_swift, slot
 
+
+def has_job_override(args: list[str]) -> bool:
+    # A flag forwarded to a compiler or linker doesn't set SwiftPM's budget.
+    options = iter(args)
+    for arg in options:
+        if arg in ("-Xswiftc", "-Xcc", "-Xcxx", "-Xlinker"):
+            next(options, None)
+        elif arg.partition("=")[0] in ("-j", "--jobs"):
+            return True
+    return False
+
+
 root = Path(__file__).absolute().parents[1]
-cmd = ("swift", "build", *build_flags(), "-Xswiftc", "-warnings-as-errors", *sys.argv[1:])
-with checkout_lock(root), slot("build"):
+args = sys.argv[1:]
+# Forward a caller's explicit SwiftPM job count without adding a second
+# --jobs flag. It may exceed half the budget, so reserve both slots.
+explicit_jobs = has_job_override(args)
+flags = () if explicit_jobs else build_flags()
+cmd = ("swift", "build", *flags, "-Xswiftc", "-warnings-as-errors", *args)
+with checkout_lock(root), slot("build", exclusive=explicit_jobs):
     raise SystemExit(run_swift(cmd, root))

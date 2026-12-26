@@ -36,11 +36,13 @@ For a local build, run `"/path/to/Neon Ink.app/Contents/Helpers/neonink" open ./
 
 ## Sharing a Mac
 
-Use `script/build` for a warnings-as-errors build without tests. It forwards SwiftPM arguments such as `--target NeonInkKit` and `--build-tests`. Local builds default to two thirds of the logical CPUs, rounded down, with a minimum of one and a maximum of eight. Set `NEONINK_BUILD_JOBS=4` to use four build jobs. `NEONINK_TEST_WORKERS` controls XCTest separately.
+Use `script/build` for a warnings-as-errors build without tests. It forwards SwiftPM arguments such as `--target NeonInkKit` and `--build-tests`. On a 12-core Mac, two worktrees can build at once with four SwiftPM jobs each. A third build waits for either to finish. Commands in the same worktree still take turns and keep their own build products.
 
-The helpers share one build slot and one full-suite slot per user in the [tool cache](#local-development-scripts). A focused `script/check` holds the build slot for its single SwiftPM command. `script/test` releases it before taking the test slot, so another worktree can compile while tests run. The same checkout stays locked through both phases. Each worktree keeps its own binaries. The demo, iOS compile check and release builds use the build slot. `script/bench` takes both slots for live runs, including warmups. Comparing existing reports needs neither.
+The default build budget is two thirds of the logical CPUs, rounded down and limited to one through eight jobs. With at least four jobs available, each build gets half the budget rounded down. Smaller machines run one build at a time. SwiftPM fixes the job count at launch, so a lone build uses the same share. For a large build on an idle Mac, `NEONINK_BUILD_JOBS=8 script/build --build-tests` requests eight jobs. An override above one share reserves both slots, as does passing `--jobs` or `-j` directly to `script/build`.
 
-Wait messages go to standard error. The OS releases file locks when their owners exit. Leave the lock files in place. All participating checkouts need the same tool cache. Commands that invoke SwiftPM directly and older checkouts bypass this coordination.
+The demo and iOS builds share the same queue. A focused `script/check` holds a build slot for its SwiftPM command. `script/test` releases its build slot before taking the single full-suite slot. The checkout stays locked through both phases. `NEONINK_TEST_WORKERS` controls XCTest separately. Release builds reserve both build slots. Live `script/bench` runs reserve both build slots and the test slot, including during warmups. Comparing saved reports needs no slots.
+
+All participating checkouts need the same [tool cache](#local-development-scripts). Wait messages go to standard error. The OS releases file locks when their owners exit. Leave the lock files in place. Helpers with the earlier single build lock run exclusively. Direct SwiftPM commands and checkouts without locking bypass this coordination.
 
 The build and test helpers omit the per-command `CODEX_TOOL_CALL_ID` from SwiftPM's environment so repeated agent calls can reuse compiled package manifests. SwiftPM still sees the toolchain, SDK, build settings and test inputs. This caches no test results.
 

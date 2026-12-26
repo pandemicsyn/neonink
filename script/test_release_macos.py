@@ -574,7 +574,12 @@ class BuildAppPackagingTests(unittest.TestCase):
                 finally:
                     backup.rename(target)
 
-    def test_staging_holds_checkout_but_frees_the_shared_build_slot(self):
+    def test_release_reserves_both_build_slots_and_frees_them_before_staging(self):
+        def check_build(*args):
+            with (self.root / "cache/swift-build.lock").open("a") as shared:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(shared, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
         def check_locks(*args):
             with (self.root / ".build/neonink.lock").open("a") as checkout:
                 with self.assertRaises(BlockingIOError):
@@ -583,7 +588,7 @@ class BuildAppPackagingTests(unittest.TestCase):
                 fcntl.flock(shared, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return "42"
 
-        with patch.object(release, "stage_app", side_effect=check_locks):
+        with patch.object(release, "run", side_effect=check_build), patch.object(release, "stage_app", side_effect=check_locks):
             self.assertEqual(release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "-"), "42")
 
     def test_build_app_embeds_mcp_and_sentry_in_signed_release(self):
