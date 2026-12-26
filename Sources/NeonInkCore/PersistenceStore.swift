@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 public enum PersistenceLoadResult: Equatable, Sendable {
     case loaded(AppStateSnapshot)
@@ -125,10 +126,43 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+/// A whole `state.json`, validated and decoded in one pass. Authorization and cleanup never act on
+/// just the readable part of a damaged file. Reading preferences the snapshot replaces with a
+/// default, such as Favorites, are the exception.
+struct ValidatedState: Decodable {
+    let snapshot: AppStateSnapshot
+
+    private enum CodingKeys: CodingKey { case schemaVersion, libraries }
+
+    static func accepts(_ snapshot: AppStateSnapshot) -> Bool {
+        (1...AppStateSnapshot.currentSchemaVersion).contains(snapshot.schemaVersion)
+            && Set(snapshot.libraries.map(\.id)).count == snapshot.libraries.count
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        _ = try container.nestedUnkeyedContainer(forKey: .libraries)
+        let version = container.contains(.schemaVersion) ? try container.decode(Int.self, forKey: .schemaVersion) : 1
+        snapshot = try AppStateSnapshot(from: decoder)
+        guard (1...AppStateSnapshot.currentSchemaVersion).contains(version), Self.accepts(snapshot) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Unsupported app state."))
+        }
+    }
+}
+
 public final class PersistenceStore: Sendable {
     public let fileURL: URL
+    /// What this process last read or wrote, and the file it left behind.
+    private let current = OSAllocatedUnfairLock(initialState: (snapshot: AppStateSnapshot, file: DocumentFileStat)?.none)
 
-    public init(fileURL: URL? = nil) {
+    private let beforeRememberingForTesting: (@Sendable () -> Void)?
+
+    public convenience init(fileURL: URL? = nil) {
+        self.init(fileURL: fileURL, beforeRememberingForTesting: nil)
+    }
+
+    init(fileURL: URL?, beforeRememberingForTesting: (@Sendable () -> Void)?) {
+        self.beforeRememberingForTesting = beforeRememberingForTesting
         if let fileURL {
             self.fileURL = fileURL
         } else {
@@ -173,35 +207,36 @@ public final class PersistenceStore: Sendable {
             return .invalid
         }
 
-        guard let rawObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              rawObject["libraries"] is [Any] else {
+        guard let decoded = try? JSONDecoder().decode(ValidatedState.self, from: data).snapshot else {
             return .invalid
         }
 
-        if let rawVersion = rawObject["schemaVersion"] {
-            guard let versionNumber = rawVersion as? NSNumber,
-                  CFGetTypeID(versionNumber) != CFBooleanGetTypeID(),
-                  versionNumber.intValue >= 1,
-                  versionNumber.intValue <= AppStateSnapshot.currentSchemaVersion else {
-                return .invalid
-            }
-        }
-
-        guard let decoded = try? JSONDecoder().decode(AppStateSnapshot.self, from: data),
-              decoded.schemaVersion >= 1,
-              decoded.schemaVersion <= AppStateSnapshot.currentSchemaVersion else {
-            return .invalid
-        }
-
-        var seenIDs = Set<UUID>()
-        seenIDs.reserveCapacity(decoded.libraries.count)
-        for library in decoded.libraries {
-            guard seenIDs.insert(library.id).inserted else {
-                return .invalid
-            }
-        }
-
+        remember(decoded, data: data)
         return .loaded(decoded)
+    }
+
+    /// Another process can replace the file while this one decodes or saves. Pair the snapshot with
+    /// the file only when its bytes are still there.
+    private func remember(_ snapshot: AppStateSnapshot, data: Data) {
+        beforeRememberingForTesting?()
+        let file = ValidatedState.accepts(snapshot) ? DocumentFileStat.verifiable(at: fileURL, holding: data) : nil
+        current.withLock { $0 = file.map { (snapshot, $0) } }
+    }
+
+    private var unchanged: (snapshot: AppStateSnapshot, file: DocumentFileStat)? {
+        guard let known = current.withLock({ $0 }), known.file == DocumentFileStat.verifiable(at: fileURL) else { return nil }
+        return known
+    }
+
+    /// Libraries in `state.json` if it is still the file this process last read or wrote.
+    public var unchangedLibraries: [LibraryRecord]? { unchanged?.snapshot.libraries }
+
+    /// Libraries in a valid `state.json` right now, or nil if it is missing or unreadable.
+    /// Decodes the file only when something else changed it.
+    public func registeredLibraries() -> [LibraryRecord]? {
+        if let unchangedLibraries { return unchangedLibraries }
+        guard case .loaded(let snapshot) = loadResult() else { return nil }
+        return snapshot.libraries
     }
 
     public func load() -> AppStateSnapshot {
@@ -219,11 +254,20 @@ public final class PersistenceStore: Sendable {
     }
 
     public func save(_ snapshot: AppStateSnapshot) throws {
+        // Baselines make this file large. Launch saves it repeatedly on the main actor, usually unchanged.
+        if let known = unchanged, known.snapshot == snapshot {
+            beforeRememberingForTesting?()
+            // Keep the newer copy. It shares storage with the next save, which makes comparing baselines
+            // cheap. Another save may have landed since, so only touch the entry just compared.
+            current.withLock { if $0?.file == known.file { $0?.snapshot = snapshot } }
+            return
+        }
         let dir = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(snapshot)
         try data.write(to: fileURL, options: .atomic)
+        remember(snapshot, data: data)
     }
 }

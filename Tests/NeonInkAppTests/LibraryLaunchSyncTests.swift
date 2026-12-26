@@ -36,6 +36,62 @@ final class LibraryLaunchSyncTests: XCTestCase {
         XCTAssertNil(store.indexingProgress(for: notes.id))
     }
 
+    func testLaunchRebuildsADamagedSearchIndexByItself() async throws {
+        // Without a library, no scan can start the rebuild instead.
+        try await checkDamagedSearchIndexIsRebuiltOnce(folders: [], scanNoticesFirst: false)
+    }
+
+    func testDamagedSearchIndexIsRebuiltOnceAlongsideScans() async throws {
+        try await checkDamagedSearchIndexIsRebuiltOnce(scanNoticesFirst: false)
+    }
+
+    func testDamagedSearchIndexIsRebuiltOnceWhenAScanNoticesFirst() async throws {
+        try await checkDamagedSearchIndexIsRebuiltOnce(scanNoticesFirst: true)
+    }
+
+    private func checkDamagedSearchIndexIsRebuiltOnce(folders: [String] = ["Notes", "Books", "Trips"], scanNoticesFirst: Bool) async throws {
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let persistence = PersistenceStore(fileURL: workspace.appendingPathComponent("Support/state.json"))
+        var libraries: [LibraryRecord] = []
+        for name in folders {
+            let root = workspace.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try Data("Lighthouse".utf8).write(to: root.appendingPathComponent("Plan.md"))
+            libraries.append(LibraryRecord(displayName: name, rootPath: root.path))
+        }
+        try persistence.save(AppStateSnapshot(libraries: libraries))
+        try Data(repeating: 0x3C, count: 4096).write(to: persistence.searchDatabaseURL)
+
+        // The app replaced the damaged file while opening it.
+        let index = try SearchIndex(databaseURL: persistence.searchDatabaseURL)
+        XCTAssertTrue(index.didRecoverFromCorruption)
+        let store = AppStore(
+            persistence: persistence, changeMonitor: LibraryChangeMonitor(scanner: LibrarySnapshotScanner(), deliverLiveEvents: false),
+            searchIndex: index, autoLaunchRestore: false
+        )
+        defer { store.shutdownMonitoring() }
+        let rebuilds = Mutex(0)
+        await store.searchCoordinator.setHooks(onRebuildDidStart: { [weak store] in
+            rebuilds.withLock { $0 += 1 }
+            // Another report of the same damage arrives while the rebuild runs.
+            await store?.recoverSearchIndex()
+        })
+        if scanNoticesFirst { store.recoverSearchIndex() }
+        store.restoreOnLaunch()
+        await store.restoreOnLaunchTask?.value
+        await store.lastSearchSyncTask?.value
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            let working = await store.searchCoordinator.hasPendingWork()
+            if !working, !store.isRebuildingSearchIndex { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(rebuilds.withLock { $0 }, 1)
+        let hits = try await store.searchCoordinator.searchWithSnippets("Lighthouse", in: libraries)
+        XCTAssertEqual(hits.count, folders.count)
+    }
+
     func testLaunchReusesSavedRevisionsAndRecoversMissingSearchRows() async throws {
         let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: workspace) }

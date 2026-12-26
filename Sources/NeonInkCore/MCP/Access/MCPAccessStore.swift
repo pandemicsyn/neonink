@@ -238,7 +238,11 @@ public struct MCPAccessStore: Sendable {
     }
 
     /// App-facing diagnostic snapshot for rendering per-library sharing controls in SwiftUI.
-    public func diagnostics(for libraries: [LibraryRecord]) -> MCPAccessDiagnostics {
+    /// Pass `registered` when the caller knows what a valid `state.json` holds right now, to skip parsing it.
+    /// Authorization never takes that shortcut.
+    public func diagnostics(
+        for libraries: [LibraryRecord], registered: [LibraryRecord]? = nil
+    ) -> MCPAccessDiagnostics {
         let grants: [UUID: PersistedMCPAccessGrant]
         do {
             grants = try loadGrants()
@@ -252,7 +256,7 @@ public struct MCPAccessStore: Sendable {
 
         let persistedByID: [UUID: LibraryRecord]
         do {
-            let persisted = try loadRegisteredLibraries()
+            let persisted = try registered ?? loadRegisteredLibraries()
             persistedByID = Dictionary(uniqueKeysWithValues: persisted.map { ($0.id, $0) })
         } catch let error as MCPAccessError {
             let offStatuses = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, MCPGrantStatus.off) })
@@ -307,41 +311,11 @@ public struct MCPAccessStore: Sendable {
             throw MCPAccessError.invalidState
         }
 
-        guard let rawObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              rawObject["libraries"] is [Any] else {
-            throw MCPAccessError.invalidState
-        }
-
-        if let rawVersion = rawObject["schemaVersion"] {
-            guard let versionNumber = rawVersion as? NSNumber,
-                  CFGetTypeID(versionNumber) != CFBooleanGetTypeID(),
-                  versionNumber.intValue >= 1,
-                  versionNumber.intValue <= AppStateSnapshot.currentSchemaVersion else {
-                throw MCPAccessError.invalidState
-            }
-        }
-
-        let snapshot: AppStateSnapshot
         do {
-            snapshot = try JSONDecoder().decode(AppStateSnapshot.self, from: data)
+            return try JSONDecoder().decode(ValidatedState.self, from: data).snapshot.libraries
         } catch {
             throw MCPAccessError.invalidState
         }
-
-        guard snapshot.schemaVersion >= 1,
-              snapshot.schemaVersion <= AppStateSnapshot.currentSchemaVersion else {
-            throw MCPAccessError.invalidState
-        }
-
-        var seenIDs = Set<UUID>()
-        seenIDs.reserveCapacity(snapshot.libraries.count)
-        for library in snapshot.libraries {
-            guard seenIDs.insert(library.id).inserted else {
-                throw MCPAccessError.invalidState
-            }
-        }
-
-        return snapshot.libraries
     }
 
     private func loadGrants(failIOAsPersistenceError: Bool = false) throws -> [UUID: PersistedMCPAccessGrant] {

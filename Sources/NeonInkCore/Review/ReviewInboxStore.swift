@@ -12,6 +12,8 @@ public actor ReviewInboxStore {
 
     private let storage: ReviewStorageEngine
     private var state: PersistedReviewStore
+    /// The file this store last read or wrote. Only "last seen" times may be newer in memory.
+    private var savedFile: DocumentFileStat?
 
     public static func defaultStorageDirectoryURL() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -33,7 +35,7 @@ public actor ReviewInboxStore {
         self.snapshotsDirectoryURL = engine.snapshotsDirectoryURL
         self.retentionPolicy = retentionPolicy
         self.storage = engine
-        self.state = try engine.loadState()
+        (state, savedFile) = try engine.loadState()
     }
 
     // MARK: - Reconciliation & Library Lifecycle
@@ -483,6 +485,15 @@ public actor ReviewInboxStore {
             }
         }
 
+        // An unchanged relaunch only moves "last seen" times. Keep those in memory instead of
+        // rewriting every library's records once per library.
+        let onlySeenAgain = !reconnectedFromDisconnected && nextDocs.count == library.documents.count
+            && nextDocs.allSatisfy { path, record in
+                guard var saved = library.documents[path] else { return false }
+                saved.lastSeenAt = record.lastSeenAt
+                return saved == record
+            }
+
         library.connectionState = .connected
         library.lastReconciledAt = timestamp
         library.documents = nextDocs
@@ -492,7 +503,11 @@ public actor ReviewInboxStore {
         let expiredFiles = expireAgedSnapshots(in: &nextState, now: timestamp)
         filesToDeleteAfterCommit.append(contentsOf: expiredFiles)
 
-        try commit(nextState, deletingSnapshots: filesToDeleteAfterCommit)
+        if onlySeenAgain, filesToDeleteAfterCommit.isEmpty, let savedFile, savedFile == DocumentFileStat.verifiable(at: stateFileURL) {
+            state = nextState
+        } else {
+            try commit(nextState, deletingSnapshots: filesToDeleteAfterCommit)
+        }
 
         return ReviewReconcileSummary(
             libraryID: snapshot.libraryID,
@@ -1238,6 +1253,16 @@ public actor ReviewInboxStore {
         return results
     }
 
+    /// Present documents the Inbox or the changed-since-reading filter can show, in no particular order.
+    /// Sorting every document by name after each library's scan dominated launches of large workspaces.
+    public func inboxCandidates() -> [ReviewDocumentState] {
+        state.libraries.values.flatMap { library in
+            library.documents.values.lazy
+                .filter { $0.presence == .present && ($0.hasSubmission || $0.lastReadRevision != nil) }
+                .map { $0.toPublicState() }
+        }
+    }
+
     public func counts(in libraryID: UUID? = nil) -> ReviewInboxCounts {
         let libraries: [PersistedLibraryRecord]
         if let libraryID {
@@ -1699,7 +1724,7 @@ public actor ReviewInboxStore {
     }
 
     private func commit(_ nextState: PersistedReviewStore, deletingSnapshots filesToDelete: [String]) throws {
-        try storage.saveState(nextState)
+        savedFile = try storage.saveState(nextState)
         self.state = nextState
         if !filesToDelete.isEmpty {
             storage.deleteSnapshotFiles(filesToDelete)

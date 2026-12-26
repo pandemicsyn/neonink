@@ -157,6 +157,28 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(locations.location(journal.id), "Journal")
     }
 
+    func testLocationUpdatesMatchAFullRebuild() {
+        let books = LibraryRecord(displayName: "Books", rootPath: "/tmp/Books"), other = books.id
+        let paths = ["A/Plan.md", "B/Plan.md", "B/Plan.markdown", "Only.md"]
+        let here = paths.map { file($0) }, there = paths.map { file($0, in: books) }
+        let steps: [[UUID: [DocumentItem]]] = [
+            [:], [field.id: here], [field.id: here, other: there], [field.id: [here[0], here[3]], other: there],
+            [field.id: here, other: [there[1]]], [other: there], [field.id: []], [:]
+        ]
+        var updated = DocumentLocations()
+        for (old, new) in zip(steps, steps.dropFirst()) {
+            updated.update(from: old, to: new)
+            let rebuilt = DocumentLocations(new)
+            for document in here + there {
+                XCTAssertEqual(updated.title(document.id), rebuilt.title(document.id))
+                XCTAssertEqual(updated.location(document.id), rebuilt.location(document.id))
+                for name in ["plan", "only", "plan.md"] {
+                    XCTAssertEqual(updated.mayContain(name, in: document.id.libraryID), rebuilt.mayContain(name, in: document.id.libraryID))
+                }
+            }
+        }
+    }
+
     func testIdentityKeepsDistinctAncestorWithRepeatedTailsAndSameStem() throws {
         let trips = ["Northern Iceland", "Southern Iceland", "East Greenland", "West Greenland"]
         let files = trips.map { file("Expeditions/2027/\($0)/Internal/Field team/Photography/Equipment.md") }

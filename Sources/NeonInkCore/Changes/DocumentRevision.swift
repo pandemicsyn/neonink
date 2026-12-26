@@ -43,6 +43,19 @@ struct DocumentFileStat: Equatable {
         return Self(st, writeGeneration: generation(fd))
     }
 
+    /// The file at `url`, or nil when an in-place edit could go unnoticed. Pass `data` to also
+    /// require that the file holds exactly those bytes.
+    static func verifiable(at url: URL, holding data: Data? = nil) -> Self? {
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+        guard let file = read(fd), file.version.hasWriteGeneration else { return nil }
+        guard let data else { return file }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        guard let bytes = try? handle.readToEnd(), bytes == data, read(fd) == file else { return nil }
+        return file
+    }
+
     func matches(_ document: DocumentSnapshot) -> Bool {
         identity == document.filesystemIdentity && fileSize == document.item.fileSize && version == document.fileVersion
     }
@@ -357,13 +370,7 @@ public struct LibraryBaseline: Equatable, Codable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(libraryID, forKey: .libraryID)
-        let sorted = documents.values.sorted { lhs, rhs in
-            let cmp = lhs.documentID.relativePath.localizedStandardCompare(rhs.documentID.relativePath)
-            if cmp != .orderedSame {
-                return cmp == .orderedAscending
-            }
-            return lhs.documentID.relativePath < rhs.documentID.relativePath
-        }
+        let sorted = documents.values.sorted { $0.documentID.relativePath < $1.documentID.relativePath }
         try container.encode(sorted, forKey: .documents)
         if !unlistedFolders.isEmpty { try container.encode(unlistedFolders.sorted(), forKey: .unlistedFolders) }
         if !unlistedIdentities.isEmpty { try container.encode(unlistedIdentities, forKey: .unlistedIdentities) }

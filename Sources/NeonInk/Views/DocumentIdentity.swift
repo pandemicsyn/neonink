@@ -21,6 +21,22 @@ struct DocumentLocations {
         self.init(groups: catalog.values.map { $0.map(\.id) })
     }
 
+    /// Names only have to differ within a library, so leave the other libraries' entries alone.
+    /// Launch delivers one library at a time and would otherwise redo the whole catalog for each.
+    mutating func update(from old: [UUID: [DocumentItem]], to new: [UUID: [DocumentItem]]) {
+        for id in Set(old.keys).union(new.keys) where old[id] != new[id] {
+            for item in old[id] ?? [] {
+                distinct[item.id] = nil
+                needsExtension.remove(item.id)
+            }
+            stems[id] = nil
+            let fresh = DocumentLocations(groups: [(new[id] ?? []).map(\.id)])
+            stems.merge(fresh.stems) { $1 }
+            distinct.merge(fresh.distinct) { $1 }
+            needsExtension.formUnion(fresh.needsExtension)
+        }
+    }
+
     init(groups: [[DocumentID]]) {
         for items in groups {
             let groups = Dictionary(grouping: items) { Self.stem($0).lowercased() }

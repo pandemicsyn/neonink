@@ -376,6 +376,14 @@ final class MCPAccessStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.sharedLibraries()) { XCTAssertEqual($0 as? MCPAccessError, .invalidState) }
         XCTAssertThrowsError(try store.authorize(libraryID: lib.id, write: false)) { XCTAssertEqual($0 as? MCPAccessError, .invalidState) }
 
+        // A valid library list never vouches for a damaged file.
+        try saveLibraries([lib], to: stateURL)
+        XCTAssertNoThrow(try store.authorize(libraryID: lib.id, write: false))
+        var damaged = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: stateURL)) as? [String: Any])
+        damaged["libraryBaselines"] = "damaged"
+        try JSONSerialization.data(withJSONObject: damaged).write(to: stateURL, options: .atomic)
+        XCTAssertThrowsError(try store.authorize(libraryID: lib.id, write: false)) { XCTAssertEqual($0 as? MCPAccessError, .invalidState) }
+
         // Case E: Symlinked state.json
         let realState = workspace.appendingPathComponent("AppSupport/real-state.json", isDirectory: false)
         try saveLibraries([lib], to: realState)
