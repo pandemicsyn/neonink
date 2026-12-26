@@ -27,6 +27,8 @@ export const GET: APIRoute = () => {
 		'',
 		'Neon Ink keeps files on disk as the source of truth and never stores app state or caches inside user library folders. Readers can browse nested folders, edit Markdown in Live Preview or Source, preview standalone HTML files in an isolated sandbox, view Mermaid diagrams and 3D STL models, open Obsidian vaults in place, convert Bear backups, and customize light and dark theme pairs.',
 		'',
+		'Collect saves bookmarks, excerpts and articles as Markdown directly on the Mac without an API key. Readers can add their own Exa key to search from a passage, compare sources and insert citations. The research_web MCP tool requires separate permission to spend Exa credits for each library.',
+		'',
 		'AI agent access is optional and starts off. When enabled, Neon Ink runs a local Streamable HTTP MCP server (protocol revision 2026-07-28) with Keychain bearer tokens and per-library Off, Read Only, or Read & Write grants. Private notes and local drafts stay inaccessible over MCP; reviewers share comments in context, compare revisions, resolve threads, and hold human-only approval.',
 		'',
 		'## Product documentation',
