@@ -73,6 +73,65 @@ def _load_test_module():
 
 
 TEST_MOD = _load_test_module()
+swift_work = sys.modules["swift_work"]
+
+
+class HardwareBudgetTests(unittest.TestCase):
+    def test_build_plan(self):
+        # Logical CPUs, installed GiB and SwiftPM jobs by slot.
+        for cpus, gib, jobs in (
+            (None, None, (1,)), (1, 64, (1,)), (3, 64, (2,)),
+            (6, 24, (2, 2)), (8, 8, (2,)), (8, 16, (4,)), (8, 24, (3, 2)),
+            (10, 24, (3, 3)), (12, 64, (4, 4)), (16, 64, (5, 5)),
+            (24, 32, (4, 4)), (24, 48, (4, 4, 4)), (24, 64, (4, 4, 4, 4)),
+            (32, 128, (5, 4, 4, 4, 4)), (48, 128, (4,) * 8), (48, None, (2,)),
+        ):
+            with self.subTest(cpus=cpus, gib=gib), patch.dict(os.environ, NEONINK_BUILD_JOBS=""):
+                host = swift_work.Hardware(cpus, gib)
+                self.assertEqual(host.build_jobs(), jobs)
+                self.assertEqual(host.build_jobs(exclusive=True), (sum(jobs),))
+
+    def test_memory_detection_and_fallbacks(self):
+        for pages, size, expected in ((4194304, 16384, 64), (2097152, 4096, 8), (-1, -1, None), (0, 4096, None)):
+            with patch.object(os, "sysconf", side_effect=[pages, size]):
+                self.assertEqual(swift_work.physical_memory_gib(), expected)
+        with patch.object(os, "sysconf", side_effect=ValueError):
+            self.assertIsNone(swift_work.physical_memory_gib())
+        with patch.object(sys, "platform", "darwin"), patch.object(subprocess, "check_output") as probe:
+            probe.side_effect = [b"1\n", b"2\n", b"4\n", b"unknown", OSError(), subprocess.TimeoutExpired("sysctl", 1)]
+            self.assertEqual([swift_work.memory_pressure() for _ in range(6)], [False, True, True, False, False, False])
+        with patch.object(sys, "platform", "linux"), patch.object(subprocess, "check_output") as probe:
+            self.assertFalse(swift_work.memory_pressure())
+            probe.assert_not_called()
+
+    def test_overrides_must_fit_the_smallest_slot(self):
+        host = swift_work.Hardware(8, 24)
+        for override, jobs in (("1", (1, 1)), ("2", (2, 2)), ("3", (3,)), ("8", (8,))):
+            with patch.dict(os.environ, NEONINK_BUILD_JOBS=override):
+                self.assertEqual(host.build_jobs(), jobs)
+                self.assertEqual(host.build_jobs(exclusive=True), (int(override),))
+
+    def test_pressure_uses_the_smaller_share_and_rechecks_on_admission(self):
+        with tempfile.TemporaryDirectory() as cache, patch.dict(
+            os.environ, NEONINK_TOOL_CACHE_DIR=cache, NEONINK_BUILD_JOBS="",
+        ), patch.object(swift_work, "hardware", return_value=swift_work.Hardware(8, 24)):
+            with patch.object(swift_work, "memory_pressure", side_effect=[True, False]):
+                with swift_work.build_slot() as flags:
+                    self.assertEqual(flags, ("--jobs", "2"))
+                with swift_work.build_slot() as flags:
+                    self.assertEqual(flags, ("--jobs", "3"))
+
+    def test_xctest_workers_respect_memory_cpu_and_overrides(self):
+        for cpus, gib, pressure, expected in (
+            (1, 8, False, 1), (4, 64, False, 3), (8, 8, False, 2), (8, 16, False, 4),
+            (12, 64, False, 6), (24, 128, True, 2), (24, None, False, 2),
+        ):
+            with self.subTest(cpus=cpus, gib=gib), patch.dict(os.environ, NEONINK_TEST_WORKERS=""):
+                host = swift_work.Hardware(cpus, gib)
+                self.assertEqual(host.test_workers(pressure=pressure), expected)
+                os.environ["NEONINK_TEST_WORKERS"] = "7"
+                self.assertEqual(host.test_workers(pressure=pressure), 7)
+                self.assertEqual(host.test_workers(pressure=pressure, compiling=True), 7)
 
 
 class LocalCommandsTests(unittest.TestCase):
@@ -199,11 +258,16 @@ class LocalCommandsTests(unittest.TestCase):
             (2, 2, 2),
         )
 
-    def test_build_budget_and_override(self):
-        for cpus, expected, solo in ((1, 1, 1), (3, 2, 2), (6, 2, 4), (10, 3, 6), (12, 4, 8), (32, 4, 8)):
-            with patch.object(os, "cpu_count", return_value=cpus), patch.dict(os.environ, NEONINK_BUILD_JOBS=""):
-                self.assertEqual(TEST_MOD.build_flags(), ("--jobs", str(expected)))
-                self.assertEqual(TEST_MOD.build_flags(exclusive=True), ("--jobs", str(solo)))
+    def test_show_budget_skips_build(self):
+        result = self.run_cmd("build", "--show-budget", NEONINK_BUILD_JOBS=128, NEONINK_TEST_WORKERS=7)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Physical memory:", result.stdout)
+        self.assertIn("Concurrent builds: 1", result.stdout)
+        self.assertIn("SwiftPM jobs per build: 128", result.stdout)
+        self.assertIn("XCTest workers: 7", result.stdout)
+        self.assertFalse(self.invs())
+
+    def test_build_job_override(self):
         for bad in ("0", "-2", "many"):
             result = self.run_cmd("build", NEONINK_BUILD_JOBS=bad)
             self.assertNotEqual(result.returncode, 0)
@@ -233,7 +297,7 @@ class LocalCommandsTests(unittest.TestCase):
             "build unset /custom/toolchain", "test unset /custom/toolchain",
         ] * 2)
 
-    def launch_helper(self, name, *args, hold=False, jobs="", cpus=12):
+    def launch_helper(self, name, *args, hold=False, jobs="", cpus=12, gib=64, pressure=False, stdout=subprocess.DEVNULL):
         root = self.repo.parent / name
         (root / "script").mkdir(parents=True, exist_ok=True)
         script = root / "script" / args[0]
@@ -245,19 +309,22 @@ class LocalCommandsTests(unittest.TestCase):
             self.addCleanup(ready.unlink, missing_ok=True)
             fd = os.open(ready, os.O_RDWR)
             self.addCleanup(os.close, fd)
-        # Simulate the Mac mini or a small CI runner. Exercise real helpers
+        # Simulate hardware and memory pressure. Exercise real helpers
         # and file locks across processes with a stub Swift compiler.
         runner = f"""
 import os, runpy, sys
 os.cpu_count = lambda: {cpus}
 sys.argv = sys.argv[1:]
 sys.path.insert(0, os.path.dirname(os.path.realpath(sys.argv[0])))
+import swift_work
+swift_work.physical_memory_gib = lambda: {gib}
+swift_work.memory_pressure = lambda: {pressure}
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
         proc = subprocess.Popen(
             [sys.executable, "-c", runner, str(script), *args[1:]], cwd=self.cwd,
             env=self.make_env(NEONINK_BUILD_JOBS=jobs, STUB_BUILD_READY=ready if hold else ""),
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            stdout=stdout, stderr=subprocess.PIPE,
         )
         self.addCleanup(proc.stderr.close)
         self.addCleanup(lambda: (proc.terminate(), proc.wait(timeout=5)) if proc.poll() is None else None)
@@ -298,6 +365,73 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         self.assertEqual(same.wait(timeout=5), 0)
         self.assertEqual(self.invs()[-1], (str(self.repo), "swift", "test --skip-build"))
 
+    def test_larger_mac_admits_four_and_reuses_any_free_slot(self):
+        builds = []
+        for i in range(4):
+            proc, fd = self.launch_helper(f"large-{i}", "build", cpus=24, hold=True)
+            builds.append((proc, self.build_started(fd)))
+        fifth = self.launch_helper("large-queued", "build", cpus=24)
+        self.assert_waiting(fifth)
+        self.assertEqual(len(self.invs()), 4)
+        self.stop_build(*builds.pop(2))
+        self.assertEqual(fifth.wait(timeout=5), 0)
+        self.assertEqual([args for _, _, args in self.invs()], ["build --jobs 4 -Xswiftc -warnings-as-errors"] * 5)
+        for proc, pid in builds:
+            self.assertIsNone(proc.poll())
+            self.stop_build(proc, pid)
+
+    def test_full_suite_leaves_room_for_another_checkout_building(self):
+        self.make_bundles()
+        self.make_test_sources()
+
+        def run_suite():
+            with tempfile.TemporaryFile() as log:
+                proc = self.launch_helper("repo", "test", "--skip-build", stdout=log)
+                self.assertEqual(proc.wait(timeout=5), 0)
+                log.seek(0)
+                return log.read()
+
+        build, fd = self.launch_helper("busy-compiler", "build", hold=True)
+        pid = self.build_started(fd)
+        self.assertIn(b"max 4 active", run_suite())
+        self.stop_build(build, pid)
+        self.assertIn(b"max 6 active", run_suite())
+
+    def test_odd_budget_follows_the_acquired_slot(self):
+        first, fd = self.launch_helper("odd-first", "build", cpus=8, gib=24, hold=True)
+        pid = self.build_started(fd)
+        second, fd = self.launch_helper("odd-second", "test", cpus=8, gib=24, hold=True)
+        other_pid = self.build_started(fd)
+        self.stop_build(first, pid)
+        third = self.launch_helper("odd-third", "build", cpus=8, gib=24)
+        self.assertEqual(third.wait(timeout=5), 0)
+        self.assertEqual([cmd for _, _, cmd in self.invs()], [
+            "build --jobs 3 -Xswiftc -warnings-as-errors",
+            BUILD_ARGS.replace("--jobs 3", "--jobs 2"),
+            "build --jobs 3 -Xswiftc -warnings-as-errors",
+        ])
+        self.stop_build(second, other_pid)
+
+    def test_memory_pressure_drains_active_builds_and_normal_concurrency_resumes(self):
+        def start(name):
+            proc, fd = self.launch_helper(name, "build", cpus=24, hold=True)
+            return proc, self.build_started(fd)
+
+        first, second = start("busy-first"), start("busy-second")
+        under_pressure, fd = self.launch_helper("busy-next", "build", cpus=24, hold=True, pressure=True)
+        self.assert_waiting(under_pressure)
+        later, later_fd = self.launch_helper("busy-later", "build", cpus=24, hold=True)
+        self.assert_waiting(later, b"build queue")
+        self.stop_build(*first)
+        self.stop_build(*second)
+        pid = self.build_started(fd)
+        self.assertEqual(len(self.invs()), 3)
+        self.stop_build(under_pressure, pid)
+        later_pid = self.build_started(later_fd)
+        another = start("busy-recovered")
+        self.stop_build(later, later_pid)
+        self.stop_build(*another)
+
     def test_exclusive_build_drains_both_slots_and_blocks_new_arrivals(self):
         for prefix, jobs, args in (("env", "8", []), ("flag", "", ["-j", "6"])):
             first, fd = self.launch_helper(prefix + "-first", "build", jobs="3", hold=True)
@@ -320,13 +454,15 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             )
 
     def test_small_runner_keeps_one_build(self):
-        first, fd = self.launch_helper("small-first", "build", cpus=3, hold=True)
-        pid = self.build_started(fd)
-        other = self.launch_helper("small-second", "build", cpus=3)
-        self.assert_waiting(other)
-        self.stop_build(first, pid)
-        self.assertEqual(other.wait(timeout=5), 0)
-        self.assertEqual([args for _, _, args in self.invs()], ["build --jobs 2 -Xswiftc -warnings-as-errors"] * 2)
+        for cpus, gib in ((3, 64), (12, 8)):
+            first, fd = self.launch_helper(f"small-first-{cpus}", "build", cpus=cpus, gib=gib, hold=True)
+            pid = self.build_started(fd)
+            other = self.launch_helper(f"small-second-{cpus}", "build", cpus=cpus, gib=gib)
+            self.assert_waiting(other)
+            self.stop_build(first, pid)
+            self.assertEqual(other.wait(timeout=5), 0)
+            expected = "build --jobs 2 -Xswiftc -warnings-as-errors"
+            self.assertEqual([args for _, _, args in self.invs()[-2:]], [expected] * 2)
 
     def test_old_exclusive_lock_and_cancelled_waiter(self):
         cache = self.repo.parent / "cache"

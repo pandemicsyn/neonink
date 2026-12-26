@@ -14,7 +14,7 @@ import tempfile
 
 import appcast
 from appcast import BUNDLE_ID, REPO
-from swift_work import build_flags, checkout_lock, slot, swift_environment
+from swift_work import build_slot, checkout_lock, swift_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 ICONS_DIR = Path("Sources/NeonInk/AppIcons")
@@ -185,9 +185,9 @@ def promote_artifacts(output, *files):
 
 
 def build_app(stage, version, commit, identity):
-    flags = [*BUILD_FLAGS, *build_flags(exclusive=True)]
     with checkout_lock(ROOT):
-        with slot("build", exclusive=True):
+        with build_slot(exclusive=True) as jobs:
+            flags = [*BUILD_FLAGS, *jobs]
             run("swift", "build", *flags, "--product", "NeonInk")
             run("swift", "build", *flags, "--product", "NeonInkCLI")
             binary_dir = Path(read("swift", "build", *flags, "--show-bin-path"))
