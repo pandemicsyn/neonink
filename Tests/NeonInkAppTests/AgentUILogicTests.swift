@@ -301,7 +301,8 @@ final class AgentUILogicTests: XCTestCase {
         XCTAssertTrue(AppLifecyclePolicy.shouldReopenMainWindow(hasVisibleWindows: false))
         XCTAssertFalse(AppLifecyclePolicy.shouldReopenMainWindow(hasVisibleWindows: true))
 
-        XCTAssertEqual(NeonInkSettingsTab.allCases, [.reading, .appearance, .privacy, .agents])
+        XCTAssertEqual(NeonInkSettingsTab.allCases, [.reading, .appearance, .privacy, .agents, .research])
+        XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("Exa budget") }, [.research])
         XCTAssertEqual(NeonInkSettingsTab.privacy.title, "Privacy")
         for alias in ["General", "icon", "app icon", "themes"] {
             XCTAssertEqual(NeonInkSettingsTab.fromLaunchArgument(alias), .appearance)

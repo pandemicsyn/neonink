@@ -454,6 +454,7 @@ extension AppStore {
     /// loaded document, `ReviewInboxStore` record, or monitor baseline from the old root can persist.
     func clearStaleStateAfterCleanRootReplacement(for libraryID: UUID, restartMonitor: Bool, queueAlreadyReset: Bool = false) {
         guard let index = libraries.firstIndex(where: { $0.id == libraryID }) else { return }
+        try? researchService.setEnabled(false, for: libraryID)
         clearBlockedMismatchedRootState(for: libraryID)
         libraries[index].pendingReviewReset = queueAlreadyReset ? .inboxOnly : .queueAndInbox
         cleanReplacementResetState[libraryID] = .needsReviewResetAndBaseline

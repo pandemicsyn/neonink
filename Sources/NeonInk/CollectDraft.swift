@@ -171,7 +171,7 @@ final class CollectDraft: Identifiable {
                     result = try await service.preview(url: url, libraryID: libraryID)
                 }
                 guard !Task.isCancelled else { return }
-                guard chosen != .exa || result.url == url, NativeArticleExtractor.isEligiblePublicURL(result.url) else { throw URLError(.badURL) }
+                guard NativeArticleExtractor.isEligiblePublicURL(result.url) else { throw URLError(.badURL) }
                 show(result)
                 if chosen == .native && article == nil {
                     notice = "The full article isn’t available."

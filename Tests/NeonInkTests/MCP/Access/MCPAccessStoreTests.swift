@@ -47,6 +47,28 @@ final class MCPAccessStoreTests: XCTestCase {
 
     // MARK: - 1. Defaults & Wire Contract
 
+    func testSharingIdentityChangesOnlyWhenSharingEnds() throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json")
+        let store = MCPAccessStore(stateURL: stateURL)
+        let root = workspace.appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: LibraryFileSystem.canonicalDirectoryURL(for: root).path)
+        try saveLibraries([library], to: stateURL)
+        try store.setAccessLevel(.readOnly, for: library.id)
+        let original = try XCTUnwrap(store.sharingID(for: library.id))
+        try store.setAccessLevel(.readWrite, for: library.id)
+        XCTAssertEqual(try store.sharingID(for: library.id), original)
+        try store.setAccessLevel(.off, for: library.id)
+        XCTAssertNil(try store.sharingID(for: library.id))
+        try store.setAccessLevel(.readOnly, for: library.id)
+        let renewed = try XCTUnwrap(store.sharingID(for: library.id))
+        XCTAssertNotEqual(renewed, original)
+        try store.resetAllGrants()
+        XCTAssertNil(try store.sharingID(for: library.id))
+    }
+
     func testNoGrantsByDefaultAndAbsentStateFiles() throws {
         let workspace = try makeTempDirectory(prefix: "MCPDefaults")
         defer { try? FileManager.default.removeItem(at: workspace) }

@@ -11,6 +11,7 @@ private struct PersistedMCPAccessGrant: Codable, Equatable, Sendable {
     var boundSystemNumber: UInt64
     var boundFileNumber: UInt64
     var updatedAt: Date
+    var sharingID: UUID?
 }
 
 private struct PersistedMCPAccessFile: Codable, Equatable, Sendable {
@@ -149,6 +150,13 @@ public struct MCPAccessStore: Sendable {
         return grant.level
     }
 
+    /// Identify one continuous sharing period, including grants written before
+    /// sharing IDs existed. A revoke and re-share always creates a fresh ID.
+    package func sharingID(for id: UUID) throws -> UUID? {
+        guard let grant = try loadGrants()[id] else { return nil }
+        return grant.sharingID ?? grant.libraryID
+    }
+
     // MARK: - App Grant Management APIs
 
     /// Explicitly sets a library's MCP access level to `.off`, `.readOnly`, or `.readWrite`.
@@ -201,7 +209,8 @@ public struct MCPAccessStore: Sendable {
             boundCanonicalRootPath: verifiedRoot.canonicalRootPath,
             boundSystemNumber: verifiedRoot.identity.systemNumber,
             boundFileNumber: verifiedRoot.identity.fileNumber,
-            updatedAt: Date()
+            updatedAt: Date(),
+            sharingID: grants[libraryID].map { $0.sharingID ?? $0.libraryID } ?? UUID()
         )
         try saveGrants(grants)
     }

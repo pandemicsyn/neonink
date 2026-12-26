@@ -12,12 +12,14 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
     case appearance
     case privacy
     case agents
+    case research
 
     var title: String {
         switch self {
         case .reading: "Reading"
         case .appearance: "Appearance"
         case .privacy: "Privacy"
+        case .research: "Research"
         case .agents: "Agents"
         }
     }
@@ -27,6 +29,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
         case .reading: "book"
         case .appearance: "paintpalette"
         case .privacy: "hand.raised"
+        case .research: "globe"
         case .agents: "dot.radiowaves.left.and.right"
         }
     }
@@ -36,6 +39,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
         case .reading: "font typography typeface text size line spacing measure column width"
         case .appearance: "General Dock app icon themes light dark system colors palette import export landscape background empty reader motion speed light animated still plain aurora"
         case .privacy: "Sentry share diagnostics crashes errors render timings JavaScript HTML files reports previews scripts"
+        case .research: "Exa key web search Collect credits spending budget monthly limit libraries"
         case .agents: "MCP server URL token replace port connect app access permissions libraries sharing exclusions reset"
         }
     }
@@ -50,6 +54,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
         case "reading", "typography": .reading
         case "appearance", "themes", "general", "icon", "app icon": .appearance
         case "privacy", "html", "reports", "privacy & reports": .privacy
+        case "research", "exa": .research
         case "agents", "agent", "mcp": .agents
         default: nil
         }

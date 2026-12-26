@@ -136,21 +136,23 @@ Select a claim in a migration plan, find the original documentation and cite it 
 ### Collect a web page as Markdown
 
 - [x] Paste a URL into Collect and extract the article directly from the original page on your Mac. Native extraction works without an account or API key.
-- [ ] When [Exa](https://exa.ai/) is enabled for the destination library, use it by default for eligible public URLs. Show which service will receive the URL and let the reader choose native extraction before sending it. Fall back to native extraction if Exa is unavailable, the budget is exhausted or the content cannot be saved under Exa’s terms.
+- [x] When [Exa](https://exa.ai/) is enabled for the destination library, use it by default for eligible public URLs. Show which service will receive the URL and let the reader choose native extraction before sending it. Fall back to native extraction if Exa is unavailable, the budget is exhausted or the content cannot be saved under Exa’s terms.
 - [x] Preview the result, choose a folder and tags, then save a bookmark, selected excerpts or a full article where permitted. Preserve the source URL, available author and publication date, headings, links and code blocks in ordinary Markdown.
 
 ### Find evidence for a passage
 
-- [ ] Enable Exa per library with your own API key stored in macOS Keychain. Connect directly from the Mac without requiring a Neon Ink account or a separate language model.
+- [x] Enable Exa per library with your own API key stored in macOS Keychain. Connect directly from the Mac without requiring a Neon Ink account or a separate language model.
 - [ ] Run a semantic web search on demand from a selected passage. Let the reader review and edit the exact query before sending it. Leave surrounding text and private annotations out of the request.
 - [ ] Show relevant excerpts, source links, publishers and dates in a research inspector when available. Compare primary sources and opposing views, insert a Markdown citation or open a result in Collect without losing the original reading position.
-- [ ] Show estimated usage and let people set a monthly budget. Pause paid requests when the local estimate reaches the limit. Keep usage, caches and research history outside library folders.
+- [x] Show estimated usage and let people set a monthly budget. Pause paid requests when the local estimate reaches the limit. Keep usage, caches and research history outside library folders.
 
 ### Research with an agent
 
 - [ ] Require separate permission for agents to spend research credits through MCP. An authorized agent can research a question on request and, with library write access, save sources or submit a cited revision to the Inbox.
 
 **Native Collect in the source build** passed `script/verify`. The [article tests](Tests/NeonInkKitTests/NativeArticleTests.swift) cover static HTML and safe Markdown. The [Collect tests](Tests/NeonInkAppTests/CollectTests.swift) cover excerpts, bookmarks, retries, name conflicts and preserving an open draft.
+
+**Exa previews and spending controls in the source build** passed `script/verify`. [Provider tests](Tests/NeonInkKitTests/ExaResearchTests.swift) use sample responses and a test key store. A live paid request remains unverified.
 
 **Ready when** someone can save an article without an API key, then enable Exa for one library, search from a passage and cite a primary source. Collect defaults to Exa in that library and still saves a permitted article natively if the budget runs out. Saved notes reopen offline after the key is removed. An agent with only library access cannot spend research credits.
 

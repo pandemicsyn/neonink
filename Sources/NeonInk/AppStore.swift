@@ -114,7 +114,15 @@ public final class AppStore {
 
     var choosingFolderParent = false
     let noteDrafts: NoteDrafts
-    var collectDependencies = CollectDependencies()
+    @ObservationIgnored lazy var collectDependencies = CollectDependencies(research: researchService) { [weak self] id in
+        guard let self else { return .unavailable }
+        let service = researchService
+        guard !service.storageFailed, !service.changingKey else { return .unavailable }
+        guard service.enabled(for: id), service.hasKey else { return .off }
+        if service.estimatedMills >= service.limitCents * 10 { return .budgetReached }
+        return canUseExa(for: id) ? .available : .unavailable
+    }
+
     var collectDraft: CollectDraft? {
         didSet { if oldValue !== collectDraft { oldValue?.cancel() } }
     }
@@ -279,6 +287,7 @@ public final class AppStore {
 
     // MARK: - M3 MCP Access & Library Sharing UI State
 
+    @ObservationIgnored lazy var researchService = makeResearchService()
     @ObservationIgnored lazy var agentServer = AgentServerModel(store: self)
     @ObservationIgnored var lastSharedCatalog: [MCPSharedLibrarySummary] = []
 
@@ -2632,6 +2641,7 @@ public final class AppStore {
         }
 
         discardFavorites(in: id)
+        try? researchService.setEnabled(false, for: id)
         libraries = candidateLibraries
         documentsByLibrary[id] = nil
         folderTreesByLibrary[id] = nil

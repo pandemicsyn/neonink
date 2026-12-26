@@ -208,7 +208,7 @@ final class MCPRegisteredRootIdentityTests: XCTestCase {
 
     // MARK: - 3. Matching Root, Sanitized Output, Grant Schema & Grant Dev/Ino Checks
 
-    func testMatchingRootIdentityAuthorizesWithSanitizedOutputUnchangedSchemaAndGrantChecks() throws {
+    func testMatchingRootIdentityAuthorizesWithSanitizedOutputAndGrantChecks() throws {
         let workspace = try makeTempDirectory(prefix: "MCPMatchingRoot")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
@@ -260,12 +260,13 @@ final class MCPRegisteredRootIdentityTests: XCTestCase {
         XCTAssertNil(shared[0].lastDocumentPath)
         XCTAssertTrue(shared[0].readingPositions.isEmpty)
 
-        // Verify persisted access.json keeps schema v1 with no new grant identity fields.
+        // Schema v1 keeps root details unchanged. Only the local grant carries a sharing period ID.
         let rawGrantData = try Data(contentsOf: store.accessFileURL)
         let rawJSON = try XCTUnwrap(try JSONSerialization.jsonObject(with: rawGrantData) as? [String: Any])
         XCTAssertEqual((rawJSON["schemaVersion"] as? NSNumber)?.intValue, 1)
         let grantsDict = try XCTUnwrap(rawJSON["grants"] as? [String: Any])
         let entry = try XCTUnwrap(grantsDict[library.id.uuidString] as? [String: Any])
+        XCTAssertEqual(entry["sharingID"] as? String, try store.sharingID(for: library.id)?.uuidString)
         XCTAssertEqual(
             Set(entry.keys),
             [
@@ -275,6 +276,7 @@ final class MCPRegisteredRootIdentityTests: XCTestCase {
                 "boundCanonicalRootPath",
                 "boundSystemNumber",
                 "boundFileNumber",
+                "sharingID",
                 "updatedAt"
             ]
         )

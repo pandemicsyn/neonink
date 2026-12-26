@@ -127,6 +127,7 @@ public extension AppStore {
                 for: libraryID,
                 matching: level == .off ? nil : liveTargetLibrary
             )
+            if level == .off { try? researchService.setAgents(false, for: libraryID) }
             if level != .off {
                 clearBlockedMismatchedRootState(for: libraryID)
             }
@@ -172,6 +173,7 @@ public extension AppStore {
     func resetAllMCPAccessGrants() -> Bool {
         do {
             try mcpAccessStore.resetAllGrants()
+            for library in libraries { try? researchService.setAgents(false, for: library.id) }
             mcpAccessStoreError = nil
             mcpAccessStoreErrorMessage = nil
             refreshMCPAccessState()
@@ -221,6 +223,7 @@ public extension AppStore {
 
 extension AppStore {
     func prepareRevokeMCPAccess(for id: UUID) -> MCPRevocationOutcome {
+        try? researchService.setAgents(false, for: id)
         do {
             let hadGrant = try mcpAccessStore.revokeAccess(for: id)
             return .revoked(hadConfiguredGrant: hadGrant)
