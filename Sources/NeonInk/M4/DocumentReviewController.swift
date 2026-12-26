@@ -22,7 +22,7 @@ public final class DocumentReviewController {
     public private(set) var state: ReviewInspectorState = .empty
     public var comparison: ReviewBaselineSheet?
     private(set) var undoableHighlight: ReviewAnnotationTarget?
-    @ObservationIgnored private var draftHighlight: PassageHighlight?
+    @ObservationIgnored private var draftAnchor: TextQuoteAnchor?
 
     func dismissHighlightReceipt() { undoableHighlight = nil }
 
@@ -387,7 +387,7 @@ public final class DocumentReviewController {
             activeDocumentKey = DocumentReviewFormatting.documentKey(for: docID)
             refreshGeneration &+= 1
             activeRevisionToken = nil
-            draftHighlight = nil
+            draftAnchor = nil
             invalidateHighlightSync()
             lastVerifiedDiskRevision = nil
             resolutionSurface = nil
@@ -404,7 +404,7 @@ public final class DocumentReviewController {
         let previousRevision = activeRevisionToken?.revision
         if previousRevision != nil && previousRevision != loaded.contentRevision {
             activeRevisionToken = nil
-            draftHighlight = nil
+            draftAnchor = nil
             publishedSurfacePending = false
             awaitingRenderedMarkdownRefresh = false
             invalidateHighlightSync()
@@ -833,7 +833,7 @@ public final class DocumentReviewController {
 
     private func resetSessionState(cancelActiveRefreshTask: Bool) {
         undoableHighlight = nil
-        draftHighlight = nil
+        draftAnchor = nil
         sessionGeneration &+= 1
         refreshGeneration &+= 1
         highlightGeneration &+= 1
@@ -903,7 +903,6 @@ public final class DocumentReviewController {
 
         case .surfaceReset(let generation, _):
             invalidateHighlightSync()
-            draftHighlight = nil
             pruneTrackedSelections(olderThanOrEqualTo: generation)
             resolutionSurface = nil
             lastAppliedHighlights = []
@@ -1962,12 +1961,9 @@ public final class DocumentReviewController {
     }
 
     func markDraftQuote(_ anchor: TextQuoteAnchor?) {
+        draftAnchor = anchor
         guard let store, let loaded = store.loadedDocument else { return }
         let surface = DocumentReviewFormatting.expectedPassageSurface(presentationMode: store.presentationMode, format: loaded.format)
-        if let anchor, anchor.anchoredRevision == loaded.contentRevision, let surface,
-           DocumentReviewFormatting.anchorSurface(for: surface) == anchor.surface {
-            draftHighlight = PassageHighlight(id: "draft-original", utf16Range: anchor.utf16Range, role: .activeSelection, isEmphasized: true)
-        } else { draftHighlight = nil }
         syncHighlightsIfReady(store: store, loaded: loaded, expectedSurface: surface)
     }
 
@@ -2182,10 +2178,13 @@ public final class DocumentReviewController {
         }
     }
 
-    private func buildHighlights() -> [PassageHighlight] {
+    private func buildHighlights(for loaded: LoadedDocument, surface: PassageSurfaceKind) -> [PassageHighlight] {
         var highlights: [PassageHighlight] = []
         highlights.reserveCapacity(cachedPrivateNotes.count + cachedSharedThreads.count)
-        if let draftHighlight { highlights.append(draftHighlight) }
+        if let anchor = draftAnchor, anchor.anchoredRevision == loaded.contentRevision,
+           DocumentReviewFormatting.anchorSurface(for: surface) == anchor.surface {
+            highlights.append(PassageHighlight(id: "draft-original", utf16Range: anchor.utf16Range, role: .activeSelection, isEmphasized: true))
+        }
 
         for note in cachedPrivateNotes {
             let target = ReviewAnnotationTarget(id: note.id, kind: .privateNote)
@@ -2282,7 +2281,7 @@ public final class DocumentReviewController {
         }
 
         let passageGeneration = bridge.documentGeneration
-        let highlights = buildHighlights()
+        let highlights = buildHighlights(for: loaded, surface: expectedSurface)
         invalidateHighlightSync()
         if highlights.isEmpty && bridge.persistentHighlights.isEmpty {
             lastAppliedHighlights = []

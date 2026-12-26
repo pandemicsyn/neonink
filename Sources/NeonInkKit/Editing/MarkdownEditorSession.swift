@@ -1480,10 +1480,19 @@ public final class MarkdownEditorSession {
 
     private func performExternalRenames(_ renames: [DocumentID: DocumentID]) async -> Bool {
         let activeOldID = activeDocument?.documentID
-        // Reconciliation can include unrelated HTML moves. Validate the editor's
-        // destination before the store moves any records in this batch.
+        // Keep the active draft and every move into its occupied slot in place.
         if let activeOldID, let destination = renames[activeOldID],
            case .failure = MarkdownEditorDiskIO.validateRelativeMarkdownPath(destination.relativePath) {
+            let incoming = Dictionary(grouping: renames, by: \.value)
+            var independent = renames
+            var blocked = [activeOldID]
+            while let source = blocked.popLast() {
+                guard independent.removeValue(forKey: source) != nil else { continue }
+                blocked.append(contentsOf: incoming[source]?.map(\.key) ?? [])
+            }
+            if !independent.isEmpty {
+                _ = await performExternalRenames(independent)
+            }
             return false
         }
         let myGeneration = sessionGeneration

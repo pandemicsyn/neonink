@@ -374,6 +374,9 @@ def run_jobs(jobs: list[Job], root: Path, xctest_workers: int) -> int:
                         totals = parse_xctest_totals(text)
                         if totals is None:
                             parsed_all = False
+                            if "-XCTest" in res.job.cmd:
+                                print(f"FAIL {res.job.label} missing XCTest summary", file=sys.stderr)
+                                empty_shard = True
                             continue
                         # XCTest exits successfully for an unmatched suite filter.
                         # Unfiltered bundles may legitimately contain only Swift Testing.

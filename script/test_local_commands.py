@@ -249,6 +249,14 @@ class LocalCommandsTests(unittest.TestCase):
             finally:
                 extra.unlink()
 
+    def test_missing_filtered_summary_fails_even_when_xctest_exits_successfully(self):
+        self.make_bundles()
+        self.make_test_sources()
+        res = self.run_cmd("test", "--skip-build", "--workers", "4", STUB_CORE_OUT="Test Suite started")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("missing XCTest summary", res.stderr)
+        self.assertNotIn("PASS NeonInkTests", res.stdout)
+
     def test_empty_filtered_shard_fails_even_when_xctest_exits_successfully(self):
         self.make_bundles()
         self.make_test_sources()

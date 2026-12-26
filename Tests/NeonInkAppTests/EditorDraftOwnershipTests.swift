@@ -79,6 +79,23 @@ final class EditorDraftOwnershipTests: XCTestCase {
         XCTAssertEqual(preserved?.editedText, "Private")
     }
 
+    func testUnsupportedActiveMoveAllowsIndependentDraftRelocation() async throws {
+        let (editor, id, library) = try await openEditor()
+        func doc(_ path: String) -> DocumentID { DocumentID(libraryID: library.id, relativePath: path) }
+        editor.updateText("Mine")
+        let flushed = await editor.flushDraft()
+        XCTAssertTrue(flushed)
+        for name in ["b.md", "incoming.md"] {
+            try await editor.draftStore.save(EditorDraft(documentID: doc(name), baseRawData: Data("Original".utf8), editedText: name, version: 1))
+        }
+        let moved = await editor.handleExternalRenames([id: doc("bad\tname.md"), doc("incoming.md"): id, doc("b.md"): doc("c.md")])
+        XCTAssertFalse(moved)
+        for (path, expected) in [("a.md", "Mine"), ("incoming.md", "incoming.md"), ("c.md", "b.md")] {
+            let saved = await editor.draftStore.loadDraft(for: doc(path))
+            XCTAssertEqual(saved?.editedText, expected)
+        }
+    }
+
     func testInvalidRenameNeverMovesRecoveryBeforeValidation() async throws {
         let (editor, id, _) = try await openEditor()
         editor.updateText("Mine")
