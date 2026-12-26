@@ -279,6 +279,7 @@ public final class AppStore {
 
     // MARK: - M3 MCP Access & Library Sharing UI State
 
+    @ObservationIgnored lazy var researchService = makeResearchService()
     @ObservationIgnored lazy var agentServer = AgentServerModel(store: self)
     @ObservationIgnored var lastSharedCatalog: [MCPSharedLibrarySummary] = []
 
@@ -2632,6 +2633,7 @@ public final class AppStore {
         }
 
         discardFavorites(in: id)
+        try? researchService.setEnabled(false, for: id)
         libraries = candidateLibraries
         documentsByLibrary[id] = nil
         folderTreesByLibrary[id] = nil

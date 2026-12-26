@@ -1,0 +1,141 @@
+import NeonInkCore
+import NeonInkKit
+import SwiftUI
+
+struct ResearchSettingsView: View {
+    let store: AppStore
+    @State private var key = ""
+    @State private var limit = ""
+    @State private var message: String?
+
+    private var service: ExaResearchService { store.researchService }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Text("Research").font(.title2.bold())
+                Text("Search the web from a passage or preview a page in Collect. Exa receives the search you send or the public web address you choose. Collect also works on your Mac without a key.")
+                    .foregroundStyle(.secondary)
+                if service.storageFailed {
+                    Text(ExaError.storage.localizedDescription).foregroundStyle(.red)
+                } else if let message {
+                    Text(message).foregroundStyle(.red)
+                }
+                card("Exa API key") {
+                    if service.hasKey || service.storageFailed {
+                        HStack {
+                            Label(service.hasKey ? "Saved in Keychain" : "Key status unknown", systemImage: "key")
+                            Spacer()
+                            Button("Remove Key", role: .destructive) { changeKey(nil) }
+                        }
+                        detail("Removing the key turns off Exa for all libraries. Saved notes stay on your Mac.")
+                    } else {
+                        HStack {
+                            SecureField("Paste your Exa API key", text: $key)
+                                .onSubmit { if !key.isEmpty { changeKey(key) } }
+                            Button("Save in Keychain") { changeKey(key) }.disabled(key.isEmpty)
+                        }
+                        Link("Get a key from Exa", destination: URL(string: "https://dashboard.exa.ai/api-keys")!)
+                    }
+                }.disabled(service.changingKey)
+                card("Monthly spending") {
+                    HStack {
+                        TextField("Limit in US dollars", text: $limit)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 260)
+                            .onSubmit(saveLimit)
+                        Button("Apply", action: saveLimit)
+                    }
+                    TimelineView(.periodic(from: .now, by: 60)) { _ in
+                        let spent = Double(service.estimatedMills) / 1000
+                        let budget = Double(service.limitCents) / 100
+                        ProgressView(value: min(spent, budget), total: max(budget, 0.01)) {
+                            Text("\(spent.formatted(.currency(code: "USD").precision(.fractionLength(3)))) estimated of \(budget.formatted(.currency(code: "USD")))")
+                        }
+                        if spent >= budget { Text("Paid requests are paused.").fontWeight(.medium) }
+                    }
+                    detail("This Mac shares one limit across libraries and agents. Searches count as $0.007 and previews as $0.001, even if a request fails. Estimates reset on the first of each month (UTC). Exa’s bill may differ.")
+                }.disabled(service.storageFailed)
+                card("Libraries") {
+                    if store.libraries.isEmpty { detail("Add a library to choose where to use Exa.") }
+                    else if !service.hasKey { detail("Save a key first, then turn on Exa for each library you choose.") }
+                    ForEach(store.libraries) { library in
+                        libraryRow(library)
+                        if library.id != store.libraries.last?.id { Divider() }
+                    }
+                }.disabled(!service.hasKey || service.changingKey || service.storageFailed)
+            }.padding(24)
+        }
+        .onAppear { resetLimit() }
+        .onDisappear { key = "" }
+    }
+
+    @ViewBuilder
+    private func libraryRow(_ library: LibraryRecord) -> some View {
+        let id = library.id
+        Toggle(isOn: Binding(get: { service.enabled(for: id) }, set: { value in
+            apply { try service.setEnabled(value, for: id) }
+        })) {
+            VStack(alignment: .leading) {
+                Text("Use Exa in \(library.displayName)").fontWeight(.medium)
+                detail(library.rootPath)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.toggleStyle(.switch)
+        if service.enabled(for: id) {
+            let shared = store.mcpAccessLevel(for: id) != .off
+            Toggle("Let agents spend my Exa credits", isOn: Binding(get: { service.agentsEnabled(for: id) }, set: { value in
+                apply { try service.setAgents(value, for: id) }
+            }))
+            .accessibilityLabel("Let agents spend my Exa credits in \(library.displayName)")
+            .disabled(!shared && !service.agentsEnabled(for: id))
+            detail(shared ? "Any connected agent with access to this library can spend your credits on searches. Saving notes still requires write access." : "Share this library in Agents before allowing agents to search.")
+        }
+    }
+
+    private func card(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 10, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
+        }
+    }
+
+    private func detail(_ text: String) -> some View {
+        Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func apply(_ action: () throws -> Void) {
+        do {
+            try action()
+            message = nil
+        } catch { message = error.localizedDescription }
+    }
+
+    private func changeKey(_ value: String?) {
+        key = ""
+        Task {
+            do {
+                try await service.replaceKey(with: value)
+                message = nil
+            } catch { message = error.localizedDescription }
+        }
+    }
+
+    private func resetLimit() {
+        limit = (Double(service.limitCents) / 100).formatted(.number.grouping(.never).precision(.fractionLength(2)))
+    }
+
+    private func saveLimit() {
+        let normalized = limit.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: ".")
+        guard normalized.wholeMatch(of: /[0-9]{1,5}(\.[0-9]{1,2})?/) != nil,
+              let dollars = Double(normalized), dollars <= 10000 else {
+            message = "Enter an amount from 0 to 10,000 with up to two decimal places."
+            return
+        }
+        apply { try service.setLimit(cents: Int((dollars * 100).rounded())) }
+        resetLimit()
+    }
+}

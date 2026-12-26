@@ -215,6 +215,7 @@ final class AgentServerModel {
 
     private func stopListening() async {
         generation += 1
+        if isRunning { store?.researchService.invalidateAgentRequests() }
         isRunning = false
         activeSubscriptions = 0
         if let stopping {
