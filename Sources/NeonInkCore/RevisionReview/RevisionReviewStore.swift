@@ -347,7 +347,7 @@ public actor RevisionReviewStore {
             return nil
         }
 
-        switch storage.readVerifiedSnapshotText(snapshot) {
+        switch readSnapshot(snapshot) {
         case .success(let verified):
             return RevisionBaselineSnapshot(
                 metadata: baseline.metadata(for: documentID),
@@ -429,7 +429,7 @@ public actor RevisionReviewStore {
             )
         }
 
-        switch storage.readVerifiedSnapshotText(snapshot) {
+        switch readSnapshot(snapshot) {
         case .success(let verified):
             let diff = DocumentDiffEngine.diff(
                 prior: verified,
@@ -737,6 +737,21 @@ public actor RevisionReviewStore {
     /// Convenience Boolean check equivalent to `currentApprovalStatus(for:).isApproved`.
     public func isRevisionApproved(for reviewState: ReviewDocumentState) -> Bool {
         currentApprovalStatus(for: reviewState).isApproved
+    }
+
+    /// Reconciliation needs the generation of deleted records, but never the
+    /// retained text. Approval decisions still go through currentApprovalStatus.
+    package struct ReconciliationMetadata: Sendable {
+        package let isDeleted: Bool
+        package let latestAuthority: DocumentRevisionAuthority?
+    }
+
+    package func reconciliationMetadata(for documentID: DocumentID) -> ReconciliationMetadata? {
+        let key = state.libraryKey(for: documentID.libraryID)
+        guard let record = state.libraries[key]?.documents[documentID.relativePath] else { return nil }
+        let authorities = [record.lastObservedAuthority, record.approval?.authority, record.baseline?.authority]
+        let latest = authorities.compactMap { $0 }.max { $0.revisionGeneration < $1.revisionGeneration }
+        return ReconciliationMetadata(isDeleted: record.isDeleted, latestAuthority: latest)
     }
 
     /// Returns a combined read-only view of the document's pinned baseline and current approval status.
@@ -1480,6 +1495,13 @@ public actor RevisionReviewStore {
         return expiredFiles
     }
 
+    private(set) var snapshotReadCount = 0
+
+    private func readSnapshot(_ snapshot: PersistedBaselineSnapshot) -> Result<String, SnapshotReadFailure> {
+        snapshotReadCount += 1
+        return storage.readVerifiedSnapshotText(snapshot)
+    }
+
     private func verifiedBaselineMetadata(
         for documentID: DocumentID,
         baseline: PersistedReviewBaseline
@@ -1488,7 +1510,7 @@ public actor RevisionReviewStore {
             return baseline.metadata(for: documentID)
         }
 
-        switch storage.readVerifiedSnapshotText(snapshot) {
+        switch readSnapshot(snapshot) {
         case .success:
             return baseline.metadata(for: documentID)
         case .failure(.missing):

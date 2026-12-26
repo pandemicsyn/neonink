@@ -450,8 +450,7 @@ extension AppStore {
     ) async -> AnnotationReconciliationPlan {
         var recreated = await resolveRecreatedAnnotationDocumentIDs(
             added: delta.added,
-            renameSources: renameSources,
-            snapshot: snapshot
+            renameSources: renameSources
         )
 
         var tombstones: [DocumentID: String] = [:]
@@ -522,36 +521,12 @@ extension AppStore {
             }
         }
 
-        if let revisionReviewStore {
-            let probeRevision = "__neonink_former_revision_probe__"
-            let probe = await revisionReviewStore.currentApprovalStatus(
-                for: documentID,
-                current: DocumentRevisionAuthority(revision: probeRevision, revisionGeneration: 0)
-            )
-            let candidate: String?
-            switch probe {
-            case .staleAuthority(_, let lastObserved):
-                candidate = lastObserved.revision
-            case .approved(let record), .invalidatedByChange(let record, _):
-                candidate = record.authority.revision
-            case .notApproved, .documentUnavailable:
-                candidate = await revisionReviewStore.baseline(for: documentID)?.authority.revision
-            }
-            if let candidate {
-                let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty, trimmed == candidate, candidate != probeRevision {
-                    return candidate
-                }
-            }
-        }
-
-        return nil
+        return await revisionReviewStore?.reconciliationMetadata(for: documentID)?.latestAuthority?.revision
     }
 
     private func resolveRecreatedAnnotationDocumentIDs(
         added: Set<DocumentID>,
-        renameSources: Set<DocumentID>,
-        snapshot: LibrarySnapshot
+        renameSources: Set<DocumentID>
     ) async -> Set<DocumentID> {
         let candidates = added.subtracting(renameSources)
         guard !candidates.isEmpty else { return [] }
@@ -567,16 +542,8 @@ extension AppStore {
                 recreated.insert(docID)
                 continue
             }
-            if let revisionReviewStore,
-               let probeRev = snapshot.documents[docID]?.revision {
-                let status = await revisionReviewStore.currentApprovalStatus(
-                    for: docID,
-                    current: DocumentRevisionAuthority(revision: probeRev, revisionGeneration: UInt64.max)
-                )
-                if case .documentUnavailable(.deleted) = status {
-                    recreated.insert(docID)
-                    continue
-                }
+            if await revisionReviewStore?.reconciliationMetadata(for: docID)?.isDeleted == true {
+                recreated.insert(docID)
             }
         }
         return recreated
@@ -599,12 +566,8 @@ extension AppStore {
                     guard isCurrent() else {
                         return didMutate
                     }
-                    if let authority = await resolveRevisionAuthority(
-                        for: newID,
-                        fallbackRecordDocumentID: oldID,
-                        snapshot: snapshot,
-                        revisionReviewStore: revisionReviewStore
-                    ) {
+                    let metadata = await revisionReviewStore.reconciliationMetadata(for: oldID)
+                    if let authority = await resolveRevisionAuthority(for: newID, snapshot: snapshot, metadata: metadata) {
                         updatedAuthorities[newID] = authority
                     }
                 }
@@ -631,23 +594,14 @@ extension AppStore {
             let changed = delta.changed.subtracting(renameDestinations).subtracting(delta.added)
             for docID in Self.sortedDocumentIDs(delta.added) + Self.sortedDocumentIDs(changed) {
                 guard isCurrent() else { return didMutate }
-                guard let newRevision = snapshot.documents[docID]?.revision else { continue }
-                let existing = await revisionReviewStore.reviewSnapshot(
-                    for: docID,
-                    current: DocumentRevisionAuthority(revision: newRevision, revisionGeneration: UInt64.max)
-                )
+                guard snapshot.documents[docID]?.revision != nil,
+                      let existing = await revisionReviewStore.reconciliationMetadata(for: docID) else { continue }
                 guard isCurrent() else { return didMutate }
-                guard existing.baseline != nil || existing.approvalStatus != .notApproved,
-                      let authority = await resolveRevisionAuthority(
-                          for: docID,
-                          fallbackRecordDocumentID: docID,
-                          snapshot: snapshot,
-                          revisionReviewStore: revisionReviewStore
-                      ) else { continue }
+                guard let authority = await resolveRevisionAuthority(for: docID, snapshot: snapshot, metadata: existing) else { continue }
 
                 // Removal or a replacement can invalidate this publication during either lookup.
                 guard isCurrent() else { return didMutate }
-                if delta.added.contains(docID) || existing.approvalStatus == .documentUnavailable(.deleted) {
+                if delta.added.contains(docID) || existing.isDeleted {
                     _ = try await revisionReviewStore.handleDocumentRecreated(
                         docID,
                         authority: authority,
@@ -676,44 +630,16 @@ extension AppStore {
 
     private func resolveRevisionAuthority(
         for documentID: DocumentID,
-        fallbackRecordDocumentID: DocumentID,
         snapshot: LibrarySnapshot,
-        revisionReviewStore: RevisionReviewStore
+        metadata: RevisionReviewStore.ReconciliationMetadata?
     ) async -> DocumentRevisionAuthority? {
         if let reviewInboxStore,
            let state = await reviewInboxStore.documentState(for: documentID) {
             return DocumentRevisionAuthority(reviewState: state)
         }
-        guard let revision = snapshot.documents[documentID]?.revision else {
-            return nil
-        }
-        let nextGeneration = await fallbackNextRevisionGeneration(
-            for: fallbackRecordDocumentID,
-            newRevision: revision,
-            in: revisionReviewStore
-        )
-        return DocumentRevisionAuthority(revision: revision, revisionGeneration: nextGeneration)
-    }
-
-    private func fallbackNextRevisionGeneration(
-        for documentID: DocumentID,
-        newRevision: String,
-        in revisionReviewStore: RevisionReviewStore
-    ) async -> UInt64 {
-        let zeroProbe = await revisionReviewStore.reviewSnapshot(
-            for: documentID,
-            current: DocumentRevisionAuthority(revision: newRevision, revisionGeneration: 0)
-        )
-        var maxObserved = zeroProbe.baseline?.authority.revisionGeneration ?? 0
-        switch zeroProbe.approvalStatus {
-        case .staleAuthority(_, let lastObserved):
-            maxObserved = max(maxObserved, lastObserved.revisionGeneration)
-        case .approved(let record), .invalidatedByChange(let record, _):
-            maxObserved = max(maxObserved, record.authority.revisionGeneration)
-        case .notApproved, .documentUnavailable:
-            break
-        }
-        return maxObserved == UInt64.max ? UInt64.max : maxObserved + 1
+        guard let revision = snapshot.documents[documentID]?.revision else { return nil }
+        let floor = metadata?.latestAuthority?.revisionGeneration ?? 0
+        return DocumentRevisionAuthority(revision: revision, revisionGeneration: floor == .max ? .max : floor + 1)
     }
 
     private func reconcileAnnotationStore(

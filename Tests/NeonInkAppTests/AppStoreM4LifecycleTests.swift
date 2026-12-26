@@ -238,6 +238,56 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         XCTAssertEqual(draftAtY?.editedText, "Unsaved Draft Y")
     }
 
+    func testReconciliationWithoutInboxKeepsTombstoneGenerationWithoutReadingBaselineText() async throws {
+        let root = try makeTempDirectory(prefix: "MetadataOnly")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Library")
+        let support = root.appendingPathComponent("Support")
+        let library = LibraryRecord(displayName: "Test", rootPath: folder.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "Plan.md")
+        let persistence = PersistenceStore(fileURL: support.appendingPathComponent("state.json"))
+        try FileManager.default.createDirectory(at: persistence.reviewStorageDirectoryURL, withIntermediateDirectories: true)
+        try Data("{".utf8).write(to: persistence.reviewStorageDirectoryURL.appendingPathComponent("state.json"))
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        store.libraries = [library]
+        XCTAssertNil(store.reviewInboxStore)
+        let revisions = try XCTUnwrap(store.revisionReviewStore)
+        let original = DocumentRevisionAuthority(revision: sha256("First"), revisionGeneration: 41)
+        _ = try await revisions.captureBaselineIfNeeded(documentID: id, expected: original, current: original,
+                                                        sourceText: "First", trigger: .reviewStarted)
+        _ = try await revisions.approveByHuman(documentID: id, expected: original, current: original)
+        let before = await revisions.snapshotReadCount
+
+        let file = try writeUTF8("Second", to: id.relativePath, in: folder)
+        let changed = try await scanSnapshot(for: library)
+        _ = await store.reconcileM4Stores(for: changed, reconciliation: .init(libraryID: library.id, modified: [id]),
+                                          reviewSummary: nil, isInitialBaseline: false, activeExclusions: [], isCurrent: { true })
+        let observed = await revisions.reconciliationMetadata(for: id)
+        XCTAssertEqual(observed?.latestAuthority?.revisionGeneration, 42)
+        let stillApproved = await revisions.isRevisionApproved(documentID: id, current: original)
+        XCTAssertFalse(stillApproved)
+
+        try FileManager.default.removeItem(at: file)
+        let removed = try await scanSnapshot(for: library)
+        _ = await store.reconcileM4Stores(for: removed, reconciliation: .init(libraryID: library.id, removed: [id]),
+                                          reviewSummary: nil, isInitialBaseline: false, activeExclusions: [], isCurrent: { true })
+        let tombstone = await revisions.reconciliationMetadata(for: id)
+        XCTAssertEqual(tombstone?.isDeleted, true)
+        XCTAssertEqual(tombstone?.latestAuthority?.revisionGeneration, 42)
+
+        _ = try writeUTF8("First", to: id.relativePath, in: folder)
+        let recreated = try await scanSnapshot(for: library)
+        _ = await store.reconcileM4Stores(for: recreated, reconciliation: .init(libraryID: library.id, added: [id]),
+                                          reviewSummary: nil, isInitialBaseline: false, activeExclusions: [], isCurrent: { true })
+        let latest = await revisions.reconciliationMetadata(for: id)
+        XCTAssertEqual(latest?.latestAuthority, DocumentRevisionAuthority(revision: original.revision, revisionGeneration: 43))
+        let stale = try await revisions.approveByHuman(documentID: id, expected: original, current: original)
+        XCTAssertNotNil(stale.rejection)
+        let after = await revisions.snapshotReadCount
+        XCTAssertEqual(after, before)
+    }
+
     // MARK: - 3. Deletion, Recreation, Exclusions & Revert Invalidation
 
     func testDeletionRecreationExclusionsAndRevertInvalidationWithZeroUntrackedPersistence() async throws {
