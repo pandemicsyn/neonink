@@ -591,21 +591,17 @@ class BuildAppPackagingTests(unittest.TestCase):
                 finally:
                     backup.rename(target)
 
-    def test_release_reserves_both_build_slots_and_frees_them_before_staging(self):
-        def check_build(*args):
-            with (self.root / "cache/swift-build.lock").open("a") as shared:
-                with self.assertRaises(BlockingIOError):
-                    fcntl.flock(shared, fcntl.LOCK_SH | fcntl.LOCK_NB)
-
-        def check_locks(*args):
+    def test_release_locks_only_its_checkout_through_staging(self):
+        def check_checkout(*args):
             with (self.root / ".build/neonink.lock").open("a") as checkout:
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(checkout, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with (self.root / "cache/swift-build.lock").open("a") as shared:
-                fcntl.flock(shared, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertFalse(list((self.root / "cache").glob("swift-*.lock")))
             return "42"
 
-        with patch.object(release, "run", side_effect=check_build), patch.object(release, "stage_app", side_effect=check_locks):
+        with patch.object(release, "run", side_effect=check_checkout), patch.object(
+            release, "stage_app", side_effect=check_checkout,
+        ):
             self.assertEqual(release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "-"), "42")
 
     def test_build_app_embeds_mcp_and_sentry_in_signed_release(self):
