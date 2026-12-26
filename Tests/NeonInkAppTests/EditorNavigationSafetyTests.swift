@@ -12,7 +12,7 @@ final class EditorNavigationSafetyTests: XCTestCase, AppStoreFactoryTestSupport,
         let standard = SidebarView.removalConfirmationMessage(for: "Project Docs", hasActiveEdits: false)
         XCTAssertTrue(standard.contains("“Project Docs”"))
         XCTAssertTrue(standard.contains("permanently deletes"))
-        XCTAssertTrue(standard.localizedCaseInsensitiveContains("drafts"))
+        XCTAssertTrue(standard.localizedCaseInsensitiveContains("unsaved changes"))
         XCTAssertTrue(standard.localizedCaseInsensitiveContains("private notes"))
         XCTAssertTrue(standard.localizedCaseInsensitiveContains("shared comments"))
         XCTAssertTrue(standard.localizedCaseInsensitiveContains("approvals"))
@@ -191,7 +191,7 @@ final class EditorNavigationSafetyTests: XCTestCase, AppStoreFactoryTestSupport,
         XCTAssertEqual(store.statusBanner?.kind, .warning)
 
         let warning = try XCTUnwrap(store.statusBanner?.message)
-        XCTAssertTrue(warning.contains("saving a draft of “\(docA.fileName)”"))
+        XCTAssertTrue(warning.contains("saving a recovery copy of “\(docA.fileName)”"))
         XCTAssertTrue(warning.contains(libA.displayName))
 
         // Once close finishes flushing, removal proceeds and purges stored drafts cleanly.

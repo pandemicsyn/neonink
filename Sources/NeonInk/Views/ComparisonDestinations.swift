@@ -9,7 +9,7 @@ struct ComparisonDestinations: View {
     var body: some View {
         Menu("Compare", systemImage: "arrow.left.arrow.right") {
             if store.loadedDocument?.format == .markdown {
-                Button("Compare Draft with Saved File") {
+                Button("Compare with Saved File") {
                     beforeOpen()
                     store.sourceEditor.beginEditing(recoverForComparison: true)
                 }.disabled(!store.sourceEditor.hasRecoverableDraft || !store.sourceEditor.canBeginEditing)
@@ -41,15 +41,15 @@ struct DraftRecoveryBanner: View {
     let deferRecovery: () -> Void
 
     var body: some View {
-        let lead = Label("Your draft and the file have both changed", systemImage: "doc.on.doc")
+        let lead = Label("The file changed while you were editing", systemImage: "doc.on.doc")
             .font(.callout.weight(.medium))
         let choices = HStack(spacing: 12) {
-            Button("Compare Draft with Saved File") {
+            Button("Compare with Saved File") {
                 store.sourceEditor.beginEditing(recoverForComparison: true)
             }.buttonStyle(.borderedProminent).disabled(!store.sourceEditor.canBeginEditing)
             ComparisonDestinations(store: store)
             Button("Later", action: deferRecovery)
-                .help("Keep the draft and leave reading and review status unchanged")
+                .help("Keep your changes and leave reading and review status unchanged")
         }.controlSize(.small)
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) { lead.fixedSize(); Spacer(); choices.fixedSize() }

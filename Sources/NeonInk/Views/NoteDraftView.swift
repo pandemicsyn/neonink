@@ -74,7 +74,7 @@ struct NoteDraftView: View {
                             .fixedSize()
                             .popover(isPresented: $showRecoveryDetails) {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text("Draft recovery file").font(.headline)
+                                    Text("Note recovery file").font(.headline)
                                     Text(verbatim: path)
                                         .font(.callout.monospaced())
                                         .textSelection(.enabled)
@@ -93,7 +93,7 @@ struct NoteDraftView: View {
                 Divider()
             }
             HStack(spacing: 10) {
-                Label("Draft", systemImage: "square.and.pencil").fontWeight(.medium)
+                Label("Unsaved Note", systemImage: "square.and.pencil").fontWeight(.medium)
                 if !draft.editingPath, let error = draft.accessError ?? draft.warningMessage(folderName: folderName) {
                     Button { draft.editingPath = true } label: {
                         Label(error, systemImage: "exclamationmark.triangle")
@@ -109,10 +109,10 @@ struct NoteDraftView: View {
                 }
                 Spacer(minLength: 0)
                 Text("Live").foregroundStyle(colors.mutedText.swiftUIColor)
-                Button("Discard Draft", systemImage: "trash") { discard = true }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Discard Draft…").disabled(draft.saving)
-                    .confirmationDialog("Discard this draft?", isPresented: $discard) {
-                        Button("Discard Draft", role: .destructive) {
+                Button("Discard Note", systemImage: "trash") { discard = true }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Discard Note…").disabled(draft.saving)
+                    .confirmationDialog("Discard this unsaved note?", isPresented: $discard) {
+                        Button("Discard Note", role: .destructive) {
                             guard store.noteDrafts.active === draft, !draft.saving else { return }
                             store.noteDrafts.items.removeAll { $0 === draft }
                             store.noteDrafts.history.removeAll { $0 == draft.id }
@@ -325,14 +325,14 @@ struct NoteDraftRows: View {
                             Text(store.notePath(current.buffer.location)).font(.callout)
                         }.lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 0)
-                        Text("Draft").font(.caption.weight(.semibold))
+                        Text("Unsaved Note").font(.caption.weight(.semibold))
                     }.foregroundStyle(colors.text.swiftUIColor).padding(9)
                         .background(colors.rowBackground(selected: true, hovered: false), in: RoundedRectangle(cornerRadius: 8))
                 }.buttonStyle(.plain).accessibilityAddTraits(.isSelected)
             }
             let other = drafts.items.filter { $0 !== drafts.active }
             if !other.isEmpty {
-                Menu("Resume Draft (\(other.count))") {
+                Menu("Resume Note (\(other.count))") {
                     ForEach(other) { draft in
                         Button("\(draft.displayTitle) — \(store.notePath(draft.buffer.location))") { store.showNote(draft) }
                     }

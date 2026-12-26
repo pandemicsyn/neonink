@@ -228,7 +228,7 @@ public actor EditorDraftStore {
         do {
             try ensureDraftRecovery()
         } catch {
-            return .invalid(.unreadableFile("Draft storage is unavailable."))
+            return .invalid(.unreadableFile("Recovery storage is unavailable."))
         }
         let fileName = Self.draftFileName(for: documentID)
         switch Self.openSafeDirectory(atPath: draftsDirectoryURL.path) {
@@ -237,7 +237,7 @@ public actor EditorDraftStore {
             return .missing
         case .unsafe:
             metadataCacheByFileName.removeValue(forKey: fileName)
-            return .invalid(.unreadableFile("Drafts storage is not a directory."))
+            return .invalid(.unreadableFile("Recovery storage is not a directory."))
         case .ioError(let err):
             return .invalid(.unreadableFile(Self.posixErrorDescription(err)))
         case .opened(let dirFD):
@@ -496,7 +496,7 @@ public actor EditorDraftStore {
             return .missing
         case .unsafe:
             metadataCacheByFileName.removeValue(forKey: fileName)
-            return .invalid(.unreadableFile("Drafts storage is not a directory."))
+            return .invalid(.unreadableFile("Recovery storage is not a directory."))
         case .ioError(let err):
             return .invalid(.unreadableFile(Self.posixErrorDescription(err)))
         case .opened(let dirFD):

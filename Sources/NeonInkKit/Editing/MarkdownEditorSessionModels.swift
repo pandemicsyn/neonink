@@ -446,7 +446,7 @@ package actor MarkdownEditorDiskIO {
         case .lockTimeout:
             return "Timed out waiting for another write to finish. Try saving again."
         case .conflict:
-            return "The saved file has changed. Compare it with your draft before saving."
+            return "The saved file has changed. Compare it with your changes before saving."
         case .ioFailure("permissions_changed", _):
             return "Permissions changed while saving. Your edits are still in the editor. Check the file’s permissions and try again."
         case .ioFailure(_, let code) where code == EACCES || code == EPERM:

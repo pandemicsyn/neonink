@@ -413,7 +413,7 @@ final class LinkImpactTests: XCTestCase {
         _ = try await store.editorDraftStore.save(EditorDraft(documentID: id, baseRawData: Data(f.read(id.relativePath).utf8), editedText: "Draft"))
         sheet.confirm { XCTFail("Unexpected write") }
         await sheet.task?.value
-        XCTAssertTrue(sheet.error?.contains("draft") == true)
+        XCTAssertTrue(sheet.error?.contains("unsaved changes") == true)
         XCTAssertTrue(FileManager.default.fileExists(atPath: f.file("West/Brief.md").path))
     }
 

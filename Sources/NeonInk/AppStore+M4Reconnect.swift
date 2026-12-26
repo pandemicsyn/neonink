@@ -680,14 +680,14 @@ extension AppStore {
         let clause: String
         switch reason {
         case .mismatchedRoot:
-            clause = "because \(folderSubject) is a different directory and this library has local notes, comments, review history, or drafts."
+            clause = "because \(folderSubject) is a different directory and this library has local notes, comments, review history, or unsaved changes."
         case .unverifiableRoot:
-            clause = "because Neon Ink could not verify that \(folderSubject) is the original directory for its local notes, comments, review history, or drafts."
+            clause = "because Neon Ink could not verify that \(folderSubject) is the original directory for its local notes, comments, review history, or unsaved changes."
         case .unverifiableStore:
             if context == .reconnect {
-                clause = "to a different folder because its local review or draft storage could not be verified."
+                clause = "to a different folder because its local review or recovery storage could not be verified."
             } else {
-                clause = "because \(folderSubject) changed and its local review or draft storage could not be verified."
+                clause = "because \(folderSubject) changed and its local review or recovery storage could not be verified."
             }
         }
 

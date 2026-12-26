@@ -28,7 +28,7 @@ On macOS 27 or later, connect an agent through the optional local Model Context 
 2. It writes a Markdown migration plan and an HTML benchmark report through Neon Ink, or writes them directly to that folder and requests review.
 3. Your **Inbox** shows the two agent submissions. You open the plan and read the supporting report.
 4. You select the rollout paragraph and ask, “How do we roll back if the migration fails?” You share that comment and keep a separate highlight private.
-5. The agent reads the shared feedback, replies in the thread and revises the plan. If you edited the plan in the meantime, the agent must reread the current revision before writing, and you can compare an unsaved draft with the saved file without losing either edit.
+5. The agent reads the shared feedback, replies in the thread and revises the plan. If you edited the plan in the meantime, the agent must reread the current revision before writing, and you can compare your unsaved changes with the saved file without losing either edit.
 6. You compare the revision with the one you commented on, check the rollback steps and resolve the thread.
 7. You approve that revision. Any later edit clears that approval, and a new agent submission returns the document to your **Inbox**.
 
@@ -45,8 +45,9 @@ Close the reader window and leave Neon Ink in the menu bar while the agent works
 1. **Reading is sacred.** Keep text selectable and navigation responsive. When a diagram takes time to render, let the reader keep reading without losing their place.
 2. **Humans stay in control.** Make changes inspectable. Preserve conflicting edits. Give the reviewer the final say.
 3. **Files are the source of truth.** Organize each library around its folders on disk. Tags and saved views help people find the same files without moving or duplicating them. Keep indexes, reading history and private notes outside the library. Losing an index must never cost someone a document.
-4. **Agent-native, agent-optional.** Open a folder without setup. Start with no libraries shared over MCP. Give people separate choices about reading, writing and sharing feedback.
-5. **Feedback belongs in context.** Keep a comment attached to its passage across revisions. If the passage disappears or has two plausible matches, ask the reader where it belongs.
+4. **A note is always a note.** Create the Markdown file immediately and save edits automatically. People never have to decide whether a note is a draft or ready to publish. Keep recovery copies private and out of the way. If saving fails or the file changes elsewhere, explain what happened and help people compare **Your changes** with the **Saved file**.
+5. **Agent-native, agent-optional.** Open a folder without setup. Start with no libraries shared over MCP. Give people separate choices about reading, writing and sharing feedback.
+6. **Feedback belongs in context.** Keep a comment attached to its passage across revisions. If the passage disappears or has two plausible matches, ask the reader where it belongs.
 
 ## Copy and tone
 
@@ -55,7 +56,7 @@ Write the way you’d help someone sitting beside you. Keep the app and website 
 - **Name the action.** “Choose Folder” tells people what happens when they click. “Continue” leaves them guessing.
 - **Give empty states a purpose.** “No notes here yet” fits an empty folder. “You’re all caught up” fits a cleared Inbox. If one pane explains the situation, let the other stay quiet.
 - **Help people recover.** Say what happened and offer a next step. “We can’t find this folder. If you moved it, choose its new location.”
-- **Be exact about consequences.** Say what gets deleted, what stays private and which files an agent can read or change. “Removing this library permanently deletes its drafts, private notes, shared comments and approvals in Neon Ink. Your files and folders stay unchanged.”
+- **Be exact about consequences.** Say what gets deleted, what stays private and which files an agent can read or change. “Removing this library permanently deletes its unsaved changes, private notes, shared comments and approvals in Neon Ink. Your files and folders stay unchanged.”
 
 Read the copy in context. Can someone tell what to do next without knowing how Neon Ink works? Cut repeated instructions and forced cheer. See the [copy audit decisions](docs/after-dark/copy-decisions.md) for examples.
 

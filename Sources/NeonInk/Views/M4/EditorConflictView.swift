@@ -95,10 +95,10 @@ final class EditorConflictDiffScheduler {
 
 // MARK: - Side-by-Side Conflict Resolution View
 
-/// Real side-by-side conflict reconciliation UI comparing "Your draft" vs "Saved file".
+/// Real side-by-side conflict reconciliation UI comparing "Your changes" vs "Saved file".
 /// Allows copying or manually merging into the live draft and enforces explicit,
-/// distinguishable resolution actions: review-gated "Save Draft to File" (never
-/// unconditional overwrite) and confirmation-gated "Discard Draft and Use Saved File…".
+/// distinguishable resolution actions: review-gated "Save Changes to File" (never
+/// unconditional overwrite) and confirmation-gated "Discard Changes and Use Saved File…".
 public struct EditorConflictView: View {
     @Binding public var draftText: String
     @Binding public var selection: EditorSelection
@@ -257,8 +257,8 @@ public struct EditorConflictView: View {
         .onAppear {
             bindDetachedUndoHandler()
             // Diff can be the first surface mounted after recovering a draft.
-            // Create the very same TextKit buffer Edit Draft will attach later.
-            let view = undoController.ensureTextView(accessibilityLabel: "Draft", themeSnapshot: themeSnapshot)
+            // Create the very same TextKit buffer Edit Text will attach later.
+            let view = undoController.ensureTextView(accessibilityLabel: "Your changes", themeSnapshot: themeSnapshot)
             view.isEditable = isEditable
             undoController.resetIfNeeded(documentID: documentID, undoResetRevision: undoResetRevision,
                                          text: draftText, selection: selection)
@@ -319,11 +319,11 @@ public struct EditorConflictView: View {
             )
         }
         .confirmationDialog(
-            "Discard your draft of “\(fileName)”?",
+            "Discard your changes to “\(fileName)”?",
             isPresented: $isUseDiskConfirmationPresented,
             titleVisibility: .visible
         ) {
-            Button("Discard Draft and Use Saved File", role: .destructive) {
+            Button("Discard Changes and Use Saved File", role: .destructive) {
                 onUseDiskVersion?()
             }
             Button("Cancel", role: .cancel) {}
@@ -622,7 +622,7 @@ public struct EditorConflictView: View {
                 isEditable: isEditable,
                 themeSnapshot: themeSnapshot,
                 centerColumnWidth: false,
-                accessibilityLabel: "Your draft, editable Markdown source",
+                accessibilityLabel: "Your changes, editable Markdown source",
                 pendingCommand: pendingCommand,
                 undoController: undoController,
                 onCommandHandled: onCommandHandled,
@@ -635,12 +635,12 @@ public struct EditorConflictView: View {
 
     private func draftPaneHeader(layout: EditorConflictLayout) -> some View {
         HStack(spacing: layout.usesTwoRowHeader ? 6 : 8) {
-            Text("Your draft")
+            Text("Your changes")
                 .font(.system(size: layout.usesTwoRowHeader ? 11.5 : 12, weight: .semibold))
                 .foregroundStyle(colors.text.swiftUIColor)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .accessibilityLabel(layout.showsPaneRoleBadges ? "Your draft" : "Your draft, editable")
+                .accessibilityLabel(layout.showsPaneRoleBadges ? "Your changes" : "Your changes, editable")
 
             if layout.showsPaneRoleBadges {
                 Text("Editable")
@@ -675,10 +675,10 @@ public struct EditorConflictView: View {
             paneCopyButton(
                 title: layout.draftCopyButtonTitle,
                 iconOnly: layout.usesIconOnlyPaneCopyButtons,
-                helpText: "Copy your current draft to the clipboard",
-                accessibilityLabel: "Copy your draft"
+                helpText: "Copy your full text to the clipboard",
+                accessibilityLabel: "Copy your full text"
             ) {
-                copyToPasteboard(draftText, label: "Copied your draft")
+                copyToPasteboard(draftText, label: "Copied your text")
             }
         }
         .padding(.horizontal, layout.paneHeaderHorizontalPadding)
@@ -809,11 +809,11 @@ public struct EditorConflictView: View {
                         .font(.system(size: 30, weight: .light))
                         .foregroundStyle(colors.accent.swiftUIColor)
                         .accessibilityHidden(true)
-                    Text("Your draft matches the saved file")
+                    Text("Your changes match the saved file")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(colors.text.swiftUIColor)
                         .multilineTextAlignment(.center)
-                    Text("No line differences remain between your draft and the saved version.")
+                    Text("No line differences remain between your changes and the saved version.")
                         .font(.system(size: 12))
                         .foregroundStyle(colors.mutedText.swiftUIColor)
                         .multilineTextAlignment(.center)
@@ -839,13 +839,13 @@ public struct EditorConflictView: View {
                     Text(
                         snapshot.incompleteComparisonGuidance
                             ?? result.fallbackMessage
-                            ?? "Compare and edit the full source side by side in Edit Draft."
+                            ?? "Compare and edit the full source side by side in Edit Text."
                     )
                     .font(.system(size: 12))
                     .foregroundStyle(colors.mutedText.swiftUIColor)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
-                    Button("Edit Draft") {
+                    Button("Edit Text") {
                         displayMode = .sideBySideMerge
                     }
                     .buttonStyle(.bordered)
@@ -862,7 +862,7 @@ public struct EditorConflictView: View {
                             .padding(.horizontal, 14).padding(.vertical, 4)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         HStack(spacing: 0) {
-                            Text("Your draft").frame(maxWidth: .infinity, alignment: .leading)
+                            Text("Your changes").frame(maxWidth: .infinity, alignment: .leading)
                             Text("Saved file").frame(maxWidth: .infinity, alignment: .leading)
                         }.font(.callout.weight(.medium)).padding(.horizontal, 20).padding(.vertical, 5)
                         Divider()
@@ -897,7 +897,7 @@ public struct EditorConflictView: View {
         } else {
             VStack(spacing: 10) {
                 ProgressView()
-                Text("Comparing your draft with the saved file…")
+                Text("Comparing your changes with the saved file…")
                     .font(.system(size: 12))
                     .foregroundStyle(colors.mutedText.swiftUIColor)
             }
@@ -927,12 +927,12 @@ public struct EditorConflictView: View {
 
                     HStack {
                         Spacer(minLength: 0)
-                        Button("Edit Draft") {
+                        Button("Edit Text") {
                             displayMode = .sideBySideMerge
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .accessibilityLabel("Edit Draft")
+                        .accessibilityLabel("Edit Text")
                     }
                 }
             } else {
@@ -950,7 +950,7 @@ public struct EditorConflictView: View {
 
                     Spacer(minLength: 8)
 
-                    Button("Edit Draft") {
+                    Button("Edit Text") {
                         displayMode = .sideBySideMerge
                     }
                     .buttonStyle(.bordered)
@@ -1070,10 +1070,10 @@ public struct EditorConflictView: View {
             .layoutPriority(1)
             .help(
                 isFresh
-                    ? "Apply the saved lines for this section to your draft (undoable)"
+                    ? "Apply the saved lines for this section to your version (undoable)"
                     : "Updating differences…"
             )
-            .accessibilityLabel("Apply saved change \(hunk.index + 1) to your draft")
+            .accessibilityLabel("Apply saved change \(hunk.index + 1) to your version")
         }
     }
 
@@ -1156,7 +1156,7 @@ public struct EditorConflictView: View {
                     discardDraftButton(layout: layout)
                 }
             }
-            Text("Saving replaces the saved file with your draft.").font(.caption).foregroundStyle(.secondary)
+            Text("Saving replaces the saved file with your changes.").font(.caption).foregroundStyle(.secondary)
             if !hasConfirmedReview {
                 Text("Confirm you’ve reviewed the changes to save.").font(.caption).foregroundStyle(.secondary)
             } else if !canSaveReviewedDraft && !isSaving {
@@ -1186,7 +1186,7 @@ public struct EditorConflictView: View {
         Button(role: .destructive) {
             isUseDiskConfirmationPresented = true
         } label: {
-            Label("Discard Draft and Use Saved File…", systemImage: "arrow.uturn.backward")
+            Label("Discard Changes and Use Saved File…", systemImage: "arrow.uturn.backward")
                 .font(.system(size: layout.footerFontSize, weight: .medium))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
@@ -1195,10 +1195,10 @@ public struct EditorConflictView: View {
         .tint(.red)
         .disabled(isSaving || onUseDiskVersion == nil)
         .fixedSize(horizontal: true, vertical: false)
-        .help("Discard your unsaved draft after confirmation and load the saved file")
+        .help("Discard your unsaved changes after confirmation and load the saved file")
         .accessibilityIdentifier("editor.conflict.useDiskButton")
-        .accessibilityLabel("Discard Draft and Use Saved File")
-        .accessibilityHint("Asks for confirmation before replacing your draft with the saved file")
+        .accessibilityLabel("Discard Changes and Use Saved File")
+        .accessibilityHint("Asks for confirmation before replacing your changes with the saved file")
     }
 
     private func saveReviewedButton(layout: EditorConflictLayout) -> some View {
@@ -1216,7 +1216,7 @@ public struct EditorConflictView: View {
                         .fixedSize(horizontal: true, vertical: false)
                 }
             } else {
-                Label("Save Draft to File", systemImage: "checkmark.circle.fill")
+                Label("Save Changes to File", systemImage: "checkmark.circle.fill")
                     .font(.system(size: layout.footerFontSize, weight: .semibold))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -1228,14 +1228,14 @@ public struct EditorConflictView: View {
         .fixedSize(horizontal: true, vertical: false)
         .help(
             hasConfirmedReview
-                ? "Replace the saved file with your draft"
+                ? "Replace the saved file with your changes"
                 : "Confirm that you reviewed the differences above before saving"
         )
         .accessibilityIdentifier("editor.conflict.saveReviewedButton")
-        .accessibilityLabel("Save Draft to File")
+        .accessibilityLabel("Save Changes to File")
         .accessibilityHint(
             hasConfirmedReview
-                ? "Replaces the saved file with your draft"
+                ? "Replaces the saved file with your changes"
                 : "Disabled until you check the review confirmation box"
         )
     }

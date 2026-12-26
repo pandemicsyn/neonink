@@ -1945,12 +1945,12 @@ public final class AppStore {
 
         if case .grantStoreInvalidFailClosed = revocationOutcome {
             showBanner(
-                "Removed “\(lib.displayName)” from Neon Ink and cleared its local drafts, notes, comments, and approvals. Folder on disk was left untouched. Agent sharing settings still need reset.",
+                "Removed “\(lib.displayName)” from Neon Ink and cleared its local unsaved changes, notes, comments, and approvals. Folder on disk was left untouched. Agent sharing settings still need reset.",
                 kind: .warning
             )
         } else {
             showBanner(
-                "Removed “\(lib.displayName)” from Neon Ink and cleared its local drafts, notes, comments, and approvals. Folder on disk was left untouched.",
+                "Removed “\(lib.displayName)” from Neon Ink and cleared its local unsaved changes, notes, comments, and approvals. Folder on disk was left untouched.",
                 kind: .info
             )
         }

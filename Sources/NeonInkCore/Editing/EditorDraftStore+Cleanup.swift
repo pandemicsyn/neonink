@@ -154,7 +154,7 @@ extension EditorDraftStore {
 
         let entries = try Self.listEntryNames(inDirectoryFD: dirFD, checkCancellation: true)
         guard !entries.contains(where: Self.isSafeCycleJournalFileName) else {
-            throw EditorDraftStoreError.persistenceFailed(operation: "clean up drafts", underlyingDescription: "A draft rename still needs recovery.")
+            throw EditorDraftStoreError.persistenceFailed(operation: "clean up drafts", underlyingDescription: "A renamed file still needs recovery.")
         }
         var candidateSlots: [(fileName: String, libraryID: UUID)] = []
         for entry in entries {

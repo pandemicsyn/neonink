@@ -350,7 +350,7 @@ package struct LinkImpact: Sendable {
 
     private static func remainingReason(for error: Error) -> String {
         if error is EditorDraftStore.RepairDraft {
-            return "Has an unsaved draft"
+            return "Has unsaved changes"
         }
         if case ItemOperationError.changed = error {
             return "Changed on disk"
@@ -467,6 +467,6 @@ package extension EditorDraftStore {
 
     fileprivate struct RepairDraft: LocalizedError {
         let path: String
-        var errorDescription: String? { "Check the draft in “\(path)” before updating its links, or uncheck that link." }
+        var errorDescription: String? { "Check unsaved changes in “\(path)” before updating its links, or uncheck that link." }
     }
 }

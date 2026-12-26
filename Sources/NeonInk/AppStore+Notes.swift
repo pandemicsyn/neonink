@@ -240,7 +240,7 @@ extension AppStore {
             }.value
             guard draft.buffer.text.utf8.elementsEqual(text.utf8) else {
                 draft.taken.insert(name.lowercased())
-                draft.nameError = "Saved \(name). Newer edits remain in this draft."
+                draft.nameError = "Saved \(name). Your latest changes are still unsaved."
                 draft.nameErrorBlocksFilename = false
                 return
             }
@@ -265,7 +265,7 @@ extension AppStore {
             sourceEditor.newNoteFocus = id
             openDocument(id)
         } catch ItemOperationError.unavailable {
-            draft.accessError = "Your note is still a draft. We couldn’t check for earlier reviews under this name. Try saving again once reviews are available."
+            draft.accessError = "Your note hasn’t been saved. We couldn’t check for earlier reviews under this name. Try saving again once reviews are available."
         } catch DocumentWriteError.conflict, DocumentWriteError.ioFailure(_, EEXIST), DocumentWriteError.invalidFileType {
             draft.taken.insert(name.lowercased())
             if draft.buffer.name.isEmpty {

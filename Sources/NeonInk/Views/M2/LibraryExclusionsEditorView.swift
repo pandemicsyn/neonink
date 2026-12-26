@@ -143,7 +143,7 @@ struct LibraryExclusionsEditorView: View {
                 }.buttonStyle(.borderedProminent)
                     .disabled(!rules.hasInput || query == nil)
             }
-            Text("Try drafts, Iceland/Lagoon.md or *.generated.html. Separate rules with commas.")
+            Text("Try Archive, Iceland/Lagoon.md or *.generated.html. Separate rules with commas.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if case .failure(let error) = rules.proposal {
                 Label(error.localizedDescription, systemImage: "exclamationmark.circle")

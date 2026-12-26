@@ -58,9 +58,9 @@ struct ReaderRecoverableDraftBanner: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
-            .help("Open the Markdown editor to review or recover your unsaved draft (⌥⌘E)")
-            .accessibilityLabel("Review unsaved draft in Markdown editor")
-            .accessibilityHint("Opens the source editor where you can choose to recover or discard the draft")
+            .help("Open the Markdown editor to review or restore your unsaved changes (⌥⌘E)")
+            .accessibilityLabel("Review unsaved changes in Markdown editor")
+            .accessibilityHint("Opens the source editor where you can choose to restore or discard the changes")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -126,7 +126,7 @@ struct PassageActions: View {
             Button("Note", systemImage: "lock") { onAction(.privateNote) }
                 .disabled(!canNote).help("Add a private note (⌥⌘N)").accessibilityLabel("Private Note")
             Button("Comment", systemImage: "bubble.left") { onAction(.sharedComment) }
-                .disabled(!canComment).help("Draft a comment for agents").accessibilityLabel("Shared Comment")
+                .disabled(!canComment).help("Write a comment for agents").accessibilityLabel("Shared Comment")
         }.controlSize(.small).fixedSize()
     }
 }

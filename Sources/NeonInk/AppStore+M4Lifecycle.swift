@@ -334,7 +334,7 @@ extension AppStore {
         } catch {
             CrashReporting.record(error, operation: "editor_draft_store.remove_library")
             showBanner(
-                "Could not clear editor drafts for removed library: \(error.localizedDescription)",
+                "Could not clear recovery copies for removed library: \(error.localizedDescription)",
                 kind: .warning
             )
         }
@@ -390,7 +390,7 @@ extension AppStore {
             guard !Task.isCancelled, monitoringGeneration == generation else { return }
             CrashReporting.record(error, operation: "editor_draft_store.prune_libraries")
             showBanner(
-                "Some drafts for removed libraries may still be on this Mac. \(error.localizedDescription)",
+                "Some recovery copies for removed libraries may still be on this Mac. \(error.localizedDescription)",
                 kind: .warning
             )
         }

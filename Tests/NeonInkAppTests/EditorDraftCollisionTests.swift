@@ -915,7 +915,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         let renameWarning = try XCTUnwrap(session.lastDraftPersistenceError)
         XCTAssertEqual(session.statusMessage, renameWarning)
         XCTAssertTrue(renameWarning.localizedCaseInsensitiveContains("only in this window"))
-        XCTAssertTrue(renameWarning.localizedCaseInsensitiveContains("Draft saving paused"))
+        XCTAssertTrue(renameWarning.localizedCaseInsensitiveContains("Recovery paused"))
         XCTAssertTrue(renameWarning.contains("Save or copy them before closing."))
         XCTAssertFalse(renameWarning.localizedCaseInsensitiveContains("kept safely"))
 

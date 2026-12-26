@@ -122,22 +122,22 @@ struct ReaderWorkspaceReviewSummary: Equatable, Sendable {
 // MARK: - Calm, Accessible Workspace Copy
 
 enum ReaderWorkspaceCopy {
-    static let recoverableDraftTitle = "Unsaved draft available"
-    static let recoverableDraftDetail = "Open the editor to recover or discard your earlier edits."
-    static let recoverableDraftActionTitle = "Review Draft"
+    static let recoverableDraftTitle = "You have unsaved changes"
+    static let recoverableDraftDetail = "Open the editor to restore or discard your earlier edits."
+    static let recoverableDraftActionTitle = "Review Changes"
 
     static let draftFlushFailedQuitMessage =
-        "Couldn’t save your latest draft before quitting. Your edits are still open so you can save or copy them."
+        "Couldn’t save a copy of your latest changes before quitting. Your edits are still open so you can save or copy them."
     static let draftFlushFailedWindowCloseMessage =
-        "Couldn’t save your latest draft when closing the window. Your edits are still open so you can save or copy them."
+        "Couldn’t save a copy of your latest changes when closing the window. Your edits are still open so you can save or copy them."
 
     static func documentModeHelp(capabilities: ReaderWorkspaceCapabilities) -> String {
         if capabilities.isHTMLDocument {
             return "HTML files are read-only"
         }
-        if capabilities.hasEditorConflict { return "Compare the draft with the saved document in Source." }
+        if capabilities.hasEditorConflict { return "Compare your changes with the saved document in Source." }
         if capabilities.canStartEditing && capabilities.hasRecoverableDraft {
-            return "Unsaved draft available. Choose Live or Source to review it."
+            return "You have unsaved changes. Choose Live or Source to review them."
         }
         if capabilities.canStartEditing || capabilities.shouldDisplayEditorPane {
             return "Read the saved document, edit with Live Preview, or edit the Markdown source."

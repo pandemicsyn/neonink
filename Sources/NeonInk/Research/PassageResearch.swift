@@ -257,7 +257,7 @@ extension AppStore {
                 return
             }
             guard sourceEditor.canBeginEditing, !sourceEditor.hasRecoverableDraft, !sourceEditor.hasUnpersistedBuffer else {
-                research.citationResult = .failed("Open your draft, select the passage and choose Use Selection.")
+                research.citationResult = .failed("Open your note, select the passage and choose Use Selection.")
                 return
             }
         } else if !sourceEditor.isEditing || sourceEditor.selection.nsRange != research.selection ||

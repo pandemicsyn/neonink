@@ -12,7 +12,7 @@ public enum EditorConflictDisplayMode: String, CaseIterable, Identifiable, Senda
     public var title: String {
         switch self {
         case .sideBySideMerge:
-            return "Edit Draft"
+            return "Edit Text"
         case .sideBySideDiff:
             return "Diff"
         }
@@ -111,7 +111,7 @@ struct EditorConflictLayout: Equatable, Sendable {
         switch tier {
         case .narrow, .compact: return ""
         case .medium: return "Copy"
-        case .regular: return "Copy Draft"
+        case .regular: return "Copy My Text"
         }
     }
 

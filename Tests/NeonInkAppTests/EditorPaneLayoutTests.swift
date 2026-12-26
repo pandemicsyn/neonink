@@ -45,7 +45,6 @@ final class EditorPaneLayoutTests: XCTestCase {
             saveState: .dirty,
             canSave: true,
             draftRecovery: EditorDraftRecoveryState(
-                summary: "An unsaved draft from an earlier edit was kept safely.",
                 draftSavedAt: Date().addingTimeInterval(-180)
             ),
             lineEndingDisplayLabel: "LF"
@@ -97,7 +96,7 @@ final class EditorPaneLayoutTests: XCTestCase {
             documentTitle: "Rollout",
             saveState: .failed("Your edits are still in the editor. Check write permissions for this file and its folder, then try saving again."),
             canSave: true,
-            statusMessage: "Draft storage is unavailable. Keep the editor open or copy your changes before closing."
+            statusMessage: "Recovery storage is unavailable. Keep the editor open or copy your changes before closing."
         )
         let host = NSHostingView(rootView: EditorPane(
             text: .constant("# Rollout"),

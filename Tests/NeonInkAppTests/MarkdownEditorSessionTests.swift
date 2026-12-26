@@ -378,7 +378,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
         XCTAssertEqual(session.conflict?.diskText, "# Migration\n\n## Rollout\n\nAgent added rollback checklist.\n")
         XCTAssertEqual(
             session.conflict?.reason,
-            "The saved file changed while you were editing. Compare it with your draft before saving."
+            "The saved file changed while you were editing. Compare it with your changes before saving."
         )
         XCTAssertFalse(session.paneState.isStandardSaveEnabled)
 
@@ -390,7 +390,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let mergedText = "# Migration\n\n## Rollout\n\nHuman edited rollout notes.\nAgent added rollback checklist.\n"
         session.updateText(mergedText)
 
-        // Before the human clicks "Save Draft to File", a THIRD edit lands on disk (revision C).
+        // Before the human clicks "Save Changes to File", a THIRD edit lands on disk (revision C).
         let thirdEditText = "# Migration\n\n## Rollout\n\nThird external edit from another agent.\n"
         _ = try writeUTF8(thirdEditText, to: "migration.md", in: workspace)
         let thirdRevC = DocumentRevisionHasher.sha256Hex(data: Data(thirdEditText.utf8))
@@ -403,11 +403,11 @@ final class MarkdownEditorSessionTests: XCTestCase {
         XCTAssertEqual(session.conflict?.diskText, thirdEditText)
         XCTAssertEqual(
             session.conflict?.reason,
-            "The saved file changed again before we could save. Compare the latest version with your draft before saving."
+            "The saved file changed again before we could save. Compare the latest version with your changes before saving."
         )
         XCTAssertEqual(
             session.statusMessage,
-            "The saved file changed again before we could save. Compare the latest version with your draft before saving."
+            "The saved file changed again before we could save. Compare the latest version with your changes before saving."
         )
         XCTAssertEqual(session.text, mergedText)
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), thirdEditText)
