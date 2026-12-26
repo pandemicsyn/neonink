@@ -572,6 +572,40 @@ final class MarkdownEditorSessionTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "Edited offline")
     }
 
+    func testRecoveryDoesNotAuthorizeAutosaveWhenTheOriginalRevisionReturns() async throws {
+        for missing in [false, true] {
+            let workspace = try makeScratchWorkspace()
+            let url = try writeUTF8("Other revision", to: "Field.md", in: workspace)
+            let document = try loadDocument(relativePath: "Field.md", in: workspace)
+            let version = await workspace.draftStore.nextVersion(for: document.id)
+            _ = try await workspace.draftStore.save(EditorDraft(
+                documentID: document.id, baseRawData: Data("Original".utf8), editedText: "Private", version: version
+            ))
+            let session = MarkdownEditorSession(stateURL: workspace.stateURL, draftStore: workspace.draftStore)
+            session.startAutosaving(after: .seconds(30))
+            await session.open(document: document, in: workspace.library)
+            if missing { try FileManager.default.removeItem(at: url) }
+            let recovery = await session.recoverDraft()
+            XCTAssertEqual(recovery, .recovered(hasConflict: !missing))
+            XCTAssertEqual(session.text, "Private")
+            try Data("Original".utf8).write(to: url)
+            _ = await session.refreshFromDisk()
+            XCTAssertFalse(session.hasActiveConflict)
+            XCTAssertFalse(session.hasPendingAutosave)
+            await session.flushAutosave()
+            XCTAssertTrue(session.hasUnsavedChanges)
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "Original")
+            if missing {
+                session.updateText("Approved by editing")
+                await session.flushAutosave()
+            } else {
+                _ = await session.save()
+            }
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), missing ? "Approved by editing" : "Private")
+            await session.close()
+        }
+    }
+
     func testTypingDuringReviewedConflictSaveContinuesAutosaving() async throws {
         let workspace = try makeScratchWorkspace()
         let url = try writeUTF8("Original", to: "Field.md", in: workspace)

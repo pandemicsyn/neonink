@@ -1239,26 +1239,20 @@ public final class AppStore {
                 libraries[libIndex].lastDocumentPath = carryover.lastDocumentPath
             }
 
-            backHistory = backHistory.map { entry in
+            func remapped(_ entry: NavigationEntry) -> NavigationEntry {
                 NavigationEntry(
                     documentID: LibraryRenameAnchorCarryover.remapDocumentID(
                         entry.documentID,
                         renamed: reconciliation.renamed
                     ) ?? entry.documentID,
                     anchor: entry.anchor, mode: entry.mode, revision: entry.revision, selection: entry.selection, viewport: entry.viewport,
-                    editorViewport: entry.editorViewport, inspector: entry.inspector
+                    editorViewport: entry.editorViewport, inspector: entry.inspector,
+                    backlink: entry.backlink, linkHeading: entry.linkHeading
                 )
             }
-            forwardHistory = forwardHistory.map { entry in
-                NavigationEntry(
-                    documentID: LibraryRenameAnchorCarryover.remapDocumentID(
-                        entry.documentID,
-                        renamed: reconciliation.renamed
-                    ) ?? entry.documentID,
-                    anchor: entry.anchor, mode: entry.mode, revision: entry.revision, selection: entry.selection, viewport: entry.viewport,
-                    editorViewport: entry.editorViewport, inspector: entry.inspector
-                )
-            }
+            backHistory = backHistory.map(remapped)
+            forwardHistory = forwardHistory.map(remapped)
+            noteDrafts.updateSavedHistory { remapped($0) }
 
             if let current = currentDocumentID,
                let renamedTarget = reconciliation.renamed[current],
@@ -2664,8 +2658,7 @@ public final class AppStore {
         clearBlockedMismatchedRootState(for: id)
         cleanReplacementResetState.removeValue(forKey: id)
         cleanReplacementResetTasks.removeValue(forKey: id)?.cancel()
-        backHistory.removeAll { $0.documentID.libraryID == id }
-        forwardHistory.removeAll { $0.documentID.libraryID == id }
+        removeNavigationHistory(for: id)
 
         if exclusionsEditorLibrary?.id == id {
             exclusionsEditorLibrary = nil
@@ -2951,10 +2944,13 @@ public final class AppStore {
 
     /// Hold the existing draft view across authorization, loading and editor
     /// startup. Navigating away cancels the handoff without undoing the save.
-    func openSavedNote(_ draft: NoteDraft, at destination: NavigationEntry, savedText: String, automatically: Bool = false) async -> Bool {
+    func openSavedNote(
+        _ draft: NoteDraft, at destination: NavigationEntry, savedText: String,
+        automatically: Bool = false, precedingNotes: [NavigationEntry] = []
+    ) async -> Bool {
         let id = destination.documentID
         let deferredDownload = automatically ? documentDownload : nil
-        openDocument(id, navigation: destination)
+        startDocumentOpen(DocumentOpenRequest(id: id, navigation: destination), precedingNotes: precedingNotes)
         guard pendingOpenID == id, let openPreflightTask else { return false }
         noteDrafts.opening = draft
         defer {
@@ -3000,7 +2996,7 @@ public final class AppStore {
         ))
     }
 
-    func startDocumentOpen(_ request: DocumentOpenRequest) {
+    func startDocumentOpen(_ request: DocumentOpenRequest, precedingNotes: [NavigationEntry] = []) {
         let docID = request.id
         if request.userInitiated {
             leaveItemContext()
@@ -3027,6 +3023,13 @@ public final class AppStore {
                live.exclusions == target.exclusions {
                 ready = await self.prepareDocument(request, in: live, generation: generation)
             }
+            // A click can beat a previous note's first write. Keep the
+            // writer on screen until those visits have their final paths.
+            var visits = precedingNotes
+            if ready, request.userInitiated, request.recordHistory, self.noteDrafts.active != nil {
+                for task in self.noteDrafts.autosave?.precedingWrites ?? [] { await task.value }
+                visits += self.noteDrafts.savedHistory
+            }
             guard !Task.isCancelled else { return }
             self.pendingOpen = nil
             self.openPreflightTask = nil
@@ -3051,6 +3054,10 @@ public final class AppStore {
                 keepMiddlePane: request.keepMiddlePane,
                 userInitiated: request.userInitiated
             )
+            if !visits.isEmpty {
+                self.backHistory.append(contentsOf: visits.filter { $0.documentID != docID && self.library(for: $0.documentID.libraryID) != nil })
+                self.forwardHistory.removeAll()
+            }
             await self.documentLoadTask?.value
         }
     }
@@ -3955,6 +3962,12 @@ public final class AppStore {
         case .blocked(let reason):
             showBanner(reason, kind: .warning)
         }
+    }
+
+    func removeNavigationHistory(for libraryID: UUID) {
+        backHistory.removeAll { $0.documentID.libraryID == libraryID }
+        forwardHistory.removeAll { $0.documentID.libraryID == libraryID }
+        noteDrafts.updateSavedHistory { $0.documentID.libraryID == libraryID ? nil : $0 }
     }
 
     public var canGoBack: Bool { noteDrafts.presented != nil || !backHistory.isEmpty }

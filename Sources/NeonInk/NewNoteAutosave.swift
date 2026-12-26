@@ -61,9 +61,26 @@ final class NewNoteAutosave {
     }
 
     func saveNow(_ draft: NoteDraft) async {
+        // Explicit saves must leave the writer in place just like the timer
+        // when a pending open still needs its original navigation request.
+        if store?.noteDrafts.active === draft, store?.hasPendingReaderOpen == true, draft.canSaveToCurrentFolder {
+            // ⌘S is also an explicit decision to publish a recovered draft.
+            draft.editingPath = false
+            draft.requestAutosave()
+            return
+        }
         cancel(draft)
         begin(draft, automatically: false)
         await writing[draft.id]?.value
+    }
+
+    /// Snapshot only earlier visits. Never wait on a write whose own
+    /// handoff is trying to open the current note.
+    var precedingWrites: [Task<Void, Never>] {
+        store?.noteDrafts.history.compactMap { visit in
+            guard case .draft(let id) = visit else { return nil }
+            return writing[id]
+        } ?? []
     }
 
     private func begin(_ draft: NoteDraft, automatically: Bool = true) {
@@ -76,7 +93,11 @@ final class NewNoteAutosave {
             return
         }
         let buffer = draft.buffer
+        // Save consecutive notes in visit order, even if the writer presses
+        // ⌘N twice and leaves the second note before either timer fires.
+        let earlier = precedingWrites
         writing[draft.id] = Task {
+            for task in earlier { await task.value }
             await store.createNoteFile(draft, automatically: automatically)
             self.writing[draft.id] = nil
             // A failed attempt may have suppressed edits made while awaiting

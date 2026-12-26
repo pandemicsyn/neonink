@@ -105,7 +105,7 @@ extension AppStore {
             if previous.buffer.untouched && !previous.saving {
                 noteDrafts.items.removeAll { $0 === previous }
             } else {
-                noteDrafts.history.append(previous.id)
+                noteDrafts.history.append(.draft(previous.id))
             }
         } else {
             let responder = NSApp?.keyWindow?.firstResponder
@@ -126,10 +126,16 @@ extension AppStore {
     }
 
     func returnFromDraft() {
+        let previous = noteDrafts.history.popLast()
         let history = noteDrafts.history
+        let preceding = noteDrafts.savedHistory
         noteDrafts.park()
-        if let id = history.last, let last = noteDrafts.items.first(where: { $0.id == id }) {
-            noteDrafts.history = Array(history.dropLast())
+        if case .file(let entry) = previous {
+            startDocumentOpen(DocumentOpenRequest(id: entry.documentID, navigation: entry), precedingNotes: preceding)
+            return
+        }
+        if case .draft(let id) = previous, let last = noteDrafts.items.first(where: { $0.id == id }) {
+            noteDrafts.history = history
             noteDrafts.active = last
             // A parked draft may have missed a reconnect or a parent replacement.
             locate(last, at: last.buffer.location, explicit: false)
@@ -189,6 +195,11 @@ extension AppStore {
             case .success(let found):
                 names = found
             case .failure(let error):
+                if case DocumentWriteError.libraryUnavailable = error {
+                    draft.disconnected = true
+                    draft.accessError = NoteDrafts.unavailableFolderMessage(for: location, libraries: libraries, offline: offlineLibraryIDs)
+                    return
+                }
                 if inferParent && !draft.disconnected && noteDrafts.active === draft {
                     draft.buffer.location = nil
                     suggestSoleRoot(for: draft, needsConfirmation: true)
@@ -241,6 +252,9 @@ extension AppStore {
         let originalLocation = draft.buffer.location
         while let probe = draft.probe { await probe.value }
         guard !Task.isCancelled, !draft.saving, !draft.confirmingDiscard, draft.editor?.hasMarkedText() != true else { return }
+        // ⌘S replaces the timer. If the writer moved on during the folder
+        // check, finish the same eligible save without reopening the note.
+        let automatically = automatically || (noteDrafts.autosave != nil && noteDrafts.active !== draft)
         if automatically {
             guard noteDrafts.items.contains(where: { $0 === draft }), draft.canAutosave,
                   !draft.isNameBlocked, !draft.disconnected else { return }
@@ -289,7 +303,6 @@ extension AppStore {
             draft.accessError = "We can’t reach this folder. Choose another folder."
         } catch DocumentWriteError.libraryUnavailable {
             draft.disconnected = true
-            draft.buffer.requiresChoice = true
             draft.accessError = NoteDrafts.unavailableFolderMessage(for: location, libraries: libraries, offline: offlineLibraryIDs)
         } catch DocumentWriteError.invalidPath {
             let message = LibraryCreationMessage.invalidPath(name: name, directory: location.directory, kind: .note)
@@ -382,11 +395,23 @@ extension AppStore {
         _ draft: NoteDraft, saved: CreatedNote, location: NoteLocation, permit: LibraryCreationPermit, automatically: Bool
     ) async {
         draft.didCreateFile(saved.id, text: saved.text)
-        noteDrafts.history.removeAll { $0 == draft.id }
+        let destination = NavigationEntry(
+            documentID: saved.id, anchor: nil, mode: draft.showsSource ? .source : .live,
+            revision: saved.revision, selection: draft.buffer.selection.nsRange,
+            viewport: draft.editor?.visibleRect, editorViewport: draft.editor.flatMap { MarkdownViewport.capture(in: $0) }
+        )
+        if !permit.isRevoked {
+            for index in noteDrafts.history.indices where noteDrafts.history[index] == .draft(draft.id) {
+                noteDrafts.history[index] = .file(destination)
+            }
+        } else {
+            noteDrafts.history.removeAll { $0 == .draft(draft.id) }
+        }
         noteDrafts.recent.removeAll { $0 == location }
         noteDrafts.recent.insert(location, at: 0)
         noteDrafts.recent = Array(noteDrafts.recent.prefix(5))
         let wasActive = noteDrafts.active === draft
+        let preceding = wasActive ? noteDrafts.savedHistory : []
         if wasActive { noteDrafts.park() }
         var transferred = false
         if !permit.isRevoked {
@@ -399,12 +424,7 @@ extension AppStore {
                     selectedSidebar = location.directory.isEmpty ? .library(saved.id.libraryID) : .folder(libraryID: saved.id.libraryID, relativePath: location.directory)
                 }
                 if !automatically { listFilterQuery = "" }
-                let destination = NavigationEntry(
-                    documentID: saved.id, anchor: nil, mode: draft.showsSource ? .source : .live,
-                    revision: saved.revision, selection: draft.buffer.selection.nsRange,
-                    viewport: draft.editor?.visibleRect, editorViewport: draft.editor.flatMap { MarkdownViewport.capture(in: $0) }
-                )
-                transferred = await openSavedNote(draft, at: destination, savedText: saved.text, automatically: automatically)
+                transferred = await openSavedNote(draft, at: destination, savedText: saved.text, automatically: automatically, precedingNotes: preceding)
             }
         }
         if !transferred, !SourceTextCodec.utf8BytesEqual(draft.buffer.text, saved.text) {

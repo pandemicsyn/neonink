@@ -94,10 +94,12 @@ final class NoteDraft: Identifiable {
         buffer.text.contains { !$0.isWhitespace } || buffer.name.contains { !$0.isWhitespace }
     }
 
-    var canAutosave: Bool {
-        wantsAutosave && !editingPath && !confirmingDiscard && !disconnected
+    var canSaveToCurrentFolder: Bool {
+        !confirmingDiscard && !disconnected
             && buffer.location != nil && !buffer.requiresChoice && !isNameBlocked && hasContent
     }
+
+    var canAutosave: Bool { wantsAutosave && !editingPath && canSaveToCurrentFolder }
 
     var saveStatus: String {
         if saving || owner?.autosave?.hasWork(for: self) == true { return "Saving…" }
@@ -287,8 +289,29 @@ final class NoteDrafts {
     var needsFlush: Bool { dirty && items.contains { !$0.buffer.untouched } }
     var launchNotice: RecoveryNotice?
 
+    /// A previous note can finish saving while the writer is already in
+    /// another draft. Keep its place until navigation actually commits.
+    enum Visit: Equatable {
+        case draft(UUID)
+        indirect case file(NavigationEntry)
+    }
+
     var active: NoteDraft?
-    var history: [UUID] = []
+    var history: [Visit] = []
+    var savedHistory: [NavigationEntry] {
+        history.compactMap {
+            guard case .file(let entry) = $0 else { return nil }
+            return entry
+        }
+    }
+
+    func updateSavedHistory(_ transform: (NavigationEntry) -> NavigationEntry?) {
+        history = history.compactMap { visit in
+            guard case .file(let entry) = visit else { return visit }
+            return transform(entry).map(Visit.file)
+        }
+    }
+
     /// Keep the editor on screen and accepting input until the file opens.
     /// During that handoff, navigation targets the saved file.
     var opening: NoteDraft?

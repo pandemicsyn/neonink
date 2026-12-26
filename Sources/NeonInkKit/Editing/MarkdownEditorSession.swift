@@ -257,6 +257,9 @@ public final class MarkdownEditorSession {
 
     @ObservationIgnored private var activeSaveID: UInt64 = 0
     @ObservationIgnored private var autosaveDelay: Duration?
+    // Recovery restores the buffer but doesn't authorize a write if the
+    // original disk revision comes back after a conflict or an outage.
+    @ObservationIgnored private var hasEditedSinceOpenOrRecovery = false
     @ObservationIgnored private var pendingAutosave: Task<Void, Never>?
     @ObservationIgnored private var firstPendingEdit: ContinuousClock.Instant?
     package var savesAutomatically: Bool { autosaveDelay != nil }
@@ -424,6 +427,7 @@ public final class MarkdownEditorSession {
         isDiskFileMissing = false
         hasUnsavedChanges = false
         localEditSequence = 0
+        hasEditedSinceOpenOrRecovery = false
         draftQueue.resetDocument(assignedVersion: nextVersion > 0 ? nextVersion - 1 : 0)
         lastDraftPersistenceError = nil
         activeStatusBannerIsDraftError = false
@@ -598,7 +602,8 @@ public final class MarkdownEditorSession {
 
     private func scheduleAutosave() {
         guard let delay = autosaveDelay else { return }
-        guard hasUnsavedChanges || activeSaveTask != nil, !hasActiveConflict, !hasRecoverableDraft else {
+        guard hasEditedSinceOpenOrRecovery, hasUnsavedChanges || activeSaveTask != nil,
+              !hasActiveConflict, !hasRecoverableDraft else {
             cancelAutosave()
             return
         }
@@ -1054,6 +1059,8 @@ public final class MarkdownEditorSession {
             resetUndo: true
         )
         localEditSequence += 1
+        cancelAutosave()
+        hasEditedSinceOpenOrRecovery = false
         hasUnsavedChanges = !SourceTextCodec.utf8BytesEqual(text, latestActive.baseEditorText)
 
         if let disk = currentDiskSnapshot {
@@ -1075,7 +1082,9 @@ public final class MarkdownEditorSession {
                 conflict = nil
                 saveState = hasUnsavedChanges ? .dirty : .clean
                 statusMessage = ownsTargetDraftSlot
-                    ? "Recovered your saved draft. Save when ready to update the file on disk."
+                    ? (savesAutomatically
+                        ? "Draft recovered. Your next edit or ⌘S will save it to the file."
+                        : "Recovered your saved draft. Save when ready to update the file on disk.")
                     : destinationCollisionDetail
                 return .recovered(hasConflict: false)
             }
@@ -2184,6 +2193,7 @@ public final class MarkdownEditorSession {
         }
 
         localEditSequence += 1
+        hasEditedSinceOpenOrRecovery = true
         let dirty = !SourceTextCodec.utf8BytesEqual(text, active.baseEditorText)
         hasUnsavedChanges = dirty
         scheduleAutosave()

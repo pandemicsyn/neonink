@@ -122,7 +122,7 @@ struct NoteDraftView: View {
                         Button("Discard Draft", role: .destructive) {
                             guard store.noteDrafts.active === draft, !draft.saving else { return }
                             store.noteDrafts.items.removeAll { $0 === draft }
-                            store.noteDrafts.history.removeAll { $0 == draft.id }
+                            store.noteDrafts.history.removeAll { $0 == .draft(draft.id) }
                             store.returnFromDraft()
                         }
                     } message: {
