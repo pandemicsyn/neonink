@@ -179,9 +179,10 @@ public struct WikiLibrary: Sendable, Equatable {
     package func isDirectory(_ path: String) -> Bool {
         (try? ICloudDrive.withoutMaterializing {
             guard source.libraryID == library.id, !path.utf8.contains(0),
-                  !SearchExclusions.isExcluded(relativePath: path, in: library),
                   let root = try? PinnedFileAccess.openPinnedRoot(for: library) else { return false }
             defer { root.close() }
+            guard !PinnedFileAccess.isPathExcluded(relativePath: path, exclusions: library.exclusions,
+                                                   isCaseSensitiveVolume: root.isCaseSensitiveVolume, isDirectory: true) else { return false }
             var info = stat()
             return PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, pinnedRootFD: root.fd)
                 && fstatat(root.fd, path, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0

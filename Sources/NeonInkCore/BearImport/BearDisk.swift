@@ -65,8 +65,10 @@ extension BearImport {
     static func openURL(_ url: URL) throws -> FileHandle {
         guard url.isFileURL, !url.path.contains("\0"), !url.pathComponents.contains("..") else { throw Failure.unsafePath }
         // Foundation shortens these system paths even after resolvingSymlinksInPath().
-        let path = url.path.hasPrefix("/var/") || url.path.hasPrefix("/tmp/") ? "/private" + url.path : url.path
-        let fd = open(path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+        let path = url.path
+        let systemAlias = path == "/var" || path == "/tmp" || path.hasPrefix("/var/") || path.hasPrefix("/tmp/")
+        let pathToOpen = systemAlias ? "/private" + path : path
+        let fd = open(pathToOpen, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw Failure.unsafePath }
         return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }

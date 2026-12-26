@@ -101,6 +101,16 @@ final class BearImportTests: XCTestCase {
         XCTAssertThrowsError(try plan.commit())
     }
 
+    func testPreviewUnderSystemAliases() throws {
+        try put("Note.md", "Hello")
+        for parent in ["/tmp", "/var"] {
+            let target = URL(fileURLWithPath: parent, isDirectory: true).appendingPathComponent(UUID().uuidString)
+            let plan = try BearImport.preview(source: source, destination: target)
+            XCTAssertEqual(plan.paths, ["Note.md"])
+            XCTAssertFalse(fm.fileExists(atPath: target.path))
+        }
+    }
+
     func testExport() throws {
         try put("Folder/A.markdown", "# Heading\n#work/projects #meeting notes# #meeting-notes #2026#\n`#2026#` [[Other]] ![](../img.png)")
         try put("Other.md", "Hi")

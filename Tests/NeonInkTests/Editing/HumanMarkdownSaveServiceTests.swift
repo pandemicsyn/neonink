@@ -251,6 +251,21 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         XCTAssertEqual(res4.byteCount, 0)
     }
 
+    func testSyncedDescriptorIsClosedOnceEvenWhenInterrupted() throws {
+        var calls = 0
+        try PinnedDocumentWriteTransaction.closeSyncedFile(42) { fd in
+            XCTAssertEqual(fd, 42)
+            calls += 1
+            errno = calls == 1 ? EINTR : EBADF
+            return -1
+        }
+        XCTAssertEqual(calls, 1)
+        XCTAssertThrowsError(try PinnedDocumentWriteTransaction.closeSyncedFile(42) { _ in
+            errno = EIO
+            return -1
+        })
+    }
+
     // MARK: - No-Op Save
 
     func testNoOpSaveLeavesInodeAndBytesUntouchedWithoutStagingTempFile() throws {

@@ -383,6 +383,25 @@ final class EditorDraftStoreTests: XCTestCase {
 
     // MARK: - 5. External Rename Recovery, Relocation, Chains & Swaps
 
+    func testRenameLookupDoesNotRepeatStartupCleanup() async throws {
+        let workspace = try makeTempWorkspace(prefix: "RenameLookup")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let store = EditorDraftStore(stateURL: workspace.appendingPathComponent("AppSupport/state.json"))
+        let old = DocumentID(libraryID: UUID(), relativePath: "Old.md")
+        let new = DocumentID(libraryID: old.libraryID, relativePath: "New.md")
+        let identity = FilesystemIdentity(systemNumber: 1, fileNumber: 42)
+        let draft = EditorDraft(documentID: old, baseRawData: Data(), editedText: "Edit", version: 1, baseFilesystemIdentity: identity)
+        _ = try await store.save(draft)
+        let temp = store.draftsDirectoryURL.appendingPathComponent(".draft.\(UUID().uuidString).tmp")
+        try Data().write(to: temp)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)], ofItemAtPath: temp.path)
+        for _ in 0..<2 {
+            let outcome = await store.restoreOutcome(for: new, currentDiskRevision: draft.baseRevision, currentFilesystemIdentity: identity)
+            XCTAssertEqual(outcome, .foundRenamed(draft: draft, from: old, diskRelation: .matchesBase))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: temp.path))
+    }
+
     func testRestoreAndRelocateAcrossExternalRenamesChainsSwapsAndConflicts() async throws {
         let workspace = try makeTempWorkspace(prefix: "DraftRename")
         defer { try? FileManager.default.removeItem(at: workspace) }

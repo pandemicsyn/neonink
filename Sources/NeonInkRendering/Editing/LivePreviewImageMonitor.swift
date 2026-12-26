@@ -28,6 +28,7 @@ actor LivePreviewImageMonitor {
     private let root: URL
     private let onChange: @MainActor @Sendable (LivePreviewImageMonitor, [String]) -> Void
     private var watcher: FSEventsWatcher?
+    var isWatching: Bool { watcher != nil }
     private var files: [String: Observation] = [:]
 
     init(document: URL, root: URL, onChange: @escaping @MainActor @Sendable (LivePreviewImageMonitor, [String]) -> Void) {
@@ -41,19 +42,16 @@ actor LivePreviewImageMonitor {
     func observe(_ path: String, line: String, forgetting oldLine: String?) {
         if let oldLine { files.removeValue(forKey: oldLine) }
         guard !Task.isCancelled, !path.contains("://"), !path.hasPrefix("data:"), !path.hasPrefix("javascript:") else { return }
+        let link = WikiLink.decode(path)
+        let file = link?.path ?? MarkdownAttachment.decodedPath(path)
+        guard !file.isEmpty, !file.utf8.contains(0) else { return }
         if watcher == nil {
             watcher = FSEventsWatcher(rootPath: root.path, libraryID: UUID()) { [weak self] events in
                 Task { await self?.changed(events) }
             }
         }
-        if let link = WikiLink.decode(path) {
-            files[line] = Observation(path: path, name: (link.path as NSString).lastPathComponent.lowercased(), version: nil)
-            return
-        }
-        let decoded = path.removingPercentEncoding ?? path
-        let file = decoded.unicodeScalars.prefix { $0 != "#" && $0 != "?" }
-        let name = (String(file) as NSString).lastPathComponent.lowercased()
-        files[line] = Observation(path: path, name: name, version: version(of: path))
+        let name = (file as NSString).lastPathComponent.lowercased()
+        files[line] = Observation(path: path, name: name, version: link == nil ? version(of: path) : nil)
     }
 
     private func version(of path: String) -> Version? {
@@ -64,7 +62,7 @@ actor LivePreviewImageMonitor {
                        size: info.st_size, modified: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec)
     }
 
-    private func changed(_ events: [RawFileSystemEvent]) async {
+    func changed(_ events: [RawFileSystemEvent]) async {
         var names: Set<String> = []
         // Parent moves, dropped events and symlink changes can affect multiple paths.
         var all = false

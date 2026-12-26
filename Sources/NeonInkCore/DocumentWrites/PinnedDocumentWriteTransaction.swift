@@ -641,6 +641,14 @@ enum PinnedDocumentWriteTransaction {
 
     // MARK: - Safe Atomic Staging & Commit
 
+    /// Darwin releases the descriptor before reporting EINTR. Retrying could close a reused fd.
+    static func closeSyncedFile(_ fd: Int32, using closeFile: (Int32) -> Int32 = Darwin.close) throws {
+        if closeFile(fd) != 0 {
+            let error = errno
+            if error != EINTR { throw DocumentWriteError.ioFailure(operation: "close", errno: error) }
+        }
+    }
+
     private static func stageTempFile(
         parentFD: Int32,
         bytes: Data,
@@ -704,11 +712,7 @@ enum PinnedDocumentWriteTransaction {
 
         // Close before final reauthorization/revalidation/rename and check delayed write errors (ENOSPC/EIO).
         fdOpen = false
-        while Darwin.close(tempFD) != 0 {
-            let err = errno
-            if err == EINTR { continue }
-            throw DocumentWriteError.ioFailure(operation: "close", errno: err)
-        }
+        try closeSyncedFile(tempFD)
 
         succeeded = true
         return StagedTempFile(name: tempName, identity: identity)
