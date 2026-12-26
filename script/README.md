@@ -116,7 +116,7 @@ Both generator commands accept an optional directory. Generation requires a new 
 
 ## `script/bench`
 
-Run one warmup followed by five fresh XCTest processes per workload using the release build in `.build/bench`. The default workloads measure a 2 MiB Markdown note and a document with diagrams. Add `--corpus` to measure Harbor’s dense survey and field guide too.
+Build only the `NeonInkAppTests` product and its dependencies in release mode in `.build/bench`. Run one warmup followed by five fresh XCTest processes per workload. The default workloads measure a 2 MiB Markdown note and a document with diagrams. Add `--corpus` to measure Harbor’s dense survey and field guide too.
 
 ```sh
 script/bench --corpus --output .build/baseline.json
@@ -142,7 +142,8 @@ On an unlocked Mac, run this separately from the offscreen measurements. It brie
 ```sh
 NEONINK_RUN_BENCHMARKS=1 NEONINK_RUN_LIVE_DISPLAY=1 \
   NEONINK_CORPUS_DIR="$PWD/.build/reader-corpus" \
-  swift test --scratch-path .build/bench -c release -Xswiftc -warnings-as-errors \
+  swift test --jobs 4 --scratch-path .build/bench -c release -Xswiftc -warnings-as-errors \
+  --test-product NeonInkAppTests \
   --filter ReaderPerformanceBenchmarkTests/testLiveDisplayCadence
 ```
 

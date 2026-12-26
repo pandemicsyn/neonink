@@ -379,8 +379,10 @@ class BenchTests(unittest.TestCase):
 
             out = io.StringIO()
             self.assertEqual(bench.main(["--runs", "3"], env={}, runner=runner, repo_root=repo, out=out, err=io.StringIO()), 0)
-            self.assertEqual(calls[0][0][2:4], ["--jobs", "3"])
-            self.assertEqual(calls[0][0][-1], bench.DEFAULT_WARMUP_FILTER)
+            warmup = calls[0][0]
+            self.assertEqual(warmup[2:4], ["--jobs", "3"])
+            self.assertEqual(warmup[warmup.index("--test-product") + 1], "NeonInkAppTests")
+            self.assertEqual(warmup[-1], bench.DEFAULT_WARMUP_FILTER)
             self.assertEqual(calls[0][1]["NEONINK_RUN_BENCHMARKS"], "1")
             xctest_cmds = [c for c, _ in calls if c[:2] == ["xcrun", "xctest"]]
             self.assertEqual(xctest_cmds, [["xcrun", "xctest", "-XCTest", SYN_ID, bench.BUNDLE]] * 3 + [["xcrun", "xctest", "-XCTest", MER_ID, bench.BUNDLE]] * 3)

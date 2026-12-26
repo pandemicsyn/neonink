@@ -610,7 +610,11 @@ def run_benchmark(
             for key in active:
                 _run_and_parse(f"{key} warmup", ["xcrun", "xctest", "-XCTest", WORKLOAD_SPECS[key][2], BUNDLE], (key,), args.frame_budget_ms, repo_root, run_env, runner, err)
         else:
-            cmd = ["swift", "test", *build_flags(), "--scratch-path", SCRATCH, "-c", "release", "-Xswiftc", "-warnings-as-errors", "--filter", CORPUS_WARMUP_FILTER if corpus_dir else DEFAULT_WARMUP_FILTER]
+            cmd = [
+                "swift", "test", *build_flags(), "--scratch-path", SCRATCH, "-c", "release",
+                "-Xswiftc", "-warnings-as-errors", "--test-product", Path(BUNDLE).stem,
+                "--filter", CORPUS_WARMUP_FILTER if corpus_dir else DEFAULT_WARMUP_FILTER,
+            ]
             _run_and_parse("build + warmup", cmd, active, args.frame_budget_ms, repo_root, run_env, runner, err)
         workloads = {
             key: _aggregate_samples(
