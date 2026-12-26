@@ -48,10 +48,21 @@ Close the reader window and leave Neon Ink in the menu bar while the agent works
 4. **Agent-native, agent-optional.** Open a folder without setup. Start with no libraries shared over MCP. Give people separate choices about reading, writing and sharing feedback.
 5. **Feedback belongs in context.** Keep a comment attached to its passage across revisions. If the passage disappears or has two plausible matches, ask the reader where it belongs.
 
+## Copy and tone
+
+Write the way you’d help someone sitting beside you. Keep the app and website calm, friendly and precise. Use familiar words, short sentences and natural contractions. Explain technical terms only when they help someone make a choice. Developer docs and logs can stay technical.
+
+- **Name the action.** “Choose Folder” tells people what happens when they click. “Continue” leaves them guessing.
+- **Give empty states a purpose.** “No notes here yet” fits an empty folder. “You’re all caught up” fits a cleared Inbox. If one pane explains the situation, let the other stay quiet.
+- **Help people recover.** Say what happened and offer a next step. “We can’t find this folder. If you moved it, choose its new location.”
+- **Be exact about consequences.** Say what gets deleted, what stays private and which files an agent can read or change. “Removing this library permanently deletes its drafts, private notes, shared comments and approvals in Neon Ink. Your files and folders stay unchanged.”
+
+Read the copy in context. Can someone tell what to do next without knowing how Neon Ink works? Cut repeated instructions and forced cheer. See the [copy audit decisions](docs/after-dark/copy-decisions.md) for examples.
+
 ## How we talk about it
 
 Write for the person reading the plan. Lead with what they can do, then explain the technology when it matters. “Select a paragraph and ask for the missing rollback steps” tells a clearer story than a list of MCP tools.
 
-Use concrete examples from personal notes and technical work. Keep the tone calm, precise and human. Show the real reader in demos. Label planned workflows clearly wherever they appear.
+Use concrete examples from personal notes and technical work. Show the real reader in demos. Label planned workflows clearly wherever they appear.
 
 Use the [roadmap](ROADMAP.md) to check delivery status and the [feature catalog](docs/features.md) to explore ideas. When deciding what to build, ask whether it makes a document easier to read, a change easier to judge or the next revision easier to direct.
