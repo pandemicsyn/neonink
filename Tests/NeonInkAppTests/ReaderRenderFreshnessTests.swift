@@ -137,6 +137,43 @@ final class ReaderRenderFreshnessTests: XCTestCase {
         )
     }
 
+    func testRemovedLibraryCannotReturnThroughPendingRenderLateScanOrInboxRefresh() async throws {
+        let root = try makeTempDirectory(prefix: "ReaderRemoval")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let docs = root.appendingPathComponent("Docs", isDirectory: true)
+        let support = root.appendingPathComponent("Support", isDirectory: true)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try writeUTF8("# Before", to: "Note.md", in: docs)
+        let library = LibraryRecord(displayName: "Docs", rootPath: docs.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "Note.md")
+        let (store, review) = try makeStore(appSupportDir: support, libraries: [library])
+        defer { store.shutdownMonitoring() }
+        let baseline = try await reconcileLibrary(library, into: store)
+        try writeUTF8("# After", to: "Note.md", in: docs)
+        let changed = try await reconcileLibrary(library, into: store, previousSnapshot: baseline)
+        let revision = try XCTUnwrap(changed.documents[id]?.revision)
+        _ = try await review.applyReviewRequest(documentID: id, expectedRevision: revision)
+        await store.refreshReviewInboxFromStore()
+        XCTAssertTrue(store.reviewInboxEntries.contains { $0.documentID == id })
+        store.openDocument(id, recordHistory: false, userInitiated: false)
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.renderedDocumentBinding?.documentID, id)
+
+        store.reRenderPreservingAnchor()
+        let pending = try XCTUnwrap(store.renderTask)
+        store.removeLibrary(id: library.id)
+        await pending.value
+        await store.applySuccessfulSnapshot(changed, reconciliation: nil, isInitialBaseline: false)
+        await store.refreshReviewInboxFromStore()
+
+        XCTAssertNil(store.currentDocumentID)
+        XCTAssertNil(store.loadedDocument)
+        XCTAssertNil(store.renderedDocumentBinding)
+        XCTAssertFalse(store.isRenderingDocument)
+        XCTAssertNil(store.documentsByLibrary[library.id])
+        XCTAssertTrue(store.reviewInboxEntries.isEmpty)
+    }
+
     func testLargeFindSupersessionNavigationAndClose() async throws {
         let root = try makeTempDirectory(prefix: "ReaderFind")
         defer { try? FileManager.default.removeItem(at: root) }

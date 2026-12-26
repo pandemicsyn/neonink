@@ -287,8 +287,7 @@ extension AppStore {
         resetLoadedDocumentPipelinePreservingSelection(for: libraryID)
         libraryStateDidChange(libraryID)
         invalidateRecentlyChangedItems(purgeStaleCache: true)
-        reviewInboxRefreshToken &+= 1
-        reviewInboxEntries.removeAll { $0.documentID.libraryID == libraryID }
+        inbox.invalidate(libraryID: libraryID)
         if libraries.allSatisfy({ offlineLibraryIDs.contains($0.id) }) {
             reviewBaselineEstablished = false
         }
@@ -356,8 +355,7 @@ extension AppStore {
         }
         libraryStateDidChange(libraryID)
         invalidateRecentlyChangedItems(purgeStaleCache: true)
-        reviewInboxRefreshToken &+= 1
-        reviewInboxEntries.removeAll { $0.documentID.libraryID == libraryID }
+        inbox.invalidate(libraryID: libraryID)
         if libraries.allSatisfy({ offlineLibraryIDs.contains($0.id) }) {
             reviewBaselineEstablished = false
         }
@@ -475,8 +473,7 @@ extension AppStore {
         offlineLibraryIDs.insert(libraryID)
         mcpRescanTasks.removeValue(forKey: libraryID)?.cancel()
         mcpRescanScheduledLibraryIDs.remove(libraryID)
-        reviewInboxRefreshToken &+= 1
-        reviewInboxEntries.removeAll { $0.documentID.libraryID == libraryID }
+        inbox.invalidate(libraryID: libraryID)
         libraryStateDidChange(libraryID)
         invalidateRecentlyChangedItems(purgeStaleCache: true)
 

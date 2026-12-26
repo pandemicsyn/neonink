@@ -87,6 +87,34 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
 
     // MARK: - 1. Late Refresh After Removal
 
+    func testSupersededInboxScanKeepsLibraryMonitored() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let barrier = ScanBarrier()
+        let monitor = LibraryChangeMonitor(scanner: LibrarySnapshotScanner(beforeOpenRootForTesting: {
+            barrier.onBeforeOpenRoot()
+        }))
+        _ = await monitor.startMonitoring(library, baseline: nil)
+        let inbox = ReviewInboxController(store: nil) { .init() }
+        func refresh() {
+            inbox.startRefresh(ready: Task {}, monitor: monitor, libraryIDs: [library.id],
+                               isCurrent: { true }, registration: { _ in (library, nil) }, isRegistered: { _ in true },
+                               drain: {}, refresh: {})
+        }
+        barrier.arm()
+        refresh()
+        let first = inbox.refreshTask
+        await barrier.waitUntilEntered()
+        refresh()
+        barrier.releasePausedScan()
+        await first?.value
+        await inbox.refreshTask?.value
+        let monitored = await monitor.isMonitoring(libraryID: library.id)
+        await monitor.stopMonitoring(libraryID: library.id)
+        XCTAssertTrue(monitored)
+    }
+
     func testRefreshReviewInboxSkipsLibraryRemovedWhileEarlierLibraryIsScanning() async throws {
         let workspace = try makeTempDirectory(prefix: "RefreshRemovalRace")
         defer { try? FileManager.default.removeItem(at: workspace) }
