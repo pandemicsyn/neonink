@@ -277,6 +277,27 @@ final class MCPReviewQueueTests: XCTestCase {
 
     // MARK: - On-Disk Validation & Symlink Escape Defense
 
+    func testReplacementRootCannotInvalidateReviewOrSupplyFileGeneration() throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Docs")
+        try writeUTF8("plan", to: "plan.md", in: root)
+        let library = LibraryRecord(displayName: "Docs", rootPath: root.path,
+                                    rootIdentity: try XCTUnwrap(LibraryRootIdentity.capture(at: root)))
+        let original = workspace.appendingPathComponent("Original")
+        try FileManager.default.moveItem(at: root, to: original)
+        try writeUTF8("plan", to: "plan.md", in: root)
+        let queue = MCPReviewQueue(stateURL: workspace.appendingPathComponent("state.json"))
+        _ = try queue.submit(library: library, path: "plan.md", revision: sha256("plan"))
+        let request = try XCTUnwrap(queue.pendingRequests().first)
+        XCTAssertNil(request.fileGeneration)
+        try writeUTF8("different", to: "plan.md", in: root)
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(request, in: library), .libraryUnavailable)
+        try FileManager.default.removeItem(at: root)
+        try FileManager.default.moveItem(at: original, to: root)
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(request, in: library), .matchesCurrentDisk)
+    }
+
     func testValidateOnDiskRejectsSymlinkEscapesExcludedAndStaleRevisions() throws {
         let workspace = try makeTempDirectory(prefix: "MCPQueueDiskValidation")
         defer { try? FileManager.default.removeItem(at: workspace) }

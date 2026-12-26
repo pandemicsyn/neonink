@@ -117,17 +117,24 @@ public final class ExaResearchService: WorkspaceResearch {
         return saved == sharingID(id)
     }
 
+    private func acquireLock(suffix: String) throws -> Int32 {
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        } catch { throw ExaError.storage }
+        let lock = open(file.path + suffix, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_EXLOCK | O_NONBLOCK, 0o600)
+        if lock < 0, errno == EWOULDBLOCK { throw ExaError.busy }
+        guard lock >= 0 else { throw ExaError.storage }
+        return lock
+    }
+
     private func update(reset: Bool = false, _ edit: (inout State) -> Void) throws {
         guard reset || !storageFailed else { throw ExaError.storage }
         var next = state
         edit(&next)
         do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             // A second process or a damaged ledger must never overwrite a newer
             // reservation or restore revoked grants from a stale in-memory copy.
-            let lock = open(file.path + ".lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_EXLOCK | O_NONBLOCK, 0o600)
-            if lock < 0, errno == EWOULDBLOCK { throw ExaError.busy }
-            guard lock >= 0 else { throw ExaError.storage }
+            let lock = try acquireLock(suffix: ".lock")
             defer { close(lock) }
             if !reset {
                 do {
@@ -191,14 +198,7 @@ public final class ExaResearchService: WorkspaceResearch {
 
     public func reset() async throws {
         guard !changingKey else { throw ExaError.busy }
-        changingKey = true
-        generation += 1
-        defer { changingKey = false }
-        try update(reset: true) { $0 = State(disabledLibraries: $0.disabledLibraries, limitCents: 0) }
-        do { try await keys.replace(with: nil) } catch {
-            try update { $0.removalFailed = true }
-            throw ExaError.key
-        }
+        try await changeKey(nil, reset: true)
     }
 
     private static func valid(_ key: String) -> Bool {
@@ -206,23 +206,37 @@ public final class ExaResearchService: WorkspaceResearch {
     }
 
     public func replaceKey(with value: String?) async throws {
-        guard !changingKey else { throw ExaError.key }
+        guard !changingKey else { throw ExaError.busy }
         let key = value?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let key, !Self.valid(key) { throw ExaError.key }
+        try await changeKey(key, reset: false)
+    }
+
+    private func changeKey(_ key: String?, reset: Bool) async throws {
+        // Serialize Keychain mutations across processes, including the gap between ledger writes.
+        let lock = try acquireLock(suffix: ".key.lock")
+        defer { close(lock) }
         changingKey = true
         generation += 1
         defer { changingKey = false }
-        // Disconnect first so a failed replacement cannot transfer grants to another key.
-        try update {
+        // Persist a removal retry before touching Keychain. A crash or failed final
+        // write leaves research disconnected and Remove Key available on relaunch.
+        let firstSave = key != nil && !hasKey
+        try update(reset: reset) {
+            if reset { $0 = State(disabledLibraries: $0.disabledLibraries, limitCents: 0) }
             $0.hasKey = false
-            $0.removalFailed = nil
+            $0.removalFailed = true
             $0.grants.removeAll()
         }
         do { try await keys.replace(with: key) } catch {
-            if key == nil, !storageFailed { try update { $0.removalFailed = true } }
+            // A rejected first save has no previous key to remove.
+            if firstSave { try update { $0.removalFailed = nil } }
             throw ExaError.key
         }
-        if key != nil { try update { $0.hasKey = true } }
+        try update {
+            $0.hasKey = key != nil
+            $0.removalFailed = nil
+        }
     }
 
     public func eligible(for id: UUID, search: Bool) -> Bool {

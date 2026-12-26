@@ -33,6 +33,20 @@ enum MCPHTMLTextExtractor {
         var visibleLines: [(lineNumber: Int, text: String)] = []
         var links: [MCPMarkdownSectionParser.ExtractedLink] = []
 
+        // Collect context from the same visible text as the document, bounded by source scalars.
+        var anchor: (linkIndex: Int, end: String.Index)?
+        var anchorText = ""
+        func finishAnchor() {
+            guard let current = anchor else { return }
+            let text = collapseInlineWhitespace(anchorText)
+            if !text.isEmpty {
+                let link = links[current.linkIndex]
+                links[current.linkIndex] = .init(rawHref: link.rawHref, line: link.line, context: String(text.prefix(160)))
+            }
+            anchor = nil
+            anchorText.removeAll(keepingCapacity: true)
+        }
+
         var headDepth = 0
         var templateDepth = 0
         var svgDepth = 0
@@ -56,7 +70,12 @@ enum MCPHTMLTextExtractor {
             index = target
         }
 
+        func separateAnchorWords() {
+            if anchor != nil, !anchorText.isEmpty, anchorText.last != " " { anchorText.append(" ") }
+        }
+
         func flushLineBuffer() {
+            separateAnchorWords()
             let cleaned = collapseInlineWhitespace(currentLineBuffer)
             if !cleaned.isEmpty {
                 visibleLines.append((lineNumber: currentLineStart, text: cleaned))
@@ -77,8 +96,22 @@ enum MCPHTMLTextExtractor {
             }
         }
 
+        func appendSourceText(_ range: Range<String.Index>, lineNumber: Int, decode: Bool = true) {
+            guard isVisible() else { return }
+            func content(until end: String.Index) -> String {
+                let raw = String(scalars[range.lowerBound..<end])
+                return decode ? decodeHTMLEntities(raw) : raw
+            }
+            let text = content(until: range.upperBound)
+            if let anchor, range.lowerBound < anchor.end {
+                anchorText += range.upperBound <= anchor.end ? text : content(until: anchor.end)
+            }
+            appendVisibleText(text, lineNumber: lineNumber)
+        }
+
         func flushHeading() {
             guard let level = activeHeadingLevel else { return }
+            separateAnchorWords()
             let heading = collapseInlineWhitespace(activeHeadingBuffer)
             if !heading.isEmpty {
                 headings.append(heading)
@@ -92,6 +125,7 @@ enum MCPHTMLTextExtractor {
         }
 
         while index < end {
+            if let anchor, index >= anchor.end { finishAnchor() }
             let scalar = scalars[index]
             if scalar != "<" {
                 let textStart = index
@@ -102,17 +136,14 @@ enum MCPHTMLTextExtractor {
                     }
                     index = scalars.index(after: index)
                 }
-                if isVisible() {
-                    let raw = String(scalars[textStart..<index])
-                    appendVisibleText(decodeHTMLEntities(raw), lineNumber: chunkStartLine)
-                }
+                appendSourceText(textStart..<index, lineNumber: chunkStartLine)
                 continue
             }
 
             let tagLine = currentLine
             let next = scalars.index(after: index)
             if next == end {
-                appendVisibleText("<", lineNumber: tagLine)
+                appendSourceText(index..<next, lineNumber: tagLine)
                 index = end
                 break
             }
@@ -134,15 +165,11 @@ enum MCPHTMLTextExtractor {
                 if matchesCaseInsensitive("<![cdata[", at: index, in: scalars) {
                     let contentStart = scalars.index(index, offsetBy: 9)
                     if let closeStart = findLiteral("]]>", from: contentStart, in: scalars) {
-                        if isVisible() {
-                            appendVisibleText(String(scalars[contentStart..<closeStart]), lineNumber: tagLine)
-                        }
+                        appendSourceText(contentStart..<closeStart, lineNumber: tagLine, decode: false)
                         let target = scalars.index(closeStart, offsetBy: 3)
                         advanceIndex(index, to: target)
                     } else {
-                        if isVisible() {
-                            appendVisibleText(String(scalars[contentStart..<end]), lineNumber: tagLine)
-                        }
+                        appendSourceText(contentStart..<end, lineNumber: tagLine, decode: false)
                         advanceIndex(index, to: end)
                     }
                     continue
@@ -174,11 +201,15 @@ enum MCPHTMLTextExtractor {
                 case "svg":
                     svgDepth = max(0, svgDepth - 1)
                 default:
-                    if headingTags[tagName] != nil {
+                    guard isVisible() else { continue }
+                    if tagName == "a", isTagBoundary(afterName, in: scalars) {
+                        finishAnchor()
+                    } else if headingTags[tagName] != nil {
                         flushHeading()
                     } else if blockBreakTags.contains(tagName) {
                         flushLineBuffer()
                     } else if tagName == "td" || tagName == "th" {
+                        separateAnchorWords()
                         appendVisibleText(" ", lineNumber: tagLine)
                     }
                 }
@@ -223,24 +254,24 @@ enum MCPHTMLTextExtractor {
                 case "svg":
                     if !isSelfClosing { svgDepth += 1 }
                 case "br":
-                    flushLineBuffer()
+                    if isVisible() { flushLineBuffer() }
                 case "a", "area":
-                    if isVisible(), let hrefValue {
+                    guard isVisible(), isTagBoundary(afterName, in: scalars) else { continue }
+                    if tagName == "a" { finishAnchor() }
+                    if let hrefValue {
                         let decodedHref = decodeHTMLEntities(hrefValue).trimmingCharacters(in: .whitespacesAndNewlines)
                         if !decodedHref.isEmpty {
-                            let context = extractAnchorContext(from: index, in: scalars, fallbackHref: decodedHref)
-                            links.append(
-                                MCPMarkdownSectionParser.ExtractedLink(
-                                    rawHref: decodedHref,
-                                    line: tagLine,
-                                    context: context
-                                )
-                            )
+                            links.append(.init(rawHref: decodedHref, line: tagLine, context: decodedHref))
+                            if tagName == "a", !isSelfClosing {
+                                let limit = scalars.index(index, offsetBy: 512, limitedBy: end) ?? end
+                                anchor = (links.count - 1, limit)
+                            }
                         }
                     }
                 default:
+                    guard isVisible() else { continue }
                     if let level = headingTags[tagName] {
-                        if isVisible() && !isSelfClosing {
+                        if !isSelfClosing {
                             flushLineBuffer()
                             flushHeading()
                             activeHeadingLevel = level
@@ -248,6 +279,7 @@ enum MCPHTMLTextExtractor {
                     } else if blockBreakTags.contains(tagName) {
                         flushLineBuffer()
                     } else if tagName == "td" || tagName == "th" {
+                        separateAnchorWords()
                         appendVisibleText(" ", lineNumber: tagLine)
                     }
                 }
@@ -255,10 +287,11 @@ enum MCPHTMLTextExtractor {
             }
 
             // 5. Literal `<`
-            appendVisibleText("<", lineNumber: tagLine)
+            appendSourceText(index..<next, lineNumber: tagLine)
             advanceIndex(index, to: next)
         }
 
+        finishAnchor()
         flushHeading()
         flushLineBuffer()
 
@@ -277,35 +310,8 @@ enum MCPHTMLTextExtractor {
 
     // MARK: - Linear Scanner Primitives
 
-    private static func extractAnchorContext(
-        from start: String.UnicodeScalarView.Index,
-        in scalars: String.UnicodeScalarView,
-        fallbackHref: String
-    ) -> String {
-        var cursor = start
-        var text = ""
-        var inTag = false
-        var scanned = 0
-        let maxScan = 512
-
-        while cursor < scalars.endIndex && scanned < maxScan {
-            let scalar = scalars[cursor]
-            if scalar == "<" {
-                if matchesCaseInsensitive("</a", at: cursor, in: scalars) {
-                    break
-                }
-                inTag = true
-            } else if scalar == ">" {
-                inTag = false
-            } else if !inTag {
-                text.unicodeScalars.append(scalar)
-            }
-            cursor = scalars.index(after: cursor)
-            scanned += 1
-        }
-
-        let cleaned = collapseInlineWhitespace(decodeHTMLEntities(text))
-        return cleaned.isEmpty ? fallbackHref : String(cleaned.prefix(160))
+    private static func isTagBoundary(_ index: String.Index, in scalars: String.UnicodeScalarView) -> Bool {
+        index == scalars.endIndex || scalars[index] == ">" || scalars[index] == "/" || isASCIIWhitespace(scalars[index])
     }
 
     private static func isASCIILetter(_ scalar: UnicodeScalar) -> Bool {
@@ -454,10 +460,7 @@ enum MCPHTMLTextExtractor {
         while cursor < end {
             if scalars[cursor] == "<", matchesCaseInsensitive(needle, at: cursor, in: scalars) {
                 let afterName = scalars.index(cursor, offsetBy: needle.unicodeScalars.count)
-                if afterName == end
-                    || scalars[afterName] == ">"
-                    || scalars[afterName] == "/"
-                    || isASCIIWhitespace(scalars[afterName]) {
+                if isTagBoundary(afterName, in: scalars) {
                     let content = String(scalars[start..<cursor])
                     let afterClose = advancePastTagEnd(from: afterName, in: scalars)
                     return (content, afterClose)

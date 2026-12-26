@@ -5,6 +5,7 @@ import Foundation
 
 package struct MCPFeedbackHooks: Sendable {
     var fileAccess: MCPFileAccess.TestHooks
+    var beforeRootOpen: (@Sendable () throws -> Void)?
     var beforeStoreRead: (@Sendable () throws -> Void)?
     var beforeReturnGetComments: (@Sendable () throws -> Void)?
     var beforeStoreReply: (@Sendable () throws -> Void)?
@@ -434,7 +435,7 @@ public struct MCPFeedbackService: Sendable {
 
     private func authorize(libraryID: UUID, write: Bool) throws -> LibraryRecord {
         do {
-            return try accessStore.authorize(libraryID: libraryID, write: write)
+            return try write ? accessStore.authorizeWrite(libraryID: libraryID) : accessStore.authorizeRead(libraryID: libraryID)
         } catch let error as MCPAccessError {
             throw Self.mapAccessError(error)
         } catch {
@@ -447,6 +448,7 @@ public struct MCPFeedbackService: Sendable {
         requestedPath: String,
         requireWrite: Bool
     ) throws -> VerifiedLiveDocument {
+        try hooks.beforeRootOpen?()
         let pinnedRoot = try openAuthorizedPinnedRoot(for: library, requireWrite: requireWrite)
         defer { pinnedRoot.close() }
 
@@ -516,7 +518,7 @@ public struct MCPFeedbackService: Sendable {
         requireWrite: Bool
     ) throws -> MCPFileAccess.PinnedRoot {
         do {
-            return try MCPFileAccess.openPinnedRoot(for: library, hooks: hooks.fileAccess)
+            return try MCPFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity, hooks: hooks.fileAccess)
         } catch let readError as MCPReadError {
             try checkActive()
             _ = try authorize(libraryID: library.id, write: requireWrite)
@@ -545,7 +547,7 @@ public struct MCPFeedbackService: Sendable {
 
         let pinnedRoot: MCPFileAccess.PinnedRoot
         do {
-            pinnedRoot = try MCPFileAccess.openPinnedRoot(for: activeLibrary, hooks: hooks.fileAccess)
+            pinnedRoot = try MCPFileAccess.openPinnedRoot(for: activeLibrary, expectedRootIdentity: activeLibrary.rootIdentity, hooks: hooks.fileAccess)
         } catch {
             throw MCPFeedbackError.accessDenied
         }

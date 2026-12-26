@@ -906,6 +906,46 @@ final class MCPFeedbackServiceTests: XCTestCase {
 
     // MARK: - 6. Path Guards, Exclusions, Symlinks, Root Swaps & Non-Leaky Store Errors
 
+    func testRootSwappedAfterAuthorizationCannotRevealMissingFile() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let state = workspace.appendingPathComponent("state.json")
+        let root = workspace.appendingPathComponent("Docs")
+        let original = workspace.appendingPathComponent("Original")
+        let revision = try writeUTF8("plan", to: "plan.md", in: root)
+        let library = makeLibrary(displayName: "Docs", root: root)
+        try saveLibraries([library], to: state)
+        let access = MCPAccessStore(stateURL: state)
+        try access.setAccessLevel(.readWrite, for: library.id)
+        var hooks = MCPFeedbackHooks()
+        hooks.beforeRootOpen = {
+            try FileManager.default.moveItem(at: root, to: original)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        }
+        let service = MCPFeedbackService(accessStore: access, commentStore: SharedCommentStore(stateURL: state),
+                                         lifetimeCheck: {
+                                             // Restore the grant before the error path reauthorizes.
+                                             if FileManager.default.fileExists(atPath: original.path) {
+                                                 try FileManager.default.removeItem(at: root)
+                                                 try FileManager.default.moveItem(at: original, to: root)
+                                             }
+                                         }, hooks: hooks)
+        for write in [false, true] {
+            do {
+                if write {
+                    _ = try await service.replyToComment(.init(libraryID: library.id, path: "plan.md",
+                                                               expectedRevision: revision, threadID: UUID(), body: "Reply"))
+                } else {
+                    _ = try await service.getComments(.init(libraryID: library.id, path: "plan.md"))
+                }
+                XCTFail("Expected access denial")
+            } catch let error as MCPFeedbackError {
+                XCTAssertEqual(error, .accessDenied)
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
+        }
+    }
+
     func testExclusionsSymlinksTraversalRootSwapAndSanitizedErrors() async throws {
         let workspace = try makeTempDirectory(prefix: "MCPFeedbackGuards")
         defer { try? FileManager.default.removeItem(at: workspace) }
