@@ -4,6 +4,8 @@
 
 Read [PRODUCT.md](PRODUCT.md) before planning, implementing, reviewing or writing copy. This applies to every session, including delegated tasks and separate worktrees. Use it for the product vision, review workflow and tone. Check [ROADMAP.md](ROADMAP.md) for delivery status before describing a feature as available.
 
+Before finishing a feature, review all new or changed user-facing text against [Copy and tone](PRODUCT.md#copy-and-tone), including errors, empty states, tooltips and accessibility labels.
+
 ## Pull requests, screenshots and progress blurbs
 
 Aim for one PR per user-facing feature within a milestone. Keep the implementation, tests and documentation together. Use focused checks during development and apply the verification rules below to the combined feature before opening or updating its PR.
