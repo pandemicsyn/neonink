@@ -428,14 +428,22 @@ def _write_json_output(path_str: str, payload: dict) -> None:
         raise BenchError(f"Could not write JSON output to {target}: {exc}") from exc
 
 
+def _require_report_version(report: dict, source: str | Path) -> None:
+    version = report.get("schema_version")
+    if type(version) is not int or version != SCHEMA_VERSION:
+        raise BenchError(f"Expected schema_version {SCHEMA_VERSION} in {source}. Regenerate the report with script/bench.")
+
+
 def load_report(path: Path) -> dict:
     resolved = path.expanduser()
     try:
         data = json.loads(resolved.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise BenchError(f"Could not load benchmark report {resolved}: {exc}") from exc
-    if (not isinstance(data, dict) or data.get("schema_version", 1) not in (1, SCHEMA_VERSION)
-            or not isinstance(data.get("workloads"), dict) or not data["workloads"]
+    if not isinstance(data, dict):
+        raise BenchError(f"Not a valid Neon Ink benchmark report: {resolved}")
+    _require_report_version(data, resolved)
+    if (not isinstance(data.get("workloads"), dict) or not data["workloads"]
             or not all(isinstance(w, dict) and isinstance(w.get("metrics_ms"), dict)
                        for w in data["workloads"].values())):
         raise BenchError(f"Not a valid Neon Ink benchmark report: {resolved}")
@@ -458,8 +466,6 @@ def _metric_rows(w: dict) -> list[tuple[str, str, str, float, int]]:
             ("hitch_count", f"Hitches (>{b}ms)", "count"), ("over_budget_ms", f"Over-budget ({b}ms)", "ms"),
             ("hitch_count_120hz", "Hitches 120Hz", "count"), ("over_budget_120hz_ms", "Over-budget 120Hz", "ms"),
         )))
-    elif isinstance(v := ms.get("scroll_step"), dict) and isinstance(v.get("median"), (int, float)):
-        rows.append(("scroll.step_median_ms", "Scroll median", "ms", float(v["median"]), 2))
     for prefix, section, specs in groups:
         for k, label, unit in specs:
             if isinstance(v := section.get(k), dict) and isinstance(v.get("median"), (int, float)):
@@ -487,10 +493,9 @@ def _fmt_meta(val: object) -> str:
     return str(val)
 
 
-def _check_meta(warnings: list[str], label: str, bv: object, cv: object, *, require_known: bool) -> None:
+def _check_meta(warnings: list[str], label: str, bv: object, cv: object) -> None:
     if _is_missing_meta(bv) or _is_missing_meta(cv):
-        if require_known:
-            warnings.append(f"{label} missing or unknown ({_fmt_meta(bv)} -> {_fmt_meta(cv)})")
+        warnings.append(f"{label} missing or unknown ({_fmt_meta(bv)} -> {_fmt_meta(cv)})")
     elif bv != cv:
         warnings.append(f"{label} differs ({bv} -> {cv})")
 
@@ -504,23 +509,21 @@ def _workload_kind(name: str, bw: dict, cw: dict) -> str:
 
 
 def compare_reports(baseline: dict, candidate: dict) -> dict:
+    _require_report_version(baseline, "baseline")
+    _require_report_version(candidate, "candidate")
     b_ctx = baseline.get("context") if isinstance(baseline.get("context"), dict) else {}
     c_ctx = candidate.get("context") if isinstance(candidate.get("context"), dict) else {}
     b_work, c_work = baseline.get("workloads"), candidate.get("workloads")
     if not isinstance(b_work, dict) or not isinstance(c_work, dict):
         raise BenchError("Both reports must contain a workloads dictionary.")
-    b_ver, c_ver = baseline.get("schema_version", 1), candidate.get("schema_version", 1)
-    both_v2 = b_ver == SCHEMA_VERSION and c_ver == SCHEMA_VERSION
     warnings: list[str] = []
     for field, label in CONTEXT_COMPARE_FIELDS:
-        _check_meta(warnings, label, b_ctx.get(field), c_ctx.get(field), require_known=both_v2)
+        _check_meta(warnings, label, b_ctx.get(field), c_ctx.get(field))
     if (
         (bool(b_ctx.get("corpus_enabled")) and bool(c_ctx.get("corpus_enabled")))
         or any(k in CORPUS_WORKLOAD_KEYS for k in c_work if k in b_work)
     ):
-        _check_meta(warnings, "Corpus fingerprint", b_ctx.get("corpus_fingerprint"), c_ctx.get("corpus_fingerprint"), require_known=both_v2)
-    if b_ver != c_ver:
-        warnings.append("Benchmark methods differ across report versions.")
+        _check_meta(warnings, "Corpus fingerprint", b_ctx.get("corpus_fingerprint"), c_ctx.get("corpus_fingerprint"))
     if b_work.keys() != c_work.keys():
         warnings.append("Workloads differ. Only shared workloads are compared.")
     ctx_budget_warned = any(w.startswith("Frame budget") for w in warnings)
@@ -528,20 +531,19 @@ def compare_reports(baseline: dict, candidate: dict) -> dict:
     for name in (k for k in c_work if k in b_work):
         bw, cw = b_work[name], c_work[name]
         kind = _workload_kind(name, bw, cw)
-        if bw.get("displayed_native_pixels") is False or cw.get("displayed_native_pixels") is False:
+        if bw.get("displayed_native_pixels") is not True or cw.get("displayed_native_pixels") is not True:
             warnings.append(f"{name}.displayed_native_pixels must be true ({bw.get('displayed_native_pixels')} -> {cw.get('displayed_native_pixels')})")
         fields = DOC_WORKLOAD_FIELDS if kind == "doc" else MERMAID_WORKLOAD_FIELDS
         for field in fields:
-            _check_meta(warnings, f"{name}.{field}", bw.get(field), cw.get(field), require_known=both_v2)
+            _check_meta(warnings, f"{name}.{field}", bw.get(field), cw.get(field))
         if kind == "doc":
             b_sc = bw.get("scroll") if isinstance(bw.get("scroll"), dict) else {}
             c_sc = cw.get("scroll") if isinstance(cw.get("scroll"), dict) else {}
-            if both_v2 or (b_sc and c_sc):
-                scroll_fields: tuple[str, ...] = ("step_count", "step_points")
-                if not ctx_budget_warned or _is_missing_meta(b_sc.get("frame_budget_ms")) or _is_missing_meta(c_sc.get("frame_budget_ms")):
-                    scroll_fields = (*scroll_fields, "frame_budget_ms")
-                for field in scroll_fields:
-                    _check_meta(warnings, f"{name}.scroll.{field}", b_sc.get(field), c_sc.get(field), require_known=both_v2)
+            scroll_fields: tuple[str, ...] = ("step_count", "step_points")
+            if not ctx_budget_warned or _is_missing_meta(b_sc.get("frame_budget_ms")) or _is_missing_meta(c_sc.get("frame_budget_ms")):
+                scroll_fields = (*scroll_fields, "frame_budget_ms")
+            for field in scroll_fields:
+                _check_meta(warnings, f"{name}.scroll.{field}", b_sc.get(field), c_sc.get(field))
         b_map = {m_id: val for m_id, _, _, val, _ in _metric_rows(bw)}
         diffs = [
             {"metric": m_id, "label": label, "unit": unit, "baseline": round(b_map[m_id], dec), "candidate": round(c_val, dec), "delta": round(c_val - b_map[m_id], dec), "delta_pct": round((c_val - b_map[m_id]) / b_map[m_id] * 100.0, 1) if b_map[m_id] != 0 else None}
