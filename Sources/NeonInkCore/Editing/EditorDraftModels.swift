@@ -88,6 +88,18 @@ public struct EditorDraft: Codable, Equatable, Sendable {
     public let baseFilesystemIdentity: FilesystemIdentity?
     /// Previous `DocumentID` if this draft was relocated following an external rename.
     public let relocatedFrom: DocumentID?
+    struct RenameReceipt: Codable, Equatable, Sendable {
+        let operationID: UUID
+        let sourceVersion: UInt64
+    }
+
+    var renameReceipt: RenameReceipt?
+
+    package mutating func markFollowedMove(_ operationID: UUID) {
+        // The session moved but no source copy is known to have committed.
+        // Version zero can never authorize removing a persisted draft.
+        renameReceipt = RenameReceipt(operationID: operationID, sourceVersion: 0)
+    }
 
     public init(
         documentID: DocumentID,
@@ -130,7 +142,7 @@ public struct EditorDraft: Codable, Equatable, Sendable {
         case updatedAt
         case baseSystemNumber
         case baseFileNumber
-        case relocatedFrom
+        case relocatedFrom, renameReceipt
     }
 
     public init(from decoder: Decoder) throws {
@@ -145,6 +157,7 @@ public struct EditorDraft: Codable, Equatable, Sendable {
         self.version = try container.decode(UInt64.self, forKey: .version)
         self.createdAt = try container.decode(Date.self, forKey: .createdAt)
         self.updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        renameReceipt = try container.decodeIfPresent(RenameReceipt.self, forKey: .renameReceipt)
         self.relocatedFrom = try container.decodeIfPresent(DocumentID.self, forKey: .relocatedFrom)
 
         let systemNumber = try container.decodeIfPresent(UInt64.self, forKey: .baseSystemNumber)
@@ -191,6 +204,7 @@ public struct EditorDraft: Codable, Equatable, Sendable {
             try container.encode(identity.systemNumber, forKey: .baseSystemNumber)
             try container.encode(identity.fileNumber, forKey: .baseFileNumber)
         }
+        try container.encodeIfPresent(renameReceipt, forKey: .renameReceipt)
         try container.encodeIfPresent(relocatedFrom, forKey: .relocatedFrom)
     }
 }

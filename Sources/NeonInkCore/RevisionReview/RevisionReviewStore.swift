@@ -347,7 +347,7 @@ public actor RevisionReviewStore {
             return nil
         }
 
-        switch storage.readVerifiedSnapshotText(snapshot) {
+        switch readSnapshot(snapshot) {
         case .success(let verified):
             return RevisionBaselineSnapshot(
                 metadata: baseline.metadata(for: documentID),
@@ -429,7 +429,7 @@ public actor RevisionReviewStore {
             )
         }
 
-        switch storage.readVerifiedSnapshotText(snapshot) {
+        switch readSnapshot(snapshot) {
         case .success(let verified):
             let diff = DocumentDiffEngine.diff(
                 prior: verified,
@@ -739,6 +739,21 @@ public actor RevisionReviewStore {
         currentApprovalStatus(for: reviewState).isApproved
     }
 
+    /// Reconciliation needs the generation of deleted records, but never the
+    /// retained text. Approval decisions still go through currentApprovalStatus.
+    package struct ReconciliationMetadata: Sendable {
+        package let isDeleted: Bool
+        package let latestAuthority: DocumentRevisionAuthority?
+    }
+
+    package func reconciliationMetadata(for documentID: DocumentID) -> ReconciliationMetadata? {
+        let key = state.libraryKey(for: documentID.libraryID)
+        guard let record = state.libraries[key]?.documents[documentID.relativePath] else { return nil }
+        let authorities = [record.lastObservedAuthority, record.approval?.authority, record.baseline?.authority]
+        let latest = authorities.compactMap { $0 }.max { $0.revisionGeneration < $1.revisionGeneration }
+        return ReconciliationMetadata(isDeleted: record.isDeleted, latestAuthority: latest)
+    }
+
     /// Returns a combined read-only view of the document's pinned baseline and current approval status.
     public func reviewSnapshot(
         for documentID: DocumentID,
@@ -935,6 +950,7 @@ public actor RevisionReviewStore {
     public func applyRenames(
         _ renames: [DocumentID: DocumentID],
         updatedAuthorities: [DocumentID: DocumentRevisionAuthority] = [:],
+        operationID: UUID? = nil, stagedAt: Date? = nil,
         at date: Date = Date()
     ) throws {
         var validRenames: [(from: DocumentID, to: DocumentID)] = []
@@ -970,11 +986,20 @@ public actor RevisionReviewStore {
         var stateChanged = false
         for (libraryID, pairs) in renamesByLibrary {
             let libKey = nextState.libraryKey(for: libraryID)
+            if let operationID {
+                guard nextState.completedRenames?[libKey] != operationID else { continue }
+                if nextState.completedRenames == nil { nextState.completedRenames = [:] }
+                nextState.completedRenames?[libKey] = operationID
+                stateChanged = true
+            }
             guard var library = nextState.libraries[libKey] else {
                 continue
             }
 
-            let originalDocs = library.documents
+            // Records established against the new catalog belong at their current
+            // paths, including approvals on a reused source.
+            let protected = library.documents.filter { $0.value.hasReview(after: stagedAt) }
+            let originalDocs = library.documents.filter { protected[$0.key] == nil }
             let sourcePaths = Set(pairs.map(\.from.relativePath))
             let destinationPaths = Set(pairs.map(\.to.relativePath))
 
@@ -1015,6 +1040,7 @@ public actor RevisionReviewStore {
                 }
             }
 
+            library.documents.merge(protected) { _, newer in newer }
             if library.documents.isEmpty {
                 nextState.libraries.removeValue(forKey: libKey)
             } else {
@@ -1037,7 +1063,7 @@ public actor RevisionReviewStore {
     /// during the same atomic commit so `state.json` remains bounded.
     public func handleDocumentDeleted(
         _ documentID: DocumentID,
-        at date: Date = Date()
+        stagedAt: Date? = nil, at date: Date = Date()
     ) throws {
         var nextState = state
         let libKey = nextState.libraryKey(for: documentID.libraryID)
@@ -1046,6 +1072,7 @@ public actor RevisionReviewStore {
             return
         }
 
+        guard !record.hasReview(after: stagedAt) else { return }
         var filesToDelete: [String] = []
         if let snapshot = record.baseline?.snapshot {
             filesToDelete.append(snapshot.fileName)
@@ -1082,7 +1109,7 @@ public actor RevisionReviewStore {
         _ documentID: DocumentID,
         authority: DocumentRevisionAuthority,
         format: DocumentFormat? = nil,
-        at date: Date = Date()
+        stagedAt: Date? = nil, at date: Date = Date()
     ) throws -> RevisionObservationResult {
         guard authority.isValidRevision else {
             return .rejected(.invalidRevision(authority.revision))
@@ -1092,6 +1119,9 @@ public actor RevisionReviewStore {
         let libKey = nextState.libraryKey(for: documentID.libraryID)
         var library = nextState.libraries[libKey] ?? PersistedLibraryReviewRecord(libraryID: documentID.libraryID)
 
+        if let existing = library.documents[documentID.relativePath], existing.hasReview(after: stagedAt) {
+            return .unchanged(existing.lastObservedAuthority ?? authority)
+        }
         var filesToDelete: [String] = []
         if let existing = library.documents[documentID.relativePath],
            let snapshot = existing.baseline?.snapshot {
@@ -1149,12 +1179,12 @@ public actor RevisionReviewStore {
     public func removeLibrary(_ libraryID: UUID) throws {
         var nextState = state
         let libKey = nextState.libraryKey(for: libraryID)
-        guard let removed = nextState.libraries.removeValue(forKey: libKey) else {
-            return
-        }
+        let receipt = nextState.completedRenames?.removeValue(forKey: libKey)
+        let removed = nextState.libraries.removeValue(forKey: libKey)
+        guard removed != nil || receipt != nil else { return }
 
         var filesToDelete: [String] = []
-        for doc in removed.documents.values {
+        for doc in (removed?.documents ?? [:]).values {
             if let snapshot = doc.baseline?.snapshot {
                 filesToDelete.append(snapshot.fileName)
             }
@@ -1181,7 +1211,11 @@ public actor RevisionReviewStore {
             }
         }
 
-        guard !prunedIDs.isEmpty else {
+        nextState.completedRenames = state.completedRenames?.filter { key, _ in
+            guard let id = UUID(uuidString: key) else { return false }
+            return allowedLibraryIDs.contains(id)
+        }
+        guard !prunedIDs.isEmpty || state.completedRenames != nextState.completedRenames else {
             return []
         }
 
@@ -1461,6 +1495,13 @@ public actor RevisionReviewStore {
         return expiredFiles
     }
 
+    private(set) var snapshotReadCount = 0
+
+    private func readSnapshot(_ snapshot: PersistedBaselineSnapshot) -> Result<String, SnapshotReadFailure> {
+        snapshotReadCount += 1
+        return storage.readVerifiedSnapshotText(snapshot)
+    }
+
     private func verifiedBaselineMetadata(
         for documentID: DocumentID,
         baseline: PersistedReviewBaseline
@@ -1469,7 +1510,7 @@ public actor RevisionReviewStore {
             return baseline.metadata(for: documentID)
         }
 
-        switch storage.readVerifiedSnapshotText(snapshot) {
+        switch readSnapshot(snapshot) {
         case .success:
             return baseline.metadata(for: documentID)
         case .failure(.missing):

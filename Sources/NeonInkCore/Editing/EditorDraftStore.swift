@@ -62,7 +62,10 @@ public actor EditorDraftStore {
         let version: UInt64
         let baseFilesystemIdentity: FilesystemIdentity?
 
+        let renameReceipt: EditorDraft.RenameReceipt?
+
         init(_ draft: EditorDraft) {
+            self.renameReceipt = draft.renameReceipt
             self.documentID = draft.documentID
             self.version = draft.version
             self.baseFilesystemIdentity = draft.baseFilesystemIdentity
@@ -141,6 +144,11 @@ public actor EditorDraftStore {
 
     var storageMetrics = StorageMetrics()
     var cycleRenameOperation: CycleRenameOperation?
+    var beforeRenameUnlink: (@Sendable () throws -> Void)?
+    func setBeforeRenameUnlinkForTesting(_ hook: (@Sendable () throws -> Void)?) {
+        beforeRenameUnlink = hook
+    }
+
     var cycleCrashAfterRenamesForTesting: Int?
 
     public init(
@@ -424,7 +432,8 @@ public actor EditorDraftStore {
             throw EditorDraftStoreError.invalidDraft(invalidReason)
         }
 
-        if case .invalid(.ambiguousDocument) = inspectDraftMetadata(for: draft.documentID) {
+        let slot = inspectDraftMetadata(for: draft.documentID)
+        if case .invalid(.ambiguousDocument) = slot {
             throw EditorDraftStoreError.invalidDraft(.ambiguousDocument)
         }
         let currentFloor = versionHighWaterByDocumentID[draft.documentID] ?? 0
@@ -433,6 +442,10 @@ public actor EditorDraftStore {
         }
 
         let targetFileName = Self.draftFileName(for: draft.documentID)
+        // A save may race recovery after publication but before the batch marker.
+        // Keep the slot's receipt through edits so a swap cannot move it back.
+        var draft = draft
+        if draft.renameReceipt == nil, case .valid(let current) = slot { draft.renameReceipt = current.renameReceipt }
         try writeDraftAtomically(draft, toFileName: targetFileName)
         recordHighWater(draft.version, for: draft.documentID)
         recordValidatedBase(

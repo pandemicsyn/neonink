@@ -331,6 +331,11 @@ struct PersistedDocumentReviewRecord: Codable, Equatable, Sendable {
     var baseline: PersistedReviewBaseline?
     var approval: PersistedDocumentApproval?
 
+    func hasReview(after stagedAt: Date?) -> Bool {
+        guard let stagedAt else { return false }
+        return (baseline?.capturedAt ?? .distantPast) > stagedAt || (approval?.approvedAt ?? .distantPast) > stagedAt
+    }
+
     init(
         documentID: DocumentID,
         format: DocumentFormat? = nil,
@@ -361,6 +366,7 @@ struct PersistedLibraryReviewRecord: Codable, Equatable, Sendable {
 }
 
 struct PersistedRevisionReviewStore: Codable, Equatable, Sendable {
+    var completedRenames: [String: UUID]?
     static let currentSchemaVersion = 1
 
     var schemaVersion: Int

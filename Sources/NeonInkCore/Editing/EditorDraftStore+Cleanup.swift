@@ -159,6 +159,11 @@ extension EditorDraftStore {
         var candidateSlots: [(fileName: String, libraryID: UUID)] = []
         for entry in entries {
             try Task.checkCancellation()
+            if entry.hasPrefix(".rename-"), let id = UUID(uuidString: String(entry.dropFirst(8))),
+               entry == ".rename-" + id.uuidString, shouldRemoveLibrary(id) {
+                try removeRegularDraftFile(named: entry, fullPath: draftsDirectoryURL.appendingPathComponent(entry).path)
+                continue
+            }
             guard let slotLibraryID = Self.parseCanonicalDraftFileName(entry),
                   shouldRemoveLibrary(slotLibraryID) else {
                 continue

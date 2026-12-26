@@ -1406,6 +1406,7 @@ public final class AppEditorController {
     @discardableResult
     func reconcileExternalRenames(
         _ renames: [DocumentID: DocumentID],
+        operationID: UUID? = nil, recoveringSince: Date? = nil,
         forLibraryID libraryID: UUID
     ) async -> Bool {
         guard !renames.isEmpty else { return false }
@@ -1455,7 +1456,7 @@ public final class AppEditorController {
                 }
             }
             return await self.performReconcileExternalRenames(
-                renames,
+                renames, operationID: operationID, recoveringSince: recoveringSince,
                 forLibraryID: libraryID
             )
         }
@@ -1466,6 +1467,7 @@ public final class AppEditorController {
 
     private func performReconcileExternalRenames(
         _ renames: [DocumentID: DocumentID],
+        operationID: UUID? = nil, recoveringSince: Date? = nil,
         forLibraryID libraryID: UUID
     ) async -> Bool {
         _ = await settleTasks(
@@ -1490,19 +1492,21 @@ public final class AppEditorController {
         let sessionHasPendingQueueForLibrary = session.needsFlushBeforeQuit
             && recentDraftQueueLibraryIDs.contains(libraryID)
 
-        if sessionOwnsLibrary || sessionHasPendingQueueForLibrary {
+        // A session opened after publication already points at the new catalog.
+        if recoveringSince == nil, sessionOwnsLibrary || sessionHasPendingQueueForLibrary {
             return await applyBatchRenamesThroughSession(
-                renames,
+                renames, operationID: operationID,
                 forLibraryID: libraryID,
                 in: store
             )
         }
 
-        return await applyPassiveBatchRenames(renames, in: store)
+        return await applyPassiveBatchRenames(renames, operationID: operationID, recoveringSince: recoveringSince, in: store)
     }
 
     private func applyBatchRenamesThroughSession(
         _ renames: [DocumentID: DocumentID],
+        operationID: UUID? = nil,
         forLibraryID libraryID: UUID,
         in store: AppStore
     ) async -> Bool {
@@ -1523,7 +1527,7 @@ public final class AppEditorController {
             }
         }
 
-        let succeeded = await session.handleExternalRenames(renames)
+        let succeeded = await session.handleExternalRenames(renames, operationID: operationID)
 
         let sessionNewID = session.documentID
         let didRelocateActiveSession = (sessionOldID != nil && sessionNewID != sessionOldID)
@@ -1555,6 +1559,7 @@ public final class AppEditorController {
                 ?? session.statusMessage
                 ?? "Could not relocate recovery copies after rename."
             store.showBanner(detail, kind: .warning)
+            if let operationID { return session.committedDraftRenameID == operationID }
             return didRelocateActiveSession
         }
 
@@ -1563,11 +1568,13 @@ public final class AppEditorController {
 
     private func applyPassiveBatchRenames(
         _ renames: [DocumentID: DocumentID],
+        operationID: UUID?, recoveringSince: Date?,
         in store: AppStore
     ) async -> Bool {
         do {
-            let outcomes = try await store.editorDraftStore.applyRenames(renames)
+            let outcomes = try await store.editorDraftStore.applyRenames(renames, operationID: operationID, recoveringSince: recoveringSince)
             updateReaderRecoverableDraftIndicator(after: renames, outcomes: outcomes, in: store)
+            if operationID != nil { return true }
             return outcomes.values.contains { outcome in
                 if case .relocated = outcome {
                     return true
@@ -1702,7 +1709,12 @@ public final class AppEditorController {
                 return
             }
 
-            let relocated = await controller.session.handleExternalRenames([oldDocumentID: newDocumentID])
+            // A fallback follows only the live document, never the whole queued batch.
+            let operation = await controller.store?.reviewInboxStore?.pendingMoveID(from: oldDocumentID, to: newDocumentID)
+            guard !Task.isCancelled, controller.controllerGeneration == myGeneration,
+                  controller.session.documentID == oldDocumentID, controller.store?.currentDocumentID == newDocumentID else { return }
+            let relocated = await controller.session.handleExternalRenames([oldDocumentID: newDocumentID],
+                                                                           operationID: operation, partial: true)
             guard !Task.isCancelled,
                   controller.controllerGeneration == myGeneration else {
                 return

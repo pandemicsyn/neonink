@@ -40,6 +40,28 @@ public actor ReviewInboxStore {
 
     // MARK: - Reconciliation & Library Lifecycle
 
+    /// Snapshot turns are serialized per library. Keep the handoff in the same
+    /// atomic write as the Inbox baseline until every participant has committed.
+    public func pendingRename(for libraryID: UUID) -> ReviewReconcileSummary? {
+        state.libraries[state.libraryKey(for: libraryID)]?.pendingRenames?.first
+    }
+
+    package func pendingMoveID(from source: DocumentID, to destination: DocumentID) -> UUID? {
+        let library = state.libraries[state.libraryKey(for: source.libraryID)]
+        return library?.pendingRenames?.last(where: { summary in
+            summary.renamedDocuments.contains { $0.from == source && $0.to == destination }
+        })?.renameOperationID
+    }
+
+    public func finishRename(_ operationID: UUID, for libraryID: UUID) throws {
+        let key = state.libraryKey(for: libraryID)
+        guard state.libraries[key]?.pendingRenames?.first?.renameOperationID == operationID else { return }
+        var next = state
+        next.libraries[key]?.pendingRenames?.removeFirst()
+        if next.libraries[key]?.pendingRenames?.isEmpty == true { next.libraries[key]?.pendingRenames = nil }
+        try commit(next, deletingSnapshots: [])
+    }
+
     /// Reconciles a complete, successful library scan snapshot against durable review state.
     ///
     /// - The first successful full snapshot for a library establishes a silent baseline.
@@ -50,7 +72,7 @@ public actor ReviewInboxStore {
     /// - Reconciling a previously disconnected library automatically reconnects it without flooding
     ///   the inbox for unchanged documents.
     @discardableResult
-    public func reconcile(_ snapshot: ReviewLibrarySnapshot) throws -> ReviewReconcileSummary {
+    public func reconcile(_ snapshot: ReviewLibrarySnapshot, stageRenames: Bool = false) throws -> ReviewReconcileSummary {
         try validateSnapshot(snapshot)
 
         var nextState = state
@@ -362,22 +384,7 @@ public actor ReviewInboxStore {
                 return saved == record
             }
 
-        library.connectionState = .connected
-        library.lastReconciledAt = timestamp
-        library.documents = nextDocs
-        nextState.libraries[libKey] = library
-
-        // Expire aged retained snapshots if policy configures a max age.
-        let expiredFiles = expireAgedSnapshots(in: &nextState, now: timestamp)
-        filesToDeleteAfterCommit.append(contentsOf: expiredFiles)
-
-        if onlySeenAgain, filesToDeleteAfterCommit.isEmpty, let savedFile, savedFile == DocumentFileStat.verifiable(at: stateFileURL) {
-            state = nextState
-        } else {
-            try commit(nextState, deletingSnapshots: filesToDeleteAfterCommit)
-        }
-
-        return ReviewReconcileSummary(
+        var summary = ReviewReconcileSummary(
             libraryID: snapshot.libraryID,
             wasInitialBaseline: false,
             reconnectedFromDisconnected: reconnectedFromDisconnected,
@@ -391,6 +398,54 @@ public actor ReviewInboxStore {
             unchangedCount: unchangedCount,
             reconciledAt: timestamp
         )
+        // A failed participant must not stop the Inbox tracking later scans.
+        // Keep subsequent deltas in order until their predecessor can finish.
+        let hasDelta = !addedDocuments.isEmpty || !deletedDocuments.isEmpty || !changedDocuments.isEmpty
+        if stageRenames, !renamedDocuments.isEmpty || (library.pendingRenames != nil && hasDelta) {
+            summary.renameOperationID = UUID()
+            summary.renameStagedAt = Date()
+            // A later scan may reuse any of these paths while a participant is
+            // blocked. Replay needs this scan's revisions, including deletions.
+            var authorities: [String: DocumentRevisionAuthority] = [:]
+            var former: [String: String] = [:]
+            for id in addedDocuments + deletedDocuments + changedDocuments + renamedDocuments.map(\.to) {
+                guard let record = nextDocs[id.relativePath] else { continue }
+                authorities[id.relativePath] = DocumentRevisionAuthority(revision: record.currentRevision,
+                                                                         revisionGeneration: record.revisionGeneration)
+                former[id.relativePath] = record.previousRevision
+            }
+            summary.stagedAuthorities = authorities
+            summary.stagedPreviousRevisions = former
+            var queued = summary
+            // Coalesce edits behind the blocked head. Moves and lifecycle changes
+            // remain ordered because an intervening path reuse changes their meaning.
+            if let previous = library.pendingRenames?.last, previous.renameOperationID != library.pendingRenames?.first?.renameOperationID,
+               previous.renamedDocuments.isEmpty, previous.addedDocuments.isEmpty, previous.deletedDocuments.isEmpty,
+               renamedDocuments.isEmpty, addedDocuments.isEmpty, deletedDocuments.isEmpty {
+                queued.changedDocuments = Array(Set(previous.changedDocuments).union(changedDocuments))
+                queued.stagedAuthorities = (previous.stagedAuthorities ?? [:]).merging(authorities) { _, latest in latest }
+                library.pendingRenames?.removeLast()
+            }
+            if library.pendingRenames == nil { library.pendingRenames = [] }
+            library.pendingRenames?.append(queued)
+        }
+
+        library.connectionState = .connected
+        library.lastReconciledAt = timestamp
+        library.documents = nextDocs
+        nextState.libraries[libKey] = library
+
+        // Expire aged retained snapshots if policy configures a max age.
+        let expiredFiles = expireAgedSnapshots(in: &nextState, now: timestamp)
+        filesToDeleteAfterCommit.append(contentsOf: expiredFiles)
+
+        if onlySeenAgain, summary.renameOperationID == nil, filesToDeleteAfterCommit.isEmpty, let savedFile, savedFile == DocumentFileStat.verifiable(at: stateFileURL) {
+            state = nextState
+        } else {
+            try commit(nextState, deletingSnapshots: filesToDeleteAfterCommit)
+        }
+
+        return summary
     }
 
     /// Marks a library as temporarily unavailable/disconnected without deleting tracked documents,
@@ -1130,6 +1185,9 @@ public actor ReviewInboxStore {
             rawRenamePaths[oldID.relativePath] = newID.relativePath
         }
 
+        let knownIdentities: Set<FilesystemIdentity> = rawRenamePaths.isEmpty ? [] : Set(previousDocs.values.compactMap { record in
+            record.presence == .present || record.presence == .disconnected ? record.filesystemIdentity?.filesystemIdentity : nil
+        })
         var candidateTargets: [String: [String]] = [:]
         for oldPath in rawRenamePaths.keys.sorted() {
             guard let oldRecord = previousDocs[oldPath],
@@ -1145,6 +1203,14 @@ public actor ReviewInboxStore {
             ) else {
                 continue
             }
+            // A stale monitor can report A → C after the Inbox already saw A → B.
+            // Let the identity pass below resolve B → C instead of consuming a reused A.
+            if let incoming = incomingByPath[finalTarget]?.filesystemIdentity,
+               let previous = oldRecord.filesystemIdentity?.filesystemIdentity, previous != incoming,
+               knownIdentities.contains(incoming) { continue }
+            if let target = previousDocs[finalTarget], target.renamedFrom == oldRecord.id,
+               let identity = target.filesystemIdentity?.filesystemIdentity,
+               incomingByPath[finalTarget]?.filesystemIdentity == identity { continue }
             candidateTargets[finalTarget, default: []].append(oldPath)
         }
 

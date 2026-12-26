@@ -99,12 +99,66 @@ extension EditorDraftStore {
     @discardableResult
     public func applyRenames(
         _ renames: [DocumentID: DocumentID],
+        operationID: UUID? = nil,
+        recoveringSince: Date? = nil, partial: Bool = false,
         updatedAt: Date = Date()
     ) throws -> [DocumentID: EditorDraftRelocateOutcome] {
         try ensureDraftRecovery()
         guard !renames.isEmpty else { return [:] }
 
-        var plan = try planRenameBatch(renames)
+        guard let operationID, let libraryID = renames.keys.first?.libraryID else {
+            return try relocateBatch(renames, operationID: nil, updatedAt: updatedAt)
+        }
+        if partial { return try relocateBatch(renames, operationID: operationID, updatedAt: updatedAt) }
+        // Keep the completed batch independent of later saves and discards. Per-file
+        // receipts below bridge a crash before this final atomic write.
+        let directory = try openSafeDraftsDirectoryForWrite()
+        defer { _ = Darwin.close(directory) }
+        let name = ".rename-" + libraryID.uuidString
+        let path = draftsDirectoryURL.appendingPathComponent(name).path
+        let marker = Data(operationID.uuidString.utf8)
+        let previous = try AppStateFileStorage.readBoundedRegularFile(inDirectoryFD: directory, name: name,
+                                                                      fullPath: path, maxBytes: marker.count)
+        if previous?.data == marker { return [:] }
+        var outstanding = renames
+        if let recoveringSince {
+            // Do not pick up a draft newly created at a reused source.
+            for source in renames.keys {
+                if let draft = loadDraft(for: source), draft.createdAt > recoveringSince, draft.renameReceipt == nil {
+                    outstanding[source] = nil
+                }
+            }
+        }
+        let outcomes = try relocateBatch(outstanding, operationID: operationID, updatedAt: updatedAt)
+        try AppStateFileStorage.writeAtomically(data: marker, inDirectoryFD: directory, targetName: name, targetPath: path,
+                                                noClobber: false, operation: "record draft rename")
+        return outcomes
+    }
+
+    private func relocateBatch(
+        _ renames: [DocumentID: DocumentID], operationID: UUID?, updatedAt: Date
+    ) throws -> [DocumentID: EditorDraftRelocateOutcome] {
+        var remaining = renames
+        if let operationID {
+            // A cycle journal publishes the receipts together with its staged drafts.
+            // For a chain, each published destination closes just its own edge.
+            for (source, target) in renames {
+                guard let moved = loadDraft(for: target), let receipt = moved.renameReceipt,
+                      receipt.operationID == operationID else { continue }
+                remaining[source] = nil
+                // A destination that used to be empty can itself be a source.
+                remaining[target] = nil
+                if let original = loadDraft(for: source), original.renameReceipt?.operationID != operationID,
+                   original.version == receipt.sourceVersion,
+                   original.createdAt == moved.createdAt, original.baseRawData == moved.baseRawData,
+                   original.editedText.utf8.elementsEqual(moved.editedText.utf8),
+                   original.selection == moved.selection, original.baseFilesystemIdentity == moved.baseFilesystemIdentity {
+                    // Copy committed, unlink interrupted. Never discard a newer draft at a reused path.
+                    try discard(for: source, upToVersion: original.version)
+                }
+            }
+        }
+        var plan = try planRenameBatch(remaining)
         if plan.activeMoves.isEmpty {
             return plan.outcomes
         }
@@ -113,7 +167,7 @@ extension EditorDraftStore {
             activeMoves: &plan.activeMoves,
             sourceDrafts: plan.sourceDrafts,
             outcomes: &plan.outcomes,
-            updatedAt: updatedAt
+            operationID: operationID, updatedAt: updatedAt
         )
 
         if !plan.activeMoves.isEmpty {
@@ -121,7 +175,7 @@ extension EditorDraftStore {
                 activeMoves: plan.activeMoves,
                 sourceDrafts: plan.sourceDrafts,
                 outcomes: &plan.outcomes,
-                updatedAt: updatedAt
+                operationID: operationID, updatedAt: updatedAt
             )
         }
 
@@ -478,6 +532,7 @@ extension EditorDraftStore {
         activeMoves: inout [DocumentID: DocumentID],
         sourceDrafts: [DocumentID: EditorDraft],
         outcomes: inout [DocumentID: EditorDraftRelocateOutcome],
+        operationID: UUID? = nil,
         updatedAt: Date
     ) throws {
         var peeled = true
@@ -497,7 +552,7 @@ extension EditorDraftStore {
                     sourceDraft,
                     from: oldID,
                     to: newID,
-                    updatedAt: updatedAt
+                    operationID: operationID, updatedAt: updatedAt
                 )
                 outcomes[oldID] = .relocated(relocated)
                 activeMoves.removeValue(forKey: oldID)
@@ -523,6 +578,7 @@ extension EditorDraftStore {
         activeMoves: [DocumentID: DocumentID],
         sourceDrafts: [DocumentID: EditorDraft],
         outcomes: inout [DocumentID: EditorDraftRelocateOutcome],
+        operationID: UUID? = nil,
         updatedAt: Date
     ) throws {
         let dirFD = try openSafeDraftsDirectoryForWrite()
@@ -548,7 +604,7 @@ extension EditorDraftStore {
                     from: sourceDraft,
                     oldID: oldID,
                     newID: newID,
-                    updatedAt: updatedAt
+                    operationID: operationID, updatedAt: updatedAt
                 )
                 guard relocated.version > (sourceDrafts[newID]?.version ?? 0) else {
                     throw EditorDraftStoreError.invalidDraft(.invalidVersion)
@@ -740,13 +796,14 @@ extension EditorDraftStore {
         _ sourceDraft: EditorDraft,
         from oldDocumentID: DocumentID,
         to newDocumentID: DocumentID,
+        operationID: UUID? = nil,
         updatedAt: Date
     ) throws -> EditorDraft {
         let relocated = makeRelocatedDraft(
             from: sourceDraft,
             oldID: oldDocumentID,
             newID: newDocumentID,
-            updatedAt: updatedAt
+            operationID: operationID, updatedAt: updatedAt
         )
         let newFileName = Self.draftFileName(for: newDocumentID)
         try writeDraftAtomically(relocated, toFileName: newFileName)
@@ -757,6 +814,7 @@ extension EditorDraftStore {
 
         let oldFileName = Self.draftFileName(for: oldDocumentID)
         let oldURL = draftsDirectoryURL.appendingPathComponent(oldFileName, isDirectory: false)
+        try beforeRenameUnlink?()
         try removeRegularDraftFile(named: oldFileName, fullPath: oldURL.path)
         return relocated
     }
@@ -765,11 +823,12 @@ extension EditorDraftStore {
         from sourceDraft: EditorDraft,
         oldID: DocumentID,
         newID: DocumentID,
+        operationID: UUID? = nil,
         updatedAt: Date
     ) -> EditorDraft {
         let destFloor = max(versionHighWaterByDocumentID[newID] ?? 0, sourceDraft.version)
         let relocatedVersion = destFloor == UInt64.max ? UInt64.max : destFloor + 1
-        return EditorDraft(
+        var moved = EditorDraft(
             documentID: newID,
             baseRawData: sourceDraft.baseRawData,
             baseRevision: sourceDraft.baseRevision,
@@ -783,6 +842,8 @@ extension EditorDraftStore {
             relocatedFrom: sourceDraft.relocatedFrom ?? oldID,
             schemaVersion: EditorDraft.currentSchemaVersion
         )
+        moved.renameReceipt = operationID.map { .init(operationID: $0, sourceVersion: sourceDraft.version) }
+        return moved
     }
 
     // MARK: - Rename Discovery (Pinned Directory FD)
