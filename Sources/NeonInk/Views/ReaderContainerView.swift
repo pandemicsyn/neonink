@@ -335,6 +335,7 @@ struct ReaderContainerView: View {
             }
         }
         .background(colors.readerBackground.swiftUIColor)
+        .disabled(store.passageResearch != nil && readerContainerWidth < 760)
         .accessibilityHidden(store.passageResearch != nil && readerContainerWidth < 760)
         .overlay {
             if let research = store.passageResearch, readerContainerWidth < 760 {
@@ -378,9 +379,9 @@ struct ReaderContainerView: View {
             store.closeResearch(restore: false)
             isolatedHTMLState = .idle
         }
-        .onChange(of: store.sourceEditor.mode) { _, _ in
+        .onChange(of: store.sourceEditor.mode) { old, new in
             store.linkFeedback.clear()
-            if store.passageResearch?.pending == nil { store.closeResearch(restore: false) }
+            if old != .read || new != .source { store.passageResearch?.cancelCitation() }
         }
         .onChange(of: store.noteDrafts.active?.id) { _, id in
             if id != nil { store.closeResearch(restore: false) }
@@ -972,6 +973,7 @@ struct ReaderContainerView: View {
     @ViewBuilder
     private func editorWorkspaceBody(colors: ThemePaletteColors) -> some View {
         if let paneState = store.sourceEditor.paneState {
+            let citationID = store.passageResearch?.pending?.id
             EditorPane(
                 text: Binding(
                     get: { store.sourceEditor.text },
@@ -988,7 +990,10 @@ struct ReaderContainerView: View {
                 onOpenLink: { store.handleLinkTap(rawHref: $0) },
                 controller: store.sourceEditor
             )
-            .task(id: store.passageResearch?.pending) { await store.insertPendingCitation() }
+            .task(id: citationID) {
+                if let citationID { await store.insertPendingCitation(id: citationID) }
+            }
+            .onDisappear { store.passageResearch?.cancelCitation() }
         } else {
             ReaderAurora(accent: colors.accent.swiftUIColor, label: "Preparing Markdown editor") {
                 store.sourceEditor.returnToReader()

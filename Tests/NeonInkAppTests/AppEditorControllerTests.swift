@@ -708,6 +708,76 @@ final class AppEditorControllerTests: XCTestCase {
         }
     }
 
+    func testResearchCitationReusesSearchAndProtectsCoveredDraft() async throws {
+        let disk = "Green light."
+        try await withLiveWorkspace(disk) { store, view, panel, _ in
+            panel.setContentSize(NSSize(width: 640, height: 600))
+            view.setSelectedRange(NSRange(location: 0, length: disk.utf16.count))
+            store.researchSelection()
+            let research = try XCTUnwrap(store.passageResearch)
+            let first = ResearchSource(url: URL(string: "https://one.example")!, title: "One")
+            let second = ResearchSource(url: URL(string: "https://two.example")!, title: "Two")
+            research.results = [first, second]
+            let covered = await waitUntil {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return view.researchCovered
+            }
+            XCTAssertTrue(covered)
+            XCTAssertFalse(view.acceptsFirstResponder)
+            store.cite(first)
+            let cancelledID = try XCTUnwrap(research.pending?.id)
+            research.cancelCitation()
+            await store.insertPendingCitation(id: cancelledID)
+            XCTAssertEqual(view.string, disk)
+            store.cite(first)
+            let inserted = await waitUntil { research.pending == nil }
+            XCTAssertTrue(inserted)
+            XCTAssertTrue(view.string.contains("[One]"), research.message ?? "")
+            store.cite(second)
+            let added = await waitUntil { research.pending == nil }
+            XCTAssertTrue(added)
+            XCTAssertTrue(view.string.contains("[Two]"), research.message ?? "")
+            XCTAssertEqual(store.passageResearch?.results, [first, second])
+            store.cite(first)
+            XCTAssertNil(research.pending)
+            view.setSelectedRange(NSRange(location: 0, length: 5))
+            store.researchSelection()
+            XCTAssertEqual(store.passageResearch?.query, disk)
+            XCTAssertEqual(store.passageResearch?.results, [first, second])
+            store.closeResearch()
+        }
+    }
+
+    func testResearchCitationRefusesMarkedTextAndCancelledCheck() async throws {
+        let disk = "Green light."
+        try await withLiveWorkspace(disk) { store, view, panel, _ in
+            panel.makeFirstResponder(view)
+            view.setSelectedRange(NSRange(location: 0, length: disk.utf16.count))
+            store.researchSelection()
+            let research = try XCTUnwrap(store.passageResearch)
+            let source = ResearchSource(url: URL(string: "https://sky.example")!, title: "Sky")
+            let task = Task {
+                store.cite(source)
+                guard let requestID = research.pending?.id else { return XCTFail("Missing citation") }
+                await store.insertPendingCitation(id: requestID)
+            }
+            task.cancel()
+            await task.value
+            XCTAssertNil(research.pending)
+            XCTAssertEqual(view.string, disk)
+            view.setMarkedText(disk, selectedRange: NSRange(location: 0, length: disk.utf16.count),
+                               replacementRange: NSRange(location: 0, length: disk.utf16.count))
+            XCTAssertTrue(view.hasMarkedText())
+            store.cite(source)
+            let refused = await waitUntil { research.pending == nil }
+            XCTAssertTrue(refused)
+            XCTAssertEqual(view.string, disk)
+            XCTAssertTrue(view.hasMarkedText())
+            view.unmarkText()
+            store.closeResearch()
+        }
+    }
+
     func testResearchCitationFromReadOpensSourceAndKeepsTheClaim() async throws {
         let claim = "Green light comes from oxygen."
         let disk = "# Aurora\n\n" + claim
@@ -757,7 +827,7 @@ final class AppEditorControllerTests: XCTestCase {
             store.researchSelection()
             XCTAssertEqual(store.passageResearch?.query, disk)
             store.cite(source)
-            let inserted = await waitUntil { store.passageResearch == nil }
+            let inserted = await waitUntil { store.passageResearch?.pending == nil }
             XCTAssertTrue(inserted)
             XCTAssertEqual(store.sourceEditor.text, draft + " [Sky](https://example.org)")
             XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), disk)

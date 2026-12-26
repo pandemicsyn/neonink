@@ -2,6 +2,7 @@ import Foundation
 @testable import NeonInk
 import NeonInkCore
 import NeonInkKit
+import SwiftUI
 import XCTest
 
 private actor SearchSpy: WorkspaceResearch {
@@ -70,5 +71,50 @@ final class ResearchInspectorTests: XCTestCase {
         XCTAssertEqual(cited, text + " [Sky\\] \\[Guide](https://example.org/a%28b%29)")
         XCTAssertNil(ResearchCitation.edit(in: cited, range: range, source: source))
         XCTAssertFalse(ResearchCitation.isWebSource(ResearchSource(url: URL(string: "https://user:pass@example.org")!, title: "")))
+    }
+
+    func testResearchMenuRoutesCommandReturnToQueryWhileEditing() throws {
+        var searches = 0
+        var returns = 0
+        let menu = NSHostingMenu(rootView: ResearchReturnCommand(submit: { searches += 1 }, editing: true, canReturn: true) {
+            returns += 1
+        })
+        menu.update()
+        let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                 timestamp: 0, windowNumber: 0, context: nil, characters: "\r",
+                                                 charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        XCTAssertTrue(menu.performKeyEquivalent(with: key))
+        XCTAssertEqual(searches, 1)
+        XCTAssertEqual(returns, 0)
+    }
+
+    func testUnsafeTargetsAndAdjacentDuplicates() throws {
+        let quote = "Green light"
+        let visible = "Green light is oxygen. Green light is a signal."
+        XCTAssertNil(ResearchCitation.target(in: "**Green** light is oxygen. Green light is a signal.", visible: visible,
+                                             selection: (visible as NSString).range(of: quote)))
+        let source = ResearchSource(url: URL(string: "https://sky.example")!, title: "Sky")
+        for text in ["[guide](url)", "![guide](url)", "[[guide]]", "`guide`", "~~~\nguide\n~~~",
+                     "---\ntitle: guide\n---\nBody", "<!-- guide -->", "    guide", "**guide**"] {
+            XCTAssertNil(ResearchCitation.edit(in: text, range: (text as NSString).range(of: "guide"), source: source), text)
+        }
+        let paragraph = "First. Another claim. [Sky](https://sky.example)"
+        let first = NSRange(location: 0, length: 6)
+        let edit = try XCTUnwrap(ResearchCitation.edit(in: paragraph, range: first, source: source))
+        XCTAssertNil(ResearchCitation.edit(in: edit.applying(to: paragraph), range: first, source: source))
+    }
+
+    func testResearchRestoresColumnsAcrossResizeAndManualChanges() {
+        var columns = WorkspaceColumns()
+        columns.visibility = .all
+        columns.reserveInspectorSpace(true)
+        columns.reserveResearchSpace(true)
+        columns.reserveInspectorSpace(false)
+        columns.reserveResearchSpace(false)
+        XCTAssertEqual(columns.visibility, .all)
+        columns.reserveResearchSpace(true)
+        columns.visibility = .doubleColumn
+        columns.reserveResearchSpace(false)
+        XCTAssertEqual(columns.visibility, .doubleColumn)
     }
 }

@@ -417,6 +417,7 @@ struct NeonInkApp: App {
 }
 
 struct NeonInkCommands: Commands {
+    @FocusedValue(\.researchQueryFocused) private var researchQueryFocused
     @FocusedValue(\.nameFilterActive) private var nameFilterActive
     @FocusedValue(\.favoriteTarget) private var favoriteTarget
     @FocusedValue(\.libraryTarget) private var itemTarget
@@ -732,10 +733,9 @@ struct NeonInkCommands: Commands {
                         : (!store.sourceEditor.canBeginEditing || store.loadedDocument?.format == .html)
                 )
 
-                if store.sourceEditor.isEditing {
-                    Button("Return to Reader") { store.sourceEditor.returnToReader() }
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(!(store.sourceEditor.paneState?.canReturnToReader ?? true))
+                ResearchReturnCommand(submit: researchQueryFocused == true ? { store.submitResearch() } : nil, editing: store.sourceEditor.isEditing,
+                                      canReturn: store.sourceEditor.paneState?.canReturnToReader ?? true) {
+                    store.sourceEditor.returnToReader()
                 }
 
                 if store.sourceEditor.isEditing {
@@ -906,7 +906,7 @@ struct WorkspaceColumns {
             if beforeResearch == nil { beforeResearch = visibility }
             visibility = .detailOnly
         } else if let beforeResearch {
-            visibility = beforeResearch
+            if visibility == .detailOnly { visibility = beforeResearch }
             self.beforeResearch = nil
         }
     }
@@ -914,6 +914,13 @@ struct WorkspaceColumns {
     private var beforeCreation: NavigationSplitViewVisibility?
 
     mutating func reserveInspectorSpace(_ reserve: Bool, creating: Bool = false) {
+        if let beforeResearch, visibility == .detailOnly {
+            self.beforeResearch = nil
+            visibility = beforeResearch
+            reserveInspectorSpace(reserve, creating: creating)
+            reserveResearchSpace(true)
+            return
+        }
         if creating {
             if beforeCreation == nil { beforeCreation = visibility }
             visibility = .all

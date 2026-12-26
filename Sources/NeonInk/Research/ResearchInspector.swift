@@ -2,6 +2,28 @@ import NeonInkCore
 import NeonInkKit
 import SwiftUI
 
+extension FocusedValues {
+    @Entry var researchQueryFocused: Bool?
+}
+
+struct ResearchReturnCommand: View {
+    let submit: (() -> Void)?
+    let editing: Bool
+    let canReturn: Bool
+    let returnToReader: () -> Void
+
+    var body: some View {
+        if let submit {
+            Button("Search with Exa", action: submit)
+                .keyboardShortcut(.return, modifiers: .command)
+        } else if editing {
+            Button("Return to Reader", action: returnToReader)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!canReturn)
+        }
+    }
+}
+
 struct ResearchInspector: View {
     let store: AppStore
     @Bindable var research: PassageResearch
@@ -31,12 +53,7 @@ struct ResearchInspector: View {
                 TextField("Search the web", text: $research.query, axis: .vertical)
                     .lineLimit(1...6).focused($editingQuery)
                     .accessibilityLabel("Search text for Exa")
-                    .onSubmit(submit)
-                    .onKeyPress(.return, phases: .down) { press in
-                        guard press.modifiers == .command else { return .ignored }
-                        submit()
-                        return .handled
-                    }
+                    .focusedValue(\.researchQueryFocused, true)
                     .onChange(of: research.query) { expanded = nil }
                 if canSearch || research.searching {
                     Text("Only the text above goes to Exa when you search.")
@@ -55,6 +72,11 @@ struct ResearchInspector: View {
                 } else {
                     Text("Search is paused for this library. Check your key, library access and budget in Research Settings.")
                     Button("Collect a Link…") { store.presentCollect(url: nil) }
+                }
+                if research.results != nil, research.documentID.format == .markdown {
+                    Button("Use Selection", systemImage: "text.cursor") { store.researchSelection() }
+                        .disabled(!store.canResearchSelection || research.pending != nil)
+                        .help("Place citations after the selected text without searching again")
                 }
                 if let message = research.message {
                     Text(verbatim: message).textSelection(.enabled)
@@ -84,14 +106,21 @@ struct ResearchInspector: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reader.research")
         .onAppear { editingQuery = true }
+        .onChange(of: research.results) { _, results in
+            expanded = nil
+            if let results {
+                AccessibilityNotification.Announcement(results.isEmpty ? "No sources found." : "Found \(results.count) sources.").post()
+            }
+        }
+        .onChange(of: research.message) { _, message in
+            if let message { AccessibilityNotification.Announcement(message).post() }
+        }
         .onExitCommand { store.closeResearch() }
     }
 
     private func submit() {
-        guard canSearch, store.passageResearch === research, store.currentDocumentID == research.documentID,
-              research.pending == nil else { return }
-        expanded = nil
-        research.search(using: store.researchService)
+        guard store.passageResearch === research else { return }
+        store.submitResearch()
     }
 
     private func result(_ source: ResearchSource, index: Int) -> some View {
@@ -126,6 +155,12 @@ struct ResearchInspector: View {
                         .help("Add a Markdown link to your draft")
                         .accessibilityHint("Add a link to \(title) in your draft")
                 }
+                Button("Copy Citation", systemImage: "doc.on.doc") {
+                    guard let link = ResearchCitation.link(for: source) else { return }
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(link, forType: .string)
+                    research.message = "Markdown citation copied."
+                }.labelStyle(.iconOnly).help("Copy Citation")
                 Button("Collect", systemImage: "bookmark") { store.presentCollect(url: source.url) }
                     .accessibilityHint("Open \(title) in Collect")
             }

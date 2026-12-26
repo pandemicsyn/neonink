@@ -1,4 +1,5 @@
 import Foundation
+import NeonInkCore
 import NeonInkKit
 
 enum ResearchCitation {
@@ -17,15 +18,21 @@ enum ResearchCitation {
         if visible.utf8.elementsEqual(markdown.utf8) {
             return (markdown as NSString).range(of: quote, options: .literal, range: selection)
         }
+        let rendered = visible as NSString
+        guard rendered.range(of: quote, options: .literal) == rendered.range(of: quote, options: [.literal, .backwards]) else { return nil }
         let source = markdown as NSString
         let first = source.range(of: quote, options: .literal)
         guard first.location != NSNotFound,
               source.range(of: quote, options: [.literal, .backwards]) == first else { return nil }
-        return first
+        // Require the surrounding prose line to agree too. A single literal
+        // occurrence elsewhere in the source is not a rendered range map.
+        let line = source.substring(with: source.lineRange(for: first)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let visibleLine = rendered.substring(with: rendered.lineRange(for: selection)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return line.utf8.elementsEqual(visibleLine.utf8) ? first : nil
     }
 
-    static func edit(in text: String, range: NSRange, source: ResearchSource) -> EditorTextEdit? {
-        guard isWebSource(source), range.length > 0, let bounds = Range(range, in: text) else { return nil }
+    static func link(for source: ResearchSource) -> String? {
+        guard isWebSource(source) else { return nil }
         let title = source.title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let label = title.isEmpty ? source.url.host() ?? "Source" : title
         let escaped = label.prefix(160).map { character in
@@ -33,10 +40,20 @@ enum ResearchCitation {
         }.joined()
         let url = source.url.absoluteString.replacingOccurrences(of: "(", with: "%28")
             .replacingOccurrences(of: ")", with: "%29").replacingOccurrences(of: "&", with: "&amp;")
-        let destination = "](\(url))"
-        let suffix = text[bounds.upperBound...]
-        guard !suffix.prefix(while: { !$0.isNewline }).contains(destination) else { return nil }
-        let link = " [\(escaped)\(destination)"
+        return "[\(escaped)](\(url))"
+    }
+
+    static func edit(in text: String, range: NSRange, source: ResearchSource) -> EditorTextEdit? {
+        guard let citation = link(for: source), let bounds = Range(range, in: text),
+              CitationPlacement.allows(range, in: text) else { return nil }
+        let destination = citation.suffix(from: citation.lastIndex(of: "(")!)
+        var suffix = text[bounds.upperBound...]
+        // Only contiguous inline citations belong to this passage.
+        while let match = suffix.prefixMatch(of: #/^[ \t]+\[(?:\\.|[^\]\\\n])*\]\([^()\s]*\)/#) {
+            if match.output.hasSuffix(destination) { return nil }
+            suffix = suffix[match.range.upperBound...]
+        }
+        let link = " \(citation)"
         return EditorTextEdit(replacementRange: NSRange(location: NSMaxRange(range), length: 0),
                               replacementText: link,
                               resultingSelection: NSRange(location: NSMaxRange(range), length: link.utf16.count),

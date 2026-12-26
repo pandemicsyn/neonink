@@ -111,7 +111,16 @@ public final class MarkdownSourceTextView: NSTextView {
         position?.restore(in: self)
     }
 
+    var researchCovered = false {
+        didSet {
+            if researchCovered, window?.firstResponder === self { window?.makeFirstResponder(nil) }
+        }
+    }
+
+    override public var acceptsFirstResponder: Bool { !researchCovered && super.acceptsFirstResponder }
+
     override public func becomeFirstResponder() -> Bool {
+        guard !researchCovered else { return false }
         let accepted = super.becomeFirstResponder()
         if accepted { livePreview?.selectionDidChange() }
         return accepted
@@ -931,6 +940,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         }
         scrollView.backgroundColor = themeSnapshot.colors.readerBackground.nsColor
 
+        textView.researchCovered = !context.environment.isEnabled
         if textView.isEditable != isEditable {
             textView.isEditable = isEditable
         }
