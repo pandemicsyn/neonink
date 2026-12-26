@@ -76,7 +76,7 @@ struct ResearchInspector: View {
                 if research.results != nil, research.documentID.format == .markdown {
                     Button("Use Selection", systemImage: "text.cursor") { store.researchSelection() }
                         .disabled(!store.canResearchSelection || research.pending != nil)
-                        .help("Place citations after the selected text without searching again")
+                        .help("Select words in your draft, choose Use Selection, then choose Cite. This reuses your search results.")
                 }
                 if let message = research.message {
                     Text(verbatim: message).textSelection(.enabled)
@@ -86,15 +86,23 @@ struct ResearchInspector: View {
                 }
             }
             .padding(.horizontal, 16)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if let results = research.results {
-                        if results.isEmpty {
-                            Text("No sources found. Try a shorter question.").padding(16)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if let results = research.results {
+                            if results.isEmpty {
+                                Text("No sources found. Try a shorter question.").padding(16)
+                            }
+                            ForEach(results.indices, id: \.self) { index in
+                                result(results[index], index: index).id(index)
+                            }
                         }
-                        ForEach(results.indices, id: \.self) { index in
-                            result(results[index], index: index)
-                        }
+                    }
+                }
+                .onChange(of: research.citationResult) { _, result in
+                    if let result, let index = research.resultIndex {
+                        scroll.scrollTo(index)
+                        AccessibilityNotification.Announcement(result.text).post()
                     }
                 }
             }
@@ -151,24 +159,36 @@ struct ResearchInspector: View {
                     expanded = expanded == index ? nil : index
                 }.accessibilityHint("Show or hide excerpts from \(title)")
                 if research.documentID.format == .markdown {
-                    Button("Cite", systemImage: "quote.closing") { store.cite(source) }
+                    Button("Cite", systemImage: "quote.closing") { store.cite(source, at: index) }
                         .disabled(research.pending != nil)
                         .help("Add a Markdown link to your draft")
                         .accessibilityHint("Add a link to \(title) in your draft")
                 }
                 Button("Copy Citation", systemImage: "doc.on.doc") {
-                    guard let link = ResearchCitation.link(for: source) else { return }
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(link, forType: .string)
-                    research.message = "Markdown citation copied."
+                    copyCitation(source, at: index)
                 }.labelStyle(.iconOnly).help("Copy Citation")
+                    .disabled(research.pending != nil)
                 Button("Collect", systemImage: "bookmark") { store.presentCollect(source: source, libraryID: research.documentID.libraryID) }
                     .accessibilityHint("Open \(title) in Collect")
             }
             .buttonStyle(.link)
             .padding(.vertical, 4)
+            if research.resultIndex == index, let result = research.citationResult {
+                Text(verbatim: result.text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                if case .failed = result {
+                    Button("Copy Citation") { copyCitation(source, at: index) }
+                }
+            }
         }
         .padding(.horizontal, 16).padding(.bottom, 8)
         .accessibilityElement(children: .contain)
+    }
+
+    private func copyCitation(_ source: ResearchSource, at index: Int) {
+        guard let link = ResearchCitation.link(for: source) else { return }
+        NSPasteboard.general.clearContents()
+        guard NSPasteboard.general.setString(link, forType: .string) else { return }
+        research.resultIndex = index
+        research.citationResult = .copied
     }
 }

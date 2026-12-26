@@ -88,6 +88,28 @@ final class ResearchInspectorTests: XCTestCase {
         XCTAssertEqual(returns, 0)
     }
 
+    func testBulletPlacementRequiresLiteralSingleLineText() throws {
+        let source = ResearchSource(url: URL(string: "https://sky.example")!, title: "Sky")
+        for marker in ["-", "*", "+"] {
+            let bullet = marker + "  Green 🌌"
+            for selection in [bullet, "Green 🌌"] {
+                let range = (bullet as NSString).range(of: selection)
+                let edit = try XCTUnwrap(ResearchCitation.edit(in: bullet, range: range, source: source))
+                XCTAssertEqual(edit.applying(to: bullet), bullet + " [Sky](https://sky.example)")
+            }
+        }
+        for text in ["- [ ] Green", "- [x] Green", "- **Green**", "- `Green`", "- [Green](url)",
+                     "- [[Green]]", "- Green | Blue", "- Green\n  continued", "- Parent\n  - Green",
+                     "> - Green", "1. Green", "    - Green", "~~~\n- Green\n~~~", "- Green\n- Blue"] {
+            let range = (text as NSString).range(of: text)
+            XCTAssertNil(ResearchCitation.edit(in: text, range: range, source: source), text)
+            if !text.hasSuffix("- Blue") {
+                XCTAssertNil(ResearchCitation.edit(in: text, range: (text as NSString).range(of: "Green"), source: source), text)
+            }
+        }
+        XCTAssertNil(ResearchCitation.edit(in: "- Green", range: NSRange(location: 0, length: 2), source: source))
+    }
+
     func testUnsafeTargetsAndAdjacentDuplicates() throws {
         let quote = "Green light"
         let visible = "Green light is oxygen. Green light is a signal."
