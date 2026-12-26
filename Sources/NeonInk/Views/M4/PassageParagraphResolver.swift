@@ -439,12 +439,17 @@ public enum PassageParagraphResolver {
                 if withoutPipesAndDashes.isEmpty {
                     continue
                 }
-                line = line.replacingOccurrences(of: "|", with: " ")
             }
 
             // Protect inline code spans before stripping links and emphasis so identifiers/operators survive intact.
             let (maskedLine, codeSpans, openSentinel, closeSentinel) = maskInlineCodeSpans(in: line)
-            line = replaceRegex(markdownImageRegex, in: maskedLine, template: "$1")
+            // GFM tables unescape pipes before parsing inline code. Prose code spans
+            // preserve their literal backslashes.
+            let segments = maskedLine.components(separatedBy: "\\|")
+            let tableRow = segments.contains { $0.contains("|") }
+            line = segments.map { $0.replacingOccurrences(of: "|", with: " ") }
+                .joined(separator: "|")
+            line = replaceRegex(markdownImageRegex, in: line, template: "$1")
             line = replaceRegex(markdownLinkRegex, in: line, template: "$1")
             for regex in markdownInlineEmphasisRegexes {
                 line = replaceRegex(regex, in: line, template: "$1")
@@ -453,7 +458,7 @@ public enum PassageParagraphResolver {
                 for (index, span) in codeSpans.enumerated() {
                     line = line.replacingOccurrences(
                         of: "\(openSentinel)\(index)\(closeSentinel)",
-                        with: span
+                        with: tableRow ? span.replacingOccurrences(of: "\\|", with: "|") : span
                     )
                 }
             }

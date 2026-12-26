@@ -94,6 +94,7 @@ public final class PassageSelectionController {
     @ObservationIgnored private var pendingParagraphJump: PendingParagraphJump?
     @ObservationIgnored private var pendingJumpTask: Task<Void, Never>?
     @ObservationIgnored private var highlightOperationToken: UInt64 = 0
+    @ObservationIgnored private var pendingJumpHighlightToken: UInt64?
     @ObservationIgnored private var transientHighlightToken: UInt64 = 0
     @ObservationIgnored private var navigationOperationToken: UInt64 = 0
 
@@ -698,9 +699,13 @@ public final class PassageSelectionController {
         generation: UInt64,
         navigationToken: UInt64
     ) async -> Result<PassageHighlightResult, PassageBridgeFailure> {
+        // Retire the previous jump before WebKit can suspend and let its timer fire.
+        clearTransientHighlightState()
         let hlToken = nextHighlightOperationToken()
+        pendingJumpHighlightToken = hlToken
         let combined = persistentHighlights + [highlight]
         let hlResult = await adapter.applyHighlights(combined, expectedGeneration: generation)
+        if pendingJumpHighlightToken == hlToken { pendingJumpHighlightToken = nil }
 
         guard activeAdapter === adapter,
               documentGeneration == generation,
@@ -710,9 +715,7 @@ public final class PassageSelectionController {
 
         guard hlToken == highlightOperationToken,
               navigationToken == navigationOperationToken else {
-            if case .success = hlResult {
-                await reconcileHighlights(on: adapter, generation: generation)
-            }
+            await reconcileHighlights(on: adapter, generation: generation)
             return .failure(.staleDocumentGeneration(expected: generation, current: documentGeneration))
         }
 
@@ -741,6 +744,7 @@ public final class PassageSelectionController {
             }
             return .success(applied)
         case .failure(let failure):
+            await reconcileHighlights(on: adapter, generation: generation)
             return .failure(failure)
         }
     }
@@ -754,6 +758,9 @@ public final class PassageSelectionController {
               isReady else {
             return
         }
+        // A newer jump has already sent its paint to WebKit. Let that request
+        // settle (or reconcile its own failure) before repainting the surface.
+        guard pendingJumpHighlightToken != highlightOperationToken else { return }
         let reconcileToken = highlightOperationToken
         let authoritative = activeHighlights
         let result = await adapter.applyHighlights(authoritative, expectedGeneration: generation)

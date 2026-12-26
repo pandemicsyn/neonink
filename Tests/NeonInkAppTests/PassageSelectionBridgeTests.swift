@@ -1715,6 +1715,42 @@ final class PassageSelectionBridgeTests: XCTestCase {
         XCTAssertEqual(nsSource.substring(with: sourceCaretResolution.utf16Range), "## Rollback")
     }
 
+    func testPreviousJumpExpiryCannotInvalidateSuspendedHTMLHighlight() async throws {
+        let controller = PassageSelectionController()
+        let adapter = DelayedMockSurfaceAdapter()
+        let generation = controller.attachAdapter(adapter, isReady: true)
+        let first = NSRange(location: 1, length: 3)
+        let second = NSRange(location: 9, length: 4)
+        let persistent = PassageHighlight(id: "keep", utf16Range: first, role: .privateNote)
+        _ = await controller.setHighlights([persistent])
+        _ = try await controller.highlightAndJump(to: first, clearAfterSeconds: 0.08).get()
+        adapter.suspendNextApplyHighlights = true
+        let jump = Task { await controller.highlightAndJump(to: second) }
+        let suspended = await waitUntil { !adapter.pendingHighlightRequests.isEmpty }
+        XCTAssertTrue(suspended)
+        try await Task.sleep(for: .milliseconds(160))
+        adapter.resumeNextPendingHighlight(generation: generation)
+        _ = try await jump.value.get()
+        XCTAssertEqual(controller.transientHighlight?.utf16Range, second)
+        XCTAssertEqual(adapter.lastAppliedHighlights, controller.activeHighlights)
+
+        adapter.suspendNextApplyHighlights = true
+        let failed = Task { await controller.highlightAndJump(to: first) }
+        let waiting = await waitUntil { !adapter.pendingHighlightRequests.isEmpty }
+        guard waiting else { return XCTFail("Expected a pending highlight") }
+        adapter.suspendNextApplyHighlights = true
+        let latest = Task { await controller.highlightAndJump(to: second) }
+        let bothWaiting = await waitUntil { adapter.pendingHighlightRequests.count == 2 }
+        guard bothWaiting else { return XCTFail("Expected overlapping jumps") }
+        adapter.pendingHighlightRequests.removeFirst().continuation.resume(returning: .failure(.webKitEvaluationFailed(reason: "test")))
+        guard case .failure(.staleDocumentGeneration) = await failed.value else { return XCTFail("Expected stale jump") }
+        XCTAssertEqual(adapter.lastAppliedHighlights.last?.utf16Range, second, "Stale cleanup must not repaint over the newer jump")
+        adapter.pendingHighlightRequests.removeFirst().continuation.resume(returning: .failure(.webKitEvaluationFailed(reason: "test")))
+        guard case .failure(.webKitEvaluationFailed) = await latest.value else { return XCTFail("Expected failure") }
+        XCTAssertNil(controller.transientHighlight)
+        XCTAssertEqual(adapter.lastAppliedHighlights, [persistent])
+    }
+
     func testTransientJumpHighlightExpiresEvenWhenSetHighlightsRunsDuringTimer() async throws {
         let controller = PassageSelectionController()
         let adapter = DelayedMockSurfaceAdapter()
@@ -1826,6 +1862,15 @@ final class PassageSelectionBridgeTests: XCTestCase {
         XCTAssertEqual(
             PassageParagraphResolver.stripMarkdownSyntax("Run `` `**literal**` `` here"),
             "Run `**literal**` here"
+        )
+
+        XCTAssertEqual(
+            PassageParagraphResolver.stripMarkdownSyntax("Check A \\| B, `a || b` and `a \\| b`"),
+            "Check A | B, a || b and a \\| b"
+        )
+        XCTAssertEqual(
+            PassageParagraphResolver.stripMarkdownSyntax("| Test | Expression |\n| --- | --- |\n| A \\| B | `a \\|\\| b` |"),
+            "Test Expression A | B a || b"
         )
 
         let root = try makeTempDirectory(prefix: "PassageIdentifiers")
