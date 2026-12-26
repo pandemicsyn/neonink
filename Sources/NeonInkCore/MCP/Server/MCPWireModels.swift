@@ -27,7 +27,6 @@ public struct MCPInputLimits: Equatable, Sendable {
     public static let defaultMaxMetaAgentBytes = 80
     public static let defaultMaxMetaSessionProviderBytes = 64
     public static let defaultMaxMetaSessionIDBytes = 256
-    public static let defaultMaxMetaSessionURLBytes = 512
     public static let defaultCommentsLimit = 50
     public static let defaultMaxCommentsLimit = 100
     public static let defaultMessagesPerThread = 50
@@ -49,7 +48,6 @@ public struct MCPInputLimits: Equatable, Sendable {
     public let maxMetaAgentBytes: Int
     public let maxMetaSessionProviderBytes: Int
     public let maxMetaSessionIDBytes: Int
-    public let maxMetaSessionURLBytes: Int
     public let maxCommentsLimit: Int
     public let maxMessagesPerThread: Int
     public let maxReplyBodyBytes: Int
@@ -70,7 +68,6 @@ public struct MCPInputLimits: Equatable, Sendable {
         maxMetaAgentBytes: Int = MCPInputLimits.defaultMaxMetaAgentBytes,
         maxMetaSessionProviderBytes: Int = MCPInputLimits.defaultMaxMetaSessionProviderBytes,
         maxMetaSessionIDBytes: Int = MCPInputLimits.defaultMaxMetaSessionIDBytes,
-        maxMetaSessionURLBytes: Int = MCPInputLimits.defaultMaxMetaSessionURLBytes,
         maxCommentsLimit: Int = MCPInputLimits.defaultMaxCommentsLimit,
         maxMessagesPerThread: Int = MCPInputLimits.defaultMaxMessagesPerThread,
         maxReplyBodyBytes: Int = MCPInputLimits.defaultMaxReplyBodyBytes
@@ -90,7 +87,6 @@ public struct MCPInputLimits: Equatable, Sendable {
         self.maxMetaAgentBytes = max(1, maxMetaAgentBytes)
         self.maxMetaSessionProviderBytes = max(1, maxMetaSessionProviderBytes)
         self.maxMetaSessionIDBytes = max(1, maxMetaSessionIDBytes)
-        self.maxMetaSessionURLBytes = max(1, maxMetaSessionURLBytes)
         self.maxCommentsLimit = max(1, maxCommentsLimit)
         self.maxMessagesPerThread = max(1, maxMessagesPerThread)
         self.maxReplyBodyBytes = max(1, maxReplyBodyBytes)
@@ -1285,75 +1281,7 @@ public enum MCPAllowedFormats: Sendable {
 }
 
 public enum MCPArgumentValidator {
-    public static func validateAllowedKeys(
-        _ arguments: [String: MCPJSONValue],
-        allowed: Set<String>
-    ) throws {
-        let unknown = arguments.keys.filter { !allowed.contains($0) }.sorted()
-        if let first = unknown.first {
-            throw MCPArgumentValidationError("Unknown argument: '\(first)'.")
-        }
-    }
-
-    public static func requiredUUID(
-        _ key: String,
-        in arguments: [String: MCPJSONValue]
-    ) throws -> UUID {
-        guard let raw = arguments[key] else {
-            throw MCPArgumentValidationError("Missing required argument '\(key)'.")
-        }
-        guard case .string(let stringValue) = raw,
-              let uuid = UUID(uuidString: stringValue) else {
-            throw MCPArgumentValidationError("Argument '\(key)' must be a valid UUID string.")
-        }
-        return uuid
-    }
-
-    public static func optionalUUID(
-        _ key: String,
-        in arguments: [String: MCPJSONValue]
-    ) throws -> UUID? {
-        guard let raw = arguments[key], raw != .null else {
-            return nil
-        }
-        guard case .string(let stringValue) = raw,
-              let uuid = UUID(uuidString: stringValue) else {
-            throw MCPArgumentValidationError("Argument '\(key)' must be a valid UUID string.")
-        }
-        return uuid
-    }
-
-    public static func requiredRevision(
-        _ key: String,
-        in arguments: [String: MCPJSONValue]
-    ) throws -> String {
-        guard let raw = arguments[key] else {
-            throw MCPArgumentValidationError("Missing required argument '\(key)'.")
-        }
-        guard case .string(let value) = raw, DocumentRevisionHasher.isValidRevision(value) else {
-            throw MCPArgumentValidationError(
-                "Argument '\(key)' must be a lowercase 64-character SHA-256 hex digest."
-            )
-        }
-        return value
-    }
-
-    public static func requiredNonEmptyString(
-        _ key: String,
-        in arguments: [String: MCPJSONValue],
-        maxBytes: Int,
-        trimCheck: Bool = true
-    ) throws -> String {
-        guard let raw = arguments[key] else {
-            throw MCPArgumentValidationError("Missing required argument '\(key)'.")
-        }
-        guard case .string(let value) = raw else {
-            throw MCPArgumentValidationError("Argument '\(key)' must be a string.")
-        }
-        return try validateNonEmptyString(value, key: key, maxBytes: maxBytes, trimCheck: trimCheck)
-    }
-
-    static func validateNonEmptyString(
+    package static func validateNonEmptyString(
         _ value: String,
         key: String,
         maxBytes: Int,
@@ -1375,50 +1303,7 @@ public enum MCPArgumentValidator {
         return value
     }
 
-    public static func requiredContent(
-        _ key: String,
-        in arguments: [String: MCPJSONValue],
-        maxBytes: Int
-    ) throws -> String {
-        guard let raw = arguments[key] else {
-            throw MCPArgumentValidationError("Missing required argument '\(key)'.")
-        }
-        guard case .string(let value) = raw else {
-            throw MCPArgumentValidationError("Argument '\(key)' must be a string.")
-        }
-        if value.utf8.contains(0) {
-            throw MCPArgumentValidationError("Argument '\(key)' must not contain NUL bytes.")
-        }
-        if value.utf8.count > maxBytes {
-            throw MCPArgumentValidationError(
-                "Argument '\(key)' exceeds maximum size of \(maxBytes) UTF-8 bytes.",
-                code: .payloadTooLarge
-            )
-        }
-        return value
-    }
-
-    public static func requiredDocumentPath(
-        _ key: String,
-        in arguments: [String: MCPJSONValue],
-        allowedFormats: MCPAllowedFormats,
-        maxBytes: Int
-    ) throws -> String {
-        guard let raw = arguments[key] else {
-            throw MCPArgumentValidationError("Missing required argument '\(key)'.")
-        }
-        guard case .string(let value) = raw else {
-            throw MCPArgumentValidationError("Argument '\(key)' must be a string.")
-        }
-        return try validateDocumentPath(
-            value,
-            key: key,
-            allowedFormats: allowedFormats,
-            maxBytes: maxBytes
-        )
-    }
-
-    static func validateDocumentPath(
+    package static func validateDocumentPath(
         _ value: String,
         key: String,
         allowedFormats: MCPAllowedFormats,
@@ -1467,214 +1352,7 @@ public enum MCPArgumentValidator {
         return value
     }
 
-    public static func optionalPathPrefix(
-        _ key: String,
-        in arguments: [String: MCPJSONValue],
-        maxBytes: Int
-    ) throws -> String? {
-        guard let raw = arguments[key], raw != .null else {
-            return nil
-        }
-        guard case .string(let value) = raw else {
-            throw MCPArgumentValidationError("Argument '\(key)' must be a string.")
-        }
-        if value.utf8.count > maxBytes {
-            throw MCPArgumentValidationError(
-                "Argument '\(key)' exceeds maximum size of \(maxBytes) UTF-8 bytes.",
-                code: .payloadTooLarge
-            )
-        }
-        if value.isEmpty {
-            return nil
-        }
-        try validateRelativePath(value, allowTrailingSlash: true, key: key)
-        var normalized = value
-        while normalized.hasSuffix("/") {
-            normalized.removeLast()
-        }
-        return normalized.isEmpty ? nil : normalized
-    }
-
-    public static func optionalFormat(
-        _ key: String,
-        in arguments: [String: MCPJSONValue]
-    ) throws -> DocumentFormat? {
-        guard let raw = arguments[key], raw != .null else {
-            return nil
-        }
-        guard case .string(let value) = raw,
-              let format = DocumentFormat(rawValue: value) else {
-            throw MCPArgumentValidationError(
-                "Argument '\(key)' must be 'markdown' or 'html'."
-            )
-        }
-        return format
-    }
-
-    public static func optionalBool(
-        _ key: String,
-        in arguments: [String: MCPJSONValue],
-        default defaultValue: Bool
-    ) throws -> Bool {
-        guard let raw = arguments[key], raw != .null else {
-            return defaultValue
-        }
-        guard case .bool(let value) = raw else {
-            throw MCPArgumentValidationError("Argument '\(key)' must be a boolean.")
-        }
-        return value
-    }
-
-    public static func optionalBoundedInt(
-        _ key: String,
-        in arguments: [String: MCPJSONValue],
-        default defaultValue: Int,
-        range: ClosedRange<Int>
-    ) throws -> Int {
-        try optionalNilableBoundedInt(key, in: arguments, range: range) ?? defaultValue
-    }
-
-    public static func optionalNilableBoundedInt(
-        _ key: String,
-        in arguments: [String: MCPJSONValue],
-        range: ClosedRange<Int>
-    ) throws -> Int? {
-        guard let raw = arguments[key], raw != .null else {
-            return nil
-        }
-        guard case .int(let int64Value) = raw,
-              let intValue = Int(exactly: int64Value),
-              range.contains(intValue) else {
-            throw MCPArgumentValidationError(
-                "Argument '\(key)' must be an integer between \(range.lowerBound) and \(range.upperBound)."
-            )
-        }
-        return intValue
-    }
-
-    private static let allowedReviewMetadataKeys: Set<String> = [
-        "title",
-        "message",
-        "agent",
-        "session"
-    ]
-
-    private static let allowedReviewSessionKeys: Set<String> = [
-        "provider",
-        "id",
-        "url"
-    ]
-
-    /// Validates an optional top-level tool argument `meta` object (`title`, `message`, `agent`,
-    /// and nested `session` with `provider`, `id`, `url`). Enforces strict key allowlists, field
-    /// types, NUL-byte rejection, and UTF-8 byte limits, then delegates normalization/sanitization
-    /// to `ReviewSubmissionMetadata` and `ReviewSessionReference`. Never opens URLs or echoes values.
-    public static func optionalReviewMetadata(
-        _ key: String,
-        in arguments: [String: MCPJSONValue],
-        limits: MCPInputLimits = .default
-    ) throws -> ReviewSubmissionMetadata? {
-        guard let raw = arguments[key], raw != .null else {
-            return nil
-        }
-        guard case .object(let metaObject) = raw else {
-            throw MCPArgumentValidationError("Argument '\(key)' must be an object.")
-        }
-
-        let unknownMetaKeys = metaObject.keys.filter { !allowedReviewMetadataKeys.contains($0) }.sorted()
-        if let firstUnknown = unknownMetaKeys.first {
-            throw MCPArgumentValidationError("Unknown argument: '\(key).\(firstUnknown)'.")
-        }
-
-        let title = try optionalMetadataString(
-            "title",
-            qualifiedKey: "\(key).title",
-            in: metaObject,
-            maxBytes: limits.maxMetaTitleBytes
-        )
-        let message = try optionalMetadataString(
-            "message",
-            qualifiedKey: "\(key).message",
-            in: metaObject,
-            maxBytes: limits.maxMetaMessageBytes
-        )
-        let agent = try optionalMetadataString(
-            "agent",
-            qualifiedKey: "\(key).agent",
-            in: metaObject,
-            maxBytes: limits.maxMetaAgentBytes
-        )
-
-        let session: ReviewSessionReference?
-        if let rawSession = metaObject["session"], rawSession != .null {
-            guard case .object(let sessionObject) = rawSession else {
-                throw MCPArgumentValidationError("Argument '\(key).session' must be an object.")
-            }
-
-            let unknownSessionKeys = sessionObject.keys.filter { !allowedReviewSessionKeys.contains($0) }.sorted()
-            if let firstUnknown = unknownSessionKeys.first {
-                throw MCPArgumentValidationError("Unknown argument: '\(key).session.\(firstUnknown)'.")
-            }
-
-            let provider = try optionalMetadataString(
-                "provider",
-                qualifiedKey: "\(key).session.provider",
-                in: sessionObject,
-                maxBytes: limits.maxMetaSessionProviderBytes
-            )
-            let id = try optionalMetadataString(
-                "id",
-                qualifiedKey: "\(key).session.id",
-                in: sessionObject,
-                maxBytes: limits.maxMetaSessionIDBytes
-            )
-            let url = try optionalMetadataString(
-                "url",
-                qualifiedKey: "\(key).session.url",
-                in: sessionObject,
-                maxBytes: limits.maxMetaSessionURLBytes
-            )
-
-            let candidate = ReviewSessionReference(provider: provider, id: id, url: url)
-            session = candidate.isEmpty ? nil : candidate
-        } else {
-            session = nil
-        }
-
-        let metadata = ReviewSubmissionMetadata(
-            title: title,
-            message: message,
-            agent: agent,
-            session: session
-        )
-        return metadata.isEmpty ? nil : metadata
-    }
-
-    private static func optionalMetadataString(
-        _ key: String,
-        qualifiedKey: String,
-        in object: [String: MCPJSONValue],
-        maxBytes: Int
-    ) throws -> String? {
-        guard let raw = object[key], raw != .null else {
-            return nil
-        }
-        guard case .string(let value) = raw else {
-            throw MCPArgumentValidationError("Argument '\(qualifiedKey)' must be a string.")
-        }
-        if value.utf8.contains(0) {
-            throw MCPArgumentValidationError("Argument '\(qualifiedKey)' must not contain NUL bytes.")
-        }
-        if value.utf8.count > maxBytes {
-            throw MCPArgumentValidationError(
-                "Argument '\(qualifiedKey)' exceeds maximum size of \(maxBytes) UTF-8 bytes.",
-                code: .payloadTooLarge
-            )
-        }
-        return value
-    }
-
-    private static func validateRelativePath(
+    package static func validateRelativePath(
         _ value: String,
         allowTrailingSlash: Bool,
         key: String

@@ -1,4 +1,5 @@
 import Foundation
+import MCP
 @testable import NeonInk
 import NeonInkCore
 import NeonInkMCP
@@ -236,18 +237,16 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         agent: String? = nil,
         message: String? = nil,
         sessionProvider: String? = nil,
-        sessionID: String? = nil,
-        sessionURL: String? = nil
-    ) -> MCPJSONValue {
-        var meta: [String: MCPJSONValue] = [:]
+        sessionID: String? = nil
+    ) -> MCP.Value {
+        var meta: [String: MCP.Value] = [:]
         if let title { meta["title"] = .string(title) }
         if let agent { meta["agent"] = .string(agent) }
         if let message { meta["message"] = .string(message) }
 
-        var session: [String: MCPJSONValue] = [:]
+        var session: [String: MCP.Value] = [:]
         if let sessionProvider { session["provider"] = .string(sessionProvider) }
         if let sessionID { session["id"] = .string(sessionID) }
-        if let sessionURL { session["url"] = .string(sessionURL) }
         if !session.isEmpty {
             meta["session"] = .object(session)
         }
@@ -271,7 +270,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         message: String? = nil,
         sessionProvider: String? = nil,
         sessionID: String? = nil,
-        sessionURL: String? = nil,
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
@@ -282,13 +280,12 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(metadata.title, title, file: file, line: line)
         XCTAssertEqual(metadata.agent, agent, file: file, line: line)
         XCTAssertEqual(metadata.message, message, file: file, line: line)
-        if sessionProvider == nil && sessionID == nil && sessionURL == nil {
+        if sessionProvider == nil && sessionID == nil {
             XCTAssertNil(metadata.session, file: file, line: line)
         } else {
             XCTAssertNotNil(metadata.session, file: file, line: line)
             XCTAssertEqual(metadata.session?.provider, sessionProvider, file: file, line: line)
             XCTAssertEqual(metadata.session?.id, sessionID, file: file, line: line)
-            XCTAssertEqual(metadata.session?.url, sessionURL, file: file, line: line)
         }
     }
 
@@ -353,6 +350,9 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             _ = try await cli(["update", doc, "--section", id, "--revision", revision, "--stdin"], input: "# Migration\n", status: 64)
             _ = try await cli(["update", doc, "--section", id, "--stdin"], input: "# Migration\n")
             XCTAssertEqual(try String(contentsOf: workspace.fixture.planURL, encoding: .utf8), workspace.fixture.initialPlanText)
+            for flag in ["--session-provider", "--session-id", "--session-url"] {
+                _ = try await cli(["review", doc, "--revision", revision, flag, "test"], status: 64)
+            }
             let create = ["create", library + ":cli.md", "--stdin", "--agent", "codex", "--title", "CLI plan", "--session-provider", "codex", "--session-id", library]
             let file = workspace.fixture.sharedRoot.appendingPathComponent("cli.md")
             _ = try await cli(create, input: "# CLI\n")
@@ -372,7 +372,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             let state = try await requireDocumentState(in: workspace.reviewStore, for: createdID)
             XCTAssertEqual(state.submissionMetadata?.title, "CLI plan")
             XCTAssertEqual(state.submissionMetadata?.agent, "codex")
-            XCTAssertEqual(state.submissionMetadata?.session?.id?.lowercased(), library.lowercased())
+            XCTAssertEqual(state.submissionMetadata?.session?.id.lowercased(), library.lowercased())
             _ = try await cli(["review", library + ":cli.md", "--revision", current])
             let report = library + ":reports/benchmark.html"
             _ = try await cli(["create", report, "--stdin", "--apply"], input: "<html>Original</html>")
@@ -477,7 +477,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         let sharedIDString = sharedLibraryID.uuidString
         let privateIDString = privateLibraryID.uuidString
         let codexThreadID = "0195f2c0-7a4b-7c8d-9e0f-112233445566"
-        let codexURL = "codex://threads/\(codexThreadID)"
         let claudeSessionID = "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
         let htmlRev2: String
 
@@ -726,8 +725,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                     agent: "Codex",
                     message: "Added automated rollback verification steps to Phase 2.",
                     sessionProvider: "codex",
-                    sessionID: codexThreadID,
-                    sessionURL: codexURL
+                    sessionID: codexThreadID
                 )
             ])
             XCTAssertFalse(commitUpdate.isError)
@@ -859,8 +857,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 agent: "Codex",
                 message: "Added automated rollback verification steps to Phase 2.",
                 sessionProvider: "codex",
-                sessionID: codexThreadID,
-                sessionURL: codexURL
+                sessionID: codexThreadID
             )
 
             let reportRow = try XCTUnwrap(store1.reviewInboxEntries.first { $0.documentID == reportID })
@@ -877,8 +874,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 agent: "Claude Code",
                 message: "Initial latency benchmark before query tuning.",
                 sessionProvider: "claude-code",
-                sessionID: claudeSessionID,
-                sessionURL: nil
+                sessionID: claudeSessionID
             )
 
             // User reopens `plans/migration.md` -> verifies reader diff against R1 & read/review separation.
@@ -1018,8 +1014,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                     agent: "Codex",
                     message: "p99 reduced from 14ms to 8ms.",
                     sessionProvider: "codex",
-                    sessionID: codexThreadID,
-                    sessionURL: codexURL
+                    sessionID: codexThreadID
                 )
             ])
             XCTAssertFalse(reviewV2.isError)
@@ -1062,8 +1057,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 agent: "Codex",
                 message: "p99 reduced from 14ms to 8ms.",
                 sessionProvider: "codex",
-                sessionID: codexThreadID,
-                sessionURL: codexURL
+                sessionID: codexThreadID
             )
 
             // MARK: Phase 5 — Quit stops embedded HTTP service; relaunch preserves inbox, metadata, unread state, and grants
@@ -1118,8 +1112,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             agent: "Codex",
             message: "p99 reduced from 14ms to 8ms.",
             sessionProvider: "codex",
-            sessionID: codexThreadID,
-            sessionURL: codexURL
+            sessionID: codexThreadID
         )
 
         let planStateAfterRelaunch = try await requireDocumentState(in: reviewStore2, for: planID)
@@ -1132,8 +1125,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             agent: "Codex",
             message: "Added automated rollback verification steps to Phase 2.",
             sessionProvider: "codex",
-            sessionID: codexThreadID,
-            sessionURL: codexURL
+            sessionID: codexThreadID
         )
 
         let (service2, client2, _) = try await startEmbeddedService(for: store2)
@@ -1723,7 +1715,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         let diskDocID = DocumentID(libraryID: sharedLibraryID, relativePath: "plans/on-disk-draft.md")
         let diskHTMLID = DocumentID(libraryID: sharedLibraryID, relativePath: "reports/on-disk-report.html")
         let codexThreadID = "0195f2c0-7a4b-7c8d-9e0f-abcdef012345"
-        let codexURL = "codex://threads/\(codexThreadID)"
 
         let diskDocText = "# On-Disk Draft\n\nWritten directly to disk before explicit request_review.\n"
         let diskHTMLText = "<!doctype html><html><head><title>On-Disk HTML</title></head><body><p>Generated locally</p></body></html>\n"
@@ -1764,8 +1755,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                         agent: "Codex",
                         message: "Generated via local CLI tool and ready for inspection.",
                         sessionProvider: "codex",
-                        sessionID: codexThreadID,
-                        sessionURL: codexURL
+                        sessionID: codexThreadID
                     )
                 ])
                 XCTAssertFalse(firstReq.isError)
@@ -1818,8 +1808,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                     agent: "Codex",
                     message: "Generated via local CLI tool and ready for inspection.",
                     sessionProvider: "codex",
-                    sessionID: codexThreadID,
-                    sessionURL: codexURL
+                    sessionID: codexThreadID
                 )
 
                 let htmlState = try await requireDocumentState(in: reviewStore1, for: diskHTMLID)
@@ -1917,7 +1906,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         let rolloutID = DocumentID(libraryID: sharedLibraryID, relativePath: "plans/rollout-meta.md")
         let benchID = DocumentID(libraryID: sharedLibraryID, relativePath: "reports/claude-bench.html")
         let codexThreadID = "0195f2c0-7a4b-7c8d-9e0f-998877665544"
-        let codexURL = "codex://threads/\(codexThreadID)"
         let claudeSessionID = "550e8400-e29b-41d4-a716-446655440000"
 
         let rolloutInitialText = """
@@ -1945,8 +1933,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                     "meta": makeMetaPayload(
                         agent: "Codex",
                         sessionProvider: "codex",
-                        sessionID: codexThreadID,
-                        sessionURL: codexURL
+                        sessionID: codexThreadID
                     )
                 ])
                 XCTAssertFalse(createdRollout.isError)
@@ -1975,8 +1962,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                     agent: "Codex",
                     message: nil,
                     sessionProvider: "codex",
-                    sessionID: codexThreadID,
-                    sessionURL: codexURL
+                    sessionID: codexThreadID
                 )
 
                 // 2. Explicit request_review enriches the ALREADY DELIVERED auto entry for the same revision (no duplicate).
@@ -1989,8 +1975,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                         agent: "Codex",
                         message: "Added canary rollback gate and health checks.",
                         sessionProvider: "codex",
-                        sessionID: codexThreadID,
-                        sessionURL: codexURL
+                        sessionID: codexThreadID
                     )
                 ])
                 XCTAssertFalse(enrichReq.isError)
@@ -2019,8 +2004,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                     agent: "Codex",
                     message: "Added canary rollback gate and health checks.",
                     sessionProvider: "codex",
-                    sessionID: codexThreadID,
-                    sessionURL: codexURL
+                    sessionID: codexThreadID
                 )
 
                 // 3. Personal on-disk edit of the pending entry preserves original context and marks Modified since submission.
@@ -2047,8 +2031,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                     agent: "Codex",
                     message: "Added canary rollback gate and health checks.",
                     sessionProvider: "codex",
-                    sessionID: codexThreadID,
-                    sessionURL: codexURL
+                    sessionID: codexThreadID
                 )
                 XCTAssertEqual(store1.reviewInboxEntries.filter { $0.documentID == rolloutID }.count, 1)
                 XCTAssertEqual(store1.reviewInboxEntries.first { $0.documentID == rolloutID }?.needsReview, true)
@@ -2128,8 +2111,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             agent: "Codex",
             message: "Added canary rollback gate and health checks.",
             sessionProvider: "codex",
-            sessionID: codexThreadID,
-            sessionURL: codexURL
+            sessionID: codexThreadID
         )
 
         let persistedBench = try await requireDocumentState(in: reviewStore2, for: benchID)
@@ -2141,8 +2123,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             agent: "Claude Code",
             message: "Baseline throughput run.",
             sessionProvider: "claude-code",
-            sessionID: claudeSessionID,
-            sessionURL: nil
+            sessionID: claudeSessionID
         )
 
         // 6. Newer committed revisions do NOT inherit previous attribution (neither when meta omitted nor when partial).
@@ -2211,8 +2192,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 agent: nil,
                 message: nil,
                 sessionProvider: nil,
-                sessionID: nil,
-                sessionURL: nil
+                sessionID: nil
             )
         }
 

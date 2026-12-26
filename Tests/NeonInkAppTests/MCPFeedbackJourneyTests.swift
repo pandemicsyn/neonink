@@ -1,4 +1,5 @@
 import Foundation
+import MCP
 @testable import NeonInk
 import NeonInkCore
 import NeonInkMCP
@@ -197,7 +198,7 @@ final class MCPFeedbackJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
     }
 
     private func assertStrictAnchorKeys(
-        _ anchorObject: [String: MCPJSONValue],
+        _ anchorObject: [String: MCP.Value],
         expectedQuote: String,
         expectedRevision: String,
         file: StaticString = #filePath,
@@ -632,7 +633,7 @@ final class MCPFeedbackJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 assertNoForbiddenTokens(in: htmlReply.rawText, forbidden: forbiddenForHTML)
 
                 // 6. Attempted resolution, approval, or author spoofing arguments are rejected.
-                let disallowedExtras: [(String, MCPJSONValue)] = [
+                let disallowedExtras: [(String, MCP.Value)] = [
                     ("is_resolved", .bool(true)),
                     ("resolve", .bool(true)),
                     ("approve", .bool(true)),

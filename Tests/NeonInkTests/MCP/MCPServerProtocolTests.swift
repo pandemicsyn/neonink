@@ -433,8 +433,7 @@ final class MCPServerProtocolTests: XCTestCase {
         ]
         let expectedSessionBytes: [String: Int] = [
             "provider": 64,
-            "id": 256,
-            "url": 512
+            "id": 256
         ]
 
         for toolValue in toolsJSON {
@@ -488,12 +487,12 @@ final class MCPServerProtocolTests: XCTestCase {
             let sessionSchema = try XCTUnwrap(metaProps["session"]?.objectValue)
             XCTAssertEqual(sessionSchema["type"]?.stringValue, "object")
             XCTAssertEqual(sessionSchema["additionalProperties"]?.boolValue, false)
-            XCTAssertNil(sessionSchema["required"])
+            XCTAssertEqual(Set(try XCTUnwrap(sessionSchema["required"]?.arrayValue).compactMap(\.stringValue)), ["provider", "id"])
             let sessionDesc = try XCTUnwrap(sessionSchema["description"]?.stringValue)
             XCTAssertTrue(sessionDesc.lowercased().contains("never invent"))
 
             let sessionProps = try XCTUnwrap(sessionSchema["properties"]?.objectValue)
-            XCTAssertEqual(Set(sessionProps.keys), ["provider", "id", "url"])
+            XCTAssertEqual(Set(sessionProps.keys), ["provider", "id"])
 
             for (field, expectedMaxBytes) in expectedSessionBytes {
                 let fieldSchema = try XCTUnwrap(sessionProps[field]?.objectValue)

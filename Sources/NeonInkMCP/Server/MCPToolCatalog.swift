@@ -262,7 +262,7 @@ public enum MCPToolCatalog {
     private static func createDocumentTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.createDocument.rawValue,
-            description: "Create a new Markdown or HTML document in a read/write shared library. Defaults to preview: true. Pass preview: false to commit atomically and add the new revision to Inbox. Include optional meta for review context and populate meta.session using known session info only. Omit if unknown and never invent session IDs or URLs.",
+            description: "Create a new Markdown or HTML document in a read/write shared library. Defaults to preview: true. Pass preview: false to commit atomically and add the new revision to Inbox. Use optional meta for review context. Include meta.session only if you know both the provider and ID. Omit if unknown and never invent identifiers.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
@@ -291,7 +291,7 @@ public enum MCPToolCatalog {
     private static func updateSectionTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.updateSection.rawValue,
-            description: "Replace one Markdown section (including its heading) using the revision-bound section_id. Defaults to preview: true. Pass preview: false to commit atomically. Committed edits that change bytes add the resulting revision to Inbox. Include optional meta for review context and populate meta.session using known session info only. Omit if unknown and never invent session IDs or URLs.",
+            description: "Replace one Markdown section (including its heading) using the revision-bound section_id. Defaults to preview: true. Pass preview: false to commit atomically. Committed edits that change bytes add the resulting revision to Inbox. Use optional meta for review context. Include meta.session only if you know both the provider and ID. Omit if unknown and never invent identifiers.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
@@ -325,7 +325,7 @@ public enum MCPToolCatalog {
     private static func replaceReportTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.replaceReport.rawValue,
-            description: "Replace a complete standalone HTML file atomically using expected_revision. Defaults to preview: true. Pass preview: false to commit. Committed replacements that change bytes add the resulting revision to Inbox. Include optional meta for review context and populate meta.session using known session info only. Omit if unknown and never invent session IDs or URLs.",
+            description: "Replace a complete standalone HTML file atomically using expected_revision. Defaults to preview: true. Pass preview: false to commit. Committed replacements that change bytes add the resulting revision to Inbox. Use optional meta for review context. Include meta.session only if you know both the provider and ID. Omit if unknown and never invent identifiers.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
@@ -357,7 +357,7 @@ public enum MCPToolCatalog {
     private static func requestReviewTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.requestReview.rawValue,
-            description: "Submit a Markdown document or standalone HTML file in a read/write shared library to Inbox after verifying expected_revision, or enrich an already-queued revision with optional meta. Populate meta.session using known session info only. Omit if unknown and never invent session IDs or URLs.",
+            description: "Submit a Markdown document or standalone HTML file in a read/write shared library to Inbox after verifying expected_revision, or enrich an already-queued revision with optional meta. Include meta.session only if you know both the provider and ID. Omit if unknown and never invent identifiers.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
@@ -482,20 +482,16 @@ public enum MCPToolCatalog {
         let sessionSchema = objectSchema(
             properties: [
                 "provider": stringSchema(
-                    "Optional session provider identifier (for example, 'codex' or 'claude-code').",
+                    "Session provider identifier (for example, 'codex' or 'claude-code').",
                     maxBytes: limits.maxMetaSessionProviderBytes
                 ),
                 "id": stringSchema(
-                    "Optional true original session or thread identifier from your runtime; omit if unknown.",
+                    "Original session or thread ID from your runtime.",
                     maxBytes: limits.maxMetaSessionIDBytes
-                ),
-                "url": stringSchema(
-                    "Optional true original session URL (Codex supports only codex://threads/<uuid>; other providers are copy-only). Omit if unknown and never invent a URL.",
-                    maxBytes: limits.maxMetaSessionURLBytes
                 )
             ],
-            required: [],
-            description: "Optional reference to the true original agent session. Supply only when genuinely available from your runtime; omit if unknown and never invent session identifiers or URLs."
+            required: ["provider", "id"],
+            description: "Include the original session only when you know both the provider and ID. Omit if unknown and never invent identifiers."
         )
 
         return objectSchema(
@@ -515,7 +511,7 @@ public enum MCPToolCatalog {
                 "session": sessionSchema
             ],
             required: [],
-            description: "Optional review submission metadata attached when a write commits or when requesting review. Supply a true original session reference in meta.session only when available from your runtime; omit if unknown and never invent session identifiers or URLs."
+            description: "Optional review submission metadata attached when a write commits or when requesting review. Omit meta.session if either the provider or ID is unknown."
         )
     }
 

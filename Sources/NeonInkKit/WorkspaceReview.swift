@@ -17,15 +17,15 @@ public extension ReviewInboxStore {
     }
 
     /// Called only after disk validation. A rejected request stays queued until a scan catches up.
-    func applyValidatedSubmission(_ request: MCPReviewRequest) throws -> (resolution: MCPReviewRequestResolution, changed: Bool)? {
+    func applyValidatedSubmission(_ request: MCPReviewRequest) throws -> (resolution: MCPReviewRequestResolution, changed: Bool, appliedMetadata: ReviewSubmissionMetadata?)? {
         let outcome = try applyReviewRequest(
             documentID: request.documentID, expectedRevision: request.revision, at: request.requestedAt,
             metadata: request.metadata, isAutomatic: request.isAutomatic
         )
         switch outcome {
-        case .requested: return (.applied, true)
-        case .alreadyRequested: return (.applied, false)
-        case .alreadyReviewed: return (.alreadyReviewed, false)
+        case .requested(let state): return (.applied, true, state.submissionMetadata)
+        case .alreadyRequested(let state): return (.applied, false, state.submissionMetadata)
+        case .alreadyReviewed: return (.alreadyReviewed, false, nil)
         case .rejected: return nil
         }
     }

@@ -988,7 +988,7 @@ final class MCPReviewQueueTests: XCTestCase {
             title: "  Rollout\nPlan  ",
             message: "Added rollback steps.\r\nPlease check section 3.",
             agent: "Codex CLI",
-            session: ReviewSessionReference(url: "codex://threads/\(uuid)")
+            session: ReviewSessionReference(provider: "codex", id: uuid)
         )
 
         XCTAssertTrue(
@@ -1006,7 +1006,7 @@ final class MCPReviewQueueTests: XCTestCase {
         let emptyMeta = ReviewSubmissionMetadata(
             title: "   ",
             message: "\u{202E}\u{0000}",
-            session: ReviewSessionReference(url: "https://untrusted.example")
+            session: nil
         )
         XCTAssertTrue(emptyMeta.isEmpty)
         XCTAssertTrue(
@@ -1331,7 +1331,7 @@ final class MCPReviewQueueTests: XCTestCase {
         let third = try XCTUnwrap(try queue.pendingRequests(forLibraryID: library.id).first)
         try queue.complete(third, resolution: .applied, completedAt: t0.addingTimeInterval(9))
 
-        // Retries of any previously acknowledged subset, combined metadata, nil, or weaker session stub are deduped.
+        // Retries of any previously acknowledged subset, combined metadata or nil are deduped.
         let redundantPayloads: [ReviewSubmissionMetadata?] = [
             nil,
             titleOnly,
@@ -1340,8 +1340,7 @@ final class MCPReviewQueueTests: XCTestCase {
                 title: "API Spec v1",
                 message: "Ready for architecture review.",
                 session: codexSession
-            ),
-            ReviewSubmissionMetadata(session: ReviewSessionReference(provider: "codex"))
+            )
         ]
         for redundant in redundantPayloads {
             XCTAssertFalse(
@@ -2328,165 +2327,6 @@ final class MCPReviewQueueTests: XCTestCase {
             )
         )
     }
-
-    func testProviderOnlyFollowUpAfterAcknowledgingProviderlessSessionIDAndNoCleartextInReceipts() async throws {
-        let workspace = try makeTempDirectory(prefix: "MCPQueueSessionProviderFollowUp")
-        defer { try? FileManager.default.removeItem(at: workspace) }
-
-        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
-        let reviewDir = workspace.appendingPathComponent("Review", isDirectory: true)
-        let stateURL = workspace.appendingPathComponent("AppSupport/state.json")
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-
-        let library = LibraryRecord(displayName: "Repo", rootPath: libRoot.path)
-        let queue = MCPReviewQueue(stateURL: stateURL)
-        let store = try ReviewInboxStore(storageDirectoryURL: reviewDir)
-
-        let docPath = "docs/session-followup.md"
-        let docID = DocumentID(libraryID: library.id, relativePath: docPath)
-        let text = "# Session Follow-Up\n\nBody.\n"
-        let rev = sha256(text)
-        let uuid1 = "550e8400-e29b-41d4-a716-446655440000"
-        let uuid2 = "660e8400-e29b-41d4-a716-446655440011"
-        let t0 = Date(timeIntervalSince1970: 1_750_004_000)
-
-        _ = try writeUTF8(text, to: docPath, in: libRoot)
-        _ = try await store.reconcile(
-            ReviewLibrarySnapshot(
-                libraryID: library.id,
-                documents: [ReviewSnapshotDocument(id: docID, title: "session-followup", contentRevision: rev)],
-                capturedAt: t0
-            )
-        )
-
-        // 1. Acknowledge an initial explicit request carrying a provider-less session ID.
-        let idOnlyMeta = ReviewSubmissionMetadata(
-            title: "Session Test Plan",
-            session: ReviewSessionReference(id: uuid1)
-        )
-        XCTAssertTrue(
-            try queue.submit(
-                library: library,
-                path: docPath,
-                revision: rev,
-                requestedAt: t0.addingTimeInterval(1),
-                metadata: idOnlyMeta,
-                isAutomatic: false
-            )
-        )
-        let firstReq = try XCTUnwrap(try queue.pendingRequests(forLibraryID: library.id).first)
-        guard case .requested(let initialState) = try await store.applyReviewRequest(
-            documentID: docID,
-            expectedRevision: rev,
-            at: firstReq.requestedAt,
-            metadata: firstReq.metadata,
-            isAutomatic: firstReq.isAutomatic
-        ) else {
-            return XCTFail("Expected .requested for initial provider-less session submission.")
-        }
-        XCTAssertEqual(initialState.submissionMetadata?.session?.id, uuid1)
-        XCTAssertNil(initialState.submissionMetadata?.session?.provider)
-        XCTAssertNil(initialState.submissionMetadata?.session?.codexURL)
-        try queue.complete(firstReq, resolution: .applied, completedAt: t0.addingTimeInterval(2))
-
-        // Verify receipt contains NO cleartext session details.
-        let receiptURL = queue.acknowledgedDirectoryURL.appendingPathComponent("\(firstReq.id).json")
-        let receiptBeforeText = try XCTUnwrap(String(data: try Data(contentsOf: receiptURL), encoding: .utf8))
-        XCTAssertFalse(receiptBeforeText.contains(uuid1))
-        XCTAssertFalse(receiptBeforeText.contains("Session Test Plan"))
-
-        // 2. Follow-up with provider-only session enriches the acknowledged provider-less session ID.
-        let providerOnlyMeta = ReviewSubmissionMetadata(
-            session: ReviewSessionReference(provider: "codex")
-        )
-        XCTAssertTrue(
-            try queue.submit(
-                library: library,
-                path: docPath,
-                revision: rev,
-                requestedAt: t0.addingTimeInterval(3),
-                metadata: providerOnlyMeta,
-                isAutomatic: false
-            )
-        )
-
-        // Retrying the already-acknowledged provider-less session ID while the provider-only
-        // follow-up is pending stays a no-op and does not clobber the pending provider.
-        XCTAssertFalse(
-            try queue.submit(
-                library: library,
-                path: docPath,
-                revision: rev,
-                requestedAt: t0.addingTimeInterval(4),
-                metadata: idOnlyMeta,
-                isAutomatic: false
-            )
-        )
-        let followUpReq = try XCTUnwrap(try queue.pendingRequests(forLibraryID: library.id).first)
-        XCTAssertEqual(followUpReq.metadata?.session, ReviewSessionReference(provider: "codex"))
-
-        guard case .requested(let enrichedState) = try await store.applyReviewRequest(
-            documentID: docID,
-            expectedRevision: rev,
-            at: followUpReq.requestedAt,
-            metadata: followUpReq.metadata,
-            isAutomatic: followUpReq.isAutomatic
-        ) else {
-            return XCTFail("Expected .requested when enriching provider-less session ID with provider.")
-        }
-        XCTAssertEqual(enrichedState.submissionMetadata?.session?.provider, "codex")
-        XCTAssertEqual(enrichedState.submissionMetadata?.session?.id, uuid1)
-        XCTAssertEqual(
-            enrichedState.submissionMetadata?.session?.codexURL?.absoluteString,
-            "codex://threads/\(uuid1)"
-        )
-        try queue.complete(followUpReq, resolution: .applied, completedAt: t0.addingTimeInterval(5))
-
-        // Verify updated receipt still contains NO cleartext provider, session ID, or URL.
-        let receiptAfterData = try Data(contentsOf: receiptURL)
-        let receiptAfterText = try XCTUnwrap(String(data: receiptAfterData, encoding: .utf8))
-        XCTAssertFalse(receiptAfterText.contains("codex"))
-        XCTAssertFalse(receiptAfterText.contains(uuid1))
-        XCTAssertFalse(receiptAfterText.contains("codex://"))
-
-        // 3. After restart, retries of provider-only (same or different provider), provider-less ID,
-        // or the full combined Codex URL are all deduplicated; a genuinely new session ID enriches.
-        let restarted = MCPReviewQueue(stateURL: stateURL)
-        let redundantSessionPayloads: [ReviewSubmissionMetadata] = [
-            ReviewSubmissionMetadata(session: ReviewSessionReference(provider: "codex")),
-            ReviewSubmissionMetadata(session: ReviewSessionReference(provider: "claude-code")),
-            ReviewSubmissionMetadata(session: ReviewSessionReference(id: uuid1)),
-            ReviewSubmissionMetadata(session: ReviewSessionReference(url: "codex://threads/\(uuid1)"))
-        ]
-        for redundant in redundantSessionPayloads {
-            XCTAssertFalse(
-                try restarted.submit(
-                    library: library,
-                    path: docPath,
-                    revision: rev,
-                    requestedAt: t0.addingTimeInterval(6),
-                    metadata: redundant,
-                    isAutomatic: false
-                ),
-                "Redundant session payload should deduplicate: \(redundant)"
-            )
-        }
-
-        XCTAssertTrue(
-            try restarted.submit(
-                library: library,
-                path: docPath,
-                revision: rev,
-                requestedAt: t0.addingTimeInterval(7),
-                metadata: ReviewSubmissionMetadata(
-                    session: ReviewSessionReference(provider: "claude-code", id: uuid2)
-                ),
-                isAutomatic: false
-            )
-        )
-    }
-
-    // MARK: - PR #9 Hardening Regressions (Metadata-Only Touches, Verified Live Submit, Pre-Drain Stale Generation)
 
     func testMetadataOnlyTouchesStayIdempotentAndPreserveExplicitMetadata() throws {
         let workspace = try makeTempDirectory(prefix: "MCPQueueMetadataOnlyTouches")

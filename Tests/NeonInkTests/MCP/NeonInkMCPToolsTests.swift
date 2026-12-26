@@ -447,6 +447,26 @@ final class NeonInkMCPToolsTests: XCTestCase {
 
     // MARK: - Strict Validation & Input Bounds
 
+    func testArgumentDepthCountsContainersAndIgnoresQuotedBrackets() throws {
+        let text = String(repeating: #"\"[{"#, count: 40)
+        var value = MCP.Value.string(text)
+        for index in 1...31 {
+            value = index.isMultiple(of: 2) ? .array([value]) : .object(["key": value])
+        }
+        let arguments = ["query": value]
+        let data = try MCPJSONCodec.encodeCompact(arguments)
+        XCTAssertNoThrow(try MCPJSONCodec.validateDepth(in: data, maxDepth: 32))
+        XCTAssertNoThrow(try MCPArgumentValidator.validateTree(arguments, maxDepth: 32))
+        let tooDeep = ["query": MCP.Value.array([value])]
+        XCTAssertThrowsError(try MCPJSONCodec.validateDepth(in: MCPJSONCodec.encodeCompact(tooDeep), maxDepth: 32)) {
+            XCTAssertEqual($0 as? MCPJSONDepthError, .depthExceeded(limit: 32))
+        }
+        XCTAssertThrowsError(try MCPArgumentValidator.validateTree(tooDeep, maxDepth: 32)) {
+            XCTAssertEqual(($0 as? MCPArgumentValidationError)?.message, "JSON nesting depth exceeds maximum limit of 32.")
+        }
+        XCTAssertThrowsError(try MCPArgumentValidator.validateTree(["query": .array([.double(.infinity)])], maxDepth: 32))
+    }
+
     func testStrictInputValidationAndBoundsReturnRecoverableToolErrors() async throws {
         let limits = MCPInputLimits(
             maxMessageBytes: 64 * 1024,
@@ -469,9 +489,9 @@ final class NeonInkMCPToolsTests: XCTestCase {
         )
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        let deepObject: MCP.Value = .object([
-            "a": .object(["b": .object(["c": .object(["d": .int(1)])])])
-        ])
+        let deep = try await client.callTool(name: "search", arguments: ["query": .array([.object(["key": .array([.object([:])])])])])
+        XCTAssertTrue(deep.isError)
+        XCTAssertEqual(try decodeToolPayloadText(deep)["error"]?.objectValue?["message"]?.stringValue, "JSON nesting depth exceeds maximum limit of 4.")
 
         let invalidToolCalls: [(String, [String: MCP.Value], String)] = [
             ("get_metadata", ["path": .string("plan.md")], "invalid_arguments"),
@@ -483,8 +503,6 @@ final class NeonInkMCPToolsTests: XCTestCase {
             ], "invalid_arguments"),
             // Unknown argument on list_libraries
             ("list_libraries", ["unexpected": .bool(true)], "invalid_arguments"),
-            // Deeply nested argument exceeding maxJSONDepth
-            ("list_libraries", ["deep": deepObject], "invalid_arguments"),
             // Tag filters and discovery bounds
             ("list_tags", ["prefix": .string(" ")], "invalid_arguments"),
             ("list_tags", ["prefix": .string(String(repeating: "é", count: 513))], "payload_too_large"),
@@ -1039,8 +1057,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
             .null,
             .object([:]),
             .object(["title": .null, "message": .null, "agent": .null, "session": .null]),
-            .object(["session": .object([:])]),
-            .object(["title": .string("   "), "session": .object(["provider": .string("  ")])])
+            .object(["title": .string("   ")])
         ]
         for variant in emptyMetaVariants {
             var args: [String: MCP.Value] = [
@@ -1063,8 +1080,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
             "agent": .string("Codex"),
             "session": .object([
                 "provider": .string("codex"),
-                "id": .string(codexUUID),
-                "url": .string(codexURL)
+                "id": .string(codexUUID)
             ])
         ])
         let createResult = try await client.callTool(name: "create_document", arguments: [
@@ -1081,7 +1097,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(recordedCreateMeta.agent, "Codex")
         XCTAssertEqual(recordedCreateMeta.session?.provider, "codex")
         XCTAssertEqual(recordedCreateMeta.session?.id, codexUUID)
-        XCTAssertEqual(recordedCreateMeta.session?.url, codexURL)
+        XCTAssertEqual(recordedCreateMeta.session?.codexURL?.absoluteString, codexURL)
 
         // 3. Claude Code metadata (copy-only UUID, no URL) passes through update_section.
         let claudeMetaValue: MCP.Value = .object([
@@ -1106,7 +1122,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(recordedUpdateMeta.agent, "Claude Code")
         XCTAssertEqual(recordedUpdateMeta.session?.provider, "claude-code")
         XCTAssertEqual(recordedUpdateMeta.session?.id, claudeUUID)
-        XCTAssertNil(recordedUpdateMeta.session?.url)
+        XCTAssertNil(recordedUpdateMeta.session?.codexURL?.absoluteString)
 
         // 4. Generic safe session ID passes through replace_report.
         let genericMetaValue: MCP.Value = .object([
@@ -1131,8 +1147,8 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(recordedReplaceMeta.session?.provider, "custom-runner")
         XCTAssertEqual(recordedReplaceMeta.session?.id, "run-2026-12-19-01")
 
-        // 5. Explicit request_review passes metadata and shared model sanitizes unsupported URLs without opening them.
-        let unsafeURLReview = try await client.callTool(name: "request_review", arguments: [
+        // 5. Explicit request_review passes metadata with a complete pair.
+        let explicitReview = try await client.callTool(name: "request_review", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("reports/bench.html"),
             "expected_revision": .string(sampleRevision),
@@ -1140,16 +1156,15 @@ final class NeonInkMCPToolsTests: XCTestCase {
                 "title": .string("Ready for sign-off"),
                 "session": .object([
                     "provider": .string("claude"),
-                    "id": .string(claudeUUID),
-                    "url": .string("javascript:alert(1)")
+                    "id": .string(claudeUUID)
                 ])
             ])
         ])
-        _ = try assertSuccessPayloadMatchesStructured(unsafeURLReview)
+        _ = try assertSuccessPayloadMatchesStructured(explicitReview)
         let recordedReviewMeta = try XCTUnwrap(fake.recordedCalls.requestReview.last?.meta)
         XCTAssertEqual(recordedReviewMeta.title, "Ready for sign-off")
         XCTAssertEqual(recordedReviewMeta.session?.id, claudeUUID)
-        XCTAssertNil(recordedReviewMeta.session?.url)
+        XCTAssertNil(recordedReviewMeta.session?.codexURL?.absoluteString)
     }
 
     func testReviewMetadataStrictValidationRejectsUnknownKeysTypesNULAndOversizedFields() async throws {
@@ -1169,7 +1184,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
             return args
         }
 
-        // Exact UTF-8 byte boundary values (160/1000/80 and 64/256/512) are accepted.
+        // Exact UTF-8 byte boundary values (160/1000/80 and 64/256) are accepted.
         let exactBoundaryResult = try await client.callTool(
             name: "request_review",
             arguments: reviewArgs(meta: .object([
@@ -1178,8 +1193,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
                 "agent": .string(String(repeating: "a", count: 80)),
                 "session": .object([
                     "provider": .string(String(repeating: "p", count: 64)),
-                    "id": .string(String(repeating: "i", count: 256)),
-                    "url": .string("codex://threads/" + String(repeating: "0", count: 512 - "codex://threads/".utf8.count))
+                    "id": .string(String(repeating: "i", count: 256))
                 ])
             ]))
         )
@@ -1211,6 +1225,11 @@ final class NeonInkMCPToolsTests: XCTestCase {
                 "_meta": .object(["title": .string("wrong")])
             ], "invalid_arguments"),
             ("request_review", reviewArgs(meta: .object(["_meta": .object([:])])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .object([:])])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["provider": .string("codex")])])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["id": .string("safe")])])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["provider": .string("codex"), "id": .string("bad id")])])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["provider": .string("codex"), "id": .string("safe"), "url": .string(secretMarker)])])), "invalid_arguments"),
             // Non-object `meta` and `meta.session`
             ("request_review", reviewArgs(meta: .string("not-an-object")), "invalid_arguments"),
             ("request_review", reviewArgs(meta: .array([])), "invalid_arguments"),
@@ -1258,8 +1277,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
             ("request_review", reviewArgs(meta: .object(["message": .string(secretMarker + String(repeating: "m", count: 1000))])), "payload_too_large"),
             ("request_review", reviewArgs(meta: .object(["agent": .string(String(repeating: "a", count: 81))])), "payload_too_large"),
             ("request_review", reviewArgs(meta: .object(["session": .object(["provider": .string(String(repeating: "p", count: 65))])])), "payload_too_large"),
-            ("request_review", reviewArgs(meta: .object(["session": .object(["id": .string(String(repeating: "i", count: 257))])])), "payload_too_large"),
-            ("request_review", reviewArgs(meta: .object(["session": .object(["url": .string(secretMarker + String(repeating: "u", count: 512))])])), "payload_too_large")
+            ("request_review", reviewArgs(meta: .object(["session": .object(["id": .string(String(repeating: "i", count: 257))])])), "payload_too_large")
         ]
 
         for (toolName, args, expectedCode) in invalidCalls {

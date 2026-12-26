@@ -1,243 +1,46 @@
 import Foundation
 
 /// Safe, canonicalized reference to an agent session associated with a review submission.
-///
-/// Only canonical Codex thread links (`codex://threads/<uuid>`) are accepted as openable URLs.
-/// Claude Code sessions (`provider` `"claude-code"` or `"claude"` with a valid UUID) expose a
-/// copy-only `claude --resume <uuid>` command via `claudeResumeCommand`. Other providers' safe
-/// machine identifiers remain copy-only with no arbitrary URLs or shell commands permitted.
 public struct ReviewSessionReference: Codable, Equatable, Hashable, Sendable {
     static let maxProviderUTF8Bytes = 64
     static let maxIDUTF8Bytes = 256
-    static let maxURLUTF8Bytes = 512
 
-    private static let codexProvider = "codex"
-    private static let claudeProviders: Set<String> = ["claude-code", "claude"]
-    private static let codexThreadURLPrefix = "codex://threads/"
+    public let provider: String
+    public let id: String
 
-    public let provider: String?
-    public let id: String?
-    public let url: String?
-
-    public var isEmpty: Bool {
-        provider == nil && id == nil && url == nil
-    }
-
-    /// Safe canonical Codex desktop URL (`codex://threads/<uuid>`) eligible for opening in UI.
     public var codexURL: URL? {
-        guard provider == Self.codexProvider,
-              let id,
-              let canonicalUUID = Self.canonicalUUID(from: id),
-              url == Self.codexThreadURLString(forCanonicalUUID: canonicalUUID) else {
-            return nil
-        }
-        return URL(string: Self.codexThreadURLString(forCanonicalUUID: canonicalUUID))
+        guard provider == "codex", Self.canonicalUUID(from: id) != nil else { return nil }
+        return URL(string: "codex://threads/\(id)")
     }
 
-    /// Safe copy-only Claude Code resume command (`claude --resume <uuid>`) for UI display/copy.
     public var claudeResumeCommand: String? {
-        guard let provider,
-              Self.claudeProviders.contains(provider),
-              let id,
-              let canonicalUUID = Self.canonicalUUID(from: id) else {
-            return nil
-        }
-        return "claude --resume \(canonicalUUID)"
+        guard provider == "claude-code" || provider == "claude",
+              Self.canonicalUUID(from: id) != nil else { return nil }
+        return "claude --resume \(id)"
     }
 
-    public init(
-        provider: String? = nil,
-        id: String? = nil,
-        url: String? = nil
-    ) {
-        let providerInput = Self.parseProviderInput(provider)
-        let idInput = Self.parseIDInput(id)
-        let urlInput = Self.parseURLInput(url)
-
-        switch urlInput {
-        case .validCodex(let urlUUID, let canonicalURL):
-            // Canonical Codex link must agree with any supplied provider and ID.
-            switch providerInput {
-            case .absent:
-                break
-            case .valid(let parsedProvider) where parsedProvider == Self.codexProvider:
-                break
-            case .valid, .invalid:
-                self.provider = nil
-                self.id = nil
-                self.url = nil
-                return
-            }
-
-            switch idInput {
-            case .absent:
-                break
-            case .uuid(let parsedUUID) where parsedUUID == urlUUID:
-                break
-            case .uuid, .opaque, .invalid:
-                self.provider = nil
-                self.id = nil
-                self.url = nil
-                return
-            }
-
-            self.provider = Self.codexProvider
-            self.id = urlUUID
-            self.url = canonicalURL
-
-        case .invalid:
-            // Never retain an arbitrary or malformed URL. For Codex, reject the mismatched/tampered
-            // session completely so we never synthesize an openable URL over a rejected URL and
-            // remain Codable round-trip invariant.
-            if case .valid(let parsedProvider) = providerInput, parsedProvider == Self.codexProvider {
-                self.provider = nil
-                self.id = nil
-                self.url = nil
-                return
-            }
-            self.provider = providerInput.validValue
-            self.id = idInput.validValue
-            self.url = nil
-
-        case .absent:
-            let resolvedProvider = providerInput.validValue
-            let resolvedID = idInput.validValue
-            if resolvedProvider == Self.codexProvider, case .uuid(let uuid) = idInput {
-                self.provider = Self.codexProvider
-                self.id = uuid
-                self.url = Self.codexThreadURLString(forCanonicalUUID: uuid)
-            } else {
-                self.provider = resolvedProvider
-                self.id = resolvedID
-                self.url = nil
-            }
-        }
+    public init?(provider: String, id: String) {
+        guard let provider = Self.trimOuterASCIIWhitespace(provider),
+              let id = Self.trimOuterASCIIWhitespace(id),
+              provider.utf8.count <= Self.maxProviderUTF8Bytes,
+              id.utf8.count <= Self.maxIDUTF8Bytes,
+              Self.isSafeMachineSlug(provider), Self.isSafeMachineSlug(id) else { return nil }
+        self.provider = provider.lowercased()
+        self.id = Self.canonicalUUID(from: id) ?? id
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let rawProvider = try container.decodeIfPresent(String.self, forKey: .provider)
-        let rawID = try container.decodeIfPresent(String.self, forKey: .id)
-        let rawURL = try container.decodeIfPresent(String.self, forKey: .url)
-        self.init(provider: rawProvider, id: rawID, url: rawURL)
+        guard let session = try Self(
+            provider: container.decode(String.self, forKey: .provider),
+            id: container.decode(String.self, forKey: .id)
+        ) else {
+            throw DecodingError.dataCorruptedError(forKey: .id, in: container, debugDescription: "Invalid review session.")
+        }
+        self = session
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case provider
-        case id
-        case url
-    }
-
-    // MARK: - Merge Helper (Queue & Store Enrichment)
-
-    /// Merges an incoming session reference into an existing one without downgrading populated
-    /// identity, stripping an existing provider on same-ID follow-ups, or cross-associating
-    /// unrelated IDs and providers.
-    ///
-    /// - When `preserveExisting` is `false`: compatible provider-first + ID-only (and vice versa)
-    ///   combine canonically; same-ID follow-ups without a provider preserve the existing provider
-    ///   and derived URL/command; a new full session or provider reassignment replaces cleanly;
-    ///   a different ID without a provider replaces without inheriting the prior provider.
-    /// - When `preserveExisting` is `true` (e.g., late automatic after explicit): existing fields
-    ///   are never overwritten (including provider-only explicit sessions); only compatible missing
-    ///   provider or ID context is filled.
-    static func merge(
-        existing: ReviewSessionReference?,
-        incoming: ReviewSessionReference?,
-        preserveExisting: Bool = false
-    ) -> ReviewSessionReference? {
-        let normalizedExisting = existing.flatMap { $0.isEmpty ? nil : $0 }
-        let normalizedIncoming = incoming.flatMap { $0.isEmpty ? nil : $0 }
-
-        guard let incoming = normalizedIncoming else {
-            return normalizedExisting
-        }
-        guard let existing = normalizedExisting else {
-            return incoming
-        }
-        if incoming == existing {
-            return existing
-        }
-
-        if preserveExisting {
-            if let existingID = existing.id {
-                if existing.provider == nil,
-                   let incomingProvider = incoming.provider,
-                   incoming.id == nil || incoming.id == existingID {
-                    return combine(provider: incomingProvider, id: existingID) ?? existing
-                }
-                return existing
-            }
-
-            if let incomingID = incoming.id,
-               incoming.provider == nil || incoming.provider == existing.provider {
-                return combine(provider: existing.provider, id: incomingID) ?? existing
-            }
-            return existing
-        }
-
-        if let incomingID = incoming.id {
-            if incoming.provider == nil,
-               let existingProvider = existing.provider,
-               existing.id == nil || existing.id == incomingID {
-                return combine(provider: existingProvider, id: incomingID) ?? incoming
-            }
-            return incoming
-        }
-
-        // Provider-only incoming (`incoming.id == nil`, `incoming.provider != nil`).
-        if let existingID = existing.id {
-            if existing.provider == nil, let incomingProvider = incoming.provider {
-                return combine(provider: incomingProvider, id: existingID) ?? existing
-            }
-            return existing
-        }
-
-        return incoming
-    }
-
-    private static func combine(provider: String?, id: String?) -> ReviewSessionReference? {
-        let combined = ReviewSessionReference(provider: provider, id: id)
-        return combined.isEmpty ? nil : combined
-    }
-
-    // MARK: - Strict Machine Identifier & URL Parsing
-
-    private enum ProviderInput {
-        case absent
-        case valid(String)
-        case invalid
-
-        var validValue: String? {
-            if case .valid(let value) = self { return value }
-            return nil
-        }
-    }
-
-    private enum IDInput {
-        case absent
-        case uuid(String)
-        case opaque(String)
-        case invalid
-
-        var validValue: String? {
-            switch self {
-            case .uuid(let value), .opaque(let value):
-                return value
-            case .absent, .invalid:
-                return nil
-            }
-        }
-    }
-
-    private enum URLInput {
-        case absent
-        case validCodex(uuid: String, canonicalURL: String)
-        case invalid
-    }
-
-    private static func trimOuterASCIIWhitespace(_ raw: String?) -> String? {
-        guard let raw else { return nil }
+    private static func trimOuterASCIIWhitespace(_ raw: String) -> String? {
         let scalars = raw.unicodeScalars
         var start = scalars.startIndex
         var end = scalars.endIndex
@@ -265,44 +68,6 @@ public struct ReviewSessionReference: Codable, Equatable, Hashable, Sendable {
         default:
             return false
         }
-    }
-
-    private static func parseProviderInput(_ raw: String?) -> ProviderInput {
-        guard let trimmed = trimOuterASCIIWhitespace(raw) else {
-            return .absent
-        }
-        guard trimmed.utf8.count <= maxProviderUTF8Bytes,
-              isSafeMachineSlug(trimmed) else {
-            return .invalid
-        }
-        return .valid(trimmed.lowercased())
-    }
-
-    private static func parseIDInput(_ raw: String?) -> IDInput {
-        guard let trimmed = trimOuterASCIIWhitespace(raw) else {
-            return .absent
-        }
-        guard trimmed.utf8.count <= maxIDUTF8Bytes else {
-            return .invalid
-        }
-        if let uuid = canonicalUUID(from: trimmed) {
-            return .uuid(uuid)
-        }
-        if isSafeMachineSlug(trimmed) {
-            return .opaque(trimmed)
-        }
-        return .invalid
-    }
-
-    private static func parseURLInput(_ raw: String?) -> URLInput {
-        guard let trimmed = trimOuterASCIIWhitespace(raw) else {
-            return .absent
-        }
-        guard trimmed.utf8.count <= maxURLUTF8Bytes,
-              let uuid = parseCanonicalCodexThreadURL(trimmed) else {
-            return .invalid
-        }
-        return .validCodex(uuid: uuid, canonicalURL: codexThreadURLString(forCanonicalUUID: uuid))
     }
 
     private static func isSafeMachineSlug(_ value: String) -> Bool {
@@ -348,18 +113,6 @@ public struct ReviewSessionReference: Codable, Equatable, Hashable, Sendable {
         }
         return String(decoding: lowercased, as: UTF8.self)
     }
-
-    private static func codexThreadURLString(forCanonicalUUID uuid: String) -> String {
-        "\(codexThreadURLPrefix)\(uuid)"
-    }
-
-    private static func parseCanonicalCodexThreadURL(_ value: String) -> String? {
-        guard value.hasPrefix(codexThreadURLPrefix) else {
-            return nil
-        }
-        let remainder = String(value.dropFirst(codexThreadURLPrefix.count))
-        return canonicalUUID(from: remainder)
-    }
 }
 
 /// Optional, bounded, sanitized metadata submitted alongside a review request.
@@ -402,7 +155,7 @@ public struct ReviewSubmissionMetadata: Codable, Equatable, Hashable, Sendable {
             maxUTF8Bytes: Self.maxAgentUTF8Bytes,
             allowNewlines: false
         )
-        self.session = session.flatMap { $0.isEmpty ? nil : $0 }
+        self.session = session
     }
 
     public init(from decoder: any Decoder) throws {
@@ -410,7 +163,8 @@ public struct ReviewSubmissionMetadata: Codable, Equatable, Hashable, Sendable {
         let rawTitle = try container.decodeIfPresent(String.self, forKey: .title)
         let rawMessage = try container.decodeIfPresent(String.self, forKey: .message)
         let rawAgent = try container.decodeIfPresent(String.self, forKey: .agent)
-        let rawSession = try container.decodeIfPresent(ReviewSessionReference.self, forKey: .session)
+        // Older pending requests and Inbox entries may contain only half a session.
+        let rawSession = try? container.decode(ReviewSessionReference.self, forKey: .session)
         self.init(title: rawTitle, message: rawMessage, agent: rawAgent, session: rawSession)
     }
 
@@ -443,23 +197,14 @@ public struct ReviewSubmissionMetadata: Codable, Equatable, Hashable, Sendable {
             return normalizedIncoming
         }
 
-        let merged = ReviewSubmissionMetadata(
-            title: preserveExisting
-                ? (normalizedExisting.title ?? normalizedIncoming.title)
-                : (normalizedIncoming.title ?? normalizedExisting.title),
-            message: preserveExisting
-                ? (normalizedExisting.message ?? normalizedIncoming.message)
-                : (normalizedIncoming.message ?? normalizedExisting.message),
-            agent: preserveExisting
-                ? (normalizedExisting.agent ?? normalizedIncoming.agent)
-                : (normalizedIncoming.agent ?? normalizedExisting.agent),
-            session: ReviewSessionReference.merge(
-                existing: normalizedExisting.session,
-                incoming: normalizedIncoming.session,
-                preserveExisting: preserveExisting
-            )
+        let preferred = preserveExisting ? normalizedExisting : normalizedIncoming
+        let fallback = preserveExisting ? normalizedIncoming : normalizedExisting
+        return ReviewSubmissionMetadata(
+            title: preferred.title ?? fallback.title,
+            message: preferred.message ?? fallback.message,
+            agent: preferred.agent ?? fallback.agent,
+            session: preferred.session ?? fallback.session
         )
-        return merged.isEmpty ? nil : merged
     }
 
     // MARK: - Text Sanitization & UTF-8 Bounding

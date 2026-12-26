@@ -40,7 +40,7 @@ struct Command {
         self.optional = optional
     }
 
-    static let metadata = ["title", "message", "agent", "session-provider", "session-id", "session-url"]
+    static let metadata = ["title", "message", "agent", "session-provider", "session-id"]
     static let write = ["apply"] + metadata
     static let page = ["limit", "offset"]
     static let scope = ["library", "path-prefix", "format"]
@@ -108,7 +108,7 @@ struct Command {
             case "id", "section": values["section_id"] = value
             case "thread": values["thread_id"] = value
             case "message" where name == "reply": values["body"] = value
-            case "session-provider", "session-id", "session-url": session[String(key.dropFirst(8))] = value
+            case "session-provider", "session-id": session[String(key.dropFirst(8))] = value
             case "title", "message", "agent": meta[key] = value
             default: values[field] = value
             }
@@ -122,7 +122,10 @@ struct Command {
         } else if let item {
             values["query"] = item
         }
-        if !session.isEmpty { meta["session"] = session }
+        if !session.isEmpty {
+            guard session.count == 2 else { throw Failure("Use --session-provider and --session-id together, or omit both.") }
+            meta["session"] = session
+        }
         if !meta.isEmpty { values["meta"] = meta }
         if seen.contains("stdin") {
             let content = try stdinText()

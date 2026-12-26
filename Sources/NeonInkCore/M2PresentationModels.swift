@@ -648,53 +648,32 @@ public enum ReviewInboxConversationActionKind: Equatable, Hashable, Sendable {
 public struct ReviewInboxConversationAction: Equatable, Hashable, Sendable {
     public let kind: ReviewInboxConversationActionKind
     /// Self-reported provider label from `ReviewSessionReference` for context only; never implies verification.
-    public let providerLabel: String?
+    public let providerLabel: String
     /// Validated session ID from `ReviewSessionReference` for secondary copy actions; never rendered verbatim in the main row.
-    public let safeSessionID: String?
+    public let safeSessionID: String
 
     private init(
         kind: ReviewInboxConversationActionKind,
-        providerLabel: String?,
-        safeSessionID: String?
+        providerLabel: String,
+        safeSessionID: String
     ) {
         self.kind = kind
         self.providerLabel = providerLabel
         self.safeSessionID = safeSessionID
     }
 
-    /// Factory method resolving a safe presentation action exclusively from a validated
-    /// `ReviewSessionReference`. Returns `nil` when no canonical Codex link, validated
-    /// Claude Code resume command, or safe session identifier is available.
+    /// Resolves a display action only when the submission includes a validated session.
     public static func resolve(from session: ReviewSessionReference?) -> ReviewInboxConversationAction? {
-        guard let session, !session.isEmpty else { return nil }
-        let providerLabel = session.provider
-        let safeID = session.id
-
-        if let codexURL = session.codexURL {
-            return ReviewInboxConversationAction(
-                kind: .openInCodex(url: codexURL),
-                providerLabel: providerLabel,
-                safeSessionID: safeID
-            )
+        guard let session else { return nil }
+        let kind: ReviewInboxConversationActionKind
+        if let url = session.codexURL {
+            kind = .openInCodex(url: url)
+        } else if let command = session.claudeResumeCommand {
+            kind = .copyClaudeResumeCommand(command: command)
+        } else {
+            kind = .copySessionID(sessionID: session.id)
         }
-
-        if let resumeCommand = session.claudeResumeCommand {
-            return ReviewInboxConversationAction(
-                kind: .copyClaudeResumeCommand(command: resumeCommand),
-                providerLabel: providerLabel,
-                safeSessionID: safeID
-            )
-        }
-
-        if let safeID {
-            return ReviewInboxConversationAction(
-                kind: .copySessionID(sessionID: safeID),
-                providerLabel: providerLabel,
-                safeSessionID: safeID
-            )
-        }
-
-        return nil
+        return ReviewInboxConversationAction(kind: kind, providerLabel: session.provider, safeSessionID: session.id)
     }
 
     public var primaryTitle: String {
@@ -727,16 +706,6 @@ public struct ReviewInboxConversationAction: Equatable, Hashable, Sendable {
         }
     }
 
-    /// Fallback clipboard payload when Codex is unavailable (validated Codex link only, never arbitrary URLs).
-    public var unavailableFallbackCopyValue: String? {
-        switch kind {
-        case .openInCodex(let url):
-            return url.absoluteString
-        case .copyClaudeResumeCommand, .copySessionID:
-            return nil
-        }
-    }
-
     public var primaryHelpText: String {
         switch kind {
         case .openInCodex:
@@ -744,10 +713,7 @@ public struct ReviewInboxConversationAction: Equatable, Hashable, Sendable {
         case .copyClaudeResumeCommand:
             return "Copy the Claude Code resume command to the clipboard (never runs automatically)"
         case .copySessionID:
-            if let providerLabel {
-                return "Copy the self-reported \(providerLabel) session ID to the clipboard"
-            }
-            return "Copy the self-reported session ID to the clipboard"
+            return "Copy the self-reported \(providerLabel) session ID to the clipboard"
         }
     }
 
@@ -767,10 +733,7 @@ public struct ReviewInboxConversationAction: Equatable, Hashable, Sendable {
         case .copyClaudeResumeCommand:
             return "Copy Claude Code resume command"
         case .copySessionID:
-            if let providerLabel {
-                return "Copy \(providerLabel) session ID"
-            }
-            return "Copy session ID"
+            return "Copy \(providerLabel) session ID"
         }
     }
 

@@ -100,8 +100,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
                 "agent": .string("Codex"),
                 "session": .object([
                     "provider": .string("codex"),
-                    "id": .string(codexUUID),
-                    "url": .string(codexURL)
+                    "id": .string(codexUUID)
                 ])
             ])
         ])
@@ -124,7 +123,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertEqual(pendingAfterCreate[0].metadata?.agent, "Codex")
         XCTAssertEqual(pendingAfterCreate[0].metadata?.session?.provider, "codex")
         XCTAssertEqual(pendingAfterCreate[0].metadata?.session?.id, codexUUID)
-        XCTAssertEqual(pendingAfterCreate[0].metadata?.session?.url, codexURL)
+        XCTAssertEqual(pendingAfterCreate[0].metadata?.session?.codexURL?.absoluteString, codexURL)
 
         // 2. Committed create_document for an empty file also enqueues (created bytes on disk).
         let createEmpty = try await client.callTool(name: "create_document", arguments: [
@@ -481,8 +480,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
                 "agent": .string("Codex"),
                 "session": .object([
                     "provider": .string("codex"),
-                    "id": .string(codexUUID),
-                    "url": .string(codexURL)
+                    "id": .string(codexUUID)
                 ])
             ])
         ]
@@ -502,7 +500,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertEqual(pendingAfterExplicit[0].metadata?.title, "Explicit Rollout Review")
         XCTAssertEqual(pendingAfterExplicit[0].metadata?.message, "Please confirm rollback timing window.")
         XCTAssertEqual(pendingAfterExplicit[0].metadata?.agent, "Codex")
-        XCTAssertEqual(pendingAfterExplicit[0].metadata?.session?.url, codexURL)
+        XCTAssertEqual(pendingAfterExplicit[0].metadata?.session?.codexURL?.absoluteString, codexURL)
 
         // Repeated identical explicit request_review deduplicates with created: false.
         let duplicateExplicit = try await client.callTool(name: "request_review", arguments: explicitArgs)
@@ -861,8 +859,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
                         "agent": "Codex",
                         "session": [
                             "provider": "codex",
-                            "id": codexUUID,
-                            "url": codexURL
+                            "id": codexUUID
                         ]
                     ]
                 ],
@@ -972,7 +969,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertEqual(deliveredPending[0].metadata?.title, secretMetaTitle)
         XCTAssertEqual(deliveredPending[0].metadata?.message, secretMetaMessage)
         XCTAssertEqual(deliveredPending[0].metadata?.agent, "Codex")
-        XCTAssertEqual(deliveredPending[0].metadata?.session?.url, codexURL)
+        XCTAssertEqual(deliveredPending[0].metadata?.session?.codexURL?.absoluteString, codexURL)
 
         XCTAssertEqual(recorder.recorded.count, 2)
         XCTAssertEqual(

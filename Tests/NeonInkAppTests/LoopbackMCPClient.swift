@@ -1,4 +1,5 @@
 import Foundation
+import MCP
 import NeonInkCore
 import Synchronization
 import XCTest
@@ -15,7 +16,7 @@ struct RawHTTPResponse: Sendable {
 
 struct ToolCallOutcome: Sendable {
     let isError: Bool
-    let payload: [String: MCPJSONValue]
+    let payload: [String: MCP.Value]
     let rawText: String
 }
 
@@ -46,7 +47,7 @@ final class LoopbackMCPClient: Sendable {
     let token: String
     let clientName: String
     private let session: URLSession
-    private let nextID = Mutex<Int64>(1)
+    private let nextID = Mutex<Int>(1)
 
     init(port: Int, token: String, clientName: String = "neonink-http-e2e") {
         self.endpoint = URL(string: "http://127.0.0.1:\(port)/mcp")!
@@ -67,11 +68,11 @@ final class LoopbackMCPClient: Sendable {
     func postRaw(
         method: String,
         toolName: String? = nil,
-        params: [String: MCPJSONValue] = [:],
+        params: [String: MCP.Value] = [:],
         authorization: String? = nil,
         includeDefaultAuth: Bool = true
     ) async throws -> RawHTTPResponse {
-        let id = nextID.withLock { current -> Int64 in
+        let id = nextID.withLock { current -> Int in
             let assigned = current
             current += 1
             return assigned
@@ -87,7 +88,7 @@ final class LoopbackMCPClient: Sendable {
             ])
         ])
 
-        let bodyObject: [String: MCPJSONValue] = [
+        let bodyObject: [String: MCP.Value] = [
             "jsonrpc": .string("2.0"),
             "id": .int(id),
             "method": .string(method),
@@ -108,7 +109,7 @@ final class LoopbackMCPClient: Sendable {
         } else if includeDefaultAuth {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        request.httpBody = try MCPJSONCodec.encodeCompact(MCPJSONValue.object(bodyObject))
+        request.httpBody = try MCPJSONCodec.encodeCompact(MCP.Value.object(bodyObject))
 
         let (data, response) = try await session.data(for: request)
         let http = try XCTUnwrap(response as? HTTPURLResponse)
@@ -122,7 +123,7 @@ final class LoopbackMCPClient: Sendable {
     func discover(
         file: StaticString = #filePath,
         line: UInt = #line
-    ) async throws -> [String: MCPJSONValue] {
+    ) async throws -> [String: MCP.Value] {
         let response = try await postRaw(method: "server/discover")
         XCTAssertEqual(response.statusCode, 200, "server/discover body: \(response.bodyText)", file: file, line: line)
         XCTAssertTrue(
@@ -152,7 +153,7 @@ final class LoopbackMCPClient: Sendable {
 
     func callTool(
         _ name: String,
-        arguments: [String: MCPJSONValue] = [:],
+        arguments: [String: MCP.Value] = [:],
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws -> ToolCallOutcome {
@@ -189,7 +190,7 @@ final class LoopbackMCPClient: Sendable {
             file: file,
             line: line
         )
-        let decoded = try JSONDecoder().decode(MCPJSONValue.self, from: Data(text.utf8))
+        let decoded = try JSONDecoder().decode(MCP.Value.self, from: Data(text.utf8))
         let payload = try XCTUnwrap(decoded.objectValue, "Tool payload for \(name) was not JSON object: \(text)", file: file, line: line)
         return ToolCallOutcome(
             isError: isError,
@@ -198,8 +199,8 @@ final class LoopbackMCPClient: Sendable {
         )
     }
 
-    private func decodeRPCObject(_ data: Data) throws -> [String: MCPJSONValue] {
-        let decoded = try JSONDecoder().decode(MCPJSONValue.self, from: data)
+    private func decodeRPCObject(_ data: Data) throws -> [String: MCP.Value] {
+        let decoded = try JSONDecoder().decode(MCP.Value.self, from: data)
         return try XCTUnwrap(decoded.objectValue)
     }
 
