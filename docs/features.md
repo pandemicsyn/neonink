@@ -20,6 +20,14 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - **Keep a draft.** Close the file window and choose **Keep Draft** to save your edits privately. Reopen the file and choose **Review Draft** to recover them. If you add the folder as a library in between, Finder and note links still take you to the window with your draft.
 - **Future ideas.** Collapsible sections, split views, one-click code copy, expandable wide tables and image zoom.
 
+## Collect a web page
+
+In the source build, choose **File → Collect…** (⌥⌘L). Check the folder and paste a public link. Choose **Keep Link Only** to make a bookmark without opening the site, or **Preview on My Mac** to fetch the page directly. You don’t need an account or an API key.
+
+Check the title and the text before you save. Keep the article where permitted, select a passage for an excerpt, or save the bookmark. Add tags separated by commas. If a site needs JavaScript or a sign-in, the preview may be incomplete. You can still keep the link.
+
+Collect creates a new Markdown note and leaves your open draft alone. The note keeps the source link and any available credits. Anyone with access to the saved note can read the link, so remove private details from it first.
+
 ## Libraries and discovery
 
 - Add folders in place (`⇧⌘O`) to browse a whole repository, a project’s documentation folder or a personal notes collection. Right-click a library in the sidebar to choose **Rename…**, **Move Up**, **Move Down**, **Exclusions…**, **Reconnect Folder…** or **Remove from Neon Ink…**.

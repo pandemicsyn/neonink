@@ -60,6 +60,9 @@ class PortabilityTests(unittest.TestCase):
                 # Apple ships zlib in both SDKs. Only Core reads Bear ZIP archives.
                 if name == "NeonInkCore":
                     allowed.add("zlib")
+                # Collect uses the HTML parser and IP address types in both Apple SDKs.
+                if name == "NeonInkKit":
+                    allowed.update({"libxml2", "Network"})
                 permissions.update({str(path): allowed for path in sources})
         imports = imported_modules(permissions)
         for path, allowed in permissions.items():

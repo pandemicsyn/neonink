@@ -119,15 +119,12 @@ enum CrashReporting {
             options.releaseName = config.release
             // `swift run` has no Info.plist, so the SDK can't infer the executable name.
             options.add(inAppInclude: "NeonInk")
-            options.sendDefaultPii = false
+            configurePrivacy(options)
             options.enableUncaughtNSExceptionReporting = true
             options.tracesSampleRate = NSNumber(value: config.tracesSampleRate)
             // File I/O spans would name the notes being read.
             options.enableFileIOTracing = false
             options.enableCoreDataTracing = false
-            options.beforeSend = { event in
-                scrub(event)
-            }
             options.beforeBreadcrumb = { breadcrumb in
                 scrub(breadcrumb)
             }
@@ -138,7 +135,20 @@ enum CrashReporting {
         }
     }
 
+    /// Article URLs and search requests can identify what someone is reading.
+    nonisolated static func configurePrivacy(_ options: Options) {
+        options.sendDefaultPii = false
+        options.enableNetworkTracking = false
+        options.enableNetworkBreadcrumbs = false
+        options.enableCaptureFailedRequests = false
+        options.tracePropagationTargets = []
+        options.beforeSend = { event in
+            scrub(event)
+        }
+    }
+
     private nonisolated static func scrub(_ event: Event) -> Event {
+        event.request = nil
         event.context?.removeValue(forKey: "user info")
         if let message = event.message {
             event.message = SentryMessage(formatted: redact(message.formatted))

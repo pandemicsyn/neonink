@@ -60,7 +60,10 @@ let package = Package(
             ]
         ),
         .target(name: "NeonInkKit", dependencies: ["NeonInkCore"]),
-        .testTarget(name: "NeonInkKitTests", dependencies: ["NeonInkKit", "NeonInkCore"]),
+        .testTarget(
+            name: "NeonInkKitTests",
+            dependencies: ["NeonInkKit", "NeonInkCore", .product(name: "Markdown", package: "swift-markdown")]
+        ),
         .executableTarget(
             name: "NeonInk",
             dependencies: [

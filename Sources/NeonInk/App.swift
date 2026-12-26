@@ -460,56 +460,61 @@ struct NeonInkCommands: Commands {
             Group {
                 Button("New Note") { openMainReaderWindow(); store.beginCreation(.note) }
                     .keyboardShortcut("n")
+                Button("Collect…") { openMainReaderWindow(); store.presentCollect() }
+                    .keyboardShortcut("l", modifiers: [.command, .option])
+                    .disabled(!store.canCollect)
                 Button("New Folder") { openMainReaderWindow(); store.beginCreation(.folder) }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                     .disabled(!store.canBeginCreation)
             }
-            .disabled(store.creation != nil || store.organizingItem)
+            .disabled(store.collectDraft != nil || store.creation != nil || store.organizingItem)
             Divider()
-            Button("Open…") { coordinator.chooseMarkdown() }
-                .keyboardShortcut("o")
-            Button("Add Library…") {
-                openMainReaderWindow()
-                store.presentAddLibraryPanel()
+            Group {
+                Button("Open…") { coordinator.chooseMarkdown() }
+                    .keyboardShortcut("o")
+                Button("Add Library…") {
+                    openMainReaderWindow()
+                    store.presentAddLibraryPanel()
+                }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+
+                Button("Open Obsidian Vault…") {
+                    openMainReaderWindow()
+                    store.showsVaultImport = true
+                }
+
+                Button("Import from Bear…") {
+                    openMainReaderWindow()
+                    store.showsBearImport = true
+                }
+
+                Button("Open STL Model…") {
+                    openMainReaderWindow()
+                    store.presentOpenSTLPanel()
+                }
+
+                Button("Quick Open…") {
+                    openMainReaderWindow()
+                    store.quickOpen()
+                }
+                .keyboardShortcut("k", modifiers: .command)
+
+                Button("Browse Tags…") {
+                    openMainReaderWindow()
+                    store.showsTagBrowser = true
+                }
+
+                Button("Search Text…") {
+                    store.isDistractionFree = false
+                    store.startTextSearch(filterFocused: nameFilterActive == true)
+                    coordinator.requestedPaneFocus = .search
+                    openMainReaderWindow()
+                }
+                .keyboardShortcut("f", modifiers: [.command, .option])
+
+                Divider()
             }
-            .keyboardShortcut("o", modifiers: [.command, .shift])
-
-            Button("Open Obsidian Vault…") {
-                openMainReaderWindow()
-                store.showsVaultImport = true
-            }
-
-            Button("Import from Bear…") {
-                openMainReaderWindow()
-                store.showsBearImport = true
-            }
-
-            Button("Open STL Model…") {
-                openMainReaderWindow()
-                store.presentOpenSTLPanel()
-            }
-
-            Button("Quick Open…") {
-                openMainReaderWindow()
-                store.quickOpen()
-            }
-            .keyboardShortcut("k", modifiers: .command)
-
-            Button("Browse Tags…") {
-                openMainReaderWindow()
-                store.showsTagBrowser = true
-            }
-
-            Button("Search Text…") {
-                store.isDistractionFree = false
-                store.startTextSearch(filterFocused: nameFilterActive == true)
-                coordinator.requestedPaneFocus = .search
-                openMainReaderWindow()
-            }
-            .keyboardShortcut("f", modifiers: [.command, .option])
-
-            Divider()
-
+            .disabled(store.collectDraft != nil)
             Button("Refresh Libraries") {
                 store.refreshAllLibraries()
             }
@@ -531,6 +536,7 @@ struct NeonInkCommands: Commands {
                 else { store.sourceEditor.save() }
             }
             .keyboardShortcut("s", modifiers: .command)
+            .disabled(coordinator.files.key == nil && store.collectDraft != nil)
             .disabled(
                 coordinator.files.key.map { !$0.paneState.isStandardSaveEnabled } ??
                     store.noteDrafts.active.map { $0.saving } ??
@@ -574,7 +580,7 @@ struct NeonInkCommands: Commands {
         }
 
         CommandMenu("Library") {
-            if coordinator.files.key == nil {
+            if coordinator.files.key == nil && store.collectDraft == nil {
                 let favorite = favoriteTarget.map(store.isFavorite) ?? false
                 Button(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? "star.slash" : "star") {
                     if let id = favoriteTarget, id == store.activeFavoriteTarget { store.toggleFavorite(id) }
@@ -660,7 +666,7 @@ struct NeonInkCommands: Commands {
                     store.isDocumentChangesPresented = true
                 }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
-                .disabled(!store.canCompareCurrentDocumentChanges)
+                .disabled(store.collectDraft != nil || !store.canCompareCurrentDocumentChanges)
 
                 Divider()
 
@@ -750,7 +756,7 @@ struct NeonInkCommands: Commands {
             Button("Keyboard Shortcuts") {
                 openMainReaderWindow()
                 store.showsKeyboardHelp = true
-            }
+            }.disabled(store.collectDraft != nil)
         }
 
         CommandGroup(after: .toolbar) {
@@ -1114,6 +1120,10 @@ struct MainContentView: View {
     var body: some View {
         workspace.sheet(isPresented: $store.showsVaultImport) {
             ObsidianVaultImportView(store: store)
+                .preferredColorScheme(store.preferredSwiftUIColorScheme)
+        }
+        .sheet(item: $store.collectDraft) { draft in
+            CollectSheet(store: store, draft: draft)
                 .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(isPresented: $store.showsBearImport) {
