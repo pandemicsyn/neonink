@@ -9,7 +9,7 @@ Read `PRODUCT.md`, `ROADMAP.md` and the current `AGENTS.md` from the Neon Ink ch
 
 ## Run the app
 
-Use Computer Use on the **running native app**. Read [the capture workflow](references/walkthrough.md) for a disposable session, original screenshot export and test cases. Do not require Cap. A mockup belongs only in the proposed design. Never substitute a website, source inspection, test harness or old screenshot for an observation from the requested build.
+Use Computer Use on the **running native app**. Read [the capture workflow](references/walkthrough.md) for a disposable session, original screenshot export and test cases. A mockup belongs only in the proposed design. Never substitute a website, source inspection, test harness or old screenshot for an observation from the requested build.
 
 - Identify the exact build or source revision, date, OS, appearance, window size and starting state. Verify the target before calling a build signed or released. Track gaps between that build and main.
 - Work with synthetic libraries and a separate state file. Leave personal libraries, real reviews, unsaved work and sharing settings alone. Reproduce an issue before recommending a change. If a screen is inaccessible, name the gap and continue with what can be verified.

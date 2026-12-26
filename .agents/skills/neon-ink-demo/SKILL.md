@@ -24,7 +24,7 @@ Switch to the [Aurora launch score](../../../site/public/neon-ink.mp4) when a la
 
 ## Capture and sequence
 
-Run `./demo/launch` from the repo root for disposable Iceland libraries. See the [demo walkthrough](../../../demo/README.md). Use Cap for native capture. The original used a 1240 × 800 point window at 2×, Neon dark theme and 19 pt text. Capture real input, scrolls and changes when demonstrating behavior. Crisp window captures also work for deliberate cuts between settled states. For sheets, verify the preview includes the sheet and no other windows or personal data.
+Run `./demo/launch` from the repo root for disposable Iceland libraries. See the [demo walkthrough](../../../demo/README.md). Use [script/screenshot](../../../script/README.md#screenshots) for stills. The original used a 1240 × 800 point window at 2×, Neon dark theme and 19 pt text. Capture real input, scrolls and changes when demonstrating behavior. Crisp window captures also work for deliberate cuts between settled states. For sheets, verify the preview includes the sheet and no other windows or personal data.
 
 Use the Lagoon edit as a timing reference. Follow one document through the changes.
 
