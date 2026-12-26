@@ -59,7 +59,6 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         case pendingLibraryRemovals
         case selectedSidebar
         case favorites
-        case favoritesSelected
         case currentDocument
         case currentMarkdownMode
         case pinnedInspector
@@ -76,7 +75,6 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         self.libraries = try container.decodeIfPresent([LibraryRecord].self, forKey: .libraries) ?? []
         pendingLibraryRemovals = try container.decodeIfPresent(Set<UUID>.self, forKey: .pendingLibraryRemovals) ?? []
         self.selectedSidebar = try container.decodeIfPresent(SidebarSelection.self, forKey: .selectedSidebar) ?? .allLibraries
-        if (try? container.decode(Bool.self, forKey: .favoritesSelected)) == true { selectedSidebar = .favorites }
         favorites = (try? container.decode([DocumentID: DocumentFavorite].self, forKey: .favorites)) ?? [:]
         self.currentDocument = try container.decodeIfPresent(DocumentID.self, forKey: .currentDocument)
         currentMarkdownMode = try? container.decode(String.self, forKey: .currentMarkdownMode)
@@ -107,9 +105,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(libraries, forKey: .libraries)
         if !pendingLibraryRemovals.isEmpty { try container.encode(pendingLibraryRemovals, forKey: .pendingLibraryRemovals) }
-        // Older readers can still open the workspace with All Libraries selected.
-        try container.encode(selectedSidebar == .favorites ? .allLibraries : selectedSidebar, forKey: .selectedSidebar)
-        if selectedSidebar == .favorites { try container.encode(true, forKey: .favoritesSelected) }
+        try container.encode(selectedSidebar, forKey: .selectedSidebar)
         if !favorites.isEmpty { try container.encode(favorites, forKey: .favorites) }
         try container.encodeIfPresent(currentDocument, forKey: .currentDocument)
         try container.encodeIfPresent(currentMarkdownMode, forKey: .currentMarkdownMode)

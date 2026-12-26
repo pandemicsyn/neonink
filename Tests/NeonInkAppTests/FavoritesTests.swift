@@ -26,6 +26,34 @@ final class FavoritesTests: XCTestCase {
         }
     }
 
+    func testFavoritesSelectionUsesOnlySelectedSidebar() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let journal = try library("North")
+        let id = DocumentID(libraryID: journal.id, relativePath: "Notes/A.md")
+        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: journal).get()
+        var state = AppStateSnapshot(libraries: [journal], selectedSidebar: .favorites, currentDocument: id)
+        state.favorites[id] = try XCTUnwrap(DocumentFavorite(id, library: journal, snapshot: snapshot))
+
+        XCTAssertEqual(persistence.loadResult(), .missing)
+        try persistence.save(state)
+        let data = try Data(contentsOf: persistence.fileURL)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["selectedSidebar"] as? [String: [String: String]], ["favorites": [:]])
+        XCTAssertNil(json["favoritesSelected"])
+        XCTAssertEqual(persistence.loadResult(), .loaded(state))
+
+        // A beta workspace stored All Libraries alongside a separate flag. Keep its stars.
+        json["selectedSidebar"] = ["allLibraries": [:] as [String: String]]
+        json["favoritesSelected"] = true
+        try JSONSerialization.data(withJSONObject: json).write(to: persistence.fileURL)
+        state.selectedSidebar = .allLibraries
+        XCTAssertEqual(persistence.loadResult(), .loaded(state))
+
+        json["selectedSidebar"] = "favorites"
+        try JSONSerialization.data(withJSONObject: json).write(to: persistence.fileURL)
+        XCTAssertEqual(persistence.loadResult(), .invalid)
+    }
+
     func testCrossLibraryFilterNavigationPrivacyAndRestoration() async throws {
         defer { try? FileManager.default.removeItem(at: base) }
         let first = try library("North")
