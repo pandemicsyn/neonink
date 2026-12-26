@@ -53,6 +53,8 @@ Enable the tracked Git pre-commit hook once per clone (applies to all linked wor
 script/setup-hooks
 ```
 
+For the final commit before a PR, stage the complete change and run `NEONINK_VERIFY_COMMIT=1 git commit -m "…"` with this hook enabled. The hook runs `script/verify` once, checks for unstaged or untracked files before and after, and rejects a changed index. Look for “script/verify passed for the staged tree” before counting this as PR verification. Run verification again if the code changes. Use a normal commit for partial staging.
+
 On commit, `.githooks/pre-commit` invokes `script/pre-commit` to inspect staged changes and run only the checks that apply:
 
 - **Staged Swift files** (outside `.build/`, `site/`, `docs/`, `demo/` and `.agents/skills/`): lints the exact staged contents with `script/format.sh stdin ... --lint` (or the whole repo when `.swiftformat` or `script/format.sh` changes), failing fast before running tests.
