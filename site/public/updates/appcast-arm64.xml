@@ -5,32 +5,36 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Neon Ink</title>
     <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
     <item>
-      <title>Neon Ink 1.0.0-beta.7</title>
-      <pubDate>Fri, 25 Dec 2026 17:10:43 GMT</pubDate>
-      <description sparkle:format="markdown">[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 645
+      <title>Neon Ink 1.0.0-beta.8</title>
+      <pubDate>Sat, 26 Dec 2026 04:32:41 GMT</pubDate>
+      <description sparkle:format="markdown">[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 685
 
 Already using Neon Ink? Choose **Neon Ink → Check for Updates…**.
 
-### Keep your favorite notes together
+### Find a source for a sentence
 
-Click the star beside a note’s title or press **⌘D**. Open **Favorites** in the sidebar to find starred Markdown and HTML files from all your libraries. The files stay in their folders, and your stars stay private on this Mac.
+Select a passage and press **⌃⌘R**. Edit the search before sending it to Exa, compare excerpts and open the original page. Choose **Cite** to add a Markdown link to your draft. You can undo it with **⌘Z**.
 
-### Check links faster before a move or rename
+### Save a web page alongside your notes
 
-In a test library of 10,000 notes, the same preview took 2.7 seconds, down from 8.2 seconds in beta 6. If a file changes while you’re reviewing links, Neon Ink keeps your proposed name and destination. Check the updated list and choose which links to fix.
+Press **⌥⌘L** to open [Collect](https://neonink.app/features/#collect-a-web-page). Paste a link and save it as a bookmark, or choose **Preview on My Mac** to keep an excerpt or article where permitted. Pick a folder and add tags. You can do all of this without an account or API key.
 
-### Find notes with an agent
+### Choose who can use your Exa credits
 
-Try asking “Which notes tagged #travel/iceland link to my packing list?” An agent with [read access](https://neonink.app/mcp/#set-up-access) can browse nested tags, search by tag or folder, follow wiki backlinks and check whether a file is on your Mac. The two new tools are read-only. Your sharing settings stay the same.</description>
-      <sparkle:version>645</sparkle:version>
-      <sparkle:shortVersionString>1.0.0-beta.7</sparkle:shortVersionString>
+In **Settings → Research**, add your own Exa key, choose which libraries can use it and set a monthly limit on estimated spending. Exa can search the web and preview public links in those libraries. [Agent research](https://neonink.app/mcp/#on-demand-web-research) stays off until you give separate permission.
+
+### Come back to the same passage
+
+When you return from What’s New, the paragraph you left stays in view, even as diagrams load. Quit and reopen the same Markdown note and Neon Ink remembers whether you were in Read, Live Preview or Source.</description>
+      <sparkle:version>685</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.8</sparkle:shortVersionString>
       <sparkle:channel>beta</sparkle:channel>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.7/NeonInk-1.0.0-beta.7-arm64.dmg" type="application/octet-stream" length="40800632" sparkle:edSignature="Y++3SWReVzhsBa3flmW1l2WsajsWeU4gTYBuuoen+VEw2z2KcwZ2vaTwe68asidRuecxtYgIPfmsCxNQfSPNDw=="></enclosure>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.8/NeonInk-1.0.0-beta.8-arm64.dmg" type="application/octet-stream" length="41354063" sparkle:edSignature="F44hUckAiks0lz6bzGeMM798S8rOH+saFA60MkPt2N1Bt2E0dFKXC2S3NdSJzCBk9A5S2BTiRD+eIlUR+NM9AA=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: xtQ+QjltV2720D9aC9ct8yf2FkOR/O+rTj5TelTvDtAAKKpXZLoJDUEW0e9FMg7/1xLIBgQREZnrX/35CyO7AQ==
-length: 2446
+edSignature: 7ItoqkA+bMfCe2oY8WWoVSI+5KsPSQUnvi1XTaZmsPLk4q11DrIL5kLQaSS4YYdBTXtaNytq2v5G3WEGpRxQCg==
+length: 2687
 -->
