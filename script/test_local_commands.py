@@ -214,10 +214,13 @@ class LocalCommandsTests(unittest.TestCase):
         self.assertEqual(self.invs(), [
             (str(self.repo), "swift", "build --jobs 2 -Xswiftc -warnings-as-errors --target NeonInkKit"),
         ])
-        for flags in (["--jobs", "5"], ["--jobs=5"], ["-j", "5"], ["-j5"]):
+        for flags in (["--jobs", "5"], ["--jobs=5"], ["-j", "5"], ["-j=5"]):
             result = self.run_cmd("build", *flags)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(self.invs()[-1][2], "build -Xswiftc -warnings-as-errors " + " ".join(flags))
+        result = self.run_cmd("build", "-Xswiftc", "-j", "-Xswiftc", "2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.invs()[-1][2], "build --jobs 3 -Xswiftc -warnings-as-errors -Xswiftc -j -Xswiftc 2")
 
     def test_agent_invocations_give_swiftpm_stable_manifest_inputs(self):
         env_log = self.repo.parent / "swift-env.log"
