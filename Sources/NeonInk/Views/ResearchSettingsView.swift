@@ -42,12 +42,14 @@ struct ResearchSettingsView: View {
                             }
                     } else if service.hasKey {
                         HStack {
-                            Label("Saved in Keychain", systemImage: "key")
+                            Label(service.changingKey ? "Updating Keychain…" : service.removalFailed ? "Key change incomplete" : "Saved in Keychain", systemImage: "key")
                             Spacer()
                             Button("Remove Key", role: .destructive) { changeKey(nil) }
                         }
-                        if service.removalFailed {
-                            detail("Exa is paused. Choose Remove Key again to finish removing your key.")
+                        if service.changingKey {
+                            detail("Exa is paused while your key changes.")
+                        } else if service.removalFailed {
+                            detail("Exa is paused. Choose Remove Key to clear any saved key. You can then add it again.")
                         } else {
                             detail("Removing the key turns off Exa everywhere. Your notes stay on your Mac.")
                         }

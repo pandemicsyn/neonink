@@ -97,7 +97,7 @@ func run(_ words: [String]) async throws -> Object {
         case "auth" where args == ["login"]: break
         case "status", "doctor", "tools": guard args.isEmpty else { throw Failure("Use neonink " + command + " without arguments.") }
         case "schema" where args.count == 1: break
-        case "call" where (1...2).contains(args.count):
+        case "call" where (1...2).contains(args.count) && args[0] != "--stdin":
             let raw = try args.last == "--stdin" ? stdinText() : (args.count == 2 ? args[1] : "{}")
             guard let object = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? Object else {
                 throw Failure("Supply one JSON object.")

@@ -657,7 +657,7 @@ public struct MCPReviewQueue: Sendable {
 
         let pinnedRoot: MCPFileAccess.PinnedRoot
         do {
-            pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
         } catch {
             return .libraryUnavailable
         }
@@ -865,7 +865,7 @@ public struct MCPReviewQueue: Sendable {
     ) -> String? {
         let pinnedRoot: MCPFileAccess.PinnedRoot
         do {
-            pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
         } catch {
             return nil
         }

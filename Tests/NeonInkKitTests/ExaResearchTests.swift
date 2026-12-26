@@ -7,11 +7,26 @@ import XCTest
 private actor TestKeys: ExaKeyStore {
     var key: String?
     var beforeRead: (@Sendable () async -> Void)?
+    private var failSave = false
+    func preventSave(_ value: Bool) { failSave = value }
     private var failRemoval = false
     func preventRemoval(_ value: Bool) { failRemoval = value }
+    private var ledgerLock: Int32 = -1
+    private var lockPath: String?
+    func blockCommit(at path: String) { lockPath = path }
+    func unblockCommit() {
+        if ledgerLock >= 0 { close(ledgerLock) }
+        ledgerLock = -1
+        lockPath = nil
+    }
+
     func replace(with key: String?) throws {
+        if key != nil, failSave { throw ExaError.key }
         if key == nil, failRemoval { throw ExaError.key }
         self.key = key
+        if let lockPath {
+            ledgerLock = open(lockPath, O_RDWR | O_EXLOCK | O_NONBLOCK)
+        }
     }
 
     func intercept(_ action: @escaping @Sendable () async -> Void) { beforeRead = action }
@@ -111,6 +126,77 @@ final class ExaResearchTests: XCTestCase {
         XCTAssertFalse(service.agentsEnabled(for: id))
         XCTAssertEqual(service.limitCents, 320)
         XCTAssertEqual(service.estimatedMills, 17)
+    }
+
+    func testRejectedFirstKeySaveAllowsRetry() async throws {
+        let service = makeService()
+        await keys.preventSave(true)
+        do {
+            try await service.replaceKey(with: "first")
+            XCTFail("Expected Keychain to reject the save")
+        } catch { XCTAssertEqual(error as? ExaError, .key) }
+        XCTAssertFalse(service.hasKey)
+        XCTAssertFalse(makeService().hasKey)
+        await keys.preventSave(false)
+        try await service.replaceKey(with: "retry")
+        XCTAssertTrue(makeService().enabled(for: id))
+    }
+
+    func testFailedResetLeavesKeyRemovableAndResearchDisabled() async throws {
+        let service = try await connected()
+        await keys.preventRemoval(true)
+        do {
+            try await service.reset()
+            XCTFail("Expected removal to fail")
+        } catch { XCTAssertEqual(error as? ExaError, .key) }
+        let restored = makeService()
+        XCTAssertTrue(restored.removalFailed)
+        XCTAssertFalse(restored.enabled(for: id))
+        XCTAssertEqual(restored.limitCents, 0)
+        await keys.preventRemoval(false)
+        try await restored.replaceKey(with: nil)
+        XCTAssertFalse(makeService().hasKey)
+    }
+
+    func testConcurrentKeyChangeCannotReplaceOrResetKey() async throws {
+        let service = try await connected()
+        let lock = open(directory.appendingPathComponent("research.json.key.lock").path, O_RDWR | O_EXLOCK | O_NONBLOCK)
+        XCTAssertGreaterThanOrEqual(lock, 0)
+        defer { close(lock) }
+        do {
+            try await service.replaceKey(with: "second")
+            XCTFail("Expected busy")
+        } catch { XCTAssertEqual(error as? ExaError, .busy) }
+        do {
+            try await service.reset()
+            XCTFail("Expected busy")
+        } catch { XCTAssertEqual(error as? ExaError, .busy) }
+        let saved = await keys.key
+        XCTAssertEqual(saved, "synthetic-secret")
+        XCTAssertTrue(makeService().enabled(for: id))
+    }
+
+    func testInterruptedFirstKeySaveRemainsRemovableButCannotAuthorizeResearch() async throws {
+        let service = makeService()
+        await keys.blockCommit(at: directory.appendingPathComponent("research.json.lock").path)
+        do {
+            try await service.replaceKey(with: "first")
+            XCTFail("Expected final ledger write to fail")
+        } catch { XCTAssertEqual(error as? ExaError, .busy) }
+        await keys.unblockCommit()
+        let saved = await keys.key
+        XCTAssertEqual(saved, "first")
+        let restored = makeService()
+        for instance in [service, restored] {
+            XCTAssertTrue(instance.hasKey)
+            XCTAssertTrue(instance.removalFailed)
+            XCTAssertFalse(instance.enabled(for: id))
+            await denied(instance, .reader)
+        }
+        try await restored.replaceKey(with: nil)
+        let removed = await keys.key
+        XCTAssertNil(removed)
+        XCTAssertFalse(makeService().hasKey)
     }
 
     func testFailedRemovalDoesNotRestoreDefaultAccess() async throws {
