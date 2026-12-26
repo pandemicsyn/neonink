@@ -32,7 +32,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
 
     @discardableResult
     private func writeTinyPNG(to relativePath: String, in root: URL) throws -> URL {
-        guard let rep = NSBitmapImageRep(
+        let rep = try XCTUnwrap(NSBitmapImageRep(
             bitmapDataPlanes: nil,
             pixelsWide: 1,
             pixelsHigh: 1,
@@ -43,9 +43,8 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
             colorSpaceName: .calibratedRGB,
             bytesPerRow: 0,
             bitsPerPixel: 0
-        ), let data = rep.representation(using: .png, properties: [:]) else {
-            throw XCTSkip("Could not create synthetic 1x1 PNG.")
-        }
+        ))
+        let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
         let url = root.appendingPathComponent(relativePath, isDirectory: false)
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),

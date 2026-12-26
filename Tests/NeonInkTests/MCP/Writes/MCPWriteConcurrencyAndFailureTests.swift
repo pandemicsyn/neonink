@@ -536,9 +536,9 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         let rootFD = Darwin.open(libraryRoot.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         XCTAssertGreaterThanOrEqual(rootFD, 0)
         defer { if rootFD >= 0 { _ = Darwin.close(rootFD) } }
-        guard Darwin.fpathconf(rootFD, _PC_CASE_SENSITIVE) == 0 else {
-            return
-        }
+        let caseSensitive = Darwin.fpathconf(rootFD, _PC_CASE_SENSITIVE)
+        XCTAssertGreaterThanOrEqual(caseSensitive, 0, "Could not determine volume case sensitivity.")
+        try XCTSkipIf(caseSensitive > 0, "Requires a case-insensitive volume.")
 
         XCTAssertThrowsError(
             try MCPWriteService.apply(

@@ -326,14 +326,25 @@ final class ExaResearchTests: XCTestCase {
     }
 
     func testGrantChangesLeaveUnrelatedPaidReaderResultsIntact() async throws {
-        _ = try await connected()
-        let service = makeService()
+        let service = try await connected()
+        let other = UUID()
+        addedLibrary = other
+        try service.setEnabled(false, for: other)
         try service.setAgents(true, for: id)
+        XCTAssertFalse(service.enabled(for: other))
+        XCTAssertTrue(service.agentsEnabled(for: id))
+
         await fixture.intercept { [id] in
-            try? await service.setEnabled(true, for: UUID())
-            try? await service.setAgents(false, for: id)
+            do {
+                try await service.setEnabled(true, for: other)
+                try await service.setAgents(false, for: id)
+            } catch {
+                XCTFail("Changing grants during search failed: \(error)")
+            }
         }
         let results = try await service.search(query: "test", libraryID: id, requester: .reader)
+        XCTAssertTrue(service.enabled(for: other))
+        XCTAssertFalse(service.agentsEnabled(for: id))
         XCTAssertEqual(results.count, 1)
     }
 

@@ -286,6 +286,8 @@ final class LinkImpactTests: XCTestCase {
         try f.write("Journal/Route.md", "[Choice](../West/Brief) [Link](../West/Brief.md) `[code](../West/Brief.md)`")
         let impact = try LinkImpact(plan: f.plan())
         XCTAssertEqual(impact.rows.first { $0.link == "../West/Brief" }?.before.count, 2)
+        let repeated = try XCTUnwrap(impact.rows.first { $0.source == "Journal/Route.md" && $0.link == "../West/Brief.md" })
+        XCTAssertEqual(repeated.kind, .broken)
         XCTAssertTrue(impact.rows.allSatisfy { $0.replacement == nil })
     }
 
@@ -569,6 +571,9 @@ final class LinkImpactTests: XCTestCase {
         }
         XCTAssertEqual(incompleteImpact.skippedItems, [.init(path: "Cloud.md", reason: .notDownloaded)])
         XCTAssertGreaterThan(incompleteImpact.checkedDocumentCount, 0)
+        let localLink = try XCTUnwrap(incompleteImpact.rows.first { $0.source == "A.md" })
+        XCTAssertEqual(localLink.kind, .broken)
+        XCTAssertEqual(localLink.before, ["West/Brief.md"])
         XCTAssertTrue(incompleteImpact.rows.allSatisfy { $0.replacement == nil })
         XCTAssertEqual(
             LinkImpactPresentation.incompleteSummary(for: incompleteImpact, rename: true),

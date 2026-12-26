@@ -32,7 +32,7 @@ final class ReaderAndHTMLTests: XCTestCase {
 
     /// Generates a valid 1x1 RGBA PNG using AppKit so local image rendering tests need no external fixtures.
     private func makeTinyPNGData() throws -> Data {
-        guard let rep = NSBitmapImageRep(
+        let rep = try XCTUnwrap(NSBitmapImageRep(
             bitmapDataPlanes: nil,
             pixelsWide: 1,
             pixelsHigh: 1,
@@ -43,13 +43,9 @@ final class ReaderAndHTMLTests: XCTestCase {
             colorSpaceName: .calibratedRGB,
             bytesPerRow: 0,
             bitsPerPixel: 0
-        ) else {
-            throw XCTSkip("Could not allocate 1x1 NSBitmapImageRep.")
-        }
+        ))
         rep.setColor(NSColor(calibratedRed: 0.15, green: 0.45, blue: 0.85, alpha: 1.0), atX: 0, y: 0)
-        guard let data = rep.representation(using: .png, properties: [:]) else {
-            throw XCTSkip("Could not encode 1x1 PNG representation.")
-        }
+        let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
         XCTAssertNotNil(NSImage(data: data), "Generated 1x1 PNG must decode as a valid NSImage.")
         return data
     }
@@ -981,15 +977,12 @@ final class ReaderAndHTMLTests: XCTestCase {
         XCTAssertEqual(urlFilters.first, ".*")
         XCTAssertFalse(urlFilters.contains("^file:///"), "Content rules must never allow unscoped file:/// URLs.")
 
-        if let ruleStore = WKContentRuleListStore(url: ruleStoreDir) {
-            let compiled = try await ruleStore.compileContentRuleList(
-                forIdentifier: "neonink-test-block-remote",
-                encodedContentRuleList: rootScopedRuleJSON
-            )
-            if let compiled {
-                config.userContentController.add(compiled)
-            }
-        }
+        let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: ruleStoreDir))
+        let compiled = try await ruleStore.compileContentRuleList(
+            forIdentifier: "neonink-test-block-remote",
+            encodedContentRuleList: rootScopedRuleJSON
+        )
+        config.userContentController.add(try XCTUnwrap(compiled))
 
         let scriptedHTML = """
         <!doctype html>
