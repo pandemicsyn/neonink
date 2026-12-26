@@ -1,6 +1,6 @@
 // Adapted from Beachside for static review of Neon Ink.
 import { freestyle } from "@beachside/freestyle";
-import { Beachside, type ExecInput, type SandboxHandle } from "beachside";
+import { Beachside, NonzeroExitError, type ExecInput, type SandboxHandle } from "beachside";
 import type { createCredentialBroker } from "@beachside/credential-client";
 import type { Target } from "./review";
 
@@ -71,6 +71,10 @@ echo "$sum  fx.tar.gz" | sha256sum -c - >/dev/null
 tar -xzf fx.tar.gz -C tools/bin fx
 fx --version`;
 
+export function connectOptions(signal: AbortSignal) {
+  return { signal, cloud: { githubActionsOidc: true } } as const;
+}
+
 export function connect(apiKey: string, signal: AbortSignal) {
   return Beachside.connect(
     freestyle({
@@ -79,7 +83,7 @@ export function connect(apiKey: string, signal: AbortSignal) {
       network: "internet",
       lifecycle: { lifetimeSeconds: lifetime },
     }),
-    { signal, cloud: false },
+    connectOptions(signal),
   );
 }
 
@@ -99,7 +103,15 @@ async function exec(
     maxOutputBytes: 65_536,
   };
 
-  const output = await box.exec(input, { signal });
+  let output;
+  try {
+    output = await box.exec(input, { signal });
+  } catch (error) {
+    if (error instanceof NonzeroExitError) {
+      throw new GuestCommandError(stage, error.result.exitCode, error.result.truncated);
+    }
+    throw error;
+  }
 
   if (output.truncated || output.exitCode !== 0)
     throw new GuestCommandError(stage, output.exitCode, output.truncated);
@@ -117,10 +129,22 @@ cd work
 git init --quiet repo
 cd repo
 git remote add origin "https://github.com/$REPOSITORY.git"
-git fetch --quiet --no-tags --no-recurse-submodules --filter=blob:none origin "$BASE_SHA" "$HEAD_SHA"
-git -c core.hooksPath=/dev/null checkout --quiet --detach "$HEAD_SHA"
+retry() {
+  code=$1
+  shift
+  attempt=1
+  while ! "$@"; do
+    if [ "$attempt" -ge 3 ]; then
+      exit "$code"
+    fi
+    sleep $((attempt * 2))
+    attempt=$((attempt + 1))
+  done
+}
+retry 11 git fetch --quiet --no-tags --no-recurse-submodules --filter=blob:none origin "$BASE_SHA" "$HEAD_SHA"
+retry 12 git -c core.hooksPath=/dev/null checkout --quiet --force --detach "$HEAD_SHA"
 test "$(git rev-parse HEAD)" = "$HEAD_SHA"
-git diff --no-ext-diff --no-textconv --merge-base "$BASE_SHA" HEAD > ../change.patch
+retry 13 sh -c 'git diff --no-ext-diff --no-textconv --merge-base "$1" HEAD > ../change.patch' _ "$BASE_SHA"
 awk '/^diff --git / {print NR, $0}' ../change.patch > ../change.index
 git rev-parse HEAD`;
 
