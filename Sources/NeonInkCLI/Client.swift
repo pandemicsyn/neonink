@@ -18,14 +18,27 @@ enum Credentials {
         return token
     }
 
-    private static func key(_ port: Int) -> [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: "app.neonink.NeonInk.cli", kSecAttrAccount: "127.0.0.1:\(port)"]
+    static func key(_ port: Int) -> [CFString: Any] {
+        [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: "app.neonink.NeonInk.cli",
+            kSecAttrAccount: "127.0.0.1:\(port)",
+            kSecAttrSynchronizable: false
+        ]
+    }
+
+    static func tokenAttributes(_ token: String) -> [CFString: Any] {
+        [
+            kSecValueData: Data(token.utf8),
+            kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecAttrSynchronizable: false
+        ]
     }
 
     static func save(_ token: String?, port: Int) throws {
         let query = key(port)
         if let token {
-            let data = [kSecValueData: Data(token.utf8)]
+            let data = tokenAttributes(token)
             var status = SecItemUpdate(query as CFDictionary, data as CFDictionary)
             if status == errSecItemNotFound {
                 status = SecItemAdd(query.merging(data) { _, new in new } as CFDictionary, nil)
