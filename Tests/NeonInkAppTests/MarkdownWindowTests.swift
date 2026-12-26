@@ -78,7 +78,7 @@ final class MarkdownWindowTests: XCTestCase {
         let state = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Profile/state.json")
         let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
-        store.startAutosaving()
+        store.sourceEditor.session.startAutosaving()
         let coordinator = AppSceneCoordinator()
         coordinator.files.store = store
         coordinator.files.present = { _ in }
@@ -103,7 +103,7 @@ final class MarkdownWindowTests: XCTestCase {
         let state = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Profile/state.json")
         let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
-        store.startAutosaving()
+        store.sourceEditor.session.startAutosaving()
         let coordinator = AppSceneCoordinator()
         coordinator.files.store = store
         coordinator.files.present = { _ in }

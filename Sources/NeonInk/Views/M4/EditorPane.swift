@@ -24,7 +24,7 @@ public struct EditorPane: View {
     @State private var nextCommandID: Int = 1
     @State private var isRecoverDraftConfirmationPresented = false
     @State private var isDiscardDraftConfirmationPresented = false
-    @State private var undoController: EditorUndoController
+    @State private var undoController = EditorUndoController()
 
     public init(
         text: Binding<String>,
@@ -46,7 +46,6 @@ public struct EditorPane: View {
         self.onOpenLink = onOpenLink
         self.controller = controller
         self.standalone = standalone
-        self._undoController = State(initialValue: controller?.newNoteUndo ?? EditorUndoController())
     }
 
     private var initialFocus: ((MarkdownSourceTextView) -> Void)? {
@@ -74,6 +73,18 @@ public struct EditorPane: View {
     private var currentSourceUTF16Offset: Int {
         let clamped = selection.clamped(to: text)
         return UTF16TextUtilities.snapToInsertionBoundary(clamped.location, in: text as NSString)
+    }
+
+    @ViewBuilder
+    private var newNoteName: some View {
+        if let store = controller?.store, let title = store.newNoteTitle,
+           title.id == controller?.session.documentID, state.isEditable {
+            NewNoteNameView(store: store, title: title)
+                .id(title.id)
+                .frame(maxWidth: themeSnapshot.typography.layoutWidth, alignment: .leading)
+                .padding(.horizontal, 28)
+                .padding(.top, 22)
+        }
     }
 
     public var body: some View {
@@ -124,6 +135,7 @@ public struct EditorPane: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                newNoteName
                 EditorTextViewBridge(
                     text: $text,
                     selection: $selection,
@@ -145,10 +157,7 @@ public struct EditorPane: View {
                     onReturnToReaderShortcut: triggerReturnToReader
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onAppear {
-                    controller?.readingPosition.attach(undoController.textView)
-                    if controller?.newNoteUndo === undoController { controller?.newNoteUndo = nil }
-                }
+                .onAppear { controller?.readingPosition.attach(undoController.textView) }
                 .task {
                     // A recovery prompt can keep the newly attached source view read-only.
                     guard standalone else { return }

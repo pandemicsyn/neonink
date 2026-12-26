@@ -26,535 +26,6 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         XCTFail("Timed out waiting for a workspace change", file: file, line: line)
     }
 
-    func testTypingCreatesOneNoteThenAutosavesWithoutRenamingOrLosingSource() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.startAutosaving(after: .milliseconds(30), newNoteDelay: .milliseconds(30))
-        store.beginCreation(.note, at: .library(library.id))
-        let draft = try XCTUnwrap(store.noteDrafts.active)
-        XCTAssertFalse(draft.showsSource)
-        draft.showsSource = true
-        draft.buffer.text = "# First light\n\nCold air"
-        draft.buffer.selection = EditorSelection(location: 7)
-        let url = root.appendingPathComponent("First light.md")
-        try await waitUntil { store.noteDrafts.presented == nil && store.sourceEditor.isEditing }
-        XCTAssertEqual(store.sourceEditor.mode, .source)
-        XCTAssertEqual(store.sourceEditor.selection.location, 7)
-        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), draft.buffer.text)
-        XCTAssertTrue(store.noteDrafts.items.isEmpty)
-        let updated = "# A new title\n\nThrough the clouds."
-        store.sourceEditor.text = updated
-        try await waitUntil { !store.sourceEditor.session.hasUnsavedChanges }
-        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), updated)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["First light.md"])
-        XCTAssertEqual(store.sourceEditor.mode, .source)
-        XCTAssertNil(store.readerChangeNotice)
-    }
-
-    func testTypingDuringFirstSaveTransfersOnlyToTheRevisionWeCreated() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.startAutosaving(after: .seconds(30))
-        let initial = "# Sky"
-        let revision = DocumentRevisionHasher.sha256Hex(data: Data(initial.utf8))
-        for changedExternally in [false, true] {
-            let id = DocumentID(libraryID: library.id, relativePath: changedExternally ? "Other.md" : "Sky.md")
-            let url = root.appendingPathComponent(id.relativePath)
-            let onDisk = changedExternally ? "From another editor" : initial
-            try onDisk.write(to: url, atomically: true, encoding: .utf8)
-            let draft = NoteDraft(NoteBuffer(id: UUID(), location: NoteLocation(library), text: initial + "\n\nStill writing"))
-            draft.buffer.selection = EditorSelection(location: draft.buffer.text.utf16.count)
-            let destination = NavigationEntry(documentID: id, anchor: nil, mode: .live, revision: revision)
-            let transferred = await store.openSavedNote(draft, at: destination, savedText: initial)
-            XCTAssertEqual(transferred, !changedExternally)
-            if !changedExternally { XCTAssertEqual(store.sourceEditor.selection, draft.buffer.selection) }
-            await store.sourceEditor.session.flushAutosave()
-            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), changedExternally ? onDisk : draft.buffer.text)
-        }
-    }
-
-    func testNewNoteAutosaveSkipsBlankNotesAndFlushesOnNavigationAndQuit() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.startAutosaving(newNoteDelay: .seconds(30))
-        store.beginCreation(.note, at: .library(library.id))
-        let blank = try XCTUnwrap(store.noteDrafts.active)
-        blank.buffer.text = " \n"
-        await store.noteDrafts.autosave?.flush()
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
-        blank.buffer.text = "# Before switching"
-        store.beginCreation(.note)
-        let current = try XCTUnwrap(store.noteDrafts.active)
-        XCTAssertFalse(current === blank)
-        let earlierURL = root.appendingPathComponent("Before switching.md")
-        try await waitUntil { FileManager.default.fileExists(atPath: earlierURL.path) && !blank.saving }
-        XCTAssertTrue(store.noteDrafts.active === current)
-        XCTAssertEqual(try String(contentsOf: earlierURL, encoding: .utf8), "# Before switching")
-        current.buffer.text = "# Before quitting"
-        XCTAssertTrue(store.needsWorkspaceDraftFlush)
-        let flushed = await store.flushWorkspaceDrafts()
-        XCTAssertTrue(flushed)
-        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("Before quitting.md"), encoding: .utf8), "# Before quitting")
-    }
-
-    func testFirstSaveWaitsForNameAndDiscardDecisionsAndLeavesRecoveredNotesPrivate() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.startAutosaving(newNoteDelay: .seconds(30))
-        let restored = NoteDraft(NoteBuffer(id: UUID(), location: NoteLocation(library), text: "# Recovered"))
-        restored.owner = store.noteDrafts
-        store.noteDrafts.items.append(restored)
-        store.showNote(restored)
-        await restored.probe?.value
-        await store.noteDrafts.autosave?.flush()
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
-        restored.editingPath = true
-        restored.buffer.name = "Sunrise"
-        await store.noteDrafts.autosave?.flush()
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
-        restored.editingPath = false
-        restored.confirmingDiscard = true
-        await store.noteDrafts.autosave?.flush()
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
-        restored.confirmingDiscard = false
-        await store.noteDrafts.autosave?.flush()
-        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("Sunrise.md"), encoding: .utf8), "# Recovered")
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["Sunrise.md"])
-    }
-
-    func testAutosaveWaitsForDestinationAndNeverOverwritesAnExistingName() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.startAutosaving(newNoteDelay: .seconds(30))
-        let existing = root.appendingPathComponent("Lagoon.md")
-        try "Original".write(to: existing, atomically: true, encoding: .utf8)
-        store.beginCreation(.note, at: .library(library.id))
-        let draft = try XCTUnwrap(store.noteDrafts.active)
-        await draft.probe?.value
-        draft.buffer.requiresChoice = true
-        draft.buffer.text = "# Lagoon"
-        await store.noteDrafts.autosave?.flush()
-        XCTAssertTrue(store.noteDrafts.active === draft)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["Lagoon.md"])
-        store.locate(draft, at: NoteLocation(library))
-        await draft.probe?.value
-        await store.noteDrafts.autosave?.flush()
-        XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "Original")
-        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("Lagoon 2.md"), encoding: .utf8), "# Lagoon")
-        XCTAssertEqual(store.sourceEditor.mode, .live)
-    }
-
-    func testStaleFolderListingRetriesAutomaticNameWithoutAnotherKeystroke() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.startAutosaving(newNoteDelay: .seconds(30))
-        store.beginCreation(.note, at: .library(library.id))
-        let draft = try XCTUnwrap(store.noteDrafts.active)
-        await draft.probe?.value
-        let existing = root.appendingPathComponent("Cove.md")
-        try Data("Finder".utf8).write(to: existing)
-        draft.buffer.text = "# Cove"
-        await store.noteDrafts.autosave?.flush()
-        XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "Finder")
-        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("Cove 2.md"), encoding: .utf8), "# Cove")
-        XCTAssertTrue(store.noteDrafts.items.isEmpty)
-    }
-
-    func testManualNameCollisionOnAutosaveDoesNotRedirectTypingOrOverwrite() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.startAutosaving(newNoteDelay: .seconds(30))
-        store.beginCreation(.note, at: .library(library.id))
-        let draft = try XCTUnwrap(store.noteDrafts.active)
-        await draft.probe?.value
-        let existing = root.appendingPathComponent("Cove.md")
-        try Data("Finder".utf8).write(to: existing)
-        draft.buffer.name = "Cove"
-        draft.buffer.text = "# First light"
-        await store.noteDrafts.autosave?.flush()
-        XCTAssertTrue(draft.hasManualConflict)
-        XCTAssertFalse(draft.editingPath)
-        XCTAssertEqual(draft.focusNameRequest, 0)
-        XCTAssertEqual(draft.saveStatus, "Private draft")
-        XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "Finder")
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["Cove.md"])
-    }
-
-    func testOnlyLateTypingIsRecoveredAfterPublicationAndCannotCreateADuplicate() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.beginNote(at: .library(library.id))
-        let draft = try XCTUnwrap(store.noteDrafts.active)
-        await draft.probe?.value
-        draft.buffer.text = "# Cove"
-        let originalFlush = await store.noteDrafts.flushBeforeClosing()
-        XCTAssertTrue(originalFlush)
-        XCTAssertEqual(NoteDrafts(state: state).items.count, 1)
-        let id = DocumentID(libraryID: library.id, relativePath: "Cove.md")
-        let url = root.appendingPathComponent(id.relativePath)
-        try Data(draft.buffer.text.utf8).write(to: url)
-        draft.didCreateFile(id, revision: DocumentRevisionHasher.sha256Hex(data: Data(draft.buffer.text.utf8)))
-        let afterCreation = await store.noteDrafts.flushBeforeClosing()
-        XCTAssertTrue(afterCreation)
-        XCTAssertTrue(NoteDrafts(state: state).items.isEmpty)
-        draft.buffer.text += "\n\nNewer edit"
-        let afterEdit = await store.noteDrafts.flushBeforeClosing()
-        XCTAssertTrue(afterEdit)
-        let restored = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
-        defer { restored.shutdownMonitoring() }
-        restored.startAutosaving()
-        let late = try XCTUnwrap(restored.noteDrafts.items.first)
-        XCTAssertEqual(late.buffer.createdFile, id)
-        XCTAssertTrue(late.buffer.requiresChoice)
-        XCTAssertEqual(late.buffer.text, draft.buffer.text)
-        restored.showNote(late)
-        late.buffer.text += " after relaunch"
-        await restored.noteDrafts.autosave?.flush()
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["Cove.md"])
-        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# Cove")
-    }
-
-    func testReturningToCreatedTextAfterRecoveryDoesNotOfferAnotherDraft() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.beginNote(at: .library(library.id))
-        let draft = try XCTUnwrap(store.noteDrafts.active)
-        await draft.probe?.value
-        let id = DocumentID(libraryID: library.id, relativePath: "Cove.md")
-        let original = "# Cove"
-        let url = root.appendingPathComponent(id.relativePath)
-        try Data(original.utf8).write(to: url)
-        draft.buffer.text = original + "\nMore"
-        draft.didCreateFile(id, revision: DocumentRevisionHasher.sha256Hex(data: Data(original.utf8)))
-        XCTAssertTrue(store.noteDrafts.flush())
-
-        let recovered = NoteDrafts(state: state)
-        let late = try XCTUnwrap(recovered.items.first)
-        XCTAssertTrue(late.buffer.requiresChoice)
-        XCTAssertEqual(late.buffer.text, original + "\nMore")
-        late.buffer.text = original
-        XCTAssertTrue(recovered.flush())
-        XCTAssertTrue(NoteDrafts(state: state).items.isEmpty)
-        XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
-
-        late.chooseNewDestination()
-        XCTAssertTrue(recovered.flush())
-        let copy = try XCTUnwrap(NoteDrafts(state: state).items.first)
-        XCTAssertNil(copy.buffer.createdFile)
-        XCTAssertNil(copy.buffer.createdRevision)
-        XCTAssertEqual(copy.buffer.text, original)
-    }
-
-    func testRecoverySkipsOnlyKnownPublishedBytesAndKeepsOlderRecordsPrivate() throws {
-        try FileManager.default.createDirectory(at: state.deletingLastPathComponent(), withIntermediateDirectories: true)
-        addTeardownBlock { [base] in try? FileManager.default.removeItem(at: base) }
-        let id = DocumentID(libraryID: UUID(), relativePath: "Cove.md")
-        let saved = "Caf\u{00E9}"
-        let revision = DocumentRevisionHasher.sha256Hex(data: Data(saved.utf8))
-        let unchanged = NoteBuffer(id: UUID(), text: saved, createdFile: id, createdRevision: revision)
-        let differentBytes = NoteBuffer(id: UUID(), text: "Cafe\u{0301}", createdFile: id, createdRevision: revision)
-        let legacy = NoteBuffer(id: UUID(), text: saved, createdFile: id)
-        let data = try JSONEncoder().encode([unchanged, differentBytes, legacy])
-        try data.write(to: state.appendingPathExtension("notes"))
-
-        let recovered = NoteDrafts(state: state)
-        XCTAssertEqual(recovered.items.map(\.id), [differentBytes.id, legacy.id])
-        XCTAssertTrue(recovered.items.allSatisfy { $0.buffer.requiresChoice && !$0.canAutosave })
-        XCTAssertEqual(recovered.items.first?.buffer.createdRevision, revision)
-    }
-
-    func testLateTypingGoesThroughAnAlreadyOpenedSessionOnlyAtTheCreatedRevision() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.startAutosaving()
-        let id = DocumentID(libraryID: library.id, relativePath: "Cove.md")
-        let url = root.appendingPathComponent(id.relativePath)
-        try Data("# Cove".utf8).write(to: url)
-        store.openDocument(id)
-        await store.loadTask?.value
-        await store.presentDefaultMarkdownMode()
-        await store.sourceEditor.waitForEditorOpen()
-        let revision = try XCTUnwrap(store.sourceEditor.session.baseRevision)
-        store.beginNote(at: .library(library.id))
-        let next = try XCTUnwrap(store.noteDrafts.active)
-        let first = await store.sourceEditor.saveInterruptedCreation("# Cove\n\nLate typing", revision: revision)
-        XCTAssertEqual(first?.revision, DocumentRevisionHasher.sha256Hex(data: Data("# Cove\n\nLate typing".utf8)))
-        let stale = await store.sourceEditor.saveInterruptedCreation("Obsolete", revision: revision)
-        XCTAssertNil(stale)
-        XCTAssertTrue(store.noteDrafts.active === next)
-        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# Cove\n\nLate typing")
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["Cove.md"])
-    }
-
-    func testOfflineEditRestartsOnReconnectAndOnlyReportsScheduledWork() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.startAutosaving(newNoteDelay: .seconds(30))
-        store.beginCreation(.note, at: .library(library.id))
-        let draft = try XCTUnwrap(store.noteDrafts.active)
-        await draft.probe?.value
-        store.offlineLibraryIDs.insert(library.id)
-        draft.buffer.text = "# Home"
-        await store.noteDrafts.autosave?.flush()
-        XCTAssertEqual(draft.saveStatus, "Private draft")
-        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
-        store.offlineLibraryIDs.remove(library.id)
-        await draft.probe?.value
-        XCTAssertEqual(draft.saveStatus, "Saving…")
-        await store.noteDrafts.autosave?.flush()
-        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("Home.md"), encoding: .utf8), "# Home")
-        XCTAssertTrue(store.noteDrafts.items.isEmpty)
-    }
-
-    func testNewNoteRestartsIfTheSaveDetectsAnOutageBeforeTheLibraryScan() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.startAutosaving(newNoteDelay: .seconds(30))
-        store.beginNote(at: .library(library.id))
-        let draft = try XCTUnwrap(store.noteDrafts.active)
-        await draft.probe?.value
-        let parent = try XCTUnwrap(draft.buffer.parent)
-        draft.buffer.text = "# Jetty"
-        let disconnected = base.appendingPathComponent("Offline")
-        try FileManager.default.moveItem(at: root, to: disconnected)
-        await store.noteDrafts.autosave?.flush()
-        XCTAssertTrue(draft.disconnected)
-        XCTAssertFalse(draft.buffer.requiresChoice)
-        XCTAssertEqual(draft.buffer.parent, parent)
-        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: disconnected.path).isEmpty)
-        store.offlineLibraryIDs.insert(library.id)
-        try FileManager.default.moveItem(at: disconnected, to: root)
-        store.offlineLibraryIDs.remove(library.id)
-        await draft.probe?.value
-        await store.noteDrafts.autosave?.flush()
-        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("Jetty.md"), encoding: .utf8), draft.buffer.text)
-        XCTAssertTrue(store.noteDrafts.items.isEmpty)
-    }
-
-    func testSaveNowDuringFolderCheckStillSavesIfAnotherDraftTakesFocus() async throws {
-        try await checkSaveDuringFolderCheck(recovered: false)
-    }
-
-    func testSaveNowOnRecoveredDraftSurvivesNavigationDuringFolderCheck() async throws {
-        try await checkSaveDuringFolderCheck(recovered: true)
-    }
-
-    private func checkSaveDuringFolderCheck(recovered: Bool) async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.startAutosaving(newNoteDelay: .seconds(30))
-        if recovered {
-            let restored = NoteDraft(NoteBuffer(id: UUID(), location: NoteLocation(library), text: "# Right away"))
-            restored.owner = store.noteDrafts
-            store.noteDrafts.items.append(restored)
-            store.showNote(restored)
-        } else {
-            store.beginNote(at: .library(library.id))
-            store.noteDrafts.active?.buffer.text = "# Right away"
-        }
-        let draft = try XCTUnwrap(store.noteDrafts.active)
-        await draft.probe?.value
-        XCTAssertEqual(draft.wantsAutosave, !recovered)
-        draft.probe = Task { @MainActor in
-            draft.probe = nil
-            store.beginNote(at: .library(library.id))
-        }
-        await store.saveNote(draft)
-        XCTAssertFalse(store.noteDrafts.active === draft)
-        XCTAssertFalse(store.noteDrafts.items.contains { $0 === draft })
-        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("Right away.md"), encoding: .utf8), draft.buffer.text)
-        store.goBack()
-        await store.loadTask?.value
-        XCTAssertEqual(store.currentDocumentID?.relativePath, "Right away.md")
-        XCTAssertTrue(store.backHistory.isEmpty)
-    }
-
-    func testBackVisitsConsecutiveNotesInOrderWhenNeitherTimerFired() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.startAutosaving(newNoteDelay: .seconds(30))
-        let previous = DocumentID(libraryID: library.id, relativePath: "Original.md")
-        try Data("# Original".utf8).write(to: root.appendingPathComponent(previous.relativePath))
-        store.openDocument(previous)
-        await store.loadTask?.value
-        for title in ["Blue", "Golden", "Dusk"] {
-            store.beginNote(at: .library(library.id))
-            let note = try XCTUnwrap(store.noteDrafts.active)
-            note.showsSource = title == "Golden"
-            note.buffer.text = "# \(title)"
-            note.buffer.selection = EditorSelection(location: 3)
-        }
-        await store.noteDrafts.autosave?.flush()
-        XCTAssertEqual(store.currentDocumentID?.relativePath, "Dusk.md")
-        XCTAssertEqual(store.backHistory.map(\.documentID.relativePath), ["Original.md", "Blue.md", "Golden.md"])
-        XCTAssertEqual(store.backHistory.last?.mode, .source)
-        XCTAssertEqual(store.backHistory.last?.selection?.location, 3)
-        for name in ["Golden.md", "Blue.md", "Original.md"] {
-            store.goBack()
-            await store.loadTask?.value
-            XCTAssertEqual(store.loadedDocument?.id.relativePath, name)
-        }
-        XCTAssertFalse(store.canGoBack)
-        for name in ["Blue.md", "Golden.md", "Dusk.md"] {
-            store.goForward()
-            await store.loadTask?.value
-            XCTAssertEqual(store.loadedDocument?.id.relativePath, name)
-        }
-        XCTAssertFalse(store.canGoForward)
-    }
-
-    func testDiscardRetiresTheEditorImmediatelyEvenWhenThePreviousFileIsGone() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.startAutosaving(newNoteDelay: .seconds(30))
-        store.beginNote(at: .library(library.id))
-        store.noteDrafts.active?.buffer.text = "# Golden"
-        store.beginNote(at: .library(library.id))
-        await store.noteDrafts.autosave?.flush()
-        let discarded = try XCTUnwrap(store.noteDrafts.active)
-        discarded.buffer.text = "# Scratch"
-        try FileManager.default.removeItem(at: root.appendingPathComponent("Golden.md"))
-        store.discardNote(discarded)
-        XCTAssertNil(store.noteDrafts.presented)
-        XCTAssertTrue(store.noteDrafts.items.isEmpty)
-        await store.loadTask?.value
-        XCTAssertNil(store.noteDrafts.presented)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
-        store.beginNote(at: .library(library.id))
-        store.noteDrafts.active?.buffer.text = "# Next"
-        await store.noteDrafts.autosave?.flush()
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["Next.md"])
-    }
-
-    func testBackFromDraftSkipsAMissingFileWithoutLosingEarlierNotes() async throws {
-        try await checkBackBeforeOpenCompletes(missing: true)
-    }
-
-    func testDoubleBackFromDraftKeepsTheSkippedNoteInForwardHistory() async throws {
-        try await checkBackBeforeOpenCompletes(missing: false)
-    }
-
-    private func checkBackBeforeOpenCompletes(missing: Bool) async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.startAutosaving(newNoteDelay: .seconds(30))
-        for title in ["Blue", "Golden"] {
-            store.beginNote(at: .library(library.id))
-            store.noteDrafts.active?.buffer.text = "# \(title)"
-        }
-        store.beginNote(at: .library(library.id))
-        await store.noteDrafts.autosave?.flush()
-        let draft = try XCTUnwrap(store.noteDrafts.active)
-        XCTAssertEqual(store.noteDrafts.savedHistory.map(\.documentID.relativePath), ["Blue.md", "Golden.md"])
-        if missing { try FileManager.default.removeItem(at: root.appendingPathComponent("Golden.md")) }
-        store.goBack()
-        if missing { await store.loadTask?.value }
-        XCTAssertTrue(store.noteDrafts.active === draft)
-        store.goBack()
-        await store.loadTask?.value
-        XCTAssertEqual(store.loadedDocument?.id.relativePath, "Blue.md")
-        XCTAssertFalse(store.canGoBack)
-        XCTAssertEqual(store.forwardHistory.map(\.documentID.relativePath), missing ? [] : ["Golden.md"])
-        if !missing {
-            store.goForward()
-            await store.loadTask?.value
-            XCTAssertEqual(store.loadedDocument?.id.relativePath, "Golden.md")
-        }
-    }
-
-    func testOpeningADocumentIncludesTheNoteStillSavingBehindABlankDraft() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.startAutosaving(newNoteDelay: .seconds(30))
-        let original = DocumentID(libraryID: library.id, relativePath: "Original.md")
-        let other = DocumentID(libraryID: library.id, relativePath: "Other.md")
-        for id in [original, other] { try Data("# Heading".utf8).write(to: root.appendingPathComponent(id.relativePath)) }
-        store.openDocument(original)
-        await store.loadTask?.value
-        store.beginNote(at: .library(library.id))
-        let draft = try XCTUnwrap(store.noteDrafts.active)
-        draft.buffer.text = "# Before"
-        store.beginNote(at: .library(library.id))
-        store.openDocument(other)
-        await store.loadTask?.value
-        XCTAssertEqual(store.loadedDocument?.id, other)
-        XCTAssertEqual(store.backHistory.map(\.documentID.relativePath), ["Original.md", "Before.md"])
-        store.goBack()
-        await store.loadTask?.value
-        XCTAssertEqual(store.loadedDocument?.id.relativePath, "Before.md")
-        XCTAssertEqual(store.backHistory.map(\.documentID), [original])
-    }
-
-    func testPendingNoteHistoryFollowsFinderRenameAndForgetsRemovedLibrary() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        store.startAutosaving(newNoteDelay: .seconds(30))
-        store.beginNote(at: .library(library.id))
-        let draft = try XCTUnwrap(store.noteDrafts.active)
-        draft.buffer.text = "# Dawn"
-        store.beginNote(at: .library(library.id))
-        await store.noteDrafts.autosave?.flush()
-        let first = try XCTUnwrap(store.noteDrafts.savedHistory.first)
-        XCTAssertEqual(first.documentID.relativePath, "Dawn.md")
-        let scanner = LibrarySnapshotScanner()
-        let before = try await scanner.scanSnapshot(for: library).get()
-        try FileManager.default.moveItem(at: root.appendingPathComponent("Dawn.md"), to: root.appendingPathComponent("Daybreak.md"))
-        let after = try await scanner.scanSnapshot(for: library).get()
-        let reconciliation = LibraryReconciler.reconcile(previous: before, current: after)
-        await store.applySuccessfulSnapshot(after, reconciliation: reconciliation, isInitialBaseline: false)
-        XCTAssertEqual(store.noteDrafts.savedHistory.first?.documentID.relativePath, "Daybreak.md")
-        store.goBack()
-        await store.loadTask?.value
-        XCTAssertEqual(store.loadedDocument?.id.relativePath, "Daybreak.md")
-
-        store.beginNote(at: .library(library.id))
-        let second = try XCTUnwrap(store.noteDrafts.active)
-        second.buffer.text = "# Noon"
-        store.beginNote(at: .library(library.id))
-        await store.noteDrafts.autosave?.flush()
-        XCTAssertEqual(store.noteDrafts.savedHistory.count, 1)
-        store.removeLibrary(id: library.id)
-        await store.lastRemoveLibraryTask?.value
-        XCTAssertTrue(store.noteDrafts.savedHistory.isEmpty)
-    }
-
-    func testFirstSaveKeepsModeAndSelectionWhenReplacingAnotherEditor() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        let prior = DocumentID(libraryID: library.id, relativePath: "Previous.md")
-        try "# Previous".write(to: root.appendingPathComponent(prior.relativePath), atomically: true, encoding: .utf8)
-        store.openDocument(prior)
-        await store.loadTask?.value
-        await store.presentDefaultMarkdownMode()
-        await store.sourceEditor.waitForEditorOpen()
-        XCTAssertTrue(store.sourceEditor.isEditing)
-
-        for mode in [MarkdownWorkspaceMode.source, .live] {
-            store.beginCreation(.note, at: .library(library.id))
-            let draft = try XCTUnwrap(store.noteDrafts.active)
-            await draft.probe?.value
-            XCTAssertFalse(draft.showsSource)
-            draft.showsSource = mode == .source
-            let title = mode == .source ? "Sunrise" : "Blue hour"
-            let markdown = "# \(title)\n\n🌅 First **light** over the bay."
-            let selection = EditorSelection(nsRange: (markdown as NSString).range(of: "light"))
-            draft.buffer.text = markdown
-            draft.buffer.selection = selection
-            let id = DocumentID(libraryID: library.id, relativePath: "\(title).md")
-            let url = root.appendingPathComponent(id.relativePath)
-            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
-            await store.saveNote(draft)
-            XCTAssertNil(store.noteDrafts.presented)
-            XCTAssertTrue(store.noteDrafts.items.isEmpty)
-            XCTAssertEqual(store.sourceEditor.session.documentID, id)
-            XCTAssertEqual(store.sourceEditor.mode, mode)
-            XCTAssertEqual(store.sourceEditor.selection, selection)
-            XCTAssertEqual(store.sourceEditor.text, markdown)
-            XCTAssertEqual(store.sourceEditor.newNoteFocus, id)
-            XCTAssertEqual(try Data(contentsOf: url), Data(markdown.utf8))
-        }
-    }
-
     func testFolderToDraftToSearchAndBackPublishesOnlyOnSave() async throws {
         let (store, library) = try await fixture()
         defer { store.shutdownMonitoring() }
@@ -569,7 +40,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
 
         // A delayed sidebar focus handoff must not reclaim shortcuts from the new editor.
         store.selectFolderRow(target)
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         let note = try XCTUnwrap(store.noteDrafts.active)
         let text = "---\ntags: [travel/iceland]\n---\n# First light\n\nA quiet cove. #scouting\n"
         note.buffer.text = text
@@ -595,7 +66,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         store.cancelFolderCreation()
         XCTAssertNil(store.creation)
         XCTAssertTrue(store.noteDrafts.active === note)
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         XCTAssertEqual(store.noteDrafts.active?.buffer.location?.directory, "Autumn")
         store.returnFromDraft()
         XCTAssertTrue(store.noteDrafts.active === note)
@@ -634,7 +105,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         store.closeSearch()
         let reader = LibraryTarget(id: saved, folder: false)
         XCTAssertTrue(store.itemValue(for: reader).contains("Currently open"))
-        store.beginCreation(.note, at: .library(library.id))
+        store.resumeTestDraft(at: .library(library.id))
         XCTAssertNotNil(store.noteDrafts.active)
         XCTAssertFalse(store.itemValue(for: reader).contains("Currently open"))
         store.returnFromDraft()
@@ -647,7 +118,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         let directory = root.appendingPathComponent("Autumn")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let parent = SidebarSelection.folder(libraryID: library.id, relativePath: "Autumn")
-        store.beginCreation(.note, at: parent)
+        store.resumeTestDraft(at: parent)
         let note = try XCTUnwrap(store.noteDrafts.active)
         note.buffer.text = "# Forecast"
         await note.probe?.value
@@ -679,7 +150,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         let nested = "Autumn/Scouting"
         try FileManager.default.createDirectory(at: root.appendingPathComponent(nested), withIntermediateDirectories: true)
         store.selectSidebar(.folder(libraryID: library.id, relativePath: nested))
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         let note = try XCTUnwrap(store.noteDrafts.active)
         note.buffer.text = "# Forecast"
         await note.probe?.value
@@ -708,7 +179,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: false)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Autumn/Scouting"), withIntermediateDirectories: true)
         store.selectSidebar(.folder(libraryID: library.id, relativePath: "Autumn/Scouting"))
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         let note = try XCTUnwrap(store.noteDrafts.active)
         note.buffer.text = "# Forecast"
         await note.probe?.value
@@ -915,7 +386,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
     func testOnlyDeliberateNavigationParksTheWriter() async throws {
         let (store, library) = try await fixture()
         defer { store.shutdownMonitoring() }
-        store.beginCreation(.note, at: .library(library.id))
+        store.resumeTestDraft(at: .library(library.id))
         let note = try XCTUnwrap(store.noteDrafts.active)
         note.buffer.text = "# First light"
         await note.probe?.value

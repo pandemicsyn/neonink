@@ -300,7 +300,7 @@ final class MoveReview {
         }
     }
 
-    func review() {
+    func review(naming: DocumentID? = nil) {
         guard !busy else { return }
         error = nil
         busy = true
@@ -316,7 +316,7 @@ final class MoveReview {
                 }
                 let plan = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
                 guard plan.isFolder == folder else { throw ItemOperationError.changed }
-                try await store.checkHistory(plan)
+                try await store.checkHistory(plan, naming: naming)
                 try Task.checkCancellation()
                 let scan = Task.detached(priority: .userInitiated) { try LinkImpact(plan: plan) }
                 impact = try await withTaskCancellationHandler { try await scan.value } onCancel: { scan.cancel() }
@@ -593,7 +593,7 @@ struct LinkImpactList: View {
 }
 
 extension AppStore {
-    func previewMove(_ model: MoveReview, window: NSWindow) async -> Bool {
+    func previewMove(_ model: MoveReview, window: NSWindow, initialTitle: NewNoteTitle? = nil) async -> Bool {
         let panel = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
         panel.title = model.verb
         let host = NSHostingView(rootView: LinkImpactSheet(model: model) { [weak window, weak panel] accepted in
@@ -602,6 +602,8 @@ extension AppStore {
         host.sizingOptions = [.minSize, .maxSize, .intrinsicContentSize]
         panel.contentView = host
         panel.setContentSize(host.fittingSize)
+        initialTitle?.linkReview = panel
+        defer { initialTitle?.linkReview = nil }
         return await window.beginSheet(panel) == .OK
     }
 }

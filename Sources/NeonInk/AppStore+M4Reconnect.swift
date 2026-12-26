@@ -468,7 +468,8 @@ extension AppStore {
         folderTreesByLibrary[libraryID] = nil
         latestSnapshotsByLibrary[libraryID] = nil
         libraryBaselines[libraryID] = nil
-        removeNavigationHistory(for: libraryID)
+        backHistory.removeAll { $0.documentID.libraryID == libraryID }
+        forwardHistory.removeAll { $0.documentID.libraryID == libraryID }
         pendingFullSearchResyncLibraryIDs.insert(libraryID)
         mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: libraryID)
         // Keep queue drains and Inbox refreshes away from the previous baseline.

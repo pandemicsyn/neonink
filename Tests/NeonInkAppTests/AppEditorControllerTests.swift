@@ -768,7 +768,7 @@ final class AppEditorControllerTests: XCTestCase {
     func testResearchCitationReusesSearchAndProtectsCoveredDraft() async throws {
         let disk = "Green light."
         try await withLiveWorkspace(disk) { store, view, panel, _ in
-            store.startAutosaving(after: .seconds(30))
+            store.sourceEditor.session.startAutosaving(after: .seconds(30))
             panel.setContentSize(NSSize(width: 640, height: 600))
             view.setSelectedRange(NSRange(location: 0, length: disk.utf16.count))
             store.researchSelection()
@@ -814,7 +814,7 @@ final class AppEditorControllerTests: XCTestCase {
     func testResearchAfterAutosaveUsesTheEditorRevisionWhileTheReaderCatchesUp() async throws {
         try await withLiveWorkspace("Light.") { store, view, panel, _ in
             let previous = try XCTUnwrap(store.loadedDocument)
-            store.startAutosaving(after: .seconds(30))
+            store.sourceEditor.session.startAutosaving(after: .seconds(30))
             panel.makeFirstResponder(view)
             view.setSelectedRange(NSRange(location: 0, length: 0))
             XCTAssertTrue(view.insertPlainLFText("Green "))

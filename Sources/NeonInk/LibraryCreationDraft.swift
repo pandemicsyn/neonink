@@ -113,14 +113,14 @@ extension AppStore {
     }
 
     func beginCreation(_ kind: LibraryCreation, at destination: SidebarSelection? = nil) {
-        guard collectDraft == nil, creation == nil, !organizingItem else { return }
+        guard collectDraft == nil, creation == nil, !organizingItem, choosingLibraryFor == nil else { return }
         if kind == .note {
             beginNote(at: destination)
             return
         }
         let selection = destination ?? documentScope
         if selection.libraryID == nil, libraries.count > 1 {
-            choosingFolderParent = true
+            choosingLibraryFor = .folder
             return
         }
         let choices = creationLibraries

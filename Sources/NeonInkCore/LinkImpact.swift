@@ -37,6 +37,7 @@ package struct LinkImpact: Sendable {
     package let rows: [Row]
     package let skippedItems: [SkippedItem]
     package let checkedDocumentCount: Int
+    package var sourceRevision: String? { inventory.revisions[plan.source] }
     private let inventory: Inventory
 
     private struct Inventory: Equatable, Sendable {

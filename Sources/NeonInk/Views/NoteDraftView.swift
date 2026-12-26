@@ -15,6 +15,7 @@ struct NoteDraftView: View {
     let store: AppStore
     @Bindable var draft: NoteDraft
     @State private var undo = EditorUndoController()
+    @State private var discard = false
     @State private var showRecoveryDetails = false
 
     var body: some View {
@@ -25,32 +26,25 @@ struct NoteDraftView: View {
         VStack(spacing: 0) {
             GeometryReader { proxy in
                 HStack(spacing: 8) {
-                    MarkdownFormattingControls(width: proxy.size.width, isEditable: true, colors: colors,
+                    MarkdownFormattingControls(width: proxy.size.width, isEditable: !draft.saving, colors: colors,
                                                undoController: undo) { command in
                         draft.focus()
                         _ = draft.editor?.applyMarkdownCommand(command)
                     }
                     Spacer(minLength: 0)
-                    if draft.buffer.location == nil || draft.buffer.requiresChoice || draft.disconnected {
-                        Button("Choose Folder…") { draft.editingPath = true }
-                            .disabled(draft.saving)
-                    } else if draft.accessError != nil || draft.isNameBlocked || draft.nameError != nil {
-                        Button("Review…") { draft.editingPath = true }.disabled(draft.saving)
-                    } else {
-                        Text(draft.saveStatus)
-                            .font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
-                            .lineLimit(1).fixedSize()
-                            .help("Changes save automatically. Press ⌘S to save now.")
-                    }
+                    Button(draft.saving ? "Saving…" : "Save", systemImage: "square.and.arrow.down") {
+                        Task { await store.saveNote(draft) }
+                    }.labelStyle(.titleAndIcon).buttonStyle(.borderedProminent)
+                        .disabled(draft.saving).help("Save Markdown note (⌘S)")
                 }.controlSize(.small).labelStyle(.iconOnly)
                     .padding(.horizontal, 12).frame(maxHeight: .infinity)
             }.frame(height: 38).background(colors.windowBackground.swiftUIColor)
             Divider()
             EditorTextViewBridge(
                 text: $draft.buffer.text, selection: $draft.buffer.selection, documentID: draft.id.uuidString,
-                isEditable: true, themeSnapshot: store.activeThemeSnapshot,
-                previewDocument: draft.showsSource ? nil : LivePreviewDocument(fileURL: root.appendingPathComponent("Draft.md"), libraryRoot: root),
-                accessibilityLabel: draft.showsSource ? "Markdown source editor for new note" : "Live Preview editor for new note",
+                isEditable: !draft.saving, themeSnapshot: store.activeThemeSnapshot,
+                previewDocument: LivePreviewDocument(fileURL: root.appendingPathComponent("Draft.md"), libraryRoot: root),
+                accessibilityLabel: "Live Preview editor for new note",
                 initialFocus: { [weak draft, weak store] view in
                     guard let draft, let store, store.noteDrafts.active === draft, draft.editor !== view else { return }
                     draft.editor = view
@@ -60,12 +54,10 @@ struct NoteDraftView: View {
                     }
                     if let point = draft.scrollOrigin { view.enclosingScrollView?.contentView.scroll(to: point) }
                     draft.scrollOrigin = nil
-                    if store.creation == nil, !draft.editingPath { draft.focus() }
+                    if store.creation == nil { draft.focus() }
                 }, undoController: undo,
                 onSaveShortcut: { Task { await store.saveNote(draft) } },
-                onReturnToReaderShortcut: {
-                    if store.noteDrafts.active === draft { store.returnFromDraft() }
-                }
+                onReturnToReaderShortcut: { store.returnFromDraft() }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
@@ -112,15 +104,19 @@ struct NoteDraftView: View {
                         Text(notice).lineLimit(2).truncationMode(.middle)
                     }.buttonStyle(.plain).foregroundStyle(colors.mutedText.swiftUIColor).help(notice)
                 } else {
-                    Text(draft.probe != nil ? "Checking folder…" : "The first line suggests a file name.")
+                    Text(draft.probe != nil ? "Checking folder…" : "Only in Neon Ink until you save")
                         .foregroundStyle(colors.mutedText.swiftUIColor)
                 }
                 Spacer(minLength: 0)
-                Button("Discard Draft", systemImage: "trash") { draft.confirmingDiscard = true }
+                Text("Live").foregroundStyle(colors.mutedText.swiftUIColor)
+                Button("Discard Draft", systemImage: "trash") { discard = true }
                     .labelStyle(.iconOnly).buttonStyle(.borderless).help("Discard Draft…").disabled(draft.saving)
-                    .confirmationDialog("Discard this draft?", isPresented: $draft.confirmingDiscard) {
+                    .confirmationDialog("Discard this draft?", isPresented: $discard) {
                         Button("Discard Draft", role: .destructive) {
-                            store.discardNote(draft)
+                            guard store.noteDrafts.active === draft, !draft.saving else { return }
+                            store.noteDrafts.items.removeAll { $0 === draft }
+                            store.noteDrafts.history.removeAll { $0 == draft.id }
+                            store.returnFromDraft()
                         }
                     } message: {
                         Text("This won’t delete any files in your library.")
@@ -315,7 +311,7 @@ struct NoteDraftRows: View {
         let drafts = store.noteDrafts
         let colors = store.activeColors
         VStack(spacing: 4) {
-            if let current = drafts.presented {
+            if let current = drafts.active {
                 Button { current.focus() } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
@@ -328,7 +324,7 @@ struct NoteDraftRows: View {
                         .background(colors.rowBackground(selected: true, hovered: false), in: RoundedRectangle(cornerRadius: 8))
                 }.buttonStyle(.plain).accessibilityAddTraits(.isSelected)
             }
-            let other = drafts.items.filter { $0 !== drafts.presented && !$0.saving }
+            let other = drafts.items.filter { $0 !== drafts.active }
             if !other.isEmpty {
                 Menu("Resume Draft (\(other.count))") {
                     ForEach(other) { draft in

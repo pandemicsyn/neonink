@@ -40,13 +40,8 @@ public enum LibraryCreation: Sendable {
 
         switch self {
         case .note:
-            let target = try DocumentWritePathGuard.validateTargetSyntaxAndFormat(path: path)
-            _ = try PinnedDocumentWriteTransaction.execute(
-                library: library, target: target, plan: .create(proposedBytes: Data(markdown.utf8)),
-                transformExisting: { $0 }, preview: false, stateURL: stateURL, limits: .default,
-                hooks: .none, allowMissingParents: false, expectedParent: expectedParent,
-                validatePinnedRoot: Self.verify, reauthorize: reauthorize
-            )
+            _ = try Self.writeNote(path: path, markdown: markdown, library: library, stateURL: stateURL,
+                                   expectedParent: expectedParent, reauthorize: reauthorize)
         case .folder:
             let components = try DocumentWritePathGuard.validateComponents(path: path)
             let current = try reauthorize()
@@ -86,6 +81,21 @@ public enum LibraryCreation: Sendable {
             }
         }
         return path
+    }
+
+    /// Keep the new file's identity so naming it can't rename a replacement at the same path.
+    package static func writeNote(
+        path: String, markdown: String, library: LibraryRecord, stateURL: URL,
+        expectedParent: FilesystemIdentity?, reauthorize: @Sendable () throws -> LibraryRecord
+    ) throws -> DocumentWriteResult {
+        let target = try DocumentWritePathGuard.validateTargetSyntaxAndFormat(path: path)
+        guard target.format == .markdown else { throw DocumentWriteError.invalidFileType(path: path) }
+        return try PinnedDocumentWriteTransaction.execute(
+            library: library, target: target, plan: .create(proposedBytes: Data(markdown.utf8)),
+            transformExisting: { $0 }, preview: false, stateURL: stateURL, limits: .default,
+            hooks: .none, allowMissingParents: false, expectedParent: expectedParent,
+            validatePinnedRoot: verify, reauthorize: reauthorize
+        )
     }
 
     /// Probe the actual directory without following links, creating parents or publishing a file.

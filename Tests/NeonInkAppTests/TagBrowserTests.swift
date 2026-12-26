@@ -102,7 +102,7 @@ import XCTest
         store.sourceEditor.beginEditing()
         try await wait { store.sourceEditor.isEditing }
         store.sourceEditor.text = "Unsaved edits"
-        store.beginNote(at: .library(second.id))
+        store.resumeTestDraft(at: .library(second.id))
         let draft = try XCTUnwrap(store.noteDrafts.active)
         draft.buffer.text = "Keep these notes"
         store.showsTagBrowser = true

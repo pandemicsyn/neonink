@@ -21,24 +21,10 @@ struct ReaderTitleBar: ToolbarContent {
                     .disabled(!store.canGoForward).help("Forward (⌘])")
             }
         }
-        if let draft = store.noteDrafts.presented {
+        if let draft = store.noteDrafts.active {
             ToolbarItem(placement: .principal) {
                 NoteDraftTitle(store: store, draft: draft).id(draft.id)
             }.sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .primaryAction) {
-                Picker("Document mode", selection: Binding(
-                    get: { draft.showsSource },
-                    set: { draft.showsSource = $0 }
-                )) {
-                    Text("Live").tag(false)
-                    Text("Source").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden().fixedSize()
-                .disabled(draft.saving)
-                .help("Switch between Live Preview and Markdown source (⌥⌘U)")
-                .accessibilityIdentifier("reader.toolbar.draftMode")
-            }
         } else if let id = store.currentDocumentID {
             ToolbarItem(placement: .principal) {
                 HStack(spacing: 6) {

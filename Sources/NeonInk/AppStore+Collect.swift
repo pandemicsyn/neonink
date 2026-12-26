@@ -6,7 +6,7 @@ import NeonInkKit
 extension AppStore {
     var canCollect: Bool {
         collectDraft == nil && creation == nil && !organizingItem && !creationLibraries.isEmpty &&
-            !choosingFolderParent && !showsVaultImport && !showsBearImport && !showsKeyboardHelp &&
+            choosingLibraryFor == nil && newNotePermit == nil && !showsVaultImport && !showsBearImport && !showsKeyboardHelp &&
             !showsTagBrowser && !isQuickOpenPresented && !isDocumentChangesPresented &&
             linkSheet == nil && activeSTLPreview == nil && exclusionsEditorLibrary == nil &&
             sharingEditorLibrary == nil && noteDrafts.launchNotice == nil && itemReaderWindow?.attachedSheet == nil

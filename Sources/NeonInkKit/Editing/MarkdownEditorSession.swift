@@ -246,7 +246,7 @@ public final class MarkdownEditorSession {
 
     @ObservationIgnored private var isApplyingProgrammaticState = false
     @ObservationIgnored private var isDiskFileMissing = false
-    @ObservationIgnored private var sessionGeneration: UInt64 = 0
+    @ObservationIgnored package private(set) var sessionGeneration: UInt64 = 0
     @ObservationIgnored private var openTransitionToken: UInt64 = 0
     @ObservationIgnored private var externalRefreshToken: UInt64 = 0
     @ObservationIgnored package private(set) var localEditSequence: UInt64 = 0
@@ -261,6 +261,9 @@ public final class MarkdownEditorSession {
     // original disk revision comes back after a conflict or an outage.
     @ObservationIgnored private var hasEditedSinceOpenOrRecovery = false
     @ObservationIgnored private var pendingAutosave: Task<Void, Never>?
+    /// A local rename starts before the file monitor observes the path change.
+    /// Keep accepting edits and persisting recovery drafts while it completes.
+    @ObservationIgnored package var pendingFileMove: Task<Void, Never>?
     @ObservationIgnored private var firstPendingEdit: ContinuousClock.Instant?
     package var savesAutomatically: Bool { autosaveDelay != nil }
     package var hasPendingAutosave: Bool { savesAutomatically && (pendingAutosave != nil || activeSaveTask != nil) }
@@ -616,6 +619,7 @@ public final class MarkdownEditorSession {
         pendingAutosave = Task { [weak self] in
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             guard let self else { return }
+            await self.pendingFileMove?.value
             await self.waitForInFlightSaveAndRename()
             guard !Task.isCancelled else { return }
             self.pendingAutosave = nil
@@ -635,6 +639,7 @@ public final class MarkdownEditorSession {
     package func flushAutosave() async {
         guard savesAutomatically else { return }
         let generation = sessionGeneration
+        await pendingFileMove?.value
         await waitForInFlightSaveAndRename()
         while sessionGeneration == generation, pendingAutosave != nil {
             cancelAutosave()
@@ -647,6 +652,9 @@ public final class MarkdownEditorSession {
     /// using the base SHA-256 revision. Refuses to overwrite an active conflict.
     @discardableResult
     public func save() async -> MarkdownEditorSaveOutcome {
+        let generation = sessionGeneration
+        await pendingFileMove?.value
+        guard sessionGeneration == generation else { return .unavailable }
         guard !saveState.isSaving, activeSaveTask == nil else {
             return .unavailable
         }
@@ -2552,6 +2560,7 @@ public final class MarkdownEditorSession {
     }
 
     private func resumeDeferredDraftWorkAfterRename() {
+        if pendingAutosave == nil, hasUnsavedChanges { scheduleAutosave() }
         guard !isApplyingExternalRename,
               pendingRecoverableDraft == nil,
               !requiresPriorDraftCheckBeforePersist,

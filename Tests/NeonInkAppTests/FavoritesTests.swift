@@ -69,7 +69,7 @@ final class FavoritesTests: XCTestCase {
         store.openDocument(a)
         await store.loadTask?.value
         XCTAssertEqual(store.activeFavoriteTarget, a)
-        store.beginNote(at: nil)
+        store.resumeTestDraft()
         XCTAssertNil(store.activeFavoriteTarget)
         XCTAssertNotEqual(store.documentScope, .favorites)
         store.returnFromDraft()

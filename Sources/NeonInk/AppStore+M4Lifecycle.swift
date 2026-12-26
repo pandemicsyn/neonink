@@ -135,6 +135,7 @@ extension AppStore {
                     return
                 }
                 guard !Task.isCancelled else { return }
+                self.trackNewNoteScan(result)
                 await self.finishEditorSaveScan(result, requested: requested)
             }
         }

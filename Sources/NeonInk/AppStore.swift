@@ -113,7 +113,10 @@ public final class AppStore {
         }
     }
 
-    var choosingFolderParent = false
+    var choosingLibraryFor: LibraryCreation?
+    var newNoteTitle: NewNoteTitle?
+    var newNotePermit: LibraryCreationPermit?
+    @ObservationIgnored var newNoteTask: Task<Void, Never>?
     let noteDrafts: NoteDrafts
     @ObservationIgnored lazy var collectDependencies = CollectDependencies(research: researchService) { [weak self] id in
         guard let self else { return .unavailable }
@@ -315,6 +318,7 @@ public final class AppStore {
     public var currentDocumentID: DocumentID? {
         didSet {
             if currentDocumentID != oldValue {
+                if newNoteTitle?.id != currentDocumentID { newNoteTitle = nil }
                 wikiTask?.cancel()
                 linkFeedback.clear()
                 if let currentDocumentID, let target = focusedLibraryItem, !target.folder, target.id != currentDocumentID { invalidateItemFocus() }
@@ -627,11 +631,6 @@ public final class AppStore {
     private var pendingOpen: DocumentOpenRequest?
     private var pendingOpenID: DocumentID? { pendingOpen?.id }
     var hasPendingReaderOpen: Bool { pendingOpenID != nil }
-    var pendingDraftReturn: NavigationEntry? {
-        guard let request = pendingOpen ?? documentDownload?.request, request.returningFromDraft else { return nil }
-        return request.navigation
-    }
-
     private var openPreflightTask: Task<Void, Never>?
     private var documentLoadTask: Task<Void, Never>?
     var loadTask: Task<Void, Never>? { openPreflightTask ?? documentLoadTask }
@@ -1232,6 +1231,7 @@ public final class AppStore {
 
         // Carry over reading anchors, last document, and navigation history across unambiguous renames.
         var activeDocumentRenamedTo: DocumentID?
+        let namingOpenNote = newNoteTitle?.submitting == true && newNoteTitle?.id == currentDocumentID
         if let reconciliation = effectiveReconciliation, !reconciliation.renamed.isEmpty {
             let carryover = LibraryRenameAnchorCarryover.carryOver(
                 readingPositions: libraries[libIndex].readingPositions,
@@ -1244,20 +1244,26 @@ public final class AppStore {
                 libraries[libIndex].lastDocumentPath = carryover.lastDocumentPath
             }
 
-            func remapped(_ entry: NavigationEntry) -> NavigationEntry {
+            backHistory = backHistory.map { entry in
                 NavigationEntry(
                     documentID: LibraryRenameAnchorCarryover.remapDocumentID(
                         entry.documentID,
                         renamed: reconciliation.renamed
                     ) ?? entry.documentID,
                     anchor: entry.anchor, mode: entry.mode, revision: entry.revision, selection: entry.selection, viewport: entry.viewport,
-                    editorViewport: entry.editorViewport, inspector: entry.inspector,
-                    backlink: entry.backlink, linkHeading: entry.linkHeading
+                    editorViewport: entry.editorViewport, inspector: entry.inspector
                 )
             }
-            backHistory = backHistory.map(remapped)
-            forwardHistory = forwardHistory.map(remapped)
-            noteDrafts.updateSavedHistory { remapped($0) }
+            forwardHistory = forwardHistory.map { entry in
+                NavigationEntry(
+                    documentID: LibraryRenameAnchorCarryover.remapDocumentID(
+                        entry.documentID,
+                        renamed: reconciliation.renamed
+                    ) ?? entry.documentID,
+                    anchor: entry.anchor, mode: entry.mode, revision: entry.revision, selection: entry.selection, viewport: entry.viewport,
+                    editorViewport: entry.editorViewport, inspector: entry.inspector
+                )
+            }
 
             if let current = currentDocumentID,
                let renamedTarget = reconciliation.renamed[current],
@@ -1438,7 +1444,9 @@ public final class AppStore {
                             skipEntryRootGuard: true
                         )
                     }
-                    showBanner("Document renamed to “\(renamedTarget.relativePath)”.", kind: .info)
+                    if !namingOpenNote {
+                        showBanner("Document renamed to “\(renamedTarget.relativePath)”.", kind: .info)
+                    }
                 }
             } else if !effectiveIsInitialBaseline,
                       let expectedRevision = snapshot.documents[activeDocID]?.revision,
@@ -2663,7 +2671,8 @@ public final class AppStore {
         clearBlockedMismatchedRootState(for: id)
         cleanReplacementResetState.removeValue(forKey: id)
         cleanReplacementResetTasks.removeValue(forKey: id)?.cancel()
-        removeNavigationHistory(for: id)
+        backHistory.removeAll { $0.documentID.libraryID == id }
+        forwardHistory.removeAll { $0.documentID.libraryID == id }
 
         if exclusionsEditorLibrary?.id == id {
             exclusionsEditorLibrary = nil
@@ -2773,6 +2782,7 @@ public final class AppStore {
                 await self.changeMonitor.stopMonitoring(libraryID: id)
                 return
             }
+            self.trackNewNoteScan(result)
             // Redundant rescans may emit no event. Keep the first scan visible until its inventory arrives.
             if case .success = result, self.latestSnapshotsByLibrary[id] != nil {
                 self.scanningLibraryIDs.remove(id)
@@ -2826,24 +2836,36 @@ public final class AppStore {
         middlePane = .documents
         selectedSidebar = selection
 
-        // When switching libraries, restore that library's independent last document & reading position!
+        // Finish naming before a different library restores its document or
+        // clears the editor. A newer selection cancels only the restoration.
         if case .library(let libID) = selection, libID != previousLibraryID {
-            if let lastDoc = library(for: libID)?.lastDocumentID {
-                if currentDocumentID != lastDoc {
-                    openDocument(lastDoc, recordHistory: true, userInitiated: false)
+            if newNoteTitle != nil || sourceEditor.session.pendingFileMove != nil {
+                openPreflightTask = Task {
+                    await finishNewNoteTitle()
+                    guard !Task.isCancelled, selectedSidebar == selection else { return }
+                    openPreflightTask = nil
+                    restoreLibrarySelection(libID)
                 }
-            } else if currentDocumentID?.libraryID != libID {
-                clearActiveDocument()
+            } else {
+                restoreLibrarySelection(libID)
             }
         }
         scheduleSave()
     }
 
-    func cancelPendingOpen() {
-        if noteDrafts.opening != nil {
-            noteDrafts.opening = nil
-            sourceEditor.newNoteFocus = nil
+    private func restoreLibrarySelection(_ id: UUID) {
+        guard let library = library(for: id) else { return }
+        if let lastDoc = library.lastDocumentID {
+            if currentDocumentID != lastDoc {
+                openDocument(lastDoc, recordHistory: true, userInitiated: false)
+            }
+        } else if currentDocumentID?.libraryID != id {
+            clearActiveDocument()
         }
+    }
+
+    func cancelPendingOpen() {
+        newNotePermit?.revoke()
         if pendingLinkChoice?.inlineImageDownload != nil { pendingLinkChoice = nil }
         documentDownload = nil
         openPreflightTask?.cancel()
@@ -2923,6 +2945,10 @@ public final class AppStore {
     }
 
     func initialEditorSelection(for document: LoadedDocument) -> EditorSelection? {
+        if let (id, selection) = noteDrafts.savedSelection, id == document.id {
+            noteDrafts.savedSelection = nil
+            return selection
+        }
         if let entry = navigationDestination, entry.mode != .read, entry.documentID == document.id,
            entry.revision == document.contentRevision, let range = entry.selection {
             return EditorSelection(nsRange: range)
@@ -2945,38 +2971,6 @@ public final class AppStore {
         let snapshot = AnchorDocumentSnapshot.markdownSource(source)
         let remapped = ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot)
         return EditorSelection(location: remapped.utf16Offset)
-    }
-
-    /// Hold the existing draft view across authorization, loading and editor
-    /// startup. Navigating away cancels the handoff without undoing the save.
-    func openSavedNote(_ draft: NoteDraft, at destination: NavigationEntry, savedText: String, automatically: Bool = false) async -> Bool {
-        let id = destination.documentID
-        let deferredDownload = automatically ? documentDownload : nil
-        openDocument(id, navigation: destination)
-        guard pendingOpenID == id, let openPreflightTask else { return false }
-        noteDrafts.opening = draft
-        defer {
-            if noteDrafts.opening === draft {
-                noteDrafts.opening = nil
-                // If the user kept typing while another note downloaded, the
-                // option to open it (or retry it) belongs to them.
-                if let deferredDownload, deferredDownload.phase != .waiting, documentDownload == nil,
-                   DocumentDownload.matches(deferredDownload.library, library(for: deferredDownload.library.id)) {
-                    documentDownload = deferredDownload
-                }
-            }
-        }
-        await openPreflightTask.value
-        guard noteDrafts.opening === draft, loadedDocument?.id == id, currentDocumentID == id else { return false }
-        // The workspace may already have consumed the same one-shot intent.
-        await presentDefaultMarkdownMode()
-        await sourceEditor.waitForEditorOpen()
-        guard noteDrafts.opening === draft, sourceEditor.isEditing, sourceEditor.session.documentID == id else { return false }
-        // Install focus, selection and the native undo stack before SwiftUI can
-        // mount the saved editor or remove its draft counterpart.
-        let stillTyping = draft.editor.map { $0.window?.firstResponder === $0 } == true
-        sourceEditor.newNoteFocus = !automatically || stillTyping ? id : nil
-        return sourceEditor.adoptNewNote(draft, savedText: savedText, revision: destination.revision)
     }
 
     public func openDocument(
@@ -3013,6 +3007,10 @@ public final class AppStore {
         openPreflightTask = Task { [weak self, revisionOpenTask, generation = monitoringGeneration] in
             await revisionOpenTask?.value
             guard let self, !Task.isCancelled else { return }
+            if request.userInitiated, docID != newNoteTitle?.id {
+                await finishNewNoteTitle()
+                guard !Task.isCancelled else { return }
+            }
             // Refreshes and renames can change the visible file's token or ID.
             // Only passive opens depend on that token. New navigation cancels
             // the preflight task before it can commit an explicit open.
@@ -3025,31 +3023,18 @@ public final class AppStore {
                live.exclusions == target.exclusions {
                 ready = await self.prepareDocument(request, in: live, generation: generation)
             }
-            // A click can beat a previous note's first write. Keep the
-            // writer on screen until those visits have their final paths.
-            if ready, request.userInitiated, request.recordHistory, self.noteDrafts.active != nil {
-                for task in self.noteDrafts.autosave?.precedingWrites ?? [] { await task.value }
-            }
             guard !Task.isCancelled else { return }
             self.pendingOpen = nil
             self.openPreflightTask = nil
-            guard ready, stillCurrent() else {
-                // Keep retryable downloads on the stack. A missing file
-                // shouldn't make every subsequent Back target the same path.
-                if request.returningFromDraft, self.documentDownload == nil, let entry = request.navigation {
-                    self.noteDrafts.history.removeAll { $0 == .file(entry) }
-                }
-                return
-            }
+            guard ready, stillCurrent() else { return }
             if let direction = request.direction, let entry = request.navigation {
                 guard self.commitHistory(direction, entry: entry, steps: request.steps) else { return }
             }
-            let visits = request.userInitiated && request.recordHistory ? self.noteDrafts.savedHistory : []
             if request.userInitiated {
                 noteDrafts.park()
                 isPresentingWhatsNew = false
             }
-            if sourceEditor.newNoteFocus != docID { sourceEditor.newNoteFocus = nil }
+            if sourceEditor.newNoteFocus != docID { sourceEditor.newNoteFocus = nil; noteDrafts.savedSelection = nil }
             self.resumeDestination = nil
             self.navigationDestination = request.navigation
             self.passageSelection.returningSelection = request.navigation?.mode == .read ? request.navigation : nil
@@ -3062,15 +3047,6 @@ public final class AppStore {
                 keepMiddlePane: request.keepMiddlePane,
                 userInitiated: request.userInitiated
             )
-            if !visits.isEmpty {
-                if request.returningFromDraft, let index = visits.lastIndex(where: { $0.documentID == docID }) {
-                    self.backHistory.append(contentsOf: visits[..<index])
-                    self.forwardHistory = Array(visits.suffix(from: index + 1).reversed())
-                } else {
-                    self.backHistory.append(contentsOf: visits.filter { $0.documentID != docID })
-                    self.forwardHistory.removeAll()
-                }
-            }
             await self.documentLoadTask?.value
         }
     }
@@ -3977,29 +3953,15 @@ public final class AppStore {
         }
     }
 
-    func removeNavigationHistory(for libraryID: UUID) {
-        backHistory.removeAll { $0.documentID.libraryID == libraryID }
-        forwardHistory.removeAll { $0.documentID.libraryID == libraryID }
-        noteDrafts.updateSavedHistory { $0.documentID.libraryID == libraryID ? nil : $0 }
-    }
-
-    private var hasDraftNavigation: Bool { noteDrafts.presented != nil || !noteDrafts.history.isEmpty }
-    public var canGoBack: Bool { hasDraftNavigation || !backHistory.isEmpty }
-    public var canGoForward: Bool { !hasDraftNavigation && !forwardHistory.isEmpty }
+    public var canGoBack: Bool { noteDrafts.active != nil || !backHistory.isEmpty }
+    public var canGoForward: Bool { noteDrafts.active == nil && !forwardHistory.isEmpty }
 
     public func goBack() {
-        if noteDrafts.opening != nil {
-            let alreadyNavigated = pendingOpen == nil
-            cancelPendingOpen()
-            // The previous note is still on screen until preflight commits.
-            if !alreadyNavigated, noteDrafts.history.isEmpty { return }
-        }
-        if hasDraftNavigation { returnFromDraft(); return }
+        if noteDrafts.active != nil { returnFromDraft(); return }
         navigateHistory(.back)
     }
 
     public func goForward() {
-        guard !hasDraftNavigation else { return }
         navigateHistory(.forward)
     }
 

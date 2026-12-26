@@ -77,17 +77,15 @@ HTML previews use local assets only. Hidden items, excluded paths and symbolic l
 
 ### Create and organize files and folders
 
-Select a library or folder and choose **File → New Note** (`⌘N`) or **New Folder** (`⇧⌘N`). You can also right-click the destination or use the buttons in an empty library. The compose button beside the document list title also opens a new note. If two libraries share a name, check the parent folder in the sidebar. You can search for that parent when choosing where to save a draft.
+Select a library or folder and choose **File → New Note** (`⌘N`). You can also click the compose button beside the document list title or right-click a destination. In All Libraries, the note goes beside the open document. If you have several libraries and no document open, choose a library first.
 
-New notes start in **Live**. Choose **Source** in the toolbar or press `⌥⌘U` to see all the Markdown as you type. Saving keeps you in the same mode. **Read** becomes available once the file exists.
+**Your note is already a file.** Neon Ink creates `Untitled.md` right away and opens it in **Live Preview**. If that name is taken, it tries `Untitled 1.md`, `Untitled 2.md` and so on. Even a blank note stays in the folder until you move it to the Trash.
 
-Return adds a line. The first useful line suggests a filename, and your Markdown stays exactly as written. Click the title to edit the filename or choose a different folder. In All Libraries, new notes use the open document’s folder. If there’s no clear destination, choose **Choose Folder…** to start saving there. Neon Ink keeps a Markdown extension you enter (`.md`, `.markdown`, `.mdown` or `.mkd`) and adds `.md` otherwise.
+The title is selected for you. Type a name and press Return to start writing, or press Escape to keep the current name. The title names the file. Add a heading in the note if you want one in the Markdown. If the name is taken, choose a different one. To rename the file later, select it in the list and choose **Rename…** (⇧⌘E).
 
-**Just start typing.** Neon Ink creates the Markdown file in your chosen folder after a short pause and saves as you go. You can keep typing or undo your last edit while it saves. Once the file exists, changing the first line leaves the filename alone. An untouched note never creates a file.
+**Write in Live Preview or Source.** Press `⌥⌘U` to switch between them. Both save to the file as you type. Press `⌘S` to save immediately. Other apps, sync services and agents with access to the folder can see the file.
 
-If a note called `Cove.md` already exists, Neon Ink suggests `Cove 2.md`. If you typed the name yourself, choose the suggested name or type another one. **Use First Line** returns to automatic naming.
-
-Escape or Back drops an empty draft. While a note needs a folder or a different name, Neon Ink keeps it privately. Choose **Resume Draft** in the document list to finish it, even after reopening Neon Ink.
+**Upgrading with unfinished notes?** Private new-note drafts from earlier versions stay private. Choose **Resume Draft** above the document list, check the name and folder, then save the note when you’re ready.
 
 If Neon Ink can’t save a private draft, it cancels Quit. Check your storage and try again, or resume the draft and save it to a library. Use **Discard Draft** only if you no longer need the text. If the recovery file is damaged, Neon Ink keeps a copy and shows its location at launch.
 

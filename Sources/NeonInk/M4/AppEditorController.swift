@@ -14,47 +14,7 @@ enum MarkdownWorkspaceMode: String, Hashable {
 @MainActor
 @Observable
 public final class AppEditorController {
-    var newNoteFocus: DocumentID? {
-        didSet { if newNoteFocus == nil { newNoteUndo = nil } }
-    }
-
-    @ObservationIgnored var newNoteUndo: EditorUndoController?
-
-    private func canAdoptCreatedFile(revision: String?) -> Bool {
-        guard let revision else { return false }
-        return session.baseRevision == revision && session.isEditable && !session.hasUnsavedChanges
-            && !session.hasActiveConflict && !session.hasRecoverableDraft
-    }
-
-    /// A save can finish after another keystroke. Only carry it forward
-    /// into the exact file we wrote, never over a concurrent external edit.
-    func adoptNewNote(_ draft: NoteDraft, savedText: String, revision: String?) -> Bool {
-        guard canAdoptCreatedFile(revision: revision) else { return false }
-        if !SourceTextCodec.utf8BytesEqual(draft.buffer.text, savedText) { text = draft.buffer.text }
-        guard SourceTextCodec.utf8BytesEqual(text, draft.buffer.text) else { return false }
-        selection = draft.buffer.selection
-        if let pane = paneState, let editor = draft.editor,
-           let coordinator = editor.delegate as? EditorTextViewBridge.Coordinator,
-           coordinator.undoController.activeCoordinator === coordinator {
-            editor.onCancelDraft = nil
-            let undo = coordinator.undoController
-            undo.prepareForFirstSave(documentID: pane.documentID, undoResetRevision: pane.undoResetRevision)
-            newNoteUndo = undo
-        }
-        return true
-    }
-
-    func waitForPendingClose(of id: DocumentID) async {
-        if pendingCloseDocuments.values.contains(id) { _ = await pendingCloseTask.task?.value }
-    }
-
-    func saveInterruptedCreation(_ text: String, revision: String) async -> DocumentWriteResult? {
-        guard canAdoptCreatedFile(revision: revision) else { return nil }
-        session.updateText(text)
-        guard SourceTextCodec.utf8BytesEqual(session.text, text),
-              case .saved(let result) = await session.save() else { return nil }
-        return result
-    }
+    var newNoteFocus: DocumentID?
 
     // MARK: - Removal Safety
 
@@ -341,7 +301,7 @@ public final class AppEditorController {
     private var isSaveInFlight: Bool = false
     private var isDraftActionInFlight: Bool = false
 
-    @ObservationIgnored private weak var store: AppStore?
+    @ObservationIgnored private(set) weak var store: AppStore?
     @ObservationIgnored let session: MarkdownEditorSession
     @ObservationIgnored let readingPosition: EditorReadingPosition
 
@@ -401,7 +361,6 @@ public final class AppEditorController {
     /// Called synchronously when `AppStore` is about to switch away from or clear the active document.
     /// Flushes any dirty draft durably and exits editing without losing edits.
     public func documentWillChange() {
-        newNoteUndo = nil
         readingPosition.flush()
         readingPosition.cancelParkedPosition()
         recoveryMode = nil
@@ -591,6 +550,13 @@ public final class AppEditorController {
     /// Returns a non-nil blocker when removing `libraryID` would silently drop active, saving,
     /// pending-close, or unpersisted editor work, or race an in-flight editor write.
     public func libraryRemovalBlocker(for libraryID: UUID) -> LibraryRemovalBlocker? {
+        fileOperationBlocker(for: libraryID, naming: nil)
+    }
+
+    func fileOperationBlocker(for libraryID: UUID, naming: DocumentID?) -> LibraryRemovalBlocker? {
+        // A new note may already have body text while its own rename runs.
+        let namingCurrent = naming != nil && session.documentID == naming && session.pendingFileMove != nil
+            && session.isEditable && !session.hasActiveConflict
         if isSaveInFlight || session.saveState.isSaving {
             if let docID = saveTask.documentID ?? session.documentID, docID.libraryID == libraryID {
                 return .saveInFlight(docID)
@@ -605,7 +571,7 @@ public final class AppEditorController {
             return .unpersistedClosedBuffer(retainedID)
         }
 
-        if session.isOpen,
+        if !namingCurrent, session.isOpen,
            let sessionDocID = session.documentID,
            sessionDocID.libraryID == libraryID,
            sessionHasCriticalUnsavedState {
@@ -867,7 +833,22 @@ public final class AppEditorController {
 
     /// Saves the active Markdown document atomically via `MarkdownEditorSession` (never overwrites an active conflict).
     public func save() {
-        startSave(isConflictReview: false)
+        afterNaming { $0.startSave(isConflictReview: false) }
+    }
+
+    /// Rename reconciliation waits for tracked editor operations. Finish the
+    /// title before registering a Save or Read command to avoid a circular wait.
+    private func afterNaming(_ command: @escaping @MainActor (AppEditorController) -> Void) {
+        guard let store, store.newNoteTitle != nil || session.pendingFileMove != nil else {
+            command(self)
+            return
+        }
+        let generation = controllerGeneration
+        Task { [weak self] in
+            await store.finishNewNoteTitle()
+            guard let self, generation == controllerGeneration else { return }
+            command(self)
+        }
     }
 
     /// Guarantees all pending drafts, queued session closes, and in-flight saves settle cleanly.
@@ -901,6 +882,11 @@ public final class AppEditorController {
 
     private func handleSaveCompleted(_ completion: MarkdownEditorSaveCompletion) {
         store?.passageResearch?.didSave(completion)
+        if let title = store?.newNoteTitle, title.id == completion.documentID,
+           title.revision == completion.writeResult.previousRevision, let identity = completion.writeResult.filesystemIdentity {
+            title.identity = identity
+            title.revision = completion.writeResult.revision
+        }
         if !completion.hasRemainingUnsavedChanges {
             if readerRecoverableDraftDocumentID == completion.documentID {
                 readerRecoverableDraftDocumentID = nil
@@ -1001,6 +987,10 @@ public final class AppEditorController {
     }
 
     private func returnToReader(sourceUTF16Offset: Int?, savedChange: PendingReaderJump? = nil) {
+        afterNaming { $0.startReturnToReader(sourceUTF16Offset: sourceUTF16Offset, savedChange: savedChange) }
+    }
+
+    private func startReturnToReader(sourceUTF16Offset: Int?, savedChange: PendingReaderJump?) {
         guard !isReturningToReader else { return }
 
         if !isEditing {
@@ -1216,7 +1206,6 @@ public final class AppEditorController {
     ) {
         savedComparisonJump = nil
         let closingDocID = session.documentID ?? openingDocumentID
-        newNoteUndo = nil
         let shouldCloseSession = session.isOpen || openingDocumentID != nil || pendingCloseTask.isRunning
 
         controllerGeneration &+= 1

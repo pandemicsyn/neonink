@@ -14,7 +14,6 @@ struct DocumentOpenRequest {
     var userInitiated = true
     var passage: SearchResultRowItem?
     var navigation: NavigationEntry?
-    var returningFromDraft = false
     var direction: Direction?
     var steps = 1
     var adjacent = false
@@ -117,8 +116,7 @@ extension AppStore {
         }
         let originalText = sourceEditor.text
         let editSequence = sourceEditor.session.localEditSequence
-        let writer = noteDrafts.active
-        let draft = writer?.buffer
+        let draft = noteDrafts.active?.buffer
         documentDownload = DocumentDownload(request: request, library: library, phase: .waiting)
         do {
             try await drive.download(in: library, relativePath: id.relativePath) { [weak self] in
@@ -137,12 +135,9 @@ extension AppStore {
         documentDownload = nil
         guard canDownload(library, generation: generation) else { return false }
         scanLibrary(id: library.id, forceFullHash: false)
-        // Saving an unchanged draft can remove it while the download runs.
-        // Follow the original writer's edits, even after autosave cleared
-        // the dirty flag, instead of treating the save itself as typing.
+        // An autosave can finish during the download and clear the dirty flag.
         if (sourceEditor.session.localEditSequence != editSequence && sourceEditor.text != originalText) ||
-            (noteDrafts.active != nil && noteDrafts.active !== writer) ||
-            writer?.buffer.text != draft?.text || writer?.buffer.name != draft?.name {
+            noteDrafts.active?.buffer.text != draft?.text || noteDrafts.active?.buffer.name != draft?.name {
             documentDownload = DocumentDownload(request: request, library: library, phase: .ready)
             return false
         }

@@ -614,7 +614,66 @@ extension AppStore {
         finishItemFeedback(plan.library.id)
     }
 
-    func organize(_ id: DocumentID, action: LibraryItemPlan.Action, directory: String = "", rename: Bool = false) {
+    private func moveWithReview(
+        _ id: DocumentID, in library: LibraryRecord, directory: String, rename: Bool,
+        initialTitle: NewNoteTitle?, window: NSWindow
+    ) async throws -> (impact: LinkImpact, repairs: Set<Int>, outcome: LinkImpact.MoveResult)? {
+        let command = ItemCommand(action: .move, rename: rename)
+        if let title = initialTitle {
+            // Return can beat the first scan of a new file. Never rename
+            // an unrelated file that appeared in its place.
+            await lastMonitoringTask?.value
+            await humanSaveRescanTasks[id.libraryID]?.value
+            await settleNewNoteChanges(id)
+            guard let source = latestSnapshotsByLibrary[id.libraryID]?.documents[id],
+                  source.filesystemIdentity == title.identity, source.revision == title.revision else {
+                throw ItemOperationError.changed
+            }
+        }
+        let model = MoveReview(store: self, library: library, source: id, directory: directory, rename: rename)
+        if let title = initialTitle {
+            model.stem = title.name
+            model.review(naming: title.id)
+            await model.task?.value
+        }
+        return try await model.reviewAndCommit {
+            if let title = initialTitle {
+                guard let impact = model.impact else {
+                    title.error = model.error
+                    return false
+                }
+                if impact.skippedItems.isEmpty, impact.rows.allSatisfy({ $0.kind == .unchanged }) {
+                    return true
+                }
+                guard title.allowsLinkReview else { return false }
+            }
+            return await previewMove(model, window: window, initialTitle: initialTitle)
+        } commit: { impact, repairs in
+            if let title = initialTitle {
+                guard impact.sourceRevision == title.revision,
+                      latestSnapshotsByLibrary[id.libraryID]?.documents[id]?.filesystemIdentity == title.identity else {
+                    throw ItemWarning(message: "This file changed. Check the note before renaming it.")
+                }
+            }
+            try checkReady(library, naming: repairs.isEmpty ? initialTitle?.id : nil)
+            saveImmediately()
+            let state = persistence.fileURL
+            return try await commitReviewedMove(impact.plan) { [self] openNote in
+                if initialTitle != nil, repairs.isEmpty {
+                    // Leave the editor responsive to keystrokes immediately after Return.
+                    return try await Task.detached(priority: .userInitiated) {
+                        try impact.execute(repairs, stateURL: state, openNote: openNote)
+                    }.value
+                }
+                return try await performItemWrite(window: window, command: command, name: id.fileName) {
+                    try impact.execute(repairs, stateURL: state, openNote: openNote)
+                }
+            }
+        }
+    }
+
+    func organize(_ id: DocumentID, action: LibraryItemPlan.Action, directory: String = "", rename: Bool = false,
+                  initialTitle: NewNoteTitle? = nil) {
         guard !organizingItem, creation == nil, let library = library(for: id.libraryID) else { return }
         let command = ItemCommand(action: action, rename: rename)
         let destinationFolder = directory.isEmpty ? libraryLabel(for: library.id) : directory
@@ -623,11 +682,18 @@ extension AppStore {
             showBanner(offlineBannerMessage(fileName: id.fileName, command: command, isCloudOnly: isCloudOnly), kind: .warning)
             return
         }
-        guard let window = activateItemReader(command: command, itemName: id.fileName) else { return }
+        // A title can lose focus as the user switches apps. Don't activate
+        // the workspace again just to finish an inline rename.
+        guard let window = initialTitle == nil ? activateItemReader(command: command, itemName: id.fileName) : itemReaderWindow else { return }
         itemFeedback.pendingAnnouncement = nil
         organizingItem = true
-        Task {
-            defer { organizingItem = false }
+        initialTitle?.submitting = true
+        let work = Task {
+            defer {
+                organizingItem = false
+                initialTitle?.submitting = false
+                if initialTitle != nil { sourceEditor.session.pendingFileMove = nil }
+            }
             do {
                 var name = id.fileName
                 let plan: LibraryItemPlan
@@ -638,20 +704,16 @@ extension AppStore {
                 if action == .move {
                     recovery = nil
                     guard rename || directory != id.directoryPath else { return }
-                    let model = MoveReview(store: self, library: library, source: id, directory: directory, rename: rename)
-                    let result = try await model.reviewAndCommit {
-                        await previewMove(model, window: window)
-                    } commit: { impact, repairs in
-                        try checkReady(library)
-                        saveImmediately()
-                        let state = persistence.fileURL
-                        return try await commitReviewedMove(impact.plan) { [self] openNote in
-                            try await performItemWrite(window: window, command: command, name: id.fileName) {
-                                try impact.execute(repairs, stateURL: state, openNote: openNote)
-                            }
+                    let result = try await moveWithReview(id, in: library, directory: directory, rename: rename,
+                                                          initialTitle: initialTitle, window: window)
+                    guard let result else {
+                        // Cancelling review keeps the current name. Only an
+                        // actionable inline error should leave the title open.
+                        if let initialTitle, initialTitle.error == nil, newNoteTitle === initialTitle {
+                            newNoteTitle = nil
                         }
+                        return
                     }
-                    guard let result else { return }
                     review = (result.impact, result.repairs)
                     plan = result.impact.plan
                     remaining = result.outcome.remaining
@@ -722,6 +784,7 @@ extension AppStore {
                 if action != .trash { expandDestination(libraryID: id.libraryID, directory: directory) }
                 if action == .copy { presentCopy(plan) }
                 try await reconcileItemChange(id.libraryID)
+                if initialTitle != nil { await settleNewNoteChanges(id) }
                 finishItemFeedback(id.libraryID)
                 itemFeedback.queueAnnouncement()
                 if !remaining.isEmpty {
@@ -738,6 +801,11 @@ extension AppStore {
                     }
                 }
             } catch {
+                if let title = initialTitle {
+                    title.error = itemErrorPresentation(for: error, command: command, itemName: id.fileName,
+                                                        destinationFolder: destinationFolder).informativeText
+                    return
+                }
                 showItemError(
                     error,
                     command: command,
@@ -746,6 +814,7 @@ extension AppStore {
                 )
             }
         }
+        if initialTitle != nil { sourceEditor.session.pendingFileMove = work }
     }
 
     /// Keep typing and clicks out of the reader during the commit without
@@ -819,20 +888,20 @@ extension AppStore {
         return try result.get()
     }
 
-    private func checkReady(_ original: LibraryRecord) throws {
+    private func checkReady(_ original: LibraryRecord, naming: DocumentID? = nil) throws {
         let id = original.id
         guard let live = library(for: id), live.rootPath == original.rootPath, live.rootIdentity == original.rootIdentity,
               live.exclusions == original.exclusions, live.pendingReviewReset == nil,
               latestSnapshotsByLibrary[id]?.scannedRootIdentity != nil, pendingItemScans[id] == nil, applyingItemScans[id, default: 0] == 0,
               live.rootIdentity != nil else { throw ItemOperationError.changed }
-        guard libraryRemovalBlocker(for: id) == nil,
+        guard sourceEditor.fileOperationBlocker(for: id, naming: naming) == nil,
               !(currentDocumentID?.libraryID == id && documentReview.state.operations.hasInFlightOperations), !pendingEditorSaves.keys.contains(where: { $0.libraryID == id }) else {
             throw ItemWarning(message: "Finish editing and wait for saves to complete before trying again.")
         }
     }
 
-    func checkHistory(_ plan: LibraryItemPlan) async throws {
-        try checkReady(plan.library)
+    func checkHistory(_ plan: LibraryItemPlan, naming: DocumentID? = nil) async throws {
+        try checkReady(plan.library, naming: naming)
         let id = plan.library.id
         guard let snapshot = latestSnapshotsByLibrary[id], plan.matchesSnapshot(snapshot) else { throw ItemOperationError.changed }
         try await editorDraftStore.checkDrafts(for: plan, snapshot: snapshot)

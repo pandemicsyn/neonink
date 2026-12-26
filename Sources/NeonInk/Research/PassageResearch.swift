@@ -149,7 +149,7 @@ final class PassageResearch {
 
 extension AppStore {
     var canResearchSelection: Bool {
-        guard passageResearch?.searching != true, passageResearch?.pending == nil, currentDocumentID != nil, currentDocumentID == loadedDocument?.id, noteDrafts.presented == nil else { return false }
+        guard passageResearch?.searching != true, passageResearch?.pending == nil, currentDocumentID != nil, currentDocumentID == loadedDocument?.id, noteDrafts.active == nil else { return false }
         return sourceEditor.isEditing ? sourceEditor.selection.nsRange.length > 0 : passageSelection.hasActionableSelection
     }
 
@@ -196,7 +196,7 @@ extension AppStore {
                 if currentDocumentID == document.id { showBanner("Select the passage again to start research.", kind: .warning) }
                 return
             }
-            guard previous === passageResearch, noteDrafts.presented == nil else { return }
+            guard previous === passageResearch, noteDrafts.active == nil else { return }
             useSelection(PassageResearch(document: document, visible: snapshot.visibleText, selection: range,
                                          generation: snapshot.documentGeneration, viewport: passageSelection.linkView?.visibleRect))
         }
@@ -206,7 +206,7 @@ extension AppStore {
     /// revision belonging to the surface where the passage was selected.
     /// Insertion still independently verifies the file on disk.
     private func matchesPassage(_ research: PassageResearch) -> Bool {
-        guard noteDrafts.presented == nil, currentDocumentID == research.documentID,
+        guard noteDrafts.active == nil, currentDocumentID == research.documentID,
               loadedDocument?.id == research.documentID else { return false }
         if research.generation != nil { return loadedDocument?.contentRevision == research.revision }
         return sourceEditor.isEditing && sourceEditor.session.documentID == research.documentID

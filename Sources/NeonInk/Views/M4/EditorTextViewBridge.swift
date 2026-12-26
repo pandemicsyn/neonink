@@ -62,16 +62,8 @@ public final class MarkdownSourceTextView: NSTextView {
         didSet { scheduleFocusIfAttached() }
     }
 
-    /// Keep the insertion point and Live Preview's active line intact while
-    /// AppKit moves this same text view between the draft and file scroll views.
-    fileprivate var transferringFirstResponder = false
-
     override public func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if transferringFirstResponder, let window {
-            transferringFirstResponder = false
-            if isEditable, pendingFocus != nil { window.makeFirstResponder(self) }
-        }
         scheduleFocusIfAttached()
     }
 
@@ -136,9 +128,7 @@ public final class MarkdownSourceTextView: NSTextView {
 
     override public func resignFirstResponder() -> Bool {
         let accepted = super.resignFirstResponder()
-        if accepted, !transferringFirstResponder {
-            livePreview?.selectionDidChange(focused: enclosingScrollView?.isFindBarVisible == true)
-        }
+        if accepted { livePreview?.selectionDidChange(focused: enclosingScrollView?.isFindBarVisible == true) }
         return accepted
     }
 
@@ -550,23 +540,6 @@ public final class EditorUndoController {
     var lastUndoResetRevision: Int = -1
     var lastStyleSignature: EditorTextViewBridge.StyleSignature?
 
-    /// The outgoing draft can still get a final SwiftUI update. Defer changing
-    /// identity until the new bridge is actually attached, or the old bridge
-    /// interprets that update as a document switch and erases the undo stack.
-    private var firstSave: (documentID: String, revision: Int)?
-
-    func prepareForFirstSave(documentID: String, undoResetRevision: Int) {
-        firstSave = (documentID, undoResetRevision)
-        if let textView { textView.transferringFirstResponder = textView.window?.firstResponder === textView }
-    }
-
-    fileprivate func adoptFirstSaveIfNeeded(documentID: String, undoResetRevision: Int) {
-        guard firstSave?.documentID == documentID, firstSave?.revision == undoResetRevision else { return }
-        firstSave = nil
-        lastDocumentID = documentID
-        lastUndoResetRevision = undoResetRevision
-    }
-
     /// Exact LF-normalized contiguous UTF-8 text last synchronized between `textView` and SwiftUI.
     var lastSynchronizedText: String?
     /// Monotonic count of character-editing passes observed on `textView.textStorage`.
@@ -946,7 +919,6 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         )
         coordinator.updateColumnInsets()
         if selection.location > 0 { textView.scrollRangeToVisible(textView.selectedRange()) }
-        textView.pendingFocus = initialFocus
 
         return scrollView
     }
@@ -1017,6 +989,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
 
         var lastHandledCommandID: Int
         var isApplyingProgrammaticUpdate = false
+        private var isPublishingNativeEdit = false
         var isDismantled = false
 
         private var frameObserver: NSObjectProtocol?
@@ -1076,7 +1049,6 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         ) {
             guard let textView else { return }
 
-            undoController.adoptFirstSaveIfNeeded(documentID: documentID, undoResetRevision: undoResetRevision)
             syncPresentation(themeSnapshot)
             let requiresFullReset = undoController.lastDocumentID != documentID
                 || undoController.lastUndoResetRevision != undoResetRevision
@@ -1120,8 +1092,10 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             let isDocumentSwitch = undoController.lastDocumentID != documentID
             let isExplicitUndoReset = undoController.lastUndoResetRevision != undoResetRevision
 
-            // Never clobber an active IME composition unless switching documents or resetting explicitly.
-            if textView.hasMarkedText() && !isDocumentSwitch && !isExplicitUndoReset {
+            // SwiftUI can reenter updateNSView from a text or selection binding
+            // setter with the previous value. Don't undo the keystroke AppKit
+            // is still delivering. Explicit replacements still take priority.
+            if (isPublishingNativeEdit || textView.hasMarkedText()) && !isDocumentSwitch && !isExplicitUndoReset {
                 return
             }
 
@@ -1293,11 +1267,13 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         }
 
         func syncTextAndSelectionToParentIfNeeded() {
-            guard !isApplyingProgrammaticUpdate,
+            guard !isApplyingProgrammaticUpdate, !isPublishingNativeEdit,
                   let textView,
                   !textView.hasMarkedText() else {
                 return
             }
+            isPublishingNativeEdit = true
+            defer { isPublishingNativeEdit = false }
 
             let updatedSelection = EditorSelection(textView.selectedRange())
 
@@ -1332,7 +1308,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
                 let reveal = textView.window?.firstResponder === textView || textView.enclosingScrollView?.isFindBarVisible == true
                 textView.livePreview?.selectionDidChange(focused: reveal)
             }
-            guard !isApplyingProgrammaticUpdate,
+            guard !isApplyingProgrammaticUpdate, !isPublishingNativeEdit,
                   !editorUndoManager.isUndoing,
                   !editorUndoManager.isRedoing,
                   let textView,
@@ -1341,6 +1317,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             }
             let updatedSelection = EditorSelection(textView.selectedRange())
             if parent.selection != updatedSelection {
+                isPublishingNativeEdit = true
+                defer { isPublishingNativeEdit = false }
                 parent.selection = updatedSelection
             }
         }
