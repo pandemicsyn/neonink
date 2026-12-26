@@ -24,7 +24,7 @@ PORTABLE_PREFIXES = (
 SCRIPT_TEST_PREFIXES = ("script/", ".githooks/", "installer/")
 SCRIPT_TEST_CMD = ("python3", "-B", "-m", "unittest", "discover", "-s", "script")
 PORTABILITY_TEST_CMD = ("python3", "-B", "-m", "unittest", "script/test_portability.py")
-SKIP_VALUES = frozenset({"1", "true", "yes"})
+TRUE_VALUES = frozenset({"1", "true", "yes"})
 # Git sets these inside hooks; strip them for child build/test subprocesses so
 # tests that run `git` in temporary repositories stay isolated from this commit.
 GIT_HOOK_ENV_VARS = frozenset(
@@ -157,7 +157,7 @@ def plan_for_entries(entries: list[StagedEntry]) -> HookPlan:
 
 
 def clean_child_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k not in GIT_HOOK_ENV_VARS}
+    return {k: v for k, v in os.environ.items() if k not in GIT_HOOK_ENV_VARS and k != "NEONINK_VERIFY_COMMIT"}
 
 
 def run_command(cmd: tuple[str, ...], root: Path, reason: str) -> int:
@@ -221,6 +221,30 @@ def has_relevant_unstaged_edits(unstaged: list[str], plan: HookPlan) -> bool:
     return False
 
 
+def staged_tree(root: Path) -> bytes:
+    # Use Git's active index here, including temporary indexes for partial commits.
+    subprocess.run(["git", "diff", "--quiet", "--"], cwd=root, check=True)
+    if subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=root):
+        raise ValueError("untracked files")
+    return subprocess.check_output(["git", "write-tree"], cwd=root)
+
+
+def verify_commit(root: Path) -> int:
+    try:
+        before = staged_tree(root)
+        rc = run_command((str(root / "script/verify"),), root, "Verifying the full PR before commit")
+        if rc:
+            return rc
+        if staged_tree(root) != before:
+            print("pre-commit: the index changed during verification. Check git status and retry.", file=sys.stderr)
+            return 1
+    except (subprocess.CalledProcessError, ValueError, OSError):
+        print("pre-commit: full verification needs a fully staged tree. Check git status and retry.", file=sys.stderr)
+        return 1
+    print("pre-commit: script/verify passed for the staged tree.", flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None, root: Path = ROOT, platform: str | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="script/pre-commit",
@@ -234,7 +258,13 @@ def main(argv: list[str] | None = None, root: Path = ROOT, platform: str | None 
     args = parser.parse_args(argv)
     plat = sys.platform if platform is None else platform
 
-    if os.environ.get("NEONINK_SKIP_PRE_COMMIT", "").strip().lower() in SKIP_VALUES:
+    if os.environ.get("NEONINK_VERIFY_COMMIT", "").strip().lower() in TRUE_VALUES:
+        if args.dry_run:
+            print("plan: run script/verify once with a fully staged tree")
+            return 0
+        return verify_commit(root)
+
+    if os.environ.get("NEONINK_SKIP_PRE_COMMIT", "").strip().lower() in TRUE_VALUES:
         print("pre-commit: skipped (NEONINK_SKIP_PRE_COMMIT is set)", flush=True)
         return 0
 

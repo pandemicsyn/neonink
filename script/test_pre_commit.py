@@ -304,6 +304,51 @@ class PreCommitRunnerTests(unittest.TestCase):
 
 
 class PreCommitGitIntegrationTests(unittest.TestCase):
+    def test_verify_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            env = {k: v for k, v in os.environ.items() if k not in pre_commit.GIT_HOOK_ENV_VARS}
+            env["NEONINK_VERIFY_COMMIT"] = "1"
+
+            def git(*args):
+                subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+
+            def hook():
+                return subprocess.run([repo / "script/pre-commit"], cwd=repo, env=env, capture_output=True, text=True)
+
+            git("init")
+            (repo / "script").mkdir()
+            shutil.copy2(SCRIPT, repo / "script/pre-commit")
+            verify = repo / "script/verify"
+            log = repo / ".git/runs"
+            verify.write_text('#!/bin/sh\ntest -z "$NEONINK_VERIFY_COMMIT" || exit 9\necho run >> .git/runs\n')
+            verify.chmod(0o755)
+            git("add", "script")
+            git("-c", "core.hooksPath=script", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                "commit", "--no-gpg-sign", "-m", "verify staged tree")
+            self.assertEqual(log.read_text(), "run\n")
+            extra = repo / "New.swift"
+            extra.write_text("new")
+            self.assertNotEqual(hook().returncode, 0)
+            git("add", "New.swift")
+            extra.write_text("unstaged")
+            self.assertNotEqual(hook().returncode, 0)
+            self.assertEqual(log.read_text(), "run\n")
+            verify.write_text("#!/bin/sh\nexit 7\n")
+            git("add", ".")
+            for value in ("1", " true ", "YES"):
+                env["NEONINK_VERIFY_COMMIT"] = value
+                self.assertEqual(hook().returncode, 7)
+            verify.write_text("#!/bin/sh\necho changed > New.swift\n")
+            git("add", ".")
+            self.assertNotEqual(hook().returncode, 0)
+
+            verify.write_text("#!/bin/sh\necho restaged > New.swift\ngit add New.swift\n")
+            git("add", ".")
+            changed = hook()
+            self.assertNotEqual(changed.returncode, 0)
+            self.assertIn("the index changed", changed.stderr)
+
     def test_real_git_hook_flow_with_partial_and_unstaged_edits(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
