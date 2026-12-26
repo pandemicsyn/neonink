@@ -125,9 +125,9 @@ final class ReaderRenderFreshnessTests: XCTestCase {
             documentFormat: loaded.format,
             isSourceMode: isSourceMode,
             themeSnapshot: store.activeThemeSnapshot,
-            findMatches: store.findMatches,
-            activeFindMatchIndex: store.currentFindMatchIndex,
-            findRevision: store.findRevision,
+            findMatches: store.find.matches,
+            activeFindMatchIndex: store.find.currentIndex,
+            findRevision: store.find.revision,
             scrollTarget: store.pendingScrollTarget,
             scrollRequestRevision: store.scrollRequestRevision,
             passageSelectionController: store.passageSelection,
@@ -149,61 +149,61 @@ final class ReaderRenderFreshnessTests: XCTestCase {
         store.openDocument(DocumentID(libraryID: library.id, relativePath: "find.md"), recordHistory: false, userInitiated: false)
         await flushDocumentWork(store)
         store.openFind()
-        store.updateFindQuery("ordinary")
-        let obsolete = try XCTUnwrap(store.findTask)
-        store.updateFindQuery("cafe")
+        store.find.updateQuery("ordinary")
+        let obsolete = try XCTUnwrap(store.find.task)
+        store.find.updateQuery("cafe")
         XCTAssertTrue(obsolete.isCancelled)
-        XCTAssertTrue(store.findMatches.isEmpty)
-        XCTAssertTrue(store.canNavigateFind)
+        XCTAssertTrue(store.find.matches.isEmpty)
+        XCTAssertTrue(store.find.canNavigate)
         store.pendingScrollTarget = .characterOffset(24)
         store.scrollRequestRevision += 1
-        store.previousFindMatch()
-        await store.findTask?.value
+        store.find.previous()
+        await store.find.task?.value
         await obsolete.value
-        XCTAssertEqual(store.findMatches.count, 3)
-        XCTAssertEqual(store.currentFindMatchIndex, 2)
-        XCTAssertEqual(store.pendingScrollTarget, .range(try XCTUnwrap(store.findMatches.last)))
-        let revision = store.findRevision
-        store.nextFindMatch()
-        XCTAssertEqual(store.findRevision, revision)
-        XCTAssertEqual(store.currentFindMatchIndex, 0)
-        XCTAssertEqual(store.pendingScrollTarget, .range(try XCTUnwrap(store.findMatches.first)))
+        XCTAssertEqual(store.find.matches.count, 3)
+        XCTAssertEqual(store.find.currentIndex, 2)
+        XCTAssertEqual(store.pendingScrollTarget, .range(try XCTUnwrap(store.find.matches.last)))
+        let revision = store.find.revision
+        store.find.next()
+        XCTAssertEqual(store.find.revision, revision)
+        XCTAssertEqual(store.find.currentIndex, 0)
+        XCTAssertEqual(store.pendingScrollTarget, .range(try XCTUnwrap(store.find.matches.first)))
 
-        store.previousFindMatch()
+        store.find.previous()
         store.reRenderPreservingAnchor(contentWidth: 461)
         await store.renderTask?.value
-        XCTAssertEqual(store.findRevision, revision)
-        XCTAssertEqual(store.currentFindMatchIndex, 2)
+        XCTAssertEqual(store.find.revision, revision)
+        XCTAssertEqual(store.find.currentIndex, 2)
 
-        store.toggleFindCaseSensitive()
+        store.find.toggleCaseSensitive()
         store.pendingScrollTarget = .characterOffset(42)
         store.scrollRequestRevision += 1
-        await store.findTask?.value
-        XCTAssertEqual(store.findMatches.count, 1)
+        await store.find.task?.value
+        XCTAssertEqual(store.find.matches.count, 1)
         XCTAssertEqual(store.pendingScrollTarget, .characterOffset(42))
 
-        store.updateFindQuery("# Café")
-        let formatted = try XCTUnwrap(store.findTask)
+        store.find.updateQuery("# Café")
+        let formatted = try XCTUnwrap(store.find.task)
         XCTAssertTrue(store.setShowSourceView(true))
-        await store.findTask?.value
+        await store.find.task?.value
         await formatted.value
         XCTAssertTrue(formatted.isCancelled)
-        XCTAssertEqual(store.findMatches, [NSRange(location: 0, length: 6)])
+        XCTAssertEqual(store.find.matches, [NSRange(location: 0, length: 6)])
 
-        store.updateFindQuery("ordinary")
-        let closing = try XCTUnwrap(store.findTask)
-        store.closeFind()
+        store.find.updateQuery("ordinary")
+        let closing = try XCTUnwrap(store.find.task)
+        store.find.close()
         await closing.value
         XCTAssertTrue(closing.isCancelled)
-        XCTAssertFalse(store.canNavigateFind)
+        XCTAssertFalse(store.find.canNavigate)
         XCTAssertNil(store.pendingScrollTarget)
 
         store.openFind()
-        let replaced = try XCTUnwrap(store.findTask)
+        let replaced = try XCTUnwrap(store.find.task)
         store.loadedDocument = nil
         await replaced.value
         XCTAssertTrue(replaced.isCancelled)
-        XCTAssertFalse(store.canNavigateFind)
+        XCTAssertFalse(store.find.canNavigate)
     }
 
     func testPendingFindAcrossPassiveReflowRespectsLatestNavigation() async throws {
@@ -221,15 +221,15 @@ final class ReaderRenderFreshnessTests: XCTestCase {
 
         for superseded in [false, true] {
             let gate = AsyncStream<Void>.makeStream()
-            store.runReaderFind = { search in
+            store.find.runSearch = { search in
                 for await _ in gate.stream {}
                 return await search.backgroundMatches()
             }
-            store.updateFindQuery("needle")
-            let pending = try XCTUnwrap(store.findTask)
+            store.find.updateQuery("needle")
+            let pending = try XCTUnwrap(store.find.task)
             store.pendingScrollTarget = .characterOffset(42)
             store.scrollRequestRevision += 1
-            store.nextFindMatch()
+            store.find.next()
             store.reRenderPreservingAnchor(contentWidth: superseded ? 560 : 460)
             if superseded {
                 store.pendingScrollTarget = .characterOffset(73)
@@ -241,21 +241,21 @@ final class ReaderRenderFreshnessTests: XCTestCase {
             XCTAssertFalse(pending.isCancelled)
             gate.continuation.finish()
             await pending.value
-            XCTAssertEqual(store.currentFindMatchIndex, 1)
-            let last = try XCTUnwrap(store.findMatches.last)
+            XCTAssertEqual(store.find.currentIndex, 1)
+            let last = try XCTUnwrap(store.find.matches.last)
             XCTAssertEqual(store.pendingScrollTarget, superseded ? .characterOffset(73) : .range(last))
         }
 
-        store.updateFindQuery("missing")
-        await store.findTask?.value
-        XCTAssertTrue(store.findMatches.isEmpty)
-        store.runReaderFind = { _ in
+        store.find.updateQuery("missing")
+        await store.find.task?.value
+        XCTAssertTrue(store.find.matches.isEmpty)
+        store.find.runSearch = { _ in
             XCTFail("A passive reflow must reuse an empty result set")
             return []
         }
         store.reRenderPreservingAnchor(contentWidth: 490)
         await store.renderTask?.value
-        await store.findTask?.value
+        await store.find.task?.value
     }
 
     func testFindUsesUTF16AndNonOverlappingRanges() {
@@ -596,7 +596,7 @@ final class ReaderRenderFreshnessTests: XCTestCase {
         XCTAssertTrue(store.passageSelection.hasActionableSelection)
 
         // Complete same-revision theme reflow and apply updated renderedDocument.
-        store.systemColorScheme = .dark
+        store.themes.systemColorScheme = .dark
         store.reRenderPreservingAnchor()
         await store.renderTask?.value
         await store.documentReview.waitForPendingTasks()

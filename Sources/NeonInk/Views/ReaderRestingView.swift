@@ -108,8 +108,8 @@ extension AppStore {
             }
         case .recentlyChanged:
             let state = RecentlyChangedPresentation.emptyState(
-                libraries: searchLibraryOptions, scope: recentlyChangedScope, visibleItems: recentFeed,
-                scanningLibraryIDs: scanningLibraryIDs, isLoading: isLoadingRecentlyChanged,
+                libraries: searchLibraryOptions, scope: recentChanges.scope, visibleItems: recentFeed,
+                scanningLibraryIDs: scanningLibraryIDs, isLoading: recentChanges.isLoading,
                 showOnlyChangesSinceReading: showOnlyChangesSinceReading
             )
             switch state {

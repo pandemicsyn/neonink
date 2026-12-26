@@ -467,7 +467,7 @@ final class ReviewVisibilityTests: XCTestCase {
         XCTAssertTrue(window.makeFirstResponder(reader))
         coordinator.showPane(.recentlyChanged, in: store)
         let ready = await fixture.waitUntil {
-            coordinator.requestedPaneFocus == nil && store.visibleRecentlyChangedItems.count == 2
+            coordinator.requestedPaneFocus == nil && store.recentChanges.visibleItems.count == 2
         }
         XCTAssertTrue(ready)
         await fixture.settleUI()
@@ -483,9 +483,9 @@ final class ReviewVisibilityTests: XCTestCase {
             to: fixture.libraryDir.appendingPathComponent("other-renamed.md")
         )
         _ = try await reconcileLibrary(fixture.library, into: store, previousSnapshot: fixture.initialSnapshot)
-        await store.recentlyChangedRefreshTask?.value
+        await store.recentChanges.refreshTask?.value
         await fixture.settleUI()
-        XCTAssertTrue(store.visibleRecentlyChangedItems.contains { $0.relativePath == "other-renamed.md" })
+        XCTAssertTrue(store.recentChanges.visibleItems.contains { $0.relativePath == "other-renamed.md" })
         try window.sendPaneKey("\r", 36)
         await store.loadTask?.value
         XCTAssertEqual(store.currentDocumentID?.relativePath, "other-renamed.md")

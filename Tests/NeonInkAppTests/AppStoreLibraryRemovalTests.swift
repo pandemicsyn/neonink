@@ -323,7 +323,7 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
         store.selectedSidebar = .folder(libraryID: libB.id, relativePath: "docs")
         store.searchScope = .library(libB.id)
         store.reviewInboxScope = .library(libB.id)
-        store.recentlyChangedScope = .library(libB.id)
+        store.recentChanges.scope = .library(libB.id)
         store.exclusionsEditorLibrary = libB
 
         // Remove libB -> all selections pointing at libB must reset immediately.
@@ -331,7 +331,7 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
         XCTAssertEqual(store.selectedSidebar, .allLibraries)
         XCTAssertEqual(store.searchScope, .allLibraries)
         XCTAssertEqual(store.reviewInboxScope, .allLibraries)
-        XCTAssertEqual(store.recentlyChangedScope, .allLibraries)
+        XCTAssertEqual(store.recentChanges.scope, .allLibraries)
         XCTAssertNil(store.exclusionsEditorLibrary)
         XCTAssertNil(store.currentDocumentID)
         XCTAssertNil(store.loadedDocument)
@@ -345,14 +345,14 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
         store.selectedSidebar = .library(libA.id)
         store.searchScope = .library(libA.id)
         store.reviewInboxScope = .library(libA.id)
-        store.recentlyChangedScope = .library(libA.id)
+        store.recentChanges.scope = .library(libA.id)
         store.exclusionsEditorLibrary = libA
 
         store.removeLibrary(id: libC.id)
         XCTAssertEqual(store.selectedSidebar, .library(libA.id))
         XCTAssertEqual(store.searchScope, .library(libA.id))
         XCTAssertEqual(store.reviewInboxScope, .library(libA.id))
-        XCTAssertEqual(store.recentlyChangedScope, .library(libA.id))
+        XCTAssertEqual(store.recentChanges.scope, .library(libA.id))
         XCTAssertEqual(store.exclusionsEditorLibrary?.id, libA.id)
         XCTAssertEqual(store.currentDocumentID, docAID)
         await store.lastRemoveLibraryTask?.value

@@ -58,7 +58,7 @@ final class CreationWindowTests: XCTestCase {
                 try await settle(host) { scroll.bounds.height < baseline - 12 }
                 XCTAssertTrue(store.noteDrafts.active === draft)
                 XCTAssertTrue(window.firstResponder === editor)
-                store.dismissBanner()
+                store.banners.dismissBanner()
                 try await settle(host) { abs(scroll.bounds.height - baseline) < 1 }
             }
         }

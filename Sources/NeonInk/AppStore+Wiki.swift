@@ -156,14 +156,12 @@ extension AppStore {
                 showBanner(Self.missingHeadingMessage(heading, hasOutline: !headings.isEmpty), kind: .warning)
                 return
             }
-            backHistory.append(navigationEntry(id))
-            forwardHistory.removeAll()
+            history.record(navigationEntry(id))
             let selection = EditorSelection(location: entry.utf16Range.location)
             sourceEditor.selection = selection
             sourceEditor.readingPosition.reveal(selection)
         } else if let match = renderedDocument?.heading(forSlug: heading) {
-            backHistory.append(navigationEntry(id))
-            forwardHistory.removeAll()
+            history.record(navigationEntry(id))
             jumpToHeading(match.outline)
         } else {
             showBanner(Self.missingHeadingMessage(heading, hasOutline: !(renderedDocument?.headings.isEmpty ?? true)), kind: .warning)

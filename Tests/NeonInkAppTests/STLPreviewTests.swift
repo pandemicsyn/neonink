@@ -147,7 +147,7 @@ final class STLPreviewTests: XCTestCase {
         XCTAssertEqual(store.statusBanner?.kind, .warning)
         XCTAssertEqual(store.currentDocumentID, docID)
 
-        store.dismissBanner()
+        store.banners.dismissBanner()
         store.handleLinkTap(rawHref: "file:///tmp/part.stl")
         XCTAssertNil(store.activeSTLPreview)
         XCTAssertEqual(store.statusBanner?.kind, .warning)

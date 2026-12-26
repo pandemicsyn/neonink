@@ -601,32 +601,32 @@ final class RecentlyChangedTests: XCTestCase {
 
         // Baseline scan while Recently Changed is hidden must not sort or populate Inbox.
         XCTAssertTrue(store.reviewInboxEntries.isEmpty)
-        XCTAssertEqual(store.recentlyChangedRebuildCount, 0)
+        XCTAssertEqual(store.recentChanges.rebuildCount, 0)
 
         // Switching to Recently Changed builds once, then scope switches filter cached snapshot without re-sorting.
         store.selectRecentlyChanged()
         XCTAssertEqual(store.middlePane, .recentlyChanged)
         XCTAssertTrue(store.isRecentlyChangedSelected)
         XCTAssertEqual(
-            store.visibleRecentlyChangedItems.map(\.documentID),
+            store.recentChanges.visibleItems.map(\.documentID),
             [docBLatest, docBReport, docA]
         )
-        XCTAssertEqual(store.recentlyChangedDuplicateFileNames, ["readme.md"])
+        XCTAssertEqual(store.recentChanges.duplicateFileNames, ["readme.md"])
 
-        let rebuildCountAfterOpen = store.recentlyChangedRebuildCount
+        let rebuildCountAfterOpen = store.recentChanges.rebuildCount
         XCTAssertEqual(rebuildCountAfterOpen, 1)
 
         store.updateRecentlyChangedScope(.library(libB.id))
-        XCTAssertEqual(store.visibleRecentlyChangedItems.map(\.documentID), [docBLatest, docBReport])
-        XCTAssertTrue(store.recentlyChangedDuplicateFileNames.isEmpty)
-        XCTAssertEqual(store.recentlyChangedRebuildCount, rebuildCountAfterOpen, "Scope switch must filter without re-sorting.")
+        XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docBLatest, docBReport])
+        XCTAssertTrue(store.recentChanges.duplicateFileNames.isEmpty)
+        XCTAssertEqual(store.recentChanges.rebuildCount, rebuildCountAfterOpen, "Scope switch must filter without re-sorting.")
 
         store.updateRecentlyChangedScope(.allLibraries)
-        XCTAssertEqual(store.visibleRecentlyChangedItems.map(\.documentID), [docBLatest, docBReport, docA])
-        XCTAssertEqual(store.recentlyChangedRebuildCount, rebuildCountAfterOpen, "Returning to All Libraries must not re-sort.")
+        XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docBLatest, docBReport, docA])
+        XCTAssertEqual(store.recentChanges.rebuildCount, rebuildCountAfterOpen, "Returning to All Libraries must not re-sort.")
 
         // Selecting a row opens reader normally and preserves the Recently Changed pane.
-        let firstItem = try XCTUnwrap(store.visibleRecentlyChangedItems.first)
+        let firstItem = try XCTUnwrap(store.recentChanges.visibleItems.first)
         store.openRecentlyChangedItem(firstItem)
         await flushDocumentWork(store)
 
@@ -643,24 +643,24 @@ final class RecentlyChangedTests: XCTestCase {
         // Renaming a library updates library context in Recently Changed rows.
         store.renameLibrary(id: libA.id, to: "Personal Notes")
         XCTAssertEqual(
-            store.visibleRecentlyChangedItems.first(where: { $0.documentID == docA })?.libraryName,
+            store.recentChanges.visibleItems.first(where: { $0.documentID == docA })?.libraryName,
             "Personal Notes"
         )
 
         // Going offline removes that library's rows immediately from Recently Changed.
         store.offlineLibraryIDs.insert(libB.id)
         store.rebuildRecentlyChangedItems()
-        XCTAssertEqual(store.visibleRecentlyChangedItems.map(\.documentID), [docA])
+        XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docA])
 
         // Re-applying snapshot brings it back online cleanly.
         await store.applySuccessfulSnapshot(snapB, reconciliation: nil, isInitialBaseline: false)
-        XCTAssertEqual(store.visibleRecentlyChangedItems.map(\.documentID), [docBLatest, docBReport, docA])
+        XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docBLatest, docBReport, docA])
 
         // Removing a scoped library resets scope to All Libraries and drops its rows.
         store.updateRecentlyChangedScope(.library(libB.id))
         store.removeLibrary(id: libB.id)
-        XCTAssertEqual(store.recentlyChangedScope, .allLibraries)
-        XCTAssertEqual(store.visibleRecentlyChangedItems.map(\.documentID), [docA])
+        XCTAssertEqual(store.recentChanges.scope, .allLibraries)
+        XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docA])
         XCTAssertEqual(store.middlePane, .recentlyChanged)
         await store.lastRemoveLibraryTask?.value
 
@@ -710,34 +710,34 @@ final class RecentlyChangedTests: XCTestCase {
         store.updateRecentlyChangedScope(.allLibraries)
 
         XCTAssertEqual(store.middlePane, .documents)
-        XCTAssertEqual(store.recentlyChangedRebuildCount, 0)
-        XCTAssertNil(store.recentlyChangedRefreshTask)
-        XCTAssertFalse(store.isLoadingRecentlyChanged)
+        XCTAssertEqual(store.recentChanges.rebuildCount, 0)
+        XCTAssertNil(store.recentChanges.refreshTask)
+        XCTAssertFalse(store.recentChanges.isLoading)
 
         // Becoming visible sorts once with all accumulated state.
         store.selectRecentlyChanged()
-        XCTAssertEqual(store.recentlyChangedRebuildCount, 1)
-        XCTAssertEqual(store.visibleRecentlyChangedItems.map(\.documentID), [docB, docA])
+        XCTAssertEqual(store.recentChanges.rebuildCount, 1)
+        XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docB, docA])
         XCTAssertEqual(
-            store.visibleRecentlyChangedItems.first(where: { $0.documentID == docA })?.libraryName,
+            store.recentChanges.visibleItems.first(where: { $0.documentID == docA })?.libraryName,
             "Personal Notes"
         )
 
         // Hiding and re-showing without invalidation reuses cache without re-sorting.
         store.middlePane = .documents
         store.selectRecentlyChanged()
-        XCTAssertEqual(store.recentlyChangedRebuildCount, 1)
+        XCTAssertEqual(store.recentChanges.rebuildCount, 1)
 
         // Updating while hidden invalidates lazily without sorting until reopened.
         store.middlePane = .documents
         _ = try writeUTF8("# Note A Updated\n", to: "a.md", in: rootA, modifiedAt: t3)
         let updatedSnapA = try await scanSnapshot(for: libA)
         await store.applySuccessfulSnapshot(updatedSnapA, reconciliation: nil, isInitialBaseline: false)
-        XCTAssertEqual(store.recentlyChangedRebuildCount, 1)
+        XCTAssertEqual(store.recentChanges.rebuildCount, 1)
 
         store.selectRecentlyChanged()
-        XCTAssertEqual(store.recentlyChangedRebuildCount, 2)
-        XCTAssertEqual(store.visibleRecentlyChangedItems.map(\.documentID), [docA, docB])
+        XCTAssertEqual(store.recentChanges.rebuildCount, 2)
+        XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docA, docB])
     }
 
     func testActiveLargeListRefreshesOffMainShowsLoadingWithoutEmptyFlashAndPreservesScopeChangeDuringLoad() async throws {
@@ -768,9 +768,9 @@ final class RecentlyChangedTests: XCTestCase {
         defer { store.shutdownMonitoring() }
 
         let gate = RecentlyChangedAsyncBuildGate()
-        store.recentlyChangedSyncBuildThreshold = 0
-        store.recentlyChangedBurstCoalesceDuration = .zero
-        store.recentlyChangedAsyncBuilder = { inputs in
+        store.recentChanges.syncBuildThreshold = 0
+        store.recentChanges.burstCoalesceDuration = .zero
+        store.recentChanges.asyncBuilder = { inputs in
             await gate.enqueue(inputs: inputs)
         }
 
@@ -781,19 +781,19 @@ final class RecentlyChangedTests: XCTestCase {
 
         let initialRequests = await gate.requestCount()
         XCTAssertEqual(initialRequests, 0)
-        XCTAssertEqual(store.recentlyChangedRebuildCount, 0)
+        XCTAssertEqual(store.recentChanges.rebuildCount, 0)
 
         // Opening Recently Changed synchronously enters loading state so UI never flashes `.noDocuments`.
         store.selectRecentlyChanged()
-        XCTAssertTrue(store.isLoadingRecentlyChanged)
-        XCTAssertTrue(store.visibleRecentlyChangedItems.isEmpty)
+        XCTAssertTrue(store.recentChanges.isLoading)
+        XCTAssertTrue(store.recentChanges.visibleItems.isEmpty)
         XCTAssertEqual(
             RecentlyChangedPresentation.emptyState(
                 libraries: store.searchLibraryOptions,
-                scope: store.recentlyChangedScope,
-                visibleItems: store.visibleRecentlyChangedItems,
+                scope: store.recentChanges.scope,
+                visibleItems: store.recentChanges.visibleItems,
                 scanningLibraryIDs: store.scanningLibraryIDs,
-                isLoading: store.isLoadingRecentlyChanged
+                isLoading: store.recentChanges.isLoading
             ),
             .loading
         )
@@ -804,29 +804,29 @@ final class RecentlyChangedTests: XCTestCase {
         store.updateRecentlyChangedScope(.library(libB.id))
 
         await gate.finishBuilt(index: 0)
-        await store.recentlyChangedRefreshTask?.value
+        await store.recentChanges.refreshTask?.value
 
-        XCTAssertFalse(store.isLoadingRecentlyChanged)
-        XCTAssertEqual(store.recentlyChangedRebuildCount, 1)
-        XCTAssertEqual(store.recentlyChangedScope, .library(libB.id))
-        XCTAssertEqual(store.visibleRecentlyChangedItems.map(\.documentID), [docBReadme, docBGuide])
-        XCTAssertTrue(store.recentlyChangedDuplicateFileNames.isEmpty)
+        XCTAssertFalse(store.recentChanges.isLoading)
+        XCTAssertEqual(store.recentChanges.rebuildCount, 1)
+        XCTAssertEqual(store.recentChanges.scope, .library(libB.id))
+        XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docBReadme, docBGuide])
+        XCTAssertTrue(store.recentChanges.duplicateFileNames.isEmpty)
 
         // Broadening back to All Libraries uses the cached snapshot with zero re-sorting.
         store.updateRecentlyChangedScope(.allLibraries)
-        XCTAssertEqual(store.visibleRecentlyChangedItems.map(\.documentID), [docBReadme, docBGuide, docA])
-        XCTAssertEqual(store.recentlyChangedDuplicateFileNames, ["readme.md"])
-        XCTAssertEqual(store.recentlyChangedRebuildCount, 1)
+        XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docBReadme, docBGuide, docA])
+        XCTAssertEqual(store.recentChanges.duplicateFileNames, ["readme.md"])
+        XCTAssertEqual(store.recentChanges.rebuildCount, 1)
 
         // Default Task.detached off-main path also completes cleanly.
-        store.recentlyChangedAsyncBuilder = nil
+        store.recentChanges.asyncBuilder = nil
         store.renameLibrary(id: libA.id, to: "Field Notes")
-        XCTAssertTrue(store.isLoadingRecentlyChanged)
-        await store.recentlyChangedRefreshTask?.value
-        XCTAssertFalse(store.isLoadingRecentlyChanged)
-        XCTAssertEqual(store.recentlyChangedRebuildCount, 2)
+        XCTAssertTrue(store.recentChanges.isLoading)
+        await store.recentChanges.refreshTask?.value
+        XCTAssertFalse(store.recentChanges.isLoading)
+        XCTAssertEqual(store.recentChanges.rebuildCount, 2)
         XCTAssertEqual(
-            store.visibleRecentlyChangedItems.first(where: { $0.documentID == docA })?.libraryName,
+            store.recentChanges.visibleItems.first(where: { $0.documentID == docA })?.libraryName,
             "Field Notes"
         )
     }
@@ -857,9 +857,9 @@ final class RecentlyChangedTests: XCTestCase {
         defer { store.shutdownMonitoring() }
 
         let gate = RecentlyChangedAsyncBuildGate()
-        store.recentlyChangedSyncBuildThreshold = 0
-        store.recentlyChangedBurstCoalesceDuration = .milliseconds(20)
-        store.recentlyChangedAsyncBuilder = { inputs in
+        store.recentChanges.syncBuildThreshold = 0
+        store.recentChanges.burstCoalesceDuration = .milliseconds(20)
+        store.recentChanges.asyncBuilder = { inputs in
             await gate.enqueue(inputs: inputs)
         }
 
@@ -872,8 +872,8 @@ final class RecentlyChangedTests: XCTestCase {
         store.selectRecentlyChanged()
         await gate.waitForRequestCount(1)
         await gate.finishBuilt(index: 0)
-        await store.recentlyChangedRefreshTask?.value
-        XCTAssertEqual(store.visibleRecentlyChangedItems.map(\.documentID), [docB, docA])
+        await store.recentChanges.refreshTask?.value
+        XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docB, docA])
 
         // Rapid synchronous burst of 3 mutations coalesces into a single off-main build (request 1).
         store.renameLibrary(id: libA.id, to: "Notes v1")
@@ -887,8 +887,8 @@ final class RecentlyChangedTests: XCTestCase {
         XCTAssertEqual(burstInputs.first(where: { $0.libraryID == libA.id })?.displayName, "Notes v3")
 
         // Keep request 1 paused and supersede it with a newer snapshot + scope switch (request 2).
-        let supersededTask = store.recentlyChangedRefreshTask
-        store.recentlyChangedBurstCoalesceDuration = .zero
+        let supersededTask = store.recentChanges.refreshTask
+        store.recentChanges.burstCoalesceDuration = .zero
         _ = try writeUTF8("# Note A Latest\n", to: "a.md", in: rootA, modifiedAt: t3)
         let snapALatest = try await scanSnapshot(for: libA)
         await store.applySuccessfulSnapshot(snapALatest, reconciliation: nil, isInitialBaseline: false)
@@ -898,23 +898,23 @@ final class RecentlyChangedTests: XCTestCase {
 
         // Finish the newer request 2 first.
         await gate.finishBuilt(index: 2)
-        await store.recentlyChangedRefreshTask?.value
+        await store.recentChanges.refreshTask?.value
 
-        XCTAssertFalse(store.isLoadingRecentlyChanged)
-        XCTAssertEqual(store.recentlyChangedScope, .library(libA.id))
-        XCTAssertEqual(store.visibleRecentlyChangedItems.map(\.documentID), [docA])
-        let rebuildCountAfterLatest = store.recentlyChangedRebuildCount
+        XCTAssertFalse(store.recentChanges.isLoading)
+        XCTAssertEqual(store.recentChanges.scope, .library(libA.id))
+        XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docA])
+        let rebuildCountAfterLatest = store.recentChanges.rebuildCount
 
         // Deliver superseded request 1 late — must not replace current scope or results.
         let staleSnapshot = RecentlyChangedPresentation.buildSnapshot(from: burstInputs)
         await gate.finish(index: 1, with: staleSnapshot)
         await supersededTask?.value
 
-        XCTAssertEqual(store.recentlyChangedScope, .library(libA.id))
-        XCTAssertEqual(store.visibleRecentlyChangedItems.map(\.documentID), [docA])
-        XCTAssertEqual(store.recentlyChangedItems.map(\.documentID), [docA, docB])
-        XCTAssertEqual(store.recentlyChangedRebuildCount, rebuildCountAfterLatest)
-        XCTAssertFalse(store.isLoadingRecentlyChanged)
+        XCTAssertEqual(store.recentChanges.scope, .library(libA.id))
+        XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docA])
+        XCTAssertEqual(store.recentChanges.items.map(\.documentID), [docA, docB])
+        XCTAssertEqual(store.recentChanges.rebuildCount, rebuildCountAfterLatest)
+        XCTAssertFalse(store.recentChanges.isLoading)
     }
 
     func testLateResultAfterLibraryRemovedOfflineOrPaneHiddenNeverSurfacesStaleEntries() async throws {
@@ -941,9 +941,9 @@ final class RecentlyChangedTests: XCTestCase {
         defer { store.shutdownMonitoring() }
 
         let gate = RecentlyChangedAsyncBuildGate()
-        store.recentlyChangedSyncBuildThreshold = 0
-        store.recentlyChangedBurstCoalesceDuration = .zero
-        store.recentlyChangedAsyncBuilder = { inputs in
+        store.recentChanges.syncBuildThreshold = 0
+        store.recentChanges.burstCoalesceDuration = .zero
+        store.recentChanges.asyncBuilder = { inputs in
             await gate.enqueue(inputs: inputs)
         }
 
@@ -956,18 +956,18 @@ final class RecentlyChangedTests: XCTestCase {
         store.selectRecentlyChanged()
         await gate.waitForRequestCount(1)
         await gate.finishBuilt(index: 0)
-        await store.recentlyChangedRefreshTask?.value
+        await store.recentChanges.refreshTask?.value
 
         // A. Remove scoped library while an async refresh containing it (request 1) is in flight.
         store.updateRecentlyChangedScope(.library(libB.id))
         store.renameLibrary(id: libB.id, to: "Project Renamed")
         await gate.waitForRequestCount(2)
-        let staleRemoveTask = store.recentlyChangedRefreshTask
+        let staleRemoveTask = store.recentChanges.refreshTask
 
         store.removeLibrary(id: libB.id)
-        XCTAssertEqual(store.recentlyChangedScope, .allLibraries)
-        XCTAssertFalse(store.visibleRecentlyChangedItems.contains { $0.documentID.libraryID == libB.id })
-        XCTAssertTrue(store.isLoadingRecentlyChanged)
+        XCTAssertEqual(store.recentChanges.scope, .allLibraries)
+        XCTAssertFalse(store.recentChanges.visibleItems.contains { $0.documentID.libraryID == libB.id })
+        XCTAssertTrue(store.recentChanges.isLoading)
 
         // Replacement refresh for remaining libA starts (request 2).
         await gate.waitForRequestCount(3)
@@ -975,32 +975,32 @@ final class RecentlyChangedTests: XCTestCase {
         // Late delivery of request 1 (containing removed libB) must not surface libB or clear loading.
         await gate.finishBuilt(index: 1)
         await staleRemoveTask?.value
-        XCTAssertTrue(store.isLoadingRecentlyChanged)
-        XCTAssertFalse(store.visibleRecentlyChangedItems.contains { $0.documentID.libraryID == libB.id })
+        XCTAssertTrue(store.recentChanges.isLoading)
+        XCTAssertFalse(store.recentChanges.visibleItems.contains { $0.documentID.libraryID == libB.id })
 
         // Finishing request 2 publishes only libA.
         await gate.finishBuilt(index: 2)
-        await store.recentlyChangedRefreshTask?.value
-        XCTAssertFalse(store.isLoadingRecentlyChanged)
-        XCTAssertEqual(store.visibleRecentlyChangedItems.map(\.documentID), [docA])
+        await store.recentChanges.refreshTask?.value
+        XCTAssertFalse(store.recentChanges.isLoading)
+        XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docA])
         await store.lastRemoveLibraryTask?.value
 
         // B. Library goes offline while an async refresh (request 3) is in flight.
         store.renameLibrary(id: libA.id, to: "Notes Online")
         await gate.waitForRequestCount(4)
-        let staleOfflineTask = store.recentlyChangedRefreshTask
+        let staleOfflineTask = store.recentChanges.refreshTask
 
         store.offlineLibraryIDs.insert(libA.id)
         store.rebuildRecentlyChangedItems()
-        XCTAssertTrue(store.visibleRecentlyChangedItems.isEmpty)
-        XCTAssertFalse(store.isLoadingRecentlyChanged)
+        XCTAssertTrue(store.recentChanges.visibleItems.isEmpty)
+        XCTAssertFalse(store.recentChanges.isLoading)
         XCTAssertEqual(
             RecentlyChangedPresentation.emptyState(
                 libraries: store.searchLibraryOptions,
-                scope: store.recentlyChangedScope,
-                visibleItems: store.visibleRecentlyChangedItems,
+                scope: store.recentChanges.scope,
+                visibleItems: store.recentChanges.visibleItems,
                 scanningLibraryIDs: store.scanningLibraryIDs,
-                isLoading: store.isLoadingRecentlyChanged
+                isLoading: store.recentChanges.isLoading
             ),
             .allLibrariesOffline
         )
@@ -1008,31 +1008,31 @@ final class RecentlyChangedTests: XCTestCase {
         // Late delivery of request 3 must never resurrect the offline library.
         await gate.finishBuilt(index: 3)
         await staleOfflineTask?.value
-        XCTAssertTrue(store.visibleRecentlyChangedItems.isEmpty)
-        XCTAssertFalse(store.isLoadingRecentlyChanged)
+        XCTAssertTrue(store.recentChanges.visibleItems.isEmpty)
+        XCTAssertFalse(store.recentChanges.isLoading)
 
         // C. Pane hidden while an async refresh (request 4) is in flight cancels and preserves dirty state.
         await store.applySuccessfulSnapshot(snapA, reconciliation: nil, isInitialBaseline: false)
         await gate.waitForRequestCount(5)
-        let hiddenTask = store.recentlyChangedRefreshTask
-        let rebuildCountBeforeHide = store.recentlyChangedRebuildCount
+        let hiddenTask = store.recentChanges.refreshTask
+        let rebuildCountBeforeHide = store.recentChanges.rebuildCount
 
         store.middlePane = .documents
-        XCTAssertFalse(store.isLoadingRecentlyChanged)
-        XCTAssertNil(store.recentlyChangedRefreshTask)
+        XCTAssertFalse(store.recentChanges.isLoading)
+        XCTAssertNil(store.recentChanges.refreshTask)
 
         await gate.finishBuilt(index: 4)
         await hiddenTask?.value
-        XCTAssertEqual(store.recentlyChangedRebuildCount, rebuildCountBeforeHide)
+        XCTAssertEqual(store.recentChanges.rebuildCount, rebuildCountBeforeHide)
 
         // Reopening Recently Changed schedules a fresh build (request 5) because dirty state was preserved.
         store.selectRecentlyChanged()
-        XCTAssertTrue(store.isLoadingRecentlyChanged)
+        XCTAssertTrue(store.recentChanges.isLoading)
         await gate.waitForRequestCount(6)
         await gate.finishBuilt(index: 5)
-        await store.recentlyChangedRefreshTask?.value
+        await store.recentChanges.refreshTask?.value
 
-        XCTAssertFalse(store.isLoadingRecentlyChanged)
-        XCTAssertEqual(store.visibleRecentlyChangedItems.map(\.documentID), [docA])
+        XCTAssertFalse(store.recentChanges.isLoading)
+        XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docA])
     }
 }

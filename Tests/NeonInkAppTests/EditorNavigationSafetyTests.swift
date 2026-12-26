@@ -358,7 +358,7 @@ final class EditorNavigationSafetyTests: XCTestCase {
         XCTAssertNotNil(store.library(for: library.id))
 
         // Attempting to open Doc B's editor while Doc A still cannot persist must be blocked.
-        store.dismissBanner()
+        store.banners.dismissBanner()
         editor.beginEditing()
         let blockedB = await waitUntil { store.statusBanner?.kind == .warning }
         XCTAssertTrue(blockedB)
@@ -381,7 +381,7 @@ final class EditorNavigationSafetyTests: XCTestCase {
         XCTAssertFalse(editor.hasRecoverableDraft)
 
         store.clearActiveDocument()
-        store.dismissBanner()
+        store.banners.dismissBanner()
         XCTAssertEqual(store.restingReader, .unsaved(docA))
         XCTAssertNil(store.restingReader?.scene)
         XCTAssertTrue(editor.recoverUnpersistedBuffer())
@@ -562,7 +562,7 @@ final class EditorNavigationSafetyTests: XCTestCase {
         XCTAssertFalse(editor.hasRecoverableDraft)
 
         // Attempting to edit Doc B while blocked must fail without dropping Doc A's buffer.
-        store.dismissBanner()
+        store.banners.dismissBanner()
         editor.beginEditing()
         let blockedB = await waitUntil { store.statusBanner?.kind == .warning }
         XCTAssertTrue(blockedB)
