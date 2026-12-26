@@ -141,7 +141,6 @@ public final class AppStore {
     @ObservationIgnored var navigationDestination: NavigationEntry?
     var pendingLinkChoice: LinkChoice?
     let recentCursor = DocumentListSelection<RecentlyChangedRowItem>()
-    let inboxCursor = DocumentListSelection<ReviewInboxRowItem>()
     var searchCursor: SearchCursor?
     var selectTransferredQuery = false
     var tagInventoryRevision = 0
@@ -150,7 +149,6 @@ public final class AppStore {
     @ObservationIgnored private var resumeDestination: NavigationEntry?
     @ObservationIgnored private var pendingLivePreviewID: DocumentID?
     var showOnlyChangesSinceReading = false
-    private(set) var changedSinceReading: Set<DocumentID> = []
 
     public var isReviewInboxSelected: Bool {
         middlePane == .reviewInbox
@@ -185,43 +183,16 @@ public final class AppStore {
         BacklinksPresentation.groupedSources(from: backlinksState.items).count
     }
 
-    // MARK: - M2 Review Inbox & Exclusions UI State
-
-    public var reviewInboxFilter: ReviewInboxPresentationFilter = .defaultFilter
-    public var reviewInboxScope: FullTextSearchScope = .allLibraries
-    public var reviewInboxEntries: [ReviewInboxRowItem] = []
-    private var reviewedReceipt: ReviewInboxRowItem?
-    @ObservationIgnored private var inboxAnnouncementTask: Task<Void, Never>?
-
-    var readerReviewReceipt: ReviewInboxRowItem? {
-        guard let receipt = reviewedReceipt, receipt.documentID == currentDocumentID,
-              receipt.revisionState.currentRevisionID == currentDocumentRevision else { return nil }
-        return receipt
-    }
-
-    /// A row can be reviewed from its context menu or VoiceOver without opening it.
-    var inboxReviewReceipt: ReviewInboxRowItem? {
-        guard isReviewInboxSelected, !isDistractionFree, let receipt = reviewedReceipt,
-              readerReviewReceipt == nil,
-              reviewInboxScope.libraryID == nil || reviewInboxScope.libraryID == receipt.documentID.libraryID else { return nil }
-        return receipt
-    }
-
-    var visibleInbox: [ReviewInboxRowItem] {
-        ReviewInboxPresentation.filteredEntries(reviewInboxEntries, filter: reviewInboxFilter, scopeLibraryID: reviewInboxScope.libraryID)
-    }
-
-    var currentSubmission: ReviewInboxRowItem? {
-        guard let id = currentDocumentID, loadedDocument?.id == id, let rev = currentDocumentRevision else { return nil }
-        return reviewInboxEntries.first { $0.documentID == id && $0.revisionState.currentRevisionID == rev }
+    @ObservationIgnored lazy var inbox = ReviewInboxController(store: reviewInboxStore) { [weak self] in
+        guard let self else { return .init() }
+        return .init(documentID: currentDocumentID, loadedID: loadedDocument?.id, revision: currentDocumentRevision,
+                     inboxVisible: isReviewInboxSelected && !isDistractionFree)
     }
 
     var recentFeed: [RecentlyChangedRowItem] {
         showOnlyChangesSinceReading ? recentChanges.visibleItems.filter { changedSinceReading.contains($0.id) } : recentChanges.visibleItems
     }
 
-    public var reviewBaselineEstablished: Bool = false
-    public var isRefreshingReviewInbox: Bool = false
     var renamingLibrary: LibraryRecord?
     var renameDraft = ""
     var libraryPendingRemoval: LibraryRecord?
@@ -247,10 +218,6 @@ public final class AppStore {
         mcpAccessStoreError == .invalidGrantState
     }
 
-    public var reviewInboxCounts: ReviewInboxPresentationCounts {
-        ReviewInboxPresentation.counts(for: reviewInboxEntries)
-    }
-
     public var searchLibraryOptions: [SearchLibraryOption] {
         libraries.map { SearchLibraryOption(id: $0.id, displayName: libraryLabel(for: $0.id), isOffline: offlineLibraryIDs.contains($0.id)) }
     }
@@ -272,7 +239,6 @@ public final class AppStore {
     }
 
     public var currentDocumentRevision: String?
-    public var currentDocumentReviewState: ReviewDocumentState?
     private var loadedDocumentComparison: DocumentChangeComparisonContext?
     // Saving may finish after the reader has moved on to another document.
     var pendingEditorSaves: [DocumentID: EditorSaveReceipt] = [:]
@@ -549,9 +515,12 @@ public final class AppStore {
     private var pendingLinkHeading: (token: UInt64, heading: NoteLink.Heading)?
     private var pendingHeadingCheck: (loadToken: UInt64, slug: String)?
     private var activeRenderToken: UInt64 = 0
-    var reviewInboxRefreshToken: UInt64 = 0
     private var pendingViewReceipt: PendingViewReceipt?
-    private var deferredReadReceipt: DeferredReadReceipt?
+    let inboxReads = InboxReadState()
+    private var deferredReadReceipt: DeferredReadReceipt? {
+        get { inboxReads.deferred }
+        set { inboxReads.deferred = newValue }
+    }
 
     var hasPendingViewReceipt: Bool { pendingViewReceipt != nil }
     var hasDeferredReadReceipt: Bool { deferredReadReceipt != nil }
@@ -576,7 +545,6 @@ public final class AppStore {
     @ObservationIgnored var cleanReplacementResetTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var blockedStopMonitoringTasks: [UUID: Task<Void, Never>] = [:]
     var restoreOnLaunchTask: Task<Void, Never>?
-    var refreshReviewInboxTask: Task<Void, Never>?
     var lastMonitoringTask: Task<Void, Never>?
     var lastRemoveLibraryTask: Task<Void, Never>?
     private var activeRemoveLibraryTasks: [UUID: Task<Void, Never>] = [:]
@@ -595,7 +563,6 @@ public final class AppStore {
     var loadTask: Task<Void, Never>? { openPreflightTask ?? documentLoadTask }
     private var readerImages: WikiImages?
     var renderTask: Task<Void, Never>?
-    var markReadTask: Task<Void, Never>?
     private var persistTask: Task<Void, Never>?
     var currentLiveAnchor: ReadingAnchor = ReadingAnchor()
 
@@ -1348,31 +1315,9 @@ public final class AppStore {
     }
 
     private func replayDeferredReadReceipt(in snapshot: LibrarySnapshot) async {
-        let libraryID = snapshot.libraryID
-        guard let id = currentDocumentID, id.libraryID == libraryID, var receipt = deferredReadReceipt else { return }
-        switch receipt.decision(activeToken: activeLoadToken, activeID: id, currentRevision: currentDocumentRevision,
-                                scannedRevision: snapshot.documents[id]?.revision) {
-        case .discard:
-            deferredReadReceipt = nil
-        case .rescan:
-            receipt.hasObservedStaleSnapshot = true
-            deferredReadReceipt = receipt
-            Task { [weak self] in
-                guard let self, self.library(for: libraryID) != nil else { return }
-                _ = await self.changeMonitor.rescan(libraryID: libraryID, forceFullHash: false)
-            }
-        case .markRead:
-            deferredReadReceipt = nil
-            guard let reviewInboxStore else { return }
-            do {
-                _ = try await reviewInboxStore.markRead(documentID: id, expectedRevision: receipt.revision, sourceText: receipt.sourceText)
-            } catch {
-                CrashReporting.record(error, operation: "review_store.mark_read")
-                let message = "Could not record read state: \(error.localizedDescription)"
-                reviewStoreErrorMessage = message
-                showBanner(message, kind: .warning)
-            }
-        }
+        guard let id = currentDocumentID, id.libraryID == snapshot.libraryID else { return }
+        await inboxReads.replay(in: reviewInboxStore, token: activeLoadToken, id: id, revision: currentDocumentRevision,
+                                scannedRevision: snapshot.documents[id]?.revision, rescan: rescanForInbox, onError: reportReadError)
     }
 
     private var currentMarkdownMode: MarkdownWorkspaceMode? {
@@ -1653,309 +1598,6 @@ public final class AppStore {
 
     func invalidateRecentlyChangedItems(purgeStaleCache: Bool) {
         recentChanges.invalidate(purgeStaleCache: purgeStaleCache)
-    }
-
-    // MARK: - Review Inbox Queries & Explicit Actions
-
-    public func selectReviewInbox() {
-        middlePane = .reviewInbox
-        Task { [weak self] in
-            await self?.refreshReviewInboxFromStore()
-        }
-    }
-
-    public func refreshReviewInbox() {
-        refreshReviewInboxTask?.cancel()
-        let generation = monitoringGeneration
-        isRefreshingReviewInbox = true
-        let monitoringReady = ensureMonitoringEventLoopStarted()
-        let libraryIDs = libraries.map(\.id)
-        refreshReviewInboxTask = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                if self.monitoringGeneration == generation {
-                    self.isRefreshingReviewInbox = false
-                }
-            }
-            await monitoringReady.value
-            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-
-            for libID in libraryIDs {
-                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-                guard self.library(for: libID) != nil,
-                      self.blockedMismatchedRootByLibrary[libID] == nil else {
-                    continue
-                }
-                let isMonitored = await self.changeMonitor.isMonitoring(libraryID: libID)
-                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-                guard let currentLib = self.library(for: libID),
-                      self.blockedMismatchedRootByLibrary[libID] == nil else {
-                    continue
-                }
-                if isMonitored {
-                    _ = await self.changeMonitor.rescan(libraryID: currentLib.id, forceFullHash: true)
-                } else {
-                    _ = await self.changeMonitor.startMonitoring(currentLib, baseline: self.libraryBaselines[currentLib.id])
-                }
-                if Task.isCancelled || self.monitoringGeneration != generation {
-                    await self.changeMonitor.stopMonitoring(libraryID: libID)
-                    return
-                }
-                if self.library(for: libID) == nil {
-                    await self.changeMonitor.stopMonitoring(libraryID: libID)
-                }
-            }
-            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-            _ = await self.consumePendingMCPReviewRequests(forLibraryID: nil)
-            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-            await self.refreshReviewInboxFromStore()
-        }
-    }
-
-    public func refreshReviewInboxFromStore() async {
-        reviewInboxRefreshToken &+= 1
-        let refreshToken = reviewInboxRefreshToken
-
-        guard let reviewInboxStore else {
-            reviewInboxEntries = []
-            changedSinceReading = []
-            reviewBaselineEstablished = false
-            return
-        }
-
-        let presentDocs = await reviewInboxStore.inboxCandidates()
-        let states = libraries.isEmpty ? [] : await reviewInboxStore.allLibraryStates()
-        guard reviewInboxRefreshToken == refreshToken else { return }
-
-        let connectedIDs = Set(libraries.map(\.id)).subtracting(offlineLibraryIDs)
-        let connectedDocs = presentDocs.filter { connectedIDs.contains($0.id.libraryID) }
-        changedSinceReading = Set(connectedDocs.lazy.filter(\.hasChangesSinceLastRead).map(\.id))
-        let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
-        reviewInboxEntries = ReviewInboxPresentationAdapter.makeRowItems(
-            from: connectedDocs,
-            libraryNamesByID: libraryNamesByID
-        )
-
-        if let receipt = reviewedReceipt, !reviewInboxEntries.contains(where: { $0.id == receipt.id && $0.isReviewed }) {
-            reviewedReceipt = nil
-        }
-        if connectedIDs.isEmpty {
-            reviewBaselineEstablished = false
-        } else {
-            let baselinedIDs = Set(states.filter(\.isBaselined).map(\.libraryID))
-            reviewBaselineEstablished = connectedIDs.contains { baselinedIDs.contains($0) }
-        }
-
-        if let currentDocumentID {
-            await refreshCurrentDocumentReviewState(for: currentDocumentID)
-        }
-    }
-
-    private func refreshCurrentDocumentReviewState(for documentID: DocumentID) async {
-        guard let reviewInboxStore else {
-            if currentDocumentReviewState != nil {
-                currentDocumentReviewState = nil
-                await documentReview.refresh()
-            }
-            return
-        }
-        let state = await reviewInboxStore.documentState(for: documentID)
-        guard currentDocumentID == documentID else { return }
-        let changed = (currentDocumentReviewState != state)
-        currentDocumentReviewState = state
-        if sourceEditor.isEditing { sourceEditor.session.dismissReloadNotice(ifRead: state) }
-        if changed {
-            await documentReview.refresh()
-        }
-    }
-
-    func recordInboxDecision(_ result: ReviewActionResult) {
-        guard case .applied(let state) = result else { return }
-        inboxAnnouncementTask?.cancel()
-        guard let entry = reviewInboxEntries.first(where: {
-            $0.documentID == state.id && $0.revisionState.currentRevisionID == state.currentRevision
-        }) else { return }
-        if state.status == .reviewed, entry.isReviewed {
-            reviewedReceipt = entry
-            if isReviewInboxSelected && !isDistractionFree {
-                inboxCursor.update(visibleInbox, sameIdentity: { $0.documentID == $1.documentID })
-            }
-        } else {
-            guard state.isPendingInInbox, entry.needsReview else { return }
-            if reviewedReceipt?.documentID == state.id { reviewedReceipt = nil }
-        }
-
-        // Let VoiceOver finish processing the list's change of focus before speaking
-        // the result. Recheck the revision and Return target after that transition.
-        inboxAnnouncementTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, let message = self?.inboxDecisionAnnouncement(for: entry),
-                  let app = NSApp, app.isActive else { return }
-            NSAccessibility.post(element: app, notification: .announcementRequested, userInfo: [
-                .announcement: message,
-                .priority: NSAccessibilityPriorityLevel.high.rawValue
-            ])
-        }
-    }
-
-    func inboxDecisionAnnouncement(for entry: ReviewInboxRowItem) -> String? {
-        guard reviewInboxEntries.contains(where: { $0.id == entry.id && $0.isReviewed == entry.isReviewed }) else { return nil }
-        if !entry.isReviewed { return "\(entry.fileName) returned to Needs Review." }
-        var message = "\(entry.fileName) reviewed in Inbox."
-        if readerReviewReceipt?.id == entry.id || inboxReviewReceipt?.id == entry.id {
-            message += " Undo is available."
-        }
-        if isReviewInboxSelected && !isDistractionFree, let next = nextInboxTarget {
-            message += " Return opens \(next.title)."
-        }
-        return message
-    }
-
-    var nextInboxTarget: ReviewInboxRowItem? {
-        inboxCursor.nextInboxTarget(in: visibleInbox, excluding: currentDocumentID)
-    }
-
-    public func markInboxEntryReviewed(_ entry: ReviewInboxRowItem) {
-        guard let reviewInboxStore else { return }
-        let expectedRevision = entry.revisionState.currentRevisionID
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let result = try await reviewInboxStore.markReviewed(
-                    documentID: entry.documentID,
-                    expectedRevision: expectedRevision
-                )
-                await self.handleReviewActionResult(result, actionVerb: "marked reviewed", documentTitle: entry.title)
-                self.recordInboxDecision(result)
-            } catch {
-                self.showBanner("Could not mark “\(entry.title)” reviewed: \(error.localizedDescription)", kind: .warning)
-            }
-        }
-    }
-
-    public func reopenInboxEntryReview(_ entry: ReviewInboxRowItem) {
-        guard let reviewInboxStore else { return }
-        let expectedRevision = entry.revisionState.currentRevisionID
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let result = try await reviewInboxStore.markUnreviewed(
-                    documentID: entry.documentID,
-                    expectedRevision: expectedRevision
-                )
-                await self.handleReviewActionResult(result, actionVerb: "returned to Needs Review", documentTitle: entry.title)
-                self.recordInboxDecision(result)
-            } catch {
-                self.showBanner("Could not reopen review for “\(entry.title)”: \(error.localizedDescription)", kind: .warning)
-            }
-        }
-    }
-
-    public func markInboxEntriesReviewed(_ entries: [ReviewInboxRowItem]) {
-        guard let reviewInboxStore, !entries.isEmpty else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            let (appliedCount, staleCount) = await reviewInboxStore.reviewPending(entries)
-            await self.refreshReviewInboxFromStore()
-            if staleCount > 0 {
-                self.showBanner(
-                    "Marked \(appliedCount) reviewed. \(staleCount) changed on disk and stayed in Needs Review.",
-                    kind: .info
-                )
-            }
-        }
-    }
-
-    public func markCurrentDocumentRead() {
-        guard let docID = currentDocumentID,
-              let loaded = loadedDocument,
-              let revision = currentDocumentRevision,
-              let reviewInboxStore else { return }
-
-        let token = activeLoadToken
-        let sourceText: String? = loaded.isTruncatedExcerpt ? nil : loaded.sourceText
-
-        markReadTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let result = try await reviewInboxStore.markRead(
-                    documentID: docID,
-                    expectedRevision: revision,
-                    sourceText: sourceText
-                )
-                switch result {
-                case .applied:
-                    await self.refreshReviewInboxFromStore()
-                case .rejected(let rejection):
-                    guard token == self.activeLoadToken,
-                          self.currentDocumentID == docID,
-                          self.currentDocumentRevision == revision else {
-                        return
-                    }
-                    let rejectedStoreRevision: String?
-                    switch rejection {
-                    case .staleRevision(_, _, let currentRevision):
-                        rejectedStoreRevision = currentRevision
-                    case .unknownDocument, .documentUnavailable:
-                        rejectedStoreRevision = nil
-                    }
-                    self.deferredReadReceipt = DeferredReadReceipt(
-                        token: token,
-                        documentID: docID,
-                        revision: revision,
-                        sourceText: sourceText,
-                        rejectedStoreRevision: rejectedStoreRevision
-                    )
-                    if self.library(for: docID.libraryID) != nil && !self.scanningLibraryIDs.contains(docID.libraryID) {
-                        _ = await self.changeMonitor.rescan(libraryID: docID.libraryID, forceFullHash: false)
-                    }
-                    await self.refreshReviewInboxFromStore()
-                }
-            } catch {
-                self.showBanner("Could not mark “\(docID.fileName)” read: \(error.localizedDescription)", kind: .warning)
-            }
-        }
-    }
-
-    public func markCurrentDocumentReviewed() {
-        guard let docID = currentDocumentID,
-              let revision = currentDocumentRevision,
-              let reviewInboxStore else { return }
-
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let result = try await reviewInboxStore.markReviewed(
-                    documentID: docID,
-                    expectedRevision: revision
-                )
-                await self.handleReviewActionResult(result, actionVerb: "marked reviewed", documentTitle: docID.fileName)
-                self.recordInboxDecision(result)
-            } catch {
-                self.showBanner("Could not mark “\(docID.fileName)” reviewed: \(error.localizedDescription)", kind: .warning)
-            }
-        }
-    }
-
-    private func handleReviewActionResult(
-        _ result: ReviewActionResult,
-        actionVerb: String,
-        documentTitle: String
-    ) async {
-        await refreshReviewInboxFromStore()
-        switch result {
-        case .applied:
-            break
-        case .rejected(.staleRevision(let docID, _, _)):
-            showBanner("“\(documentTitle)” changed on disk before it could be \(actionVerb).", kind: .warning)
-            if library(for: docID.libraryID) != nil {
-                _ = await changeMonitor.rescan(libraryID: docID.libraryID, forceFullHash: false)
-            }
-        case .rejected(.documentUnavailable):
-            showBanner("“\(documentTitle)” is currently unavailable.", kind: .warning)
-        case .rejected(.unknownDocument):
-            break
-        }
     }
 
     public func showBanner(_ message: String, detail: String? = nil, kind: StatusBanner.Kind = .info) {
@@ -3224,58 +2866,35 @@ public final class AppStore {
         }
         pendingViewReceipt = nil
 
-        guard receipt.shouldMarkReadOnSuccess, let reviewInboxStore else {
-            return
-        }
+        guard receipt.shouldMarkReadOnSuccess else { return }
+        recordRead(id: docID, revision: receipt.revision, sourceText: receipt.sourceText, token: token, automatic: true)
+    }
 
-        markReadTask = Task { [weak self] in
+    public func markCurrentDocumentRead() {
+        guard let id = currentDocumentID, let loaded = loadedDocument, let revision = currentDocumentRevision else { return }
+        recordRead(id: id, revision: revision, sourceText: loaded.isTruncatedExcerpt ? nil : loaded.sourceText,
+                   token: activeLoadToken, automatic: false)
+    }
+
+    private func recordRead(id: DocumentID, revision: String, sourceText: String?, token: UInt64, automatic: Bool) {
+        guard let reviewInboxStore else { return }
+        inboxReads.task = Task { [weak self] in
             guard let self else { return }
+            let isCurrent = { self.activeLoadToken == token && self.currentDocumentID == id && self.currentDocumentRevision == revision }
             // Reading a recovery prompt is not acceptance of either version.
-            if self.loadedDocument?.format == .markdown {
+            if automatic, self.loadedDocument?.format == .markdown {
                 await self.sourceEditor.waitForDraftProbe()
-                guard !Task.isCancelled, self.activeLoadToken == token,
-                      self.currentDocumentID == docID, self.currentDocumentRevision == receipt.revision,
-                      !self.sourceEditor.draftAndDiskDiverged,
+                guard !Task.isCancelled, isCurrent(), !self.sourceEditor.draftAndDiskDiverged,
                       !(self.currentDocumentComparison != nil && self.sourceEditor.hasRecoverableDraft) else { return }
             }
             do {
-                let result = try await reviewInboxStore.markRead(
-                    documentID: docID,
-                    expectedRevision: receipt.revision,
-                    sourceText: receipt.sourceText
-                )
-                switch result {
-                case .applied:
-                    await self.refreshReviewInboxFromStore()
-                case .rejected(let rejection):
-                    guard self.activeLoadToken == token,
-                          self.currentDocumentID == docID,
-                          self.currentDocumentRevision == receipt.revision else {
-                        return
-                    }
-                    let rejectedStoreRevision: String?
-                    switch rejection {
-                    case .staleRevision(_, _, let currentRevision):
-                        rejectedStoreRevision = currentRevision
-                    case .unknownDocument, .documentUnavailable:
-                        rejectedStoreRevision = nil
-                    }
-                    self.deferredReadReceipt = DeferredReadReceipt(
-                        token: token,
-                        documentID: docID,
-                        revision: receipt.revision,
-                        sourceText: receipt.sourceText,
-                        rejectedStoreRevision: rejectedStoreRevision
-                    )
-                    if self.library(for: docID.libraryID) != nil && !self.scanningLibraryIDs.contains(docID.libraryID) {
-                        _ = await self.changeMonitor.rescan(libraryID: docID.libraryID, forceFullHash: false)
-                    }
-                    await self.refreshReviewInboxFromStore()
-                }
+                try await self.inboxReads.record(in: reviewInboxStore, token: token, id: id, revision: revision,
+                                                 sourceText: sourceText, isCurrent: isCurrent, rescan: { libraryID in
+                                                     if !self.scanningLibraryIDs.contains(libraryID) { await self.rescanForInbox(libraryID) }
+                                                 }, refresh: self.refreshReviewInboxFromStore)
             } catch {
-                CrashReporting.record(error, operation: "review_store.mark_read")
-                self.reviewStoreErrorMessage = "Could not record read state: \(error.localizedDescription)"
-                self.showBanner(self.reviewStoreErrorMessage!, kind: .warning)
+                if automatic { self.reportReadError(error) }
+                else { self.showBanner("Could not mark “\(id.fileName)” read: \(error.localizedDescription)", kind: .warning) }
             }
         }
     }
