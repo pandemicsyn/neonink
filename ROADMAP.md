@@ -129,6 +129,32 @@ The [Favorites tests](Tests/NeonInkAppTests/FavoritesTests.swift) cover private 
 
 **Ready when** someone can create a subfolder and a note, copy the folder, move and rename the original with a link preview, then trash the copy and undo it. From setup or **Add Library**, they can open an Obsidian vault in place or convert a Bear backup. A Bear note with two tags appears once on disk and opens from either tag. They can follow a wiki link to a heading, see an embedded image and open an attachment. In both a regular folder and an Obsidian vault on iCloud Drive, they can open one cloud-only note, download an embedded image and view both offline without fetching unrelated files. They can open a loose Markdown file from Finder, follow a deep link to a library heading and return to the loose file with their edits intact. They can find a pinned note through a tag collection and compare rendered HTML revisions and source without changing approval. These actions never grant additional agent access.
 
+## 8. Research and save sources
+
+Select a claim in a migration plan, find the original documentation and cite it without losing your place. Follow the project's release notes in **Discover** and save useful articles alongside your own notes.
+
+### Save a web page as Markdown
+
+- [ ] Make web research opt-in per library. Start with [Exa](https://exa.ai/) using your own API key stored in macOS Keychain. Connect directly from the Mac without requiring a Neon Ink account or a separate language model.
+- [ ] Paste a URL, preview the result and choose a destination folder and tags. Save a bookmark, selected excerpts or a full article where permitted. Preserve the source URL, available author and publication date, headings, links and code blocks in ordinary Markdown.
+- [ ] Show estimated usage and let people set a monthly budget. Pause paid requests when the local estimate reaches the limit. Keep usage, caches and research history outside library folders.
+
+### Find evidence for a passage
+
+- [ ] Select a passage and edit the search query before sending it. Show exactly what will go to Exa and leave surrounding text and private annotations out of the request.
+- [ ] Find primary sources or opposing views in a research inspector. Show excerpts, publishers and dates when available. Read a result, insert a Markdown citation or save it as a separate note without losing the original reading position.
+
+### Follow topics in Discover
+
+- [ ] Create a watch from a question or topic. Choose domains to include or exclude, a result limit and a manual, daily or weekly schedule. Run scheduled checks locally while Neon Ink is running.
+- [ ] Keep discoveries separate from the review **Inbox**. Filter out previously seen, dismissed and saved URLs locally. Let readers save a result to a chosen folder or dismiss it without creating a file.
+
+### Research with an agent
+
+- [ ] Give agents separate permission to use the research budget and read selected watches through MCP. Library access alone leaves both private. Require write access to save sources or submit a sourced briefing to the Inbox.
+
+**Ready when** someone can check a claim against a primary source, cite it, save the article and reopen it offline with the API key removed. Refreshing a watch twice shows each new URL once and leaves the Inbox untouched. An authorized agent can submit a weekly briefing for review, while an agent with only library access can neither read watches nor spend research credits.
+
 ## Updates and What’s New in 1.0 beta 3
 
 - [x] Randomize automatic checks between 60 and 90 minutes in signed betas.
