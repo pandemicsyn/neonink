@@ -57,4 +57,4 @@ With your own Exa key, [search from a passage and cite a source](docs/features.m
 
 ## License
 
-The [Neon Ink License](LICENSE) permits use, modification and redistribution subject to its terms, including a restriction on competing commercial uses. Each covered version also becomes available under Apache 2.0 one year after it is first shared under the Neon Ink License.
+Neon Ink uses the [Neon Ink License](LICENSE), a variant of [Sentry’s Functional Source License (FSL)](https://fsl.software/)—a thoughtful model for sustainable source-available software, adapted here so every release converts to Apache 2.0 in one year instead of two. It permits use, modification and redistribution subject to its terms, including a restriction on competing commercial uses.

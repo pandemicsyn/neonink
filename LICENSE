@@ -78,3 +78,10 @@ FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. WE WILL NOT
 BE LIABLE FOR ANY CLAIM, LOSS OR DAMAGE ARISING FROM THE WORK OR ITS USE,
 INCLUDING DIRECT, INDIRECT, INCIDENTAL, SPECIAL OR CONSEQUENTIAL DAMAGES,
 EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+Acknowledgments
+
+The Neon Ink License is adapted from Sentry's Functional Source License (FSL)
+(https://fsl.software/), with our thanks for their thoughtful model, modified
+so each covered version converts to the Apache License, Version 2.0 in one year
+instead of two.
