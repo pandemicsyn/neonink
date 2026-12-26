@@ -6,6 +6,27 @@ import XCTest
 
 @MainActor
 final class AgentUILogicTests: XCTestCase {
+    func testCLIInstallPreservesOtherFilesAndRepairsMovedAppLink() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let app = home.appendingPathComponent("Neon Ink.app")
+        let helper = app.appendingPathComponent("Contents/Helpers/neonink")
+        let link = home.appendingPathComponent(".local/bin/neonink")
+        let files = FileManager.default
+        try files.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        XCTAssertTrue(files.createFile(atPath: helper.path, contents: Data(), attributes: [.posixPermissions: 0o755]))
+        try Data("existing".utf8).write(to: link)
+        _ = CLIInstallation.install(app: app, home: home)
+        XCTAssertEqual(try Data(contentsOf: link), Data("existing".utf8))
+        try files.removeItem(at: link)
+        try files.createSymbolicLink(atPath: link.path, withDestinationPath: "/old/Neon Ink.app/Contents/Helpers/neonink")
+        for _ in 0..<2 {
+            _ = CLIInstallation.install(app: app, home: home)
+            XCTAssertEqual(try files.destinationOfSymbolicLink(atPath: link.path), helper.path)
+        }
+    }
+
     // MARK: - Port Validation
 
     func testPortValidatorAcceptsValidNonPrivilegedPorts() {

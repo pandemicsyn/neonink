@@ -24,6 +24,8 @@ The default uses the current working tree and ad hoc signing. Repeating a versio
 replaces its local artifacts. Use this for local testing only. Drag **Neon Ink**
 to **Applications**, eject the image and open the installed app.
 
+In the signed app, install the CLI from Settings → Agents → Command Line. Check `neonink skill` offline. With a synthetic shared library, verify `pbpaste | neonink auth login`, `neonink doctor` and `neonink auth logout` through the installed link.
+
 To check the command-line helper without installing, copy the app to a temporary
 folder and run `"./Neon Ink.app/Contents/Helpers/neonink" --help` there. Open a
 synthetic library and quit. From that library, run the helper with

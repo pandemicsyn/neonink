@@ -24,6 +24,52 @@ The snippet pins `mcp-remote@0.19.0` and passes `--protocol auto`, which lets th
 
 The **Code** tab in Claude Desktop uses the **Claude Code** snippet instead and connects without a bridge.
 
+## Use the command line
+
+An agent with shell access can use the same tools without configuring an MCP client. Keep Neon Ink running and enable the server and library permissions as described above.
+
+1. Open **Settings → Agents → Command Line** and choose **Install neonink**. This adds a link in `~/.local/bin` or repairs a link to a previous Neon Ink installation. It leaves unrelated files alone. Add that folder to your shell’s PATH with `export PATH="$HOME/.local/bin:$PATH"`. If you changed the server port, set `NEON_INK_MCP_PORT` to the same number.
+2. In **Connect an agent app**, choose **Copy Token**. Within a minute, run `pbpaste | neonink auth login` in Terminal. The CLI checks the token with Neon Ink and saves a separate copy in your login keychain for this port. Any process that can run the authenticated helper can use your shared libraries.
+3. Run `neonink doctor` to check the connection and `neonink libraries --json` to see the shared libraries. Use an unambiguous library name or its UUID followed by a colon and a relative path.
+
+For automation, `NEON_INK_MCP_TOKEN` takes precedence over the saved token. Keep it out of shell history and version control. Run `neonink auth logout` to forget the saved copy for this port. To cut off existing clients, revoke the server token in Settings. To remove the command, remove the link at `~/.local/bin/neonink`.
+
+### Give an agent the skill
+
+Run `neonink skill` to print a complete Markdown skill with YAML front matter. It works offline. Save it as `SKILL.md` in your agent’s neonink skill folder, or have a short skill tell the agent to run `neonink skill` each time so the instructions stay current.
+
+### Try a revision
+
+Use `neonink --help` for the command list or `neonink update --help` for one command. For example, replace the sample library and path below with a shared plan.
+
+```sh
+neonink search "migration" --json
+DOC="Work:plans/migration.md"
+neonink outline "$DOC" --json
+```
+
+Set `ID` and `REV` to the section ID and document revision from the outline. Prepare `section.md` with the replacement heading and its entire contents, including any nested sections.
+
+```sh
+neonink section "$DOC" --id "$ID" --revision "$REV" --json
+neonink update "$DOC" --section "$ID" --revision "$REV" --stdin < section.md
+```
+
+Review the preview. To save, repeat the update with `--apply`. The same rule applies to `create` and `replace`. The update and replace commands reject blank input to protect against an empty pipe. Replies and review requests take effect immediately. On conflict, read the new outline and prepare a new preview.
+
+| Task | Commands |
+| --- | --- |
+| Find documents | `libraries`, `list`, `tags`, `search` |
+| Read and navigate | `metadata`, `outline`, `read`, `section`, `backlinks` |
+| Revise and review | `create`, `update`, `replace`, `comments`, `reply`, `review` |
+| Search the web with permission | `research` |
+
+For exact MCP arguments, run `neonink tools`, `neonink schema update_section` or `neonink call search --json '{"query":"rollback"}'`. The generic `call` also accepts `--stdin` for one JSON object. It forwards arguments directly, including `"preview": false` for a save.
+
+Use `--message=--help` to pass text starting with two hyphens. Without `--json`, `read` and `section` print the saved text.
+
+With `--json`, tools print the structured MCP payload to stdout and failures print a JSON error to stderr. Exit codes are 64 for invalid input, 66 for missing items, 69 for unavailable services, 75 for conflicts, 77 for access errors and 1 for other failures. Check `review_queued` and `review_warning` after saving. If you see `outcome_unknown`, check what changed before retrying. Never retry paid research automatically.
+
 ## Try a review
 
 Use [Field Notes for your first review](install.md#try-your-first-review) or start with a scratch library containing a Markdown plan. Ask your agent to find the rollout heading, read its section and preview a change. Review the diff before asking the agent to save with `preview` set to `false`. A section replacement includes the heading. If the file changes in the meantime, read the new revision and prepare a fresh preview.

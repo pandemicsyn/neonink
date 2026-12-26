@@ -11,6 +11,7 @@ struct AgentSettingsView: View {
     @State private var selectedClient: MCPClientConfiguration = .codex
 
     @State private var showConnection = false
+    @State private var installFeedback: String?
     @State private var showAdvanced = false
     @State private var copiedEndpoint = false
     @State private var copiedSnippet = false
@@ -85,6 +86,23 @@ struct AgentSettingsView: View {
                             Text(connectionStatus).font(.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+                    }
+                    Divider()
+                    DisclosureGroup("Command Line") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Use the same shared libraries and permissions from a shell. Install a link to this app’s helper in ~/.local/bin.")
+                            Button("Install neonink") { installCLI() }
+                            if let installFeedback { Text(installFeedback).foregroundStyle(.secondary) }
+                            Text("Add ~/.local/bin to your PATH. Choose Copy Token under Connect an agent app, then run these commands in Terminal.")
+                            Text("export NEON_INK_MCP_PORT=\(String(agentServer.port))\npbpaste | neonink auth login\nneonink doctor\nneonink skill")
+                                .font(.system(.callout, design: .monospaced))
+                                .textSelection(.enabled)
+                            Text("Login saves a separate copy of the token in Keychain. Run neonink auth logout to remove it.")
+                                .foregroundStyle(.secondary)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 8)
                     }
                     Divider()
                     DisclosureGroup(isExpanded: $showAdvanced) {
@@ -903,6 +921,10 @@ struct AgentSettingsView: View {
         }
     }
 
+    private func installCLI() {
+        installFeedback = CLIInstallation.install(app: Bundle.main.bundleURL, home: FileManager.default.homeDirectoryForCurrentUser)
+    }
+
     private func copyEndpointURL() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(agentServer.endpoint, forType: .string)
@@ -935,6 +957,38 @@ struct AgentSettingsView: View {
             if tokenCopyFeedback == .copied {
                 tokenCopyFeedback = nil
             }
+        }
+    }
+}
+
+enum CLIInstallation {
+    static func install(app: URL, home: URL) -> String {
+        let files = FileManager.default
+        let helper = app.appendingPathComponent("Contents/Helpers/neonink")
+        let directory = home.appendingPathComponent(".local/bin")
+        let link = directory.appendingPathComponent("neonink")
+        guard !app.path.hasPrefix("/Volumes/"), !app.pathComponents.contains("AppTranslocation"),
+              files.isExecutableFile(atPath: helper.path) else {
+            return "Move Neon Ink to Applications and open it there to install the command."
+        }
+        do {
+            try files.createDirectory(at: directory, withIntermediateDirectories: true)
+            if let previous = try? files.destinationOfSymbolicLink(atPath: link.path) {
+                guard previous.hasSuffix("/Neon Ink.app/Contents/Helpers/neonink") || previous == helper.path else {
+                    return "Another link already uses ~/.local/bin/neonink. Check its destination before installing."
+                }
+                if previous != helper.path {
+                    let temporary = directory.appendingPathComponent(UUID().uuidString)
+                    try files.createSymbolicLink(at: temporary, withDestinationURL: helper)
+                    defer { try? files.removeItem(at: temporary) }
+                    guard rename(temporary.path, link.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+                }
+            } else {
+                try files.createSymbolicLink(at: link, withDestinationURL: helper)
+            }
+            return "Installed at ~/.local/bin/neonink."
+        } catch {
+            return "Couldn’t install neonink. Check write access and whether ~/.local/bin/neonink already exists."
         }
     }
 }

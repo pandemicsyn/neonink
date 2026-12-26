@@ -382,6 +382,99 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
 
     // MARK: - 1. Full Embedded HTTP Journey (Window Closed -> Live Reader Diff -> HTML Re-Review -> Quit & Relaunch)
 
+    func testCommandLineParity() async throws {
+        let workspace = try await bootstrapBaselinedWorkspace(prefix: "CLIJourney")
+        defer {
+            workspace.store.shutdownMonitoring()
+            try? FileManager.default.removeItem(at: workspace.fixture.baseDir)
+        }
+        let binary = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("NeonInkCLI")
+        try await withEmbeddedService(for: workspace.store) { _, client, token in
+            let port = try XCTUnwrap(client.endpoint.port)
+            func cli(_ args: [String], input: String = "", status: Int32 = 0) async throws -> [String: Any] {
+                let (code, data) = try await Task.detached {
+                    let process = Process()
+                    process.executableURL = binary
+                    process.arguments = args + ["--json"]
+                    process.environment = ["NEON_INK_MCP_PORT": String(port), "NEON_INK_MCP_TOKEN": token]
+                    let output = Pipe(), stdin = Pipe()
+                    process.standardOutput = output
+                    process.standardError = output
+                    process.standardInput = stdin
+                    try process.run()
+                    try stdin.fileHandleForWriting.write(contentsOf: Data(input.utf8))
+                    try stdin.fileHandleForWriting.close()
+                    let data = output.fileHandleForReading.readDataToEndOfFile()
+                    process.waitUntilExit()
+                    return (process.terminationStatus, data)
+                }.value
+                XCTAssertEqual(code, status, "\(args): \(String(decoding: data.prefix(300), as: UTF8.self))")
+                return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            }
+
+            let guide = try await cli(["skill"])
+            XCTAssertTrue((guide["skill"] as? String)?.hasPrefix("---\nname: neonink\n") == true)
+            let doctor = try await cli(["doctor"])
+            XCTAssertEqual(doctor["missing_tools"] as? [String], [])
+            XCTAssertEqual(doctor["shared_libraries"] as? Int, 1)
+            let tools = try await cli(["tools"])
+            let catalog = try XCTUnwrap(tools["tools"] as? [[String: Any]])
+            XCTAssertEqual(Set(catalog.compactMap { $0["name"] as? String }), Set(MCPToolName.allCases.map(\.rawValue)))
+            let schema = try await cli(["schema", "search"])
+            XCTAssertEqual(schema["name"] as? String, "search")
+            let generic = try await cli(["call", "search", "--stdin"], input: #"{"query":"migration"}"#)
+            XCTAssertFalse(try XCTUnwrap(generic["matches"] as? [[String: Any]]).isEmpty)
+            let library = workspace.sharedLibraryID.uuidString
+            let doc = library + ":plans/migration.md"
+            let outline = try await cli(["outline", "shared workspace:plans/migration.md"])
+            let revision = try XCTUnwrap(outline["revision"] as? String)
+            let sections = try XCTUnwrap(outline["sections"] as? [[String: Any]])
+            let id = try XCTUnwrap(sections.first?["section_id"] as? String)
+            for args in [
+                ["libraries"], ["list", "--library", library, "--limit", "1", "--offset", "0"],
+                ["tags", "--library", library], ["search", "migration", "--path-prefix", "plans/"],
+                ["metadata", doc], ["read", doc, "--max-bytes", "128"],
+                ["section", doc, "--id", id, "--revision", revision], ["backlinks", doc],
+                ["comments", doc, "--include-resolved", "false", "--max-messages-per-thread", "2"]
+            ] { _ = try await cli(args) }
+            _ = try await cli(["read", "Private Vault:secret.md"], status: 66)
+            _ = try await cli(["read", doc, "--apply"], status: 64)
+            _ = try await cli(["update", doc, "--section", id, "--revision", revision, "--stdin"], input: "# Migration\n")
+            XCTAssertEqual(try String(contentsOf: workspace.fixture.planURL, encoding: .utf8), workspace.fixture.initialPlanText)
+            let create = ["create", library + ":cli.md", "--stdin", "--agent", "codex", "--title", "CLI plan", "--session-provider", "codex", "--session-id", library]
+            let file = workspace.fixture.sharedRoot.appendingPathComponent("cli.md")
+            _ = try await cli(create, input: "# CLI\n")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+            let saved = try await cli(create + ["--apply"], input: "# CLI\n")
+            XCTAssertEqual(saved["review_queued"] as? Bool, true)
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "# CLI\n")
+            _ = try await cli(["review", library + ":cli.md", "--revision", revision], status: 75)
+            let state = try await requireDocumentState(in: workspace.reviewStore, for: DocumentID(libraryID: workspace.sharedLibraryID, relativePath: "cli.md"))
+            XCTAssertEqual(state.submissionMetadata?.title, "CLI plan")
+            XCTAssertEqual(state.submissionMetadata?.agent, "codex")
+            XCTAssertEqual(state.submissionMetadata?.session?.id?.lowercased(), library.lowercased())
+            let current = try XCTUnwrap(saved["resulting_revision"] as? String)
+            _ = try await cli(["review", library + ":cli.md", "--revision", current])
+            let report = library + ":reports/benchmark.html"
+            _ = try await cli(["create", report, "--stdin", "--apply"], input: "<html>Original</html>")
+            let metadata = try await cli(["metadata", report])
+            let reportRevision = try XCTUnwrap(metadata["revision"] as? String)
+            _ = try await cli(["replace", report, "--revision", reportRevision, "--stdin"], input: "<html>Preview</html>")
+            _ = try await cli(["reply", doc, "--revision", revision, "--thread", UUID().uuidString, "--message", "Hello"], status: 66)
+            let anchor = try XCTUnwrap(TextQuoteAnchor.capture(in: workspace.fixture.initialPlanText, range: NSRange(location: 2, length: 9), surface: .markdownSource, revision: revision))
+            let thread = try await workspace.store.sharedCommentStore.startThread(documentID: DocumentID(libraryID: workspace.sharedLibraryID, relativePath: "plans/migration.md"), anchor: anchor, body: "Check rollout")
+            _ = try await cli(["reply", doc, "--revision", revision, "--thread", thread.id.uuidString, "--message=--help"])
+            let update = ["update", doc, "--section", id, "--revision", revision, "--stdin", "--apply"]
+            let replace = ["replace", report, "--revision", reportRevision, "--stdin", "--apply"]
+            _ = try await cli(update, status: 64)
+            _ = try await cli(replace, input: "  ", status: 64)
+            _ = try await cli(update, input: "# Revised migration\n")
+            _ = try await cli(replace, input: "<html>Revised</html>")
+            XCTAssertEqual(try String(contentsOf: workspace.fixture.reportURL, encoding: .utf8), "<html>Revised</html>")
+            _ = try await cli(["research", "test", "--library", workspace.privateLibraryID.uuidString, "--objective", "test"], status: 77)
+        }
+    }
+
     func testEmbeddedHTTPAppStoreReadyWhenJourney() async throws {
         let fixture = try makeCanonicalFixture(prefix: "MCPEmbeddedHTTPJourney")
         defer { try? FileManager.default.removeItem(at: fixture.baseDir) }

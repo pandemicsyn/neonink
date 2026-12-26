@@ -308,10 +308,9 @@ Click the note title and choose **Copy Link**. To link to a section, filter the 
 
 A link like `neonink://open?library=935EA984-6B45-4105-984B-1A129A95BBF5&path=Trips/Plan.md&heading=Day%20one` opens Read. Copy a fresh link after moving the file. For repeated headings, copied links include the occurrence and total in reading order. Recopy after reordering sections. If the title is missing or ambiguous, choose a section in the outline.
 
-Neon Ink includes a command-line helper. Add its folder to the current shell session and run it from your project.
+[Install the command-line helper](mcp.md#use-the-command-line) and run it from your project. Opening a file works without agent access.
 
 ```sh
-export PATH="/Applications/Neon Ink.app/Contents/Helpers:$PATH"
 neonink open ./plan.md --heading "Implementation"
 neonink open "Field Notes/Day one.md"
 ```
