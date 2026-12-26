@@ -2,6 +2,7 @@ import NeonInkCore
 import SwiftUI
 
 struct ReaderTitleBar: ToolbarContent {
+    static let collectSymbol = "bookmark"
     @Bindable var store: AppStore
     let capabilities: ReaderWorkspaceCapabilities
     let summary: ReaderWorkspaceReviewSummary
@@ -60,7 +61,7 @@ struct ReaderTitleBar: ToolbarContent {
                 }
             } else {
                 ToolbarItem(placement: .automatic) {
-                    Button("Collect", systemImage: "bookmark.badge.plus") { store.presentCollect() }
+                    Button("Collect", systemImage: Self.collectSymbol) { store.presentCollect() }
                         .disabled(!store.canCollect).help("Collect a web page (⌥⌘L)")
                 }
                 if let previewStatus {
