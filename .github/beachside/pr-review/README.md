@@ -2,7 +2,7 @@
 
 Adapted from [Beachside's portable reviewer](https://github.com/beachside-compute/beachside/tree/1e708bd665490cf11939f457b203c2c9abe75dcc/examples/pr-review/portable) under the [Apache 2.0 license](LICENSE). Neon Ink adds a static review prompt, a tool restriction test and opt-in workflow configuration.
 
-The workflow reviews same-repository PRs into the default branch from owners, members and collaborators when opened ready or marked ready. Later pushes do not trigger reviews. The runner uses trusted workflow code. A disposable Freestyle sandbox checks out the event commit and revokes checkout access before fx starts. The reviewer can read and search files. Shell, editing and web access are denied. The runner verifies the head and posts a comment-only review. Builds and tests stay in CI.
+The workflow reviews same-repository PRs into the default branch from owners, members and collaborators when opened ready or marked ready. Later pushes do not trigger reviews. The runner uses trusted workflow code. A disposable Freestyle sandbox tracks lifecycle and traces in Beachside Cloud via GitHub Actions OIDC, checks out the event commit and revokes checkout access before fx starts. The reviewer can read and search files. Shell, editing and web access are denied. The runner verifies the head and posts a comment-only review. Builds and tests stay in CI.
 
 ## Delegation
 

@@ -8,7 +8,13 @@ import {
   CredentialBrokerError,
   githubActionsOidc,
 } from "@beachside/credential-client";
-import { BeachsideError, SandboxCleanupError, type ExecOutput, type SandboxHandle } from "beachside";
+import {
+  BeachsideError,
+  NonzeroExitError,
+  SandboxCleanupError,
+  type ExecOutput,
+  type SandboxHandle,
+} from "beachside";
 import { describeFailure, PollFailureError, run } from "./main";
 import {
   DraftValidationError,
@@ -17,7 +23,16 @@ import {
   targetFor,
   UnknownPublication,
 } from "./review";
-import { draft, fxSettings, GuestCommandError, install, reviewPrompt, runFx } from "./sandbox";
+import {
+  checkout,
+  connectOptions,
+  draft,
+  fxSettings,
+  GuestCommandError,
+  install,
+  reviewPrompt,
+  runFx,
+} from "./sandbox";
 
 const url = "https://broker.example.invalid";
 const repo = { full_name: "acme/web", default_branch: "trunk" };
@@ -621,6 +636,19 @@ test("prepare waits for dpkg locks and retries transient apt and fx downloads", 
   expect(install).toContain("curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors");
 });
 
+test("checkout retries transient git fetch, checkout and diff failures with distinct exit codes", () => {
+  expect(checkout).toContain("retry 11 git fetch");
+  expect(checkout).toContain("retry 12 git -c core.hooksPath=/dev/null checkout --quiet --force");
+  expect(checkout).toContain("retry 13 sh -c 'git diff");
+});
+
+test("connect enables Beachside Cloud tracking via GitHub Actions OIDC", () => {
+  expect(connectOptions(signal)).toEqual({
+    signal,
+    cloud: { githubActionsOidc: true },
+  });
+});
+
 test("sandbox failures report the stage, exit code and truncation without leaking guest output", async () => {
   const { broker } = brokerFixture();
   const secret = `sk-${"x".repeat(32)}`;
@@ -646,6 +674,25 @@ test("sandbox failures report the stage, exit code and truncation without leakin
     exitCode: 100,
     truncated: false,
   });
+
+  const checkoutBox: Pick<SandboxHandle, "exec"> = {
+    async exec(input) {
+      if (!("command" in input) || input.command.kind !== "argv") throw new Error("Expected argv");
+      if (input.env?.GH_ENTERPRISE_TOKEN) throw new NonzeroExitError(fail(11, false));
+      return result("");
+    },
+  };
+  const checkoutError = await draft(checkoutBox, broker, target, signal).catch(
+    (error: unknown) => error,
+  );
+  expect(checkoutError).toBeInstanceOf(GuestCommandError);
+  expect(describeFailure(checkoutError)).toEqual({
+    failure: "guest_command_failed",
+    stage: "checkout",
+    exitCode: 11,
+    truncated: false,
+  });
+  expect(JSON.stringify(describeFailure(checkoutError))).not.toContain(secret);
 
   const fxBox: Pick<SandboxHandle, "exec"> = {
     async exec(input) {
