@@ -391,7 +391,8 @@ public final class MarkdownEditorSession {
             for: document.id,
             currentDiskRevision: snapshot.revision,
             currentFilesystemIdentity: snapshot.filesystemIdentity,
-            renamedFrom: renamedFrom
+            renamedFrom: renamedFrom,
+            library: library
         )
         let invalidRecordSourceID: DocumentID
         if case .invalidRecord = restoreOutcome,
@@ -559,7 +560,7 @@ public final class MarkdownEditorSession {
         guard activeDocument != nil else { return }
         guard isEditable, pendingRecoverableDraft == nil else {
             if let pending = pendingRecoverableDraft {
-                statusMessage = Self.pendingRecoveryEditBlockedMessage(for: pending)
+                statusMessage = pendingRecoveryEditBlockedMessage(for: pending)
                 activeStatusBannerIsDraftError = false
             }
             return
@@ -1125,7 +1126,7 @@ public final class MarkdownEditorSession {
         await waitForInFlightRename()
 
         guard let active = activeDocument,
-              let pending = pendingRecoverableDraft else {
+              let pending = pendingRecoverableDraft, draftRecovery?.canDiscard != false else {
             return .nothingToDiscard
         }
 
@@ -2164,7 +2165,7 @@ public final class MarkdownEditorSession {
             text = previousText
             isApplyingProgrammaticState = false
             if let pending = pendingRecoverableDraft {
-                statusMessage = Self.pendingRecoveryEditBlockedMessage(for: pending)
+                statusMessage = pendingRecoveryEditBlockedMessage(for: pending)
                 activeStatusBannerIsDraftError = false
             }
             return
@@ -2631,13 +2632,13 @@ public final class MarkdownEditorSession {
                 summary: Self.invalidDraftSummary(reason),
                 draftSavedAt: nil,
                 canRecover: false,
-                canDiscard: true
+                canDiscard: reason != .ambiguousDocument
             )
             isEditable = false
             draftQueue.persistedVersion = nil
             requiresPriorDraftCheckBeforePersist = true
             lastDraftPersistenceError = nil
-            statusMessage = isAfterRename
+            statusMessage = isAfterRename && reason != .ambiguousDocument
                 ? "File moved to \(targetDocID.relativePath), which has an unreadable saved draft. Discard it before editing."
                 : Self.invalidDraftSummary(reason)
             activeStatusBannerIsDraftError = false
@@ -2796,13 +2797,14 @@ public final class MarkdownEditorSession {
                 summary: Self.invalidDraftSummary(reason),
                 draftSavedAt: nil,
                 canRecover: false,
-                canDiscard: true
+                canDiscard: reason != .ambiguousDocument
             )
             return true
         }
     }
 
-    private static func pendingRecoveryEditBlockedMessage(for pending: PendingRecoverableDraft) -> String {
+    private func pendingRecoveryEditBlockedMessage(for pending: PendingRecoverableDraft) -> String? {
+        if draftRecovery?.canDiscard == false { return nil }
         switch pending {
         case .valid:
             return "Recover or discard the saved draft before editing this document."
@@ -2851,6 +2853,8 @@ public final class MarkdownEditorSession {
             return "A saved draft uses a newer format and cannot be recovered in this version."
         case .unreadableFile(let detail):
             return "A saved draft file could not be read (\(detail)). Discard it before editing, or restore access and reopen."
+        case .ambiguousDocument:
+            return "We can’t match a draft to this file safely. Back up ~/Library/Application Support/NeonInk/Drafts before contacting support."
         case .corruptedJSON, .invalidDocumentID, .documentIDMismatch, .invalidVersion, .baseRevisionMismatch, .invalidBaseUTF8:
             return "A saved draft file was corrupted and could not be recovered. You can discard it safely."
         }

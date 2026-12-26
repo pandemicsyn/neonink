@@ -1016,6 +1016,31 @@ final class MarkdownEditorSessionTests: XCTestCase {
         XCTAssertEqual(freshDraft?.editedText, "# Preserved\n\nFresh edit after deliberate discard.\n")
     }
 
+    func testEquivalentSpellingAfterAtomicReplacementStillRecovers() async throws {
+        let workspace = try makeScratchWorkspace()
+        let file = try writeUTF8("Original", to: "café.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "café.md", in: workspace)
+        let alternate = DocumentID(libraryID: workspace.library.id, relativePath: "cafe\u{301}.md")
+        let draft = EditorDraft(documentID: alternate, baseRawData: Data("Original".utf8), editedText: "Private edits",
+                                baseFilesystemIdentity: FilesystemIdentity(systemNumber: 1, fileNumber: 1))
+        try await workspace.draftStore.save(draft)
+        let session = MarkdownEditorSession(stateURL: workspace.stateURL, draftStore: workspace.draftStore)
+        _ = await session.open(document: loaded, in: workspace.library)
+        XCTAssertEqual(session.draftRecovery?.canRecover, true)
+        let result = await session.recoverDraft()
+        XCTAssertEqual(result, .recovered(hasConflict: false))
+        session.updateText("Edited again")
+        let flushed = await session.flushDraft()
+        XCTAssertTrue(flushed)
+        let preserved = await workspace.draftStore.loadDraft(for: alternate)
+        XCTAssertEqual(preserved?.editedText, "Edited again")
+        XCTAssertEqual(try Data(contentsOf: file), draft.baseRawData)
+        guard case .saved = await session.save() else { return XCTFail("Unable to save recovered edits") }
+        XCTAssertEqual(try Data(contentsOf: file), Data("Edited again".utf8))
+        let removed = await workspace.draftStore.loadDraft(for: alternate)
+        XCTAssertNil(removed)
+    }
+
     func testPendingRecoveryGatesEditsUntilDeliberateChoicePreventingSilentLoss() async throws {
         let workspace = try makeScratchWorkspace()
         _ = try writeUTF8("# Draft Gate\n\nBase v1.\n", to: "gated.md", in: workspace)
