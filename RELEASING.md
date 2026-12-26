@@ -217,7 +217,7 @@ publishing. Changes to the signed feed require a new signature.
 
 Only Developer ID builds enable Sparkle. Stable installs receive only untagged
 stable offers. Betas also accept the `beta` channel. Installing stable ends
-beta enrollment. While running, signed betas schedule automatic
+beta enrollment. Stable builds check about once an hour by default. While running, signed betas schedule automatic
 checks at randomized intervals of 60–90 minutes. Sleep and time spent offline
 can delay discovery. Betas 1 and 2 retain their six-hour schedule until upgraded.
 All Developer ID builds expose
@@ -226,7 +226,9 @@ DMGs and SwiftPM launches never check. Use a full Git checkout because the
 build number is twice the commit count for betas and one more for stable.
 A final beta and stable can share a commit. Use a higher count for the next beta.
 Start with the latest deployed signed feed in the checkout. Drafting and staging
-both require a build higher than every offer in that architecture’s feed.
+both require a build and version higher than every offer in that architecture’s
+feed. Keep one release line. After publishing a 1.1 beta, a 1.0 patch would
+downgrade beta users. Include that fix in a newer 1.1 build instead.
 
 Run `swift build` first to install the pinned Sparkle tools. The draft command
 checks the public key, signs the final stapled DMG and the architecture’s

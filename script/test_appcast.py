@@ -118,6 +118,7 @@ class FeedTests(unittest.TestCase):
             (docs / "releases.md").write_text(
                 "# Release notes\n\n"
                 "## 1.0\n\nStable notes.\n\n"
+                "## 1.1 beta 2\n\nAnother beta.\n\n"
                 "## 1.1 beta 1\n\nNext beta.\n\n"
                 "## 1.0 beta 2\n\n"
                 "Newer beta notes.\n\n"
@@ -201,7 +202,7 @@ class FeedTests(unittest.TestCase):
                 with patch.object(subprocess, "check_output", return_value=json.dumps(release)):
                     appcast.stage(xml.parent, xml.parent.name, "arm64")
 
-            stale = draft("1.0.0-beta.2", "44", True)
+            stale = draft("1.1.0-beta.2", "45", True)
             stable, release = draft("1.0.0", "43", False)
             stable_item = ET.parse(stable).find("channel/item")
             self.assertIsNone(stable_item.find(appcast.SU + "channel"))
@@ -222,4 +223,11 @@ class FeedTests(unittest.TestCase):
             self.assertEqual(staged.read_bytes(), beta.read_bytes())
             newest, retained = ET.parse(staged).findall("channel/item")
             self.assertEqual(newest.findtext(appcast.SU + "channel"), "beta")
+            self.assertEqual(ET.tostring(retained), ET.tostring(stable_item))
+            with self.assertRaisesRegex(SystemExit, "downgrade"):
+                appcast.retained_items("1.0.1", "45", "arm64")
+            refreshed = appcast.create(stale[0].parent / "NeonInk-1.1.0-beta.2-arm64.dmg",
+                                       "1.1.0-beta.2", "45", "arm64")
+            newest, retained = ET.parse(refreshed).findall("channel/item")
+            self.assertEqual(newest.findtext(appcast.SU + "version"), "45")
             self.assertEqual(ET.tostring(retained), ET.tostring(stable_item))

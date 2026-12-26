@@ -55,7 +55,7 @@ class ReleaseTests(unittest.TestCase):
         self.commands = []
         samples = root / "NeonInk-Review.zip"
         samples.write_bytes(b"review libraries")
-        self.responses = {"rev-parse": "a" * 40, "demo/prepare-review": str(samples)}
+        self.responses = {"rev-list": "21", "rev-parse": "a" * 40, "demo/prepare-review": str(samples)}
         stack.enter_context(patch.object(release, "read", lambda *args: self.responses.get(args[1], "")))
         stack.enter_context(patch.object(release, "run", self.record))
 
@@ -161,6 +161,13 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(release, "run", reject_ticket), self.assertRaisesRegex(SystemExit, "invalid app ticket"):
             self.build("--draft")
         self.assertFalse(any(cmd[0] in ("hdiutil", "sentry") or cmd[:2] == ("gh", "release") for cmd in self.commands))
+
+    def test_draft_checks_feed_before_building(self):
+        with patch.object(release.appcast, "retained_items", side_effect=SystemExit("conflict")) as check:
+            with self.assertRaisesRegex(SystemExit, "conflict"):
+                self.build("--draft")
+        check.assert_called_once_with("1.0.0-beta.1", "42", release.platform.machine())
+        release.build_app.assert_not_called()
 
     def test_stable_draft_and_build_order(self):
         (self.root / "docs/releases.md").write_text("## 1.0\nStable highlights.\n")

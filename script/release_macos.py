@@ -420,6 +420,9 @@ def main():
             appcast.extract_release_notes(args.version, notes_path=ROOT / appcast.RELEASE_NOTES)
         check_source(commit, tag if args.draft else None)
         appcast.check_key()
+        if args.draft:
+            build = build_number(args.version, read("git", "rev-list", "--count", "HEAD"))
+            appcast.retained_items(args.version, build, platform.machine())
     for tool in ("uv", "SetFile", "GetFileInfo"):
         if not shutil.which(tool):
             parser.error(f"Install {tool} before building the disk image. See RELEASING.md.")

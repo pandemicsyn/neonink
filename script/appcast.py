@@ -134,6 +134,13 @@ def sign(*args):
     return subprocess.check_output([TOOLS / "sign_update", "--account", BUNDLE_ID, *args], text=True).strip()
 
 
+def release_order(version):
+    # Sparkle compares build numbers, so guard against semantic downgrades here.
+    channel = release_channel(version)
+    major, minor, patch, _, number = parse_version_key(version)
+    return major, minor, patch, channel is None, number or 0
+
+
 def retained_items(version, build, arch):
     """Recheck the signed site state both before drafting and before staging."""
     previous = Path("site/public/updates") / filename(arch)
@@ -147,6 +154,9 @@ def retained_items(version, build, arch):
     for item in channel.findall("item"):
         if int(item.findtext(SU + "version")) >= int(build):
             raise SystemExit("The site already has this build or a newer one.")
+        current = item.findtext(SU + "shortVersionString")
+        if release_order(version) <= release_order(current):
+            raise SystemExit(f"Choose a version newer than {current} to avoid a downgrade.")
         if item.find(SU + "channel") is None:
             stable.append(item)
     return stable if release_channel(version) == "beta" else []
