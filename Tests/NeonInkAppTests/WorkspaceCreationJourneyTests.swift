@@ -354,6 +354,29 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         XCTAssertFalse(store.canGoForward)
     }
 
+    func testDiscardRetiresTheEditorImmediatelyEvenWhenThePreviousFileIsGone() async throws {
+        let (store, library) = try await fixture()
+        defer { store.shutdownMonitoring() }
+        store.startAutosaving(newNoteDelay: .seconds(30))
+        store.beginNote(at: .library(library.id))
+        store.noteDrafts.active?.buffer.text = "# Golden"
+        store.beginNote(at: .library(library.id))
+        await store.noteDrafts.autosave?.flush()
+        let discarded = try XCTUnwrap(store.noteDrafts.active)
+        discarded.buffer.text = "# Scratch"
+        try FileManager.default.removeItem(at: root.appendingPathComponent("Golden.md"))
+        store.discardNote(discarded)
+        XCTAssertNil(store.noteDrafts.presented)
+        XCTAssertTrue(store.noteDrafts.items.isEmpty)
+        await store.loadTask?.value
+        XCTAssertNil(store.noteDrafts.presented)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+        store.beginNote(at: .library(library.id))
+        store.noteDrafts.active?.buffer.text = "# Next"
+        await store.noteDrafts.autosave?.flush()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["Next.md"])
+    }
+
     func testBackFromDraftSkipsAMissingFileWithoutLosingEarlierNotes() async throws {
         try await checkBackBeforeOpenCompletes(missing: true)
     }

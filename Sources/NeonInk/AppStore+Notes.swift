@@ -125,6 +125,21 @@ extension AppStore {
         if !draft.saving && draft.probe == nil { locate(draft, at: draft.buffer.location, explicit: false, inferParent: inferParent) }
     }
 
+    func discardNote(_ draft: NoteDraft) {
+        guard noteDrafts.active === draft, !draft.saving else { return }
+        // Unlike Back, discard is final even if the previous file is
+        // missing or still downloading. Never leave a detached editor live.
+        draft.owner = nil
+        draft.probeID = UUID()
+        draft.probe?.cancel()
+        draft.probe = nil
+        noteDrafts.active = nil
+        noteDrafts.items.removeAll { $0 === draft }
+        noteDrafts.history.removeAll { $0 == .draft(draft.id) }
+        noteDrafts.persist()
+        returnFromDraft()
+    }
+
     func returnFromDraft() {
         // A second Back can step past a slow target. Leave the chain in
         // place until the selected file actually opens.

@@ -120,10 +120,7 @@ struct NoteDraftView: View {
                     .labelStyle(.iconOnly).buttonStyle(.borderless).help("Discard Draft…").disabled(draft.saving)
                     .confirmationDialog("Discard this draft?", isPresented: $draft.confirmingDiscard) {
                         Button("Discard Draft", role: .destructive) {
-                            guard store.noteDrafts.active === draft, !draft.saving else { return }
-                            store.noteDrafts.items.removeAll { $0 === draft }
-                            store.noteDrafts.history.removeAll { $0 == .draft(draft.id) }
-                            store.returnFromDraft()
+                            store.discardNote(draft)
                         }
                     } message: {
                         Text("This won’t delete any files in your library.")
