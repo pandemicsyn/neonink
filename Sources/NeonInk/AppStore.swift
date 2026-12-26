@@ -99,6 +99,7 @@ public final class AppStore {
     let welcomeFlow: WelcomeFlow
     public var libraries: [LibraryRecord] = [] { didSet { creation?.validate(libraries); validateNoteLocations() } }
     private(set) var documentLocations = DocumentLocations()
+    private(set) var documentCatalogRevision: UInt64 = 0
     public var documentsByLibrary: [UUID: [DocumentItem]] = [:] {
         didSet {
             if let notice = documentDownload, notice.phase != .waiting {
@@ -109,6 +110,7 @@ public final class AppStore {
                 }
             }
             documentLocations.update(from: oldValue, to: documentsByLibrary)
+            documentCatalogRevision &+= 1
             wikiIndexes.removeAll()
         }
     }

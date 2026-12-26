@@ -54,6 +54,40 @@ struct QuickOpenMatches {
     }
 }
 
+/// Keep only this sheet’s latest search. The revision covers document metadata
+/// and the location index without comparing entire catalogs on every arrow key.
+@MainActor final class QuickOpenCache {
+    private struct Library: Equatable {
+        let id: UUID
+        let name: String
+    }
+
+    private struct Key: Equatable {
+        let query: String
+        let scope: QuickOpenScope
+        let library: UUID?
+        let online: [Library]
+        let revision: UInt64
+    }
+
+    private var cached: (key: Key, matches: QuickOpenMatches)?
+    private(set) var computationCount = 0
+
+    func matches(query: String, scope: QuickOpenScope, store: AppStore) -> QuickOpenMatches {
+        let online = store.libraries.filter { !store.offlineLibraryIDs.contains($0.id) }
+        let key = Key(query: query, scope: scope, library: store.documentScope.libraryID,
+                      online: online.map { Library(id: $0.id, name: $0.displayName) },
+                      revision: store.documentCatalogRevision)
+        if let cached, cached.key == key { return cached.matches }
+
+        let matches = QuickOpenMatches(query: query, scope: scope, library: key.library, libraries: online,
+                                       catalog: store.documentsByLibrary, locations: store.documentLocations)
+        computationCount += 1
+        cached = (key, matches)
+        return matches
+    }
+}
+
 /// AppKit can retain a field's submit action across SwiftUI updates. Read
 /// the live cursor when Return arrives, even if the query hasn't changed.
 @MainActor @Observable final class QuickOpenCursor {
@@ -79,11 +113,12 @@ struct QuickOpenSheet: View {
     @State private var query = ""
     @State private var scope: QuickOpenScope = .automatic
     @State private var cursor = QuickOpenCursor()
+    @State private var cache = QuickOpenCache()
     @FocusState private var isSearchFocused: Bool
 
     private var library: UUID? { store.documentScope.libraryID }
     private var matches: QuickOpenMatches {
-        QuickOpenMatches(query: query, scope: scope, library: library, libraries: store.libraries.filter { !store.offlineLibraryIDs.contains($0.id) }, catalog: store.documentsByLibrary, locations: store.documentLocations)
+        cache.matches(query: query, scope: scope, store: store)
     }
 
     var body: some View {

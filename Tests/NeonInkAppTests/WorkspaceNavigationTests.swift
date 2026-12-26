@@ -215,6 +215,91 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(M2FormatIcons.accessibleDescription(for: .html), "HTML file")
     }
 
+    func testQuickOpenReusesMatchesWhileMovingAndRevalidatesOnSubmit() throws {
+        let store = try makeStore()
+        let local = file("Prints draft.md")
+        let other = file("Prints.md", in: studio)
+        store.libraries = [field, studio]
+        store.selectedSidebar = .library(field.id)
+        store.documentsByLibrary = [field.id: [local], studio.id: [other]]
+        store.quickOpen()
+        let cache = QuickOpenCache()
+        let cursor = QuickOpenCursor()
+        func results() -> QuickOpenMatches {
+            cache.matches(query: "Prints", scope: .automatic, store: store)
+        }
+        cursor.id = results().selectedRow(preferred: nil)?.id
+        XCTAssertEqual(cursor.id, local.id)
+        let submit = { cursor.submit(in: results(), to: store) }
+        for _ in 0..<20 {
+            XCTAssertEqual(cursor.move(by: -1, in: results()), other.id)
+            XCTAssertEqual(cursor.move(by: 1, in: results()), local.id)
+        }
+        XCTAssertEqual(cache.computationCount, 1)
+
+        store.documentsByLibrary[field.id] = [file("Archive.md")]
+        submit()
+        XCTAssertTrue(store.isQuickOpenPresented)
+        XCTAssertNil(store.currentDocumentID)
+        XCTAssertTrue(results().isElsewhere)
+        XCTAssertEqual(results().rows.map(\.id), [other.id])
+        XCTAssertEqual(cache.computationCount, 2)
+    }
+
+    func testQuickOpenCacheTracksScopeQueryAndConnectedLibraryNames() throws {
+        let store = try makeStore()
+        store.libraries = [field, studio]
+        store.selectedSidebar = .library(field.id)
+        let other = file("Prints.md", in: studio)
+        store.documentsByLibrary = [field.id: [file("Aurora.md")], studio.id: [other]]
+        let cache = QuickOpenCache()
+        func results(_ query: String, _ scope: QuickOpenScope = .local) -> QuickOpenMatches {
+            cache.matches(query: query, scope: scope, store: store)
+        }
+        XCTAssertTrue(results("Prints").canExpand)
+        XCTAssertTrue(results("Prints").rows.isEmpty)
+        XCTAssertEqual(cache.computationCount, 1)
+        XCTAssertTrue(results("Prints", .automatic).isElsewhere)
+        XCTAssertEqual(results("Prints", .all).rows.first?.id, other.id)
+        XCTAssertEqual(cache.computationCount, 3)
+        XCTAssertTrue(results("Studio").rows.isEmpty)
+        store.selectedSidebar = .library(studio.id)
+        XCTAssertEqual(results("Studio").rows.first?.id, other.id)
+        XCTAssertEqual(cache.computationCount, 5)
+        store.libraries[1].displayName = "Gallery"
+        XCTAssertTrue(results("Studio").rows.isEmpty)
+        XCTAssertEqual(results("Gallery").rows.first?.libraryName, "Gallery")
+        store.offlineLibraryIDs.insert(studio.id)
+        XCTAssertTrue(results("Gallery").rows.isEmpty)
+        store.offlineLibraryIDs.remove(studio.id)
+        XCTAssertEqual(results("Gallery").rows.first?.id, other.id)
+        XCTAssertEqual(cache.computationCount, 9)
+    }
+
+    func testQuickOpenEmptyQueryTracksLibraryOrderAndCloudAvailability() throws {
+        let store = try makeStore()
+        let local = file("Aurora.md")
+        let other = file("Prints.md", in: studio)
+        store.libraries = [field, studio]
+        store.documentsByLibrary = [field.id: [local], studio.id: [other]]
+        let cache = QuickOpenCache()
+        func results() -> QuickOpenMatches {
+            cache.matches(query: "", scope: .all, store: store)
+        }
+        XCTAssertEqual(results().rows.map(\.id), [local.id, other.id])
+        store.libraries.reverse()
+        XCTAssertEqual(results().rows.map(\.id), [other.id, local.id])
+        XCTAssertEqual(results().rows.first?.item.isCloudOnly, false)
+        XCTAssertEqual(cache.computationCount, 2)
+
+        store.documentsByLibrary[studio.id] = [
+            DocumentItem(id: other.id, title: other.title, fileName: other.fileName, relativePath: other.relativePath,
+                         directoryPath: other.directoryPath, format: other.format, fileSize: 0, modifiedAt: nil, isCloudOnly: true)
+        ]
+        XCTAssertEqual(results().rows.first?.item.isCloudOnly, true)
+        XCTAssertEqual(cache.computationCount, 3)
+    }
+
     func testQuickOpenOnlyCrossesImplicitScope() {
         let other = file("Prints.md", in: studio)
         func results(_ scope: QuickOpenScope) -> QuickOpenMatches {
