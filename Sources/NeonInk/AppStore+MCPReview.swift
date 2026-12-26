@@ -233,6 +233,7 @@ extension AppStore {
             accessStore: mcpAccessStore,
             reviewQueue: mcpReviewQueue,
             commentStore: sharedCommentStore,
+            agentSearch: researchService.agentSearch,
             onFeedbackChange: { [weak self] documentID in
                 Task { @MainActor [weak self] in
                     guard let self, self.currentDocumentID == documentID else { return }
@@ -240,5 +241,14 @@ extension AppStore {
                 }
             }
         )
+    }
+}
+
+extension WorkspaceResearch {
+    /// The MCP handler cannot request a reader search or preview an arbitrary URL.
+    var agentSearch: MCPLiveToolHandler.AgentSearch {
+        { query, objective, libraryID in
+            try await self.search(query: query, libraryID: libraryID, requester: .agent(objective: objective))
+        }
     }
 }

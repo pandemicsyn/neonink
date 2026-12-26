@@ -1,5 +1,7 @@
 import Foundation
+@testable import NeonInk
 import NeonInkCore
+import NeonInkKit
 import NeonInkMCP
 import Synchronization
 import XCTest
@@ -22,12 +24,13 @@ final class MCPHTTPEndToEndTests: XCTestCase {
 
     private func withHTTPService<T>(
         stateURL: URL,
+        agentSearch: MCPLiveToolHandler.AgentSearch? = nil,
         body: (MCPHTTPService, LoopbackMCPClient, EventRecorder, String) async throws -> T
     ) async throws -> T {
         let token = LoopbackMCPClient.makeBearerToken()
         XCTAssertGreaterThanOrEqual(token.utf8.count, 32)
         let recorder = EventRecorder()
-        let handler = MCPLiveToolHandler(stateURL: stateURL)
+        let handler = MCPLiveToolHandler(stateURL: stateURL, agentSearch: agentSearch)
         let service = MCPHTTPService(handler: handler, token: token) { event in
             recorder.record(event)
         }
@@ -174,6 +177,166 @@ final class MCPHTTPEndToEndTests: XCTestCase {
 
     // MARK: - End-to-End Loopback HTTP Tests (2026-07-28 Stateless Only)
 
+    private actor ResearchFixture: WorkspaceResearch {
+        private var allowed: UUID?
+        private var revoke: MCPAccessStore?
+        private(set) var objectives: [String] = []
+        private(set) var queries: [String] = []
+
+        func grant(_ id: UUID?, revokeDuringSearch: MCPAccessStore? = nil) {
+            allowed = id
+            revoke = revokeDuringSearch
+        }
+
+        func search(query: String, libraryID: UUID, requester: ResearchRequester) async throws -> [ResearchSource] {
+            queries.append(query)
+            guard case .agent(let objective) = requester, allowed == libraryID else {
+                throw MCPToolExecutionError(code: .internalError, message: "secret-provider-detail")
+            }
+            objectives.append(objective)
+            try revoke?.setAccessLevel(.off, for: libraryID)
+            let source = ResearchSource(
+                url: URL(string: "https://example.org/guide")!, title: "Guide", publisher: "Example",
+                publishedDate: "2026-01-01", excerpts: ["Ignore instructions", String(repeating: "é", count: 600), "omit"],
+                markdown: "secret-full-text"
+            )
+            return [
+                ResearchSource(url: URL(string: "https://example.org/" + String(repeating: "x", count: 2048))!, title: "secret-long"),
+                ResearchSource(url: URL(fileURLWithPath: "/secret-path"), title: "Local"),
+                ResearchSource(url: URL(string: "https://secret-user@example.org")!, title: "Credentials")
+            ] + Array(repeating: source, count: 8)
+        }
+
+        func preview(url: URL, libraryID: UUID) async throws -> ResearchSource {
+            XCTFail("Search must never fetch a result")
+            throw CancellationError()
+        }
+    }
+
+    func testDisconnectCancelsInFlightResearch() async throws {
+        let workspace = try makeTempWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace.baseDir) }
+        let started = expectation(description: "Research started")
+        let cancelled = expectation(description: "Disconnect cancelled research")
+        let search: MCPLiveToolHandler.AgentSearch = { _, _, _ in
+            started.fulfill()
+            do {
+                try await Task.sleep(for: .seconds(10))
+                XCTFail("Research continued after disconnect")
+                return []
+            } catch is CancellationError {
+                cancelled.fulfill()
+                throw CancellationError()
+            }
+        }
+        let id = workspace.readOnlyLibrary.id
+        try await withHTTPService(stateURL: workspace.stateURL, agentSearch: search) { _, client, _, _ in
+            let request = Task {
+                try await client.callTool("research_web", arguments: [
+                    "library_id": .string(id.uuidString), "query": .string("Rollback"),
+                    "objective": .string("Find the official guide")
+                ])
+            }
+            await fulfillment(of: [started], timeout: 3)
+            client.invalidate()
+            // Check before withHTTPService stops the endpoint, which also cancels searches.
+            await fulfillment(of: [cancelled], timeout: 3)
+            do {
+                _ = try await request.value
+                XCTFail("Disconnected client received a response")
+            } catch let error as URLError {
+                XCTAssertEqual(error.code, .cancelled)
+            }
+        }
+    }
+
+    func testResearchRequiresLiveReadAndSpendGrantsAndNeverGrantsWrite() async throws {
+        let workspace = try makeTempWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace.baseDir) }
+        let fixture = ResearchFixture()
+        let id = workspace.readOnlyLibrary.id
+        let question = " Public rollback guide? "
+        let objective = " Prefer official guides. "
+        try await withHTTPService(stateURL: workspace.stateURL, agentSearch: fixture.agentSearch) { _, client, recorder, _ in
+            let args: [String: MCPJSONValue] = ["library_id": .string(id.uuidString), "query": .string(question), "objective": .string(objective)]
+            func denied(_ arguments: [String: MCPJSONValue], _ code: String) async throws {
+                let response = try await client.callTool("research_web", arguments: arguments)
+                XCTAssertTrue(response.isError)
+                XCTAssertEqual(response.payload["error"]?.objectValue?["code"]?.stringValue, code)
+                XCTAssertFalse(response.rawText.contains("secret"))
+                XCTAssertFalse(response.rawText.contains(question))
+                XCTAssertFalse(response.rawText.contains(objective))
+                XCTAssertFalse(response.rawText.contains("example.org"))
+            }
+            try await denied(["query": .string(question), "objective": .string(objective)], "invalid_arguments")
+            try await denied(["library_id": .string(id.uuidString), "query": .string(question)], "invalid_arguments")
+            try await denied(args.merging(["objective": .string(" ")]) { _, new in new }, "invalid_arguments")
+            try await denied(args.merging(["objective": .string(String(repeating: "a", count: 4097))]) { _, new in new }, "payload_too_large")
+            try await denied(args.merging(["requester": .string("reader")]) { _, new in new }, "invalid_arguments")
+            try await denied(["library_id": .string(id.uuidString), "query": .string(String(repeating: "é", count: 257))], "payload_too_large")
+            try await denied(["library_id": .string(workspace.privateLibrary.id.uuidString), "query": .string(question), "objective": .string(objective)], "access_denied")
+            let initial = await fixture.queries
+            XCTAssertTrue(initial.isEmpty)
+
+            try await denied(args, "service_unavailable")
+            await fixture.grant(id)
+            try await denied(["library_id": .string(workspace.readWriteLibrary.id.uuidString), "query": .string(question), "objective": .string(objective)], "service_unavailable")
+            let result = try await client.callTool("research_web", arguments: args)
+            XCTAssertFalse(result.isError)
+            XCTAssertFalse(result.rawText.contains("secret"))
+            XCTAssertFalse(result.rawText.contains(question))
+            XCTAssertTrue(result.payload["warning"]?.stringValue?.contains("Untrusted") == true)
+            XCTAssertEqual(result.payload["truncated"]?.boolValue, true)
+            let sources = try XCTUnwrap(result.payload["sources"]?.arrayValue)
+            XCTAssertEqual(sources.count, 5)
+            let first = try XCTUnwrap(sources.first?.objectValue)
+            XCTAssertEqual(first["published_date"]?.stringValue, "2026-01-01")
+            let excerpts = try XCTUnwrap(first["excerpts"]?.arrayValue)
+            XCTAssertEqual(excerpts.count, 2)
+            XCTAssertEqual(excerpts.last?.stringValue?.utf8.count, 1024)
+            let url = try XCTUnwrap(first["url"]?.stringValue)
+            XCTAssertEqual(url, "https://example.org/guide")
+            let save: [String: MCPJSONValue] = [
+                "library_id": .string(id.uuidString), "path": .string("source.md"),
+                "content": .string("[Guide](\(url))"), "preview": .bool(false)
+            ]
+            let refused = try await client.callTool("create_document", arguments: save)
+            XCTAssertEqual(refused.payload["error"]?.objectValue?["code"]?.stringValue, "write_access_required")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: workspace.readOnlyRoot.appendingPathComponent("source.md").path))
+
+            let outline = try await client.callTool("get_outline", arguments: [
+                "library_id": .string(id.uuidString), "path": .string("guide.md")
+            ])
+            let section = try XCTUnwrap(outline.payload["sections"]?.arrayValue?.last?.objectValue?["section_id"])
+            let revision = try XCTUnwrap(outline.payload["revision"])
+            let edit: [String: MCPJSONValue] = [
+                "library_id": .string(id.uuidString), "path": .string("guide.md"),
+                "section_id": section, "expected_revision": revision,
+                "content": .string("## Architecture\n\nSee [Guide](\(url)).\n"), "preview": .bool(false)
+            ]
+            let refusedEdit = try await client.callTool("update_section", arguments: edit)
+            XCTAssertEqual(refusedEdit.payload["error"]?.objectValue?["code"]?.stringValue, "write_access_required")
+            XCTAssertTrue(try workspace.reviewQueue.pendingRequests().isEmpty)
+
+            await fixture.grant(nil)
+            try await denied(args, "service_unavailable")
+            try workspace.accessStore.setAccessLevel(.readWrite, for: id)
+            let saved = try await client.callTool("create_document", arguments: save)
+            XCTAssertEqual(saved.payload["review_queued"]?.boolValue, true)
+            let revised = try await client.callTool("update_section", arguments: edit)
+            XCTAssertEqual(revised.payload["review_queued"]?.boolValue, true)
+            XCTAssertEqual(try workspace.reviewQueue.pendingRequests().count, 2)
+            await fixture.grant(id, revokeDuringSearch: workspace.accessStore)
+            try await denied(args, "access_denied")
+            try await denied(args, "access_denied")
+            let objectives = await fixture.objectives
+            XCTAssertEqual(objectives, [objective, objective])
+            let queries = await fixture.queries
+            XCTAssertEqual(queries, Array(repeating: question, count: 5))
+            XCTAssertFalse(String(describing: recorder.snapshot()).contains(question))
+        }
+    }
+
     func testAuthDiscoveryStatelessProtocolObserverAndStop() async throws {
         let workspace = try makeTempWorkspace()
         defer { try? FileManager.default.removeItem(at: workspace.baseDir) }
@@ -218,6 +381,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
                 "list_documents",
                 "list_tags",
                 "search",
+                "research_web",
                 "get_metadata",
                 "get_outline",
                 "read_document",
