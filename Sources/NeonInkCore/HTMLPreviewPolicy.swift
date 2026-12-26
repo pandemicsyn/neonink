@@ -49,66 +49,6 @@ package struct IsolatedHTMLLoadTarget: Equatable {
 public enum HTMLIsolation {
     public static let blockRemoteRuleListIdentifier: String = "app.neonink.isolated-html.block-remote"
 
-    public static let strictCSPMetaTag: String =
-        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline' file:; img-src file: data:; font-src file: data:; script-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; media-src 'none'; base-uri 'none';\">"
-
-    private static let pairedScriptRegex: NSRegularExpression = {
-        try! NSRegularExpression(
-            pattern: #"<script\b[^>]*>[\s\S]*?</script\s*>"#,
-            options: [.caseInsensitive]
-        )
-    }()
-
-    private static let selfClosingScriptRegex: NSRegularExpression = {
-        try! NSRegularExpression(
-            pattern: #"<script\b[^>]*/>"#,
-            options: [.caseInsensitive]
-        )
-    }()
-
-    private static let unclosedScriptRegex: NSRegularExpression = {
-        try! NSRegularExpression(
-            pattern: #"<script\b[^>]*>[\s\S]*$"#,
-            options: [.caseInsensitive]
-        )
-    }()
-
-    private static let metaRefreshRegex: NSRegularExpression = {
-        try! NSRegularExpression(
-            pattern: #"<meta\b[^>]*\bhttp-equiv\s*=\s*(?:"refresh"|'refresh'|refresh\b)[^>]*>"#,
-            options: [.caseInsensitive]
-        )
-    }()
-
-    private static let headOpenTagRegex: NSRegularExpression = {
-        try! NSRegularExpression(
-            pattern: #"<head\b[^>]*>"#,
-            options: [.caseInsensitive]
-        )
-    }()
-
-    /// Defensively removes `<script>` blocks and `<meta http-equiv="refresh">` tags,
-    /// then injects `strictCSPMetaTag` inside `<head>` (or at the start of the document
-    /// if no `<head>` tag exists), preserving authored styles and colors intact.
-    public static func prepareIsolatedHTML(_ rawHTML: String) -> String {
-        var sanitized = rawHTML
-        sanitized = removingMatches(of: pairedScriptRegex, in: sanitized)
-        sanitized = removingMatches(of: selfClosingScriptRegex, in: sanitized)
-        sanitized = removingMatches(of: unclosedScriptRegex, in: sanitized)
-        sanitized = removingMatches(of: metaRefreshRegex, in: sanitized)
-
-        let nsSanitized = sanitized as NSString
-        let fullRange = NSRange(location: 0, length: nsSanitized.length)
-        if let headMatch = headOpenTagRegex.firstMatch(in: sanitized, options: [], range: fullRange) {
-            let insertionPoint = NSMaxRange(headMatch.range)
-            let mutable = NSMutableString(string: sanitized)
-            mutable.insert("\n\(strictCSPMetaTag)", at: insertionPoint)
-            return mutable as String
-        }
-
-        return "\(strictCSPMetaTag)\n\(sanitized)"
-    }
-
     /// Permits navigation ONLY to `about:blank` or the exact canonical `documentURL`
     /// (same canonical file path within `libraryRootURL`, optional `#fragment` change).
     public static func isAllowedNavigation(
@@ -146,14 +86,6 @@ public enum HTMLIsolation {
         }
 
         return canonicalTarget.path == canonicalDocument.path
-    }
-
-    private static func removingMatches(
-        of regex: NSRegularExpression,
-        in input: String
-    ) -> String {
-        let range = NSRange(location: 0, length: (input as NSString).length)
-        return regex.stringByReplacingMatches(in: input, options: [], range: range, withTemplate: "")
     }
 
     package static func rootScopeDigest(for url: URL) -> String {

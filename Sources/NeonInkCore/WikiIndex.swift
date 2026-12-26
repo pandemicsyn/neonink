@@ -206,8 +206,8 @@ public struct WikiLibrary: Sendable, Equatable {
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_flags & UInt32(SF_DATALESS) == 0,
               info.st_ino == metadata.st_ino, info.st_dev == metadata.st_dev, info.st_size >= 0,
-              let real = PinnedFileAccess.realPathForFD(fd), real == root.realPath + "/" + path,
-              !PinnedFileAccess.hasPackageAncestorOnDisk(realRelativePath: path, pinnedRootRealPath: root.realPath, includeLeaf: false) else { return nil }
+              let real = DocumentPathUtilities.realPathForFD(fd), real == root.realPath + "/" + path,
+              !DocumentPathUtilities.hasPackageAncestorOnDisk(realRelativePath: path, pinnedRootRealPath: root.realPath, includeLeaf: false) else { return nil }
         return LocalAsset(url: URL(fileURLWithPath: real), length: Int(info.st_size), handle: handle)
     }
 }

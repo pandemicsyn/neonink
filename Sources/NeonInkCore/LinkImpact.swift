@@ -287,7 +287,7 @@ package struct LinkImpact: Sendable {
     }
 
     private func edited(_ path: String, rows: [Row]) throws -> Data {
-        guard let text = Self.read(path, plan.library), SearchRecord.contentRevision(for: text) == inventory.revisions[path] else { throw ItemOperationError.changed }
+        guard let text = Self.read(path, plan.library), DocumentRevisionHasher.sha256Hex(data: Data(text.utf8)) == inventory.revisions[path] else { throw ItemOperationError.changed }
         var expected = Self.links(text, markdown: true)
         var result = text
         for row in rows.reversed() {
@@ -312,7 +312,7 @@ package struct LinkImpact: Sendable {
         guard status == 0,
               info.st_ino == inventory.inodes[original], info.st_nlink == 1,
               info.st_flags & UInt32(SF_DATALESS) == 0,
-              let text = Self.read(path, plan.library), SearchRecord.contentRevision(for: text) == inventory.revisions[original] else {
+              let text = Self.read(path, plan.library), DocumentRevisionHasher.sha256Hex(data: Data(text.utf8)) == inventory.revisions[original] else {
             throw ItemOperationError.changed
         }
     }

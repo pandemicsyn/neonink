@@ -5,7 +5,6 @@ import XCTest
 
 private actor RecentlyChangedAsyncBuildGate {
     struct Request: Sendable {
-        let index: Int
         let inputs: [RecentlyChangedLibraryInput]
     }
 
@@ -15,7 +14,7 @@ private actor RecentlyChangedAsyncBuildGate {
 
     func enqueue(inputs: [RecentlyChangedLibraryInput]) async -> RecentlyChangedSnapshot? {
         let requestIndex = requests.count
-        requests.append(Request(index: requestIndex, inputs: inputs))
+        requests.append(Request(inputs: inputs))
         notifyWaiters()
         return await withCheckedContinuation { continuation in
             continuations[requestIndex] = continuation
@@ -65,47 +64,16 @@ private actor RecentlyChangedAsyncBuildGate {
 final class RecentlyChangedTests: XCTestCase {
     // MARK: - Helpers
 
-    private func makeTempDirectory(prefix: String = "NeonInkRecentlyChangedTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
     @discardableResult
     private func writeUTF8(
         _ text: String,
         to relativePath: String,
         in root: URL,
-        modifiedAt: Date? = nil
+        modifiedAt: Date
     ) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        if let modifiedAt {
-            try FileManager.default.setAttributes([.modificationDate: modifiedAt], ofItemAtPath: url.path)
-        }
+        let url = try writeUTF8(text, to: relativePath, in: root)
+        try FileManager.default.setAttributes([.modificationDate: modifiedAt], ofItemAtPath: url.path)
         return url
-    }
-
-    private func directorySnapshot(at root: URL) throws -> [String: Data] {
-        var result: [String: Data] = [:]
-        let enumerator = FileManager.default.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: []
-        )
-        while let url = enumerator?.nextObject() as? URL {
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey])
-            if values.isRegularFile == true {
-                let relative = url.path.replacingOccurrences(of: root.path + "/", with: "")
-                result[relative] = try Data(contentsOf: url)
-            }
-        }
-        return result
     }
 
     private func makeStore(
@@ -132,25 +100,6 @@ final class RecentlyChangedTests: XCTestCase {
             autoLaunchRestore: false
         )
         return (store, persistence, reviewStore)
-    }
-
-    private func scanSnapshot(for library: LibraryRecord) async throws -> LibrarySnapshot {
-        let scanner = LibrarySnapshotScanner()
-        return try await scanner.scanSnapshot(for: library).get()
-    }
-
-    private func flushDocumentWork(_ store: AppStore) async {
-        for _ in 0..<4 {
-            let load = store.loadTask
-            await load?.value
-            let render = store.renderTask
-            await render?.value
-            let markRead = store.markReadTask
-            await markRead?.value
-            if store.loadTask == nil || (store.loadTask == load && store.renderTask == render && store.markReadTask == markRead) {
-                break
-            }
-        }
     }
 
     // MARK: - 1. Pure Sorting, Deterministic Ties & Duplicate Filenames
@@ -247,7 +196,7 @@ final class RecentlyChangedTests: XCTestCase {
             modifiedAt: Date(timeIntervalSince1970: 1_800_000_000)
         )
 
-        let built = RecentlyChangedPresentation.buildItems(
+        let snapshot = RecentlyChangedPresentation.buildSnapshot(
             libraries: [libBeta, libOffline, libAlpha],
             documentsByLibrary: [
                 libAlpha.id: [docOld, docTieAlphaB, docTieAlphaA],
@@ -256,6 +205,7 @@ final class RecentlyChangedTests: XCTestCase {
             ],
             offlineLibraryIDs: [libOffline.id]
         )
+        let built = snapshot.allItems
 
         XCTAssertEqual(
             built.map(\.documentID),
@@ -273,24 +223,11 @@ final class RecentlyChangedTests: XCTestCase {
         XCTAssertEqual(built.first?.libraryName, "Beta")
         XCTAssertEqual(built.first?.relativePath, "reports/bench.html")
 
-        let duplicates = RecentlyChangedPresentation.duplicateFileNames(in: built)
-        XCTAssertEqual(duplicates, ["readme.md"])
-
-        let snapshot = RecentlyChangedPresentation.buildSnapshot(
-            libraries: [libBeta, libOffline, libAlpha],
-            documentsByLibrary: [
-                libAlpha.id: [docOld, docTieAlphaB, docTieAlphaA],
-                libBeta.id: [docNilDate, docTieBeta, docNewHTML],
-                libOffline.id: [docOfflineNewest]
-            ],
-            offlineLibraryIDs: [libOffline.id]
-        )
         let options = [
             SearchLibraryOption(library: libAlpha, isOffline: false),
             SearchLibraryOption(library: libBeta, isOffline: false),
             SearchLibraryOption(library: libOffline, isOffline: true)
         ]
-        XCTAssertEqual(snapshot.allItems, built)
         XCTAssertEqual(snapshot.allDuplicateFileNames, ["readme.md"])
         XCTAssertEqual(
             snapshot.items(for: .library(libAlpha.id), availableLibraries: options).map(\.documentID),
@@ -332,22 +269,22 @@ final class RecentlyChangedTests: XCTestCase {
             modifiedAt: sameDate
         )
 
-        let orderA = RecentlyChangedPresentation.buildItems(
+        let orderA = RecentlyChangedPresentation.buildSnapshot(
             libraries: [lib2, lib1],
             documentsByLibrary: [lowID: [item1], highID: [item2]],
             offlineLibraryIDs: []
-        )
-        let orderB = RecentlyChangedPresentation.buildItems(
+        ).allItems
+        let orderB = RecentlyChangedPresentation.buildSnapshot(
             libraries: [lib1, lib2],
             documentsByLibrary: [highID: [item2], lowID: [item1]],
             offlineLibraryIDs: []
-        )
+        ).allItems
 
         XCTAssertEqual(orderA.map(\.documentID), [item1.id, item2.id])
         XCTAssertEqual(orderA, orderB)
     }
 
-    // MARK: - 2. Empty States & Timestamp Formatting
+    // MARK: - 2. Empty States
 
     func testChangesSinceReadingDoesNotHideReconnectAddLibraryOrProgress() {
         let connected = SearchLibraryOption(id: UUID(), displayName: "Notes", isOffline: false)
@@ -497,71 +434,6 @@ final class RecentlyChangedTests: XCTestCase {
         )
     }
 
-    func testTimestampFormattingIsDeterministicAcrossRanges() {
-        var utcCalendar = Calendar(identifier: .gregorian)
-        utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let locale = Locale(identifier: "en_US_POSIX")
-        let reference = utcCalendar.date(from: DateComponents(year: 2026, month: 12, day: 19, hour: 18, minute: 0, second: 0))!
-
-        XCTAssertNil(
-            RecentlyChangedPresentation.formattedTimestamp(for: nil, relativeTo: reference, calendar: utcCalendar, locale: locale)
-        )
-        XCTAssertEqual(
-            RecentlyChangedPresentation.formattedTimestamp(
-                for: reference.addingTimeInterval(-30),
-                relativeTo: reference,
-                calendar: utcCalendar,
-                locale: locale
-            ),
-            "Just now"
-        )
-        XCTAssertEqual(
-            RecentlyChangedPresentation.formattedTimestamp(
-                for: reference.addingTimeInterval(-15 * 60),
-                relativeTo: reference,
-                calendar: utcCalendar,
-                locale: locale
-            ),
-            "15m ago"
-        )
-        XCTAssertEqual(
-            RecentlyChangedPresentation.formattedTimestamp(
-                for: reference.addingTimeInterval(-4 * 3600),
-                relativeTo: reference,
-                calendar: utcCalendar,
-                locale: locale
-            ),
-            "4h ago"
-        )
-        XCTAssertEqual(
-            RecentlyChangedPresentation.formattedTimestamp(
-                for: utcCalendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 10, minute: 0))!,
-                relativeTo: reference,
-                calendar: utcCalendar,
-                locale: locale
-            ),
-            "Yesterday"
-        )
-        XCTAssertEqual(
-            RecentlyChangedPresentation.formattedTimestamp(
-                for: utcCalendar.date(from: DateComponents(year: 2026, month: 11, day: 5, hour: 10, minute: 0))!,
-                relativeTo: reference,
-                calendar: utcCalendar,
-                locale: locale
-            ),
-            "Nov 5"
-        )
-        XCTAssertEqual(
-            RecentlyChangedPresentation.formattedTimestamp(
-                for: utcCalendar.date(from: DateComponents(year: 2025, month: 7, day: 4, hour: 10, minute: 0))!,
-                relativeTo: reference,
-                calendar: utcCalendar,
-                locale: locale
-            ),
-            "Jul 4, 2025"
-        )
-    }
-
     // MARK: - 3. AppStore Integration: Caching, Scope Switching, Pane Preservation, Offline & Removal
 
     func testAppStoreRecentlyChangedCachesSortAcrossScopesPreservesPaneAndHandlesOfflineRemoval() async throws {
@@ -616,12 +488,12 @@ final class RecentlyChangedTests: XCTestCase {
         let rebuildCountAfterOpen = store.recentChanges.rebuildCount
         XCTAssertEqual(rebuildCountAfterOpen, 1)
 
-        store.updateRecentlyChangedScope(.library(libB.id))
+        store.recentChanges.scope = .library(libB.id)
         XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docBLatest, docBReport])
         XCTAssertTrue(store.recentChanges.duplicateFileNames.isEmpty)
         XCTAssertEqual(store.recentChanges.rebuildCount, rebuildCountAfterOpen, "Scope switch must filter without re-sorting.")
 
-        store.updateRecentlyChangedScope(.allLibraries)
+        store.recentChanges.scope = .allLibraries
         XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docBLatest, docBReport, docA])
         XCTAssertEqual(store.recentChanges.rebuildCount, rebuildCountAfterOpen, "Returning to All Libraries must not re-sort.")
 
@@ -649,7 +521,7 @@ final class RecentlyChangedTests: XCTestCase {
 
         // Going offline removes that library's rows immediately from Recently Changed.
         store.offlineLibraryIDs.insert(libB.id)
-        store.rebuildRecentlyChangedItems()
+        store.invalidateRecentlyChangedItems(purgeStaleCache: true)
         XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docA])
 
         // Re-applying snapshot brings it back online cleanly.
@@ -657,7 +529,7 @@ final class RecentlyChangedTests: XCTestCase {
         XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docBLatest, docBReport, docA])
 
         // Removing a scoped library resets scope to All Libraries and drops its rows.
-        store.updateRecentlyChangedScope(.library(libB.id))
+        store.recentChanges.scope = .library(libB.id)
         store.removeLibrary(id: libB.id)
         XCTAssertEqual(store.recentChanges.scope, .allLibraries)
         XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docA])
@@ -704,10 +576,10 @@ final class RecentlyChangedTests: XCTestCase {
         await store.applySuccessfulSnapshot(snapB, reconciliation: nil, isInitialBaseline: true)
         store.renameLibrary(id: libA.id, to: "Personal Notes")
         store.offlineLibraryIDs.insert(libB.id)
-        store.rebuildRecentlyChangedItems()
+        store.invalidateRecentlyChangedItems(purgeStaleCache: true)
         await store.applySuccessfulSnapshot(snapB, reconciliation: nil, isInitialBaseline: false)
-        store.updateRecentlyChangedScope(.library(libA.id))
-        store.updateRecentlyChangedScope(.allLibraries)
+        store.recentChanges.scope = .library(libA.id)
+        store.recentChanges.scope = .allLibraries
 
         XCTAssertEqual(store.middlePane, .documents)
         XCTAssertEqual(store.recentChanges.rebuildCount, 0)
@@ -801,7 +673,7 @@ final class RecentlyChangedTests: XCTestCase {
         await gate.waitForRequestCount(1)
 
         // User narrows scope while the initial off-main sort is still running.
-        store.updateRecentlyChangedScope(.library(libB.id))
+        store.recentChanges.scope = .library(libB.id)
 
         await gate.finishBuilt(index: 0)
         await store.recentChanges.refreshTask?.value
@@ -813,7 +685,7 @@ final class RecentlyChangedTests: XCTestCase {
         XCTAssertTrue(store.recentChanges.duplicateFileNames.isEmpty)
 
         // Broadening back to All Libraries uses the cached snapshot with zero re-sorting.
-        store.updateRecentlyChangedScope(.allLibraries)
+        store.recentChanges.scope = .allLibraries
         XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docBReadme, docBGuide, docA])
         XCTAssertEqual(store.recentChanges.duplicateFileNames, ["readme.md"])
         XCTAssertEqual(store.recentChanges.rebuildCount, 1)
@@ -894,7 +766,7 @@ final class RecentlyChangedTests: XCTestCase {
         await store.applySuccessfulSnapshot(snapALatest, reconciliation: nil, isInitialBaseline: false)
         await gate.waitForRequestCount(3)
 
-        store.updateRecentlyChangedScope(.library(libA.id))
+        store.recentChanges.scope = .library(libA.id)
 
         // Finish the newer request 2 first.
         await gate.finishBuilt(index: 2)
@@ -959,7 +831,7 @@ final class RecentlyChangedTests: XCTestCase {
         await store.recentChanges.refreshTask?.value
 
         // A. Remove scoped library while an async refresh containing it (request 1) is in flight.
-        store.updateRecentlyChangedScope(.library(libB.id))
+        store.recentChanges.scope = .library(libB.id)
         store.renameLibrary(id: libB.id, to: "Project Renamed")
         await gate.waitForRequestCount(2)
         let staleRemoveTask = store.recentChanges.refreshTask
@@ -991,7 +863,7 @@ final class RecentlyChangedTests: XCTestCase {
         let staleOfflineTask = store.recentChanges.refreshTask
 
         store.offlineLibraryIDs.insert(libA.id)
-        store.rebuildRecentlyChangedItems()
+        store.invalidateRecentlyChangedItems(purgeStaleCache: true)
         XCTAssertTrue(store.recentChanges.visibleItems.isEmpty)
         XCTAssertFalse(store.recentChanges.isLoading)
         XCTAssertEqual(

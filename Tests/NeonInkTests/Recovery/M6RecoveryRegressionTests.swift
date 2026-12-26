@@ -1,4 +1,3 @@
-import CoreGraphics
 import Darwin
 import Foundation
 @testable import NeonInkCore
@@ -6,50 +5,6 @@ import Foundation
 import os
 import SQLite3
 import XCTest
-
-private actor RecoveryTestMermaidRenderer: MermaidSnapshotRendering {
-    nonisolated let rendererVersion = "recovery-test-v1"
-    private var renderCount = 0
-
-    func recordedRenderCount() -> Int { renderCount }
-
-    func render(
-        source: String,
-        theme: MermaidThemeStyle,
-        targetWidth: CGFloat,
-        scale: CGFloat
-    ) async -> Result<MermaidSnapshot, MermaidFailureReason> {
-        renderCount += 1
-        let width = 200
-        let height = 100
-        let pxW = max(1, Int((CGFloat(width) * scale).rounded()))
-        let pxH = max(1, Int((CGFloat(height) * scale).rounded()))
-        var bytes = [UInt8](repeating: 255, count: pxW * pxH * 4)
-        for index in stride(from: 0, to: bytes.count, by: 4) {
-            bytes[index] = 28
-            bytes[index + 1] = 160
-            bytes[index + 2] = 196
-        }
-        guard let ctx = CGContext(
-                  data: &bytes,
-                  width: pxW,
-                  height: pxH,
-                  bitsPerComponent: 8,
-                  bytesPerRow: pxW * 4,
-                  space: CGColorSpaceCreateDeviceRGB(),
-                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              ), let cgImage = ctx.makeImage(),
-              let snapshot = MermaidSnapshot(
-                  cgImage: cgImage,
-                  intrinsicSize: CGSize(width: width, height: height),
-                  scale: scale
-              )
-        else {
-            return .failure(.renderFailed("Failed to synthesize PNG"))
-        }
-        return .success(snapshot)
-    }
-}
 
 final class M6RecoveryRegressionTests: XCTestCase {
     private func makeWorkspace(prefix: String = "M6Recovery") throws -> URL {
@@ -60,22 +15,6 @@ final class M6RecoveryRegressionTests: XCTestCase {
             try? FileManager.default.removeItem(at: dir)
         }
         return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ content: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(content.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func allEntries(in root: URL) throws -> [String] {
-        let canonical = LibraryFileSystem.canonicalDirectoryURL(for: root)
-        return try FileManager.default.subpathsOfDirectory(atPath: canonical.path).sorted()
     }
 
     private func fileMode(of url: URL) throws -> mode_t {
@@ -437,7 +376,7 @@ final class M6RecoveryRegressionTests: XCTestCase {
         let config = MermaidSnapshotConfiguration(maxDiskEntries: 8, maxDiskBytes: 256 * 1024)
         let req = MermaidSnapshotRequest(source: "graph TD\nA-->B", theme: .lightDefault, targetWidth: 640, scale: 2.0)
 
-        let renderer1 = RecoveryTestMermaidRenderer()
+        let renderer1 = ControllableMermaidRenderer()
         let service1 = MermaidSnapshotService(renderer: renderer1, cacheDirectoryURL: cacheDir, configuration: config)
         guard case .snapshot(let healthySnap, let firstFromCache) = await service1.snapshot(for: req) else {
             return XCTFail("Expected initial Mermaid render to succeed")
@@ -449,30 +388,30 @@ final class M6RecoveryRegressionTests: XCTestCase {
 
         // Corrupt the on-disk entry with a truncated header, then request from a fresh service.
         try Data("NIMCtruncated".utf8).write(to: cacheFile, options: .atomic)
-        let renderer2 = RecoveryTestMermaidRenderer()
+        let renderer2 = ControllableMermaidRenderer()
         let service2 = MermaidSnapshotService(renderer: renderer2, cacheDirectoryURL: cacheDir, configuration: config)
         guard case .snapshot(let recoveredFromTruncated, let fromCache2) = await service2.snapshot(for: req) else {
             return XCTFail("Expected Mermaid service to re-render after truncated cache entry")
         }
         XCTAssertFalse(fromCache2)
         XCTAssertEqual(recoveredFromTruncated.pngData, healthySnap.pngData)
-        let count2 = await renderer2.recordedRenderCount()
+        let count2 = await renderer2.recordedStarts().count
         XCTAssertEqual(count2, 1)
         XCTAssertEqual(try fileMode(of: cacheFile), 0o600)
 
         // Fresh service immediately gets a persistent disk cache hit from the healed file.
-        let renderer3 = RecoveryTestMermaidRenderer()
+        let renderer3 = ControllableMermaidRenderer()
         let service3 = MermaidSnapshotService(renderer: renderer3, cacheDirectoryURL: cacheDir, configuration: config)
         guard case .snapshot(_, let fromCache3) = await service3.snapshot(for: req) else {
             return XCTFail("Expected healed disk cache hit")
         }
         XCTAssertTrue(fromCache3)
-        let count3 = await renderer3.recordedRenderCount()
+        let count3 = await renderer3.recordedStarts().count
         XCTAssertEqual(count3, 0)
 
         // Replace cache file with an oversized file exceeding maxDiskBytes -> evicts and re-renders.
         try Data(repeating: 0x42, count: config.maxDiskBytes + 1024).write(to: cacheFile, options: .atomic)
-        let renderer4 = RecoveryTestMermaidRenderer()
+        let renderer4 = ControllableMermaidRenderer()
         let service4 = MermaidSnapshotService(renderer: renderer4, cacheDirectoryURL: cacheDir, configuration: config)
         guard case .snapshot(let recoveredFromOversized, let fromCache4) = await service4.snapshot(for: req) else {
             return XCTFail("Expected Mermaid service to recover from oversized cache entry")
@@ -484,7 +423,7 @@ final class M6RecoveryRegressionTests: XCTestCase {
         // Corrupt cache root (regular file at cacheDir path) degrades cleanly to in-memory rendering.
         let fileAsDir = workspace.appendingPathComponent("CorruptCacheRoot", isDirectory: false)
         try Data("not-a-directory".utf8).write(to: fileAsDir)
-        let renderer5 = RecoveryTestMermaidRenderer()
+        let renderer5 = ControllableMermaidRenderer()
         let degradedService = MermaidSnapshotService(renderer: renderer5, cacheDirectoryURL: fileAsDir, configuration: config)
         guard case .snapshot(_, let fromCache5) = await degradedService.snapshot(for: req) else {
             return XCTFail("Expected render to succeed even when cache root is corrupted")
@@ -494,7 +433,7 @@ final class M6RecoveryRegressionTests: XCTestCase {
             return XCTFail("Expected memory cache hit when disk cache root is unavailable")
         }
         XCTAssertTrue(fromMemory5)
-        let count5 = await renderer5.recordedRenderCount()
+        let count5 = await renderer5.recordedStarts().count
         XCTAssertEqual(count5, 1)
     }
 

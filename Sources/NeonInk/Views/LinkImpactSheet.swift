@@ -516,18 +516,16 @@ struct LinkImpactList: View {
             if let incomplete = LinkImpactPresentation.incompleteSummary(for: impact, rename: rename) {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(incomplete, systemImage: "exclamationmark.triangle")
-                    if !impact.skippedItems.isEmpty {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 3) {
-                                ForEach(impact.skippedItems) { item in
-                                    Text("\(item.path) — \(LinkImpactPresentation.skippedReasonText(item.reason))")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .textSelection(.enabled)
-                                }
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                        }.frame(height: min(96, CGFloat(impact.skippedItems.count) * 20))
-                    }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(impact.skippedItems) { item in
+                                Text("\(item.path) — \(LinkImpactPresentation.skippedReasonText(item.reason))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(height: min(96, CGFloat(impact.skippedItems.count) * 20))
                 }
             }
             if let summary = LinkImpactPresentation.selectionSummary(for: impact, repairs: repairs) {

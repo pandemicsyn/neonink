@@ -207,7 +207,7 @@ function parseRoadmap(markdown) {
 	for (const line of markdown.split('\n')) {
 		const heading = line.match(/^##\s+(\d+)\.\s+(.*)$/);
 		if (heading) {
-			current = { number: Number(heading[1]), title: heading[2].trim(), done: 0, total: 0, items: [] };
+			current = { number: Number(heading[1]), title: heading[2].trim(), done: 0, total: 0 };
 			milestones.push(current);
 			continue;
 		}
@@ -221,24 +221,9 @@ function parseRoadmap(markdown) {
 			const done = task[1].toLowerCase() === 'x';
 			current.total += 1;
 			if (done) current.done += 1;
-			current.items.push({ done, text: plainText(task[2]) });
-			continue;
 		}
-		const ready = line.match(/^\*\*Ready when\*\*\s+(.*)$/);
-		if (ready) current.readyWhen = plainText(ready[1]);
 	}
-	const done = milestones.reduce((n, m) => n + m.done, 0);
-	const total = milestones.reduce((n, m) => n + m.total, 0);
-	return { done, total, milestones };
-}
-
-/** Drops Markdown link and emphasis syntax for use in plain-text UI. */
-function plainText(markdown) {
-	return markdown
-		.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-		.replace(/\*\*([^*]+)\*\*/g, '$1')
-		.replace(/`([^`]+)`/g, '$1')
-		.trim();
+	return { milestones };
 }
 
 /** ISO date of the last commit touching `path`, or null outside a git checkout. */

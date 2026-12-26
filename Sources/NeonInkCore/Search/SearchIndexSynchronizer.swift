@@ -218,7 +218,7 @@ private struct SearchDocumentPreparation: Sendable {
             revision = verified
         } else {
             activity?(.hash(path))
-            revision = SearchRecord.contentRevision(for: loaded.revisionData)
+            revision = DocumentRevisionHasher.sha256Hex(data: loaded.revisionData)
         }
 
         let excerptSource = loaded.isTruncatedExcerpt ? loaded.scannedRevision : nil
@@ -321,7 +321,7 @@ public extension SearchIndex {
         )
 
         let revision = revisionProvider?(item, loaded.revisionData)
-            ?? SearchRecord.contentRevision(for: loaded.revisionData)
+            ?? DocumentRevisionHasher.sha256Hex(data: loaded.revisionData)
 
         let existingRevision = try indexedRevision(libraryID: library.id, relativePath: canonicalPath)
         if !forceReindex, existingRevision == revision,

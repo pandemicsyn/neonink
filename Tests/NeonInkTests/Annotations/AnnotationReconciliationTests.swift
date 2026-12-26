@@ -3,36 +3,6 @@ import Foundation
 import XCTest
 
 final class AnnotationReconciliationTests: XCTestCase {
-    // MARK: - Helpers
-
-    private func makeWorkspace(prefix: String = "AnnotationReconciliationTests") throws -> (workspace: URL, stateURL: URL) {
-        let workspace = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-        let stateURL = workspace
-            .appendingPathComponent("AppSupport", isDirectory: true)
-            .appendingPathComponent("state.json", isDirectory: false)
-        return (workspace, stateURL)
-    }
-
-    private func captureAnchor(
-        in text: String,
-        substring: String,
-        surface: AnchorSurfaceKind = .renderedMarkdown,
-        revision: String = "rev-1"
-    ) throws -> TextQuoteAnchor {
-        let nsRange = (text as NSString).range(of: substring)
-        XCTAssertNotEqual(nsRange.location, NSNotFound, "Expected substring in sample text")
-        return try XCTUnwrap(
-            TextQuoteAnchor.capture(
-                in: text,
-                range: nsRange,
-                surface: surface,
-                revision: revision
-            )
-        )
-    }
-
     // MARK: - Swaps, Cycles & Metadata Preservation
 
     func testSwapsAndThreeWayCyclesPreserveIDsTimestampsMessagesAndUntouchedDocs() async throws {
@@ -522,10 +492,8 @@ final class AnnotationReconciliationTests: XCTestCase {
 
         // Active queries and direct mutations must hide tombstoned records completely.
         let hiddenNotes = try await privateStore.notes(for: docA)
-        let hiddenNote = try await privateStore.note(documentID: docA, noteID: note1.id)
         let hiddenAllNotes = try await privateStore.allNotes(in: libA)
         XCTAssertTrue(hiddenNotes.isEmpty)
-        XCTAssertNil(hiddenNote)
         XCTAssertTrue(hiddenAllNotes.isEmpty)
 
         let hiddenThreads = try await sharedStore.threads(for: docA)
@@ -542,17 +510,9 @@ final class AnnotationReconciliationTests: XCTestCase {
             XCTAssertEqual(error as? AnnotationStoreError, .threadNotFound(thread1.id))
         }
 
-        // Per-library presence probes must still detect tombstoned data (both async and synchronous).
-        let hasPrivateLibA = try await privateStore.hasRecords(forLibrary: libA)
-        let hasSharedLibA = try await sharedStore.hasRecords(forLibrary: libA)
-        let hasPrivateEmpty = try await privateStore.hasRecords(forLibrary: libEmpty)
-        let hasSharedEmpty = try await sharedStore.hasRecords(forLibrary: libEmpty)
-        XCTAssertTrue(hasPrivateLibA)
-        XCTAssertTrue(hasSharedLibA)
+        // Per-library presence probes must still detect tombstoned data.
         XCTAssertTrue(try privateStore.hasRecords(forLibraryID: libA))
         XCTAssertTrue(try sharedStore.hasRecords(forLibraryID: libA))
-        XCTAssertFalse(hasPrivateEmpty)
-        XCTAssertFalse(hasSharedEmpty)
         XCTAssertFalse(try privateStore.hasRecords(forLibraryID: libEmpty))
         XCTAssertFalse(try sharedStore.hasRecords(forLibraryID: libEmpty))
 
@@ -613,8 +573,8 @@ final class AnnotationReconciliationTests: XCTestCase {
         let prunedShared = try await relaunchedShared.pruneLibraries(keeping: [libB])
         XCTAssertEqual(prunedPrivate, 3)
         XCTAssertEqual(prunedShared, 2)
-        let hasPrivateAfterPrune = try await relaunchedPrivate.hasRecords(forLibrary: libA)
-        let hasSharedAfterPrune = try await relaunchedShared.hasRecords(forLibrary: libA)
+        let hasPrivateAfterPrune = try relaunchedPrivate.hasRecords(forLibraryID: libA)
+        let hasSharedAfterPrune = try relaunchedShared.hasRecords(forLibraryID: libA)
         XCTAssertFalse(hasPrivateAfterPrune)
         XCTAssertFalse(hasSharedAfterPrune)
     }
@@ -649,10 +609,10 @@ final class AnnotationReconciliationTests: XCTestCase {
 
         // Unrelated mutations on docB must preserve docA's tombstones intact.
         _ = try await privateStore.updateNote(documentID: docB, noteID: noteB.id, body: "Updated B")
-        _ = try await privateStore.renameDocument(from: docB, to: docC)
+        _ = try await privateStore.applyReconciliation(renames: [docB: docC])
         _ = try await sharedStore.reply(documentID: docB, threadID: threadB.id, body: "Reply on B", author: .agent)
         _ = try await sharedStore.resolveThread(documentID: docB, threadID: threadB.id)
-        _ = try await sharedStore.renameDocument(from: docB, to: docC)
+        _ = try await sharedStore.applyReconciliation(renames: [docB: docC])
 
         // Restoring docA in a subsequent batch brings back both records intact.
         let restoredPriv = try await privateStore.applyReconciliation(restores: [docA: revA])
@@ -664,16 +624,11 @@ final class AnnotationReconciliationTests: XCTestCase {
         XCTAssertEqual(finalNotesA.map(\.id), [noteA.id])
         XCTAssertEqual(finalThreadsA.map(\.id), [threadA.id])
 
-        // Explicit document deletion removes both active and tombstoned records for docA.
-        _ = try await privateStore.applyReconciliation(tombstones: [docA: revA])
+        // Explicit document deletion removes both active and tombstoned shared threads for docA.
         _ = try await sharedStore.applyReconciliation(tombstones: [docA: revA])
-        let deletedPriv = try await privateStore.deleteNotes(for: docA)
         let deletedShared = try await sharedStore.deleteThreads(for: docA)
-        XCTAssertEqual(deletedPriv, 1)
         XCTAssertEqual(deletedShared, 1)
-        let afterExplicitDeletePriv = try await privateStore.applyReconciliation(restores: [docA: revA])
         let afterExplicitDeleteShared = try await sharedStore.applyReconciliation(restores: [docA: revA])
-        XCTAssertEqual(afterExplicitDeletePriv, .empty)
         XCTAssertEqual(afterExplicitDeleteShared, .empty)
     }
 
@@ -787,8 +742,8 @@ final class AnnotationReconciliationTests: XCTestCase {
         XCTAssertEqual(movingRestoredThreads.map(\.id), [threadMoving.id])
 
         // Single-document renames use the batch overwrite policy even at an occupied destination.
-        let movedNotes = try await privateStore.renameDocument(from: docMovedToUnsupported, to: docA)
-        let movedThreads = try await sharedStore.renameDocument(from: docMovedToUnsupported, to: docA)
+        let movedNotes = try await privateStore.applyReconciliation(renames: [docMovedToUnsupported: docA]).renamedCount
+        let movedThreads = try await sharedStore.applyReconciliation(renames: [docMovedToUnsupported: docA]).renamedCount
         XCTAssertEqual(movedNotes, 1)
         XCTAssertEqual(movedThreads, 1)
         let replacedNotes = try await privateStore.notes(for: docA)

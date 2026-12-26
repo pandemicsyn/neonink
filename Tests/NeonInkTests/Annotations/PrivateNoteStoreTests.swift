@@ -3,36 +3,6 @@ import Foundation
 import XCTest
 
 final class PrivateNoteStoreTests: XCTestCase {
-    // MARK: - Helpers
-
-    private func makeWorkspace(prefix: String = "PrivateNoteStoreTests") throws -> (workspace: URL, stateURL: URL) {
-        let workspace = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-        let stateURL = workspace
-            .appendingPathComponent("AppSupport", isDirectory: true)
-            .appendingPathComponent("state.json", isDirectory: false)
-        return (workspace, stateURL)
-    }
-
-    private func captureAnchor(
-        in text: String,
-        substring: String,
-        surface: AnchorSurfaceKind = .renderedMarkdown,
-        revision: String = "rev-1"
-    ) throws -> TextQuoteAnchor {
-        let nsRange = (text as NSString).range(of: substring)
-        XCTAssertNotEqual(nsRange.location, NSNotFound, "Expected substring in sample text")
-        return try XCTUnwrap(
-            TextQuoteAnchor.capture(
-                in: text,
-                range: nsRange,
-                surface: surface,
-                revision: revision
-            )
-        )
-    }
-
     // MARK: - Creation, Highlights & Persistence
 
     func testCreateHighlightOnlyAndTextNotesAndPersistAcrossReload() async throws {
@@ -109,9 +79,6 @@ final class PrivateNoteStoreTests: XCTestCase {
 
         let loadedHTML = try await reloadedStore.notes(for: htmlDoc)
         XCTAssertEqual(loadedHTML, [htmlNote])
-
-        let single = try await reloadedStore.note(documentID: htmlDoc, noteID: htmlNote.id)
-        XCTAssertEqual(single, htmlNote)
     }
 
     // MARK: - Update, Anchor Reattachment & Ownership Enforcement
@@ -145,7 +112,7 @@ final class PrivateNoteStoreTests: XCTestCase {
 
         // Ownership checks reject mismatched documentID (same library or different library).
         for wrongDoc in [docB, otherLibDoc] {
-            let fetched = try await store.note(documentID: wrongDoc, noteID: created.id)
+            let fetched = try await store.notes(for: wrongDoc).first { $0.id == created.id }
             XCTAssertNil(fetched)
 
             do {
@@ -236,18 +203,18 @@ final class PrivateNoteStoreTests: XCTestCase {
 
         // Cross-library rename is rejected.
         do {
-            _ = try await store.renameDocument(from: oldDoc, to: otherLibDoc)
+            _ = try await store.applyReconciliation(renames: [oldDoc: otherLibDoc])
             XCTFail("Expected invalidDocumentRename")
         } catch {
             XCTAssertEqual(error as? AnnotationStoreError, .invalidDocumentRename)
         }
 
         // Self-rename is a safe no-op.
-        let selfMoved = try await store.renameDocument(from: oldDoc, to: oldDoc)
+        let selfMoved = try await store.applyReconciliation(renames: [oldDoc: oldDoc]).renamedCount
         XCTAssertEqual(selfMoved, 0)
 
         // Same-library rename moves all notes to the new DocumentID.
-        let moved = try await store.renameDocument(from: oldDoc, to: newDoc)
+        let moved = try await store.applyReconciliation(renames: [oldDoc: newDoc]).renamedCount
         XCTAssertEqual(moved, 2)
 
         let oldRemaining = try await store.notes(for: oldDoc)
@@ -257,7 +224,7 @@ final class PrivateNoteStoreTests: XCTestCase {
         XCTAssertTrue(renamedNotes.allSatisfy { $0.documentID == newDoc })
 
         // Bulk delete for one document leaves sibling and other library untouched.
-        let deletedForDoc = try await store.deleteNotes(for: newDoc)
+        let deletedForDoc = try await store.applyReconciliation(deletes: [newDoc]).deletedCount
         XCTAssertEqual(deletedForDoc, 2)
         let afterDocDelete = try await store.notes(for: newDoc)
         XCTAssertTrue(afterDocDelete.isEmpty)

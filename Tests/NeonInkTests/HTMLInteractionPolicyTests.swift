@@ -148,7 +148,7 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         let config = webView.configuration
         XCTAssertFalse(config.websiteDataStore.isPersistent)
         XCTAssertTrue(config.defaultWebpagePreferences.allowsContentJavaScript)
-        XCTAssertTrue(controller.allowsContentJavaScript)
+        XCTAssertTrue(controller.javaScriptPolicy.allowsContentJavaScript)
         XCTAssertEqual(config.defaultWebpagePreferences.securityRestrictionMode, .lockdown)
         XCTAssertFalse(config.preferences.javaScriptCanOpenWindowsAutomatically)
         XCTAssertFalse(config.preferences.isElementFullscreenEnabled)
@@ -1112,7 +1112,7 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         pending[2](.compiled(compiledRule))
         XCTAssertEqual(loaded, ["race-2.html"])
         XCTAssertEqual(newController.state, .loaded(report2))
-        XCTAssertFalse(newController.allowsContentJavaScript)
+        XCTAssertFalse(newController.javaScriptPolicy.allowsContentJavaScript)
         XCTAssertFalse(newWebView.configuration.defaultWebpagePreferences.allowsContentJavaScript)
 
         let external = try write("external", to: "outside.html", in: workspace)

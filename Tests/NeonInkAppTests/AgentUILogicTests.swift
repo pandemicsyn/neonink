@@ -282,11 +282,6 @@ final class AgentUILogicTests: XCTestCase {
 
     // MARK: - App Lifecycle Policy & Coordinators
 
-    func testLifecyclePolicyKeepsAppRunningOnlyWhenEnabled() {
-        XCTAssertTrue(AppLifecyclePolicy.shouldTerminateAfterLastWindowClosed(agentServerEnabled: false))
-        XCTAssertFalse(AppLifecyclePolicy.shouldTerminateAfterLastWindowClosed(agentServerEnabled: true))
-    }
-
     func testLifecyclePolicyDefersTerminationWhenCleanupOrServerActive() {
         XCTAssertFalse(
             AppLifecyclePolicy.shouldDeferTermination(
@@ -318,10 +313,7 @@ final class AgentUILogicTests: XCTestCase {
         )
     }
 
-    func testLifecyclePolicyReopenAndSettingsLaunchArguments() {
-        XCTAssertTrue(AppLifecyclePolicy.shouldReopenMainWindow(hasVisibleWindows: false))
-        XCTAssertFalse(AppLifecyclePolicy.shouldReopenMainWindow(hasVisibleWindows: true))
-
+    func testSettingsLaunchArguments() {
         XCTAssertEqual(NeonInkSettingsTab.allCases, [.reading, .appearance, .privacy, .agents, .research])
         XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("Exa budget") }, [.research])
         XCTAssertEqual(NeonInkSettingsTab.privacy.title, "Privacy")

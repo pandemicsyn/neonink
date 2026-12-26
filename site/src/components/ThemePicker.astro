@@ -20,7 +20,7 @@ const rows = (['light', 'dark'] as const).map((appearance) => ({
 	themes: catalog.themes.filter((t) => t.appearance === appearance),
 }));
 const chipStyle = (c: Record<string, string>) =>
-	`--chip-bg:${c.readerBackground};--chip-heading:${c.heading1};--chip-text:${c.mutedText};--chip-accent:${c.accent};--chip-border:${c.border}`;
+	`--chip-bg:${c.readerBackground};--chip-heading:${c.heading1};--chip-accent:${c.accent};--chip-border:${c.border}`;
 ---
 
 <ni-theme-picker>

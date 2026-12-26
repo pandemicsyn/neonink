@@ -4,36 +4,10 @@ import Foundation
 import XCTest
 
 final class EditorDraftStoreTests: XCTestCase {
-    // MARK: - Helpers
-
-    private func makeTempWorkspace(prefix: String = "EditorDraftStoreTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    private func directorySnapshot(at root: URL) throws -> [String: Data] {
-        var result: [String: Data] = [:]
-        let enumerator = FileManager.default.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: []
-        )
-        while let url = enumerator?.nextObject() as? URL {
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey])
-            if values.isRegularFile == true {
-                let relative = url.path.replacingOccurrences(of: root.path + "/", with: "")
-                result[relative] = try Data(contentsOf: url)
-            }
-        }
-        return result
-    }
-
     // MARK: - 1. Storage Isolation & Full Round-Trip Persistence
 
     func testDraftsPersistBesideStateURLOutsideLibrariesAndRoundTripAllFields() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftRoundTrip")
+        let workspace = try makeTempDirectory(prefix: "DraftRoundTrip")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let libraryRoot = workspace.appendingPathComponent("NotesLibrary", isDirectory: true)
@@ -90,14 +64,20 @@ final class EditorDraftStoreTests: XCTestCase {
         XCTAssertEqual(loaded.createdAt, createdAt)
         XCTAssertEqual(loaded.updatedAt, updatedAt)
         XCTAssertEqual(loaded.baseFilesystemIdentity, fsID)
-        let decodedLoadedBase = try XCTUnwrap(loaded.decodeBase())
+        let decodedLoadedBase = try XCTUnwrap(SourceTextCodec.decode(loaded.baseRawData))
         XCTAssertEqual(decodedLoadedBase.editorText, decoded.editorText)
-        XCTAssertTrue(loaded.hasUnsavedTextChanges(againstBaseEditorText: decodedLoadedBase.editorText))
+        XCTAssertFalse(SourceTextCodec.utf8BytesEqual(loaded.editedText, decodedLoadedBase.editorText))
 
         // Verify re-encoding from the recovered draft preserves BOM, CRLF, NFD, trailing spaces, and no EOF newline.
         let expectedEncoded = Data(SourceTextCodec.utf8BOM)
             + Data("# Migration\r\n\r\ncafe\u{0301}  \r\nDraft body updated".utf8)
-        XCTAssertEqual(loaded.encodedBytes(baseEditorText: decodedLoadedBase.editorText), expectedEncoded)
+        let reencoded = SourceTextCodec.encode(
+            editedText: loaded.editedText,
+            baseEditorText: decodedLoadedBase.editorText,
+            baseRawData: loaded.baseRawData,
+            profile: loaded.encodingProfile
+        )
+        XCTAssertEqual(reencoded, expectedEncoded)
 
         // Verify no temporary files left behind and user library stayed completely untouched.
         let entries = try FileManager.default.contentsOfDirectory(atPath: store.draftsDirectoryURL.path)
@@ -109,7 +89,7 @@ final class EditorDraftStoreTests: XCTestCase {
     // MARK: - 2. Stale Save & Stale Delete Prevention
 
     func testStaleSavesAndStaleDiscardsAreRejectedAcrossOrderingAndRelaunch() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftVersioning")
+        let workspace = try makeTempDirectory(prefix: "DraftVersioning")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -181,7 +161,7 @@ final class EditorDraftStoreTests: XCTestCase {
     // MARK: - 3. Protection From Invalid & Corrupted Records
 
     func testInvalidDraftsRejectedOnSaveAndCorruptedDiskRecordsHandledFailClosed() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftValidation")
+        let workspace = try makeTempDirectory(prefix: "DraftValidation")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -335,7 +315,7 @@ final class EditorDraftStoreTests: XCTestCase {
     // MARK: - 4. Restore on External Changes, Deletion & Deliberate Discard
 
     func testRestoreDistinguishesCleanBaseExternalChangeDeletionAndDeliberateDiscard() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftExternalChange")
+        let workspace = try makeTempDirectory(prefix: "DraftExternalChange")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -384,7 +364,7 @@ final class EditorDraftStoreTests: XCTestCase {
     // MARK: - 5. External Rename Recovery, Relocation, Chains & Swaps
 
     func testRenameLookupDoesNotRepeatStartupCleanup() async throws {
-        let workspace = try makeTempWorkspace(prefix: "RenameLookup")
+        let workspace = try makeTempDirectory(prefix: "RenameLookup")
         defer { try? FileManager.default.removeItem(at: workspace) }
         let store = EditorDraftStore(stateURL: workspace.appendingPathComponent("AppSupport/state.json"))
         let old = DocumentID(libraryID: UUID(), relativePath: "Old.md")
@@ -403,7 +383,7 @@ final class EditorDraftStoreTests: XCTestCase {
     }
 
     func testRestoreAndRelocateAcrossExternalRenamesChainsSwapsAndConflicts() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftRename")
+        let workspace = try makeTempDirectory(prefix: "DraftRename")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -542,7 +522,7 @@ final class EditorDraftStoreTests: XCTestCase {
     // MARK: - 6. Duplicate Targets, Blocked Dependencies & Cycle Rollback
 
     func testApplyRenamesRejectsDuplicateTargetsAndBlockedDependenciesWithoutMutation() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftDuplicateTargets")
+        let workspace = try makeTempDirectory(prefix: "DraftDuplicateTargets")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -628,7 +608,7 @@ final class EditorDraftStoreTests: XCTestCase {
     }
 
     func testApplyRenamesHandlesThreeCycleAndValidSwapWithVersionProgression() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftThreeCycle")
+        let workspace = try makeTempDirectory(prefix: "DraftThreeCycle")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -690,7 +670,7 @@ final class EditorDraftStoreTests: XCTestCase {
     }
 
     func testApplyRenamesFailsClosedOnExistingInvalidDestinationWithoutMutation() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftInvalidDestination")
+        let workspace = try makeTempDirectory(prefix: "DraftInvalidDestination")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -748,7 +728,7 @@ final class EditorDraftStoreTests: XCTestCase {
     }
 
     func testApplyRenamesRollsBackStagedCycleOnMidCommitFailureAndHandlesInterruptedWrite() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftCycleRollback")
+        let workspace = try makeTempDirectory(prefix: "DraftCycleRollback")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -854,7 +834,7 @@ final class EditorDraftStoreTests: XCTestCase {
     // MARK: - 7. Large-File Hot Path I/O Reduction & Multi-Instance Correctness
 
     func testTwoMiBHotPathAvoidsRepeatedDiskReadsAndCrossLibraryRenameDiscovery() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftTwoMiBHotPath")
+        let workspace = try makeTempDirectory(prefix: "DraftTwoMiBHotPath")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -1017,7 +997,7 @@ final class EditorDraftStoreTests: XCTestCase {
     }
 
     func testMultipleStoreInstancesRespectDurableMonotonicVersions() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftMultiInstance")
+        let workspace = try makeTempDirectory(prefix: "DraftMultiInstance")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -1061,7 +1041,7 @@ final class EditorDraftStoreTests: XCTestCase {
         // Test crash right after journal commit (0 renames), mid-swap (1 of 2 renames),
         // and after all renames completed before journal unlink (2 of 2 renames).
         for crashAfterRenames in [0, 1, 2] {
-            let workspace = try makeTempWorkspace(prefix: "DraftCycleCrash-\(crashAfterRenames)")
+            let workspace = try makeTempDirectory(prefix: "DraftCycleCrash-\(crashAfterRenames)")
             defer { try? FileManager.default.removeItem(at: workspace) }
 
             let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -1133,7 +1113,7 @@ final class EditorDraftStoreTests: XCTestCase {
     }
 
     func testCycleCommitCrashFallsBackToBackupRollbackWhenRemainingStagedTempIsMissing() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftCycleCrashFallbackRollback")
+        let workspace = try makeTempDirectory(prefix: "DraftCycleCrashFallbackRollback")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -1160,7 +1140,7 @@ final class EditorDraftStoreTests: XCTestCase {
 
         // Remove the remaining staged temp file so roll-forward cannot proceed; recovery must roll back from backups.
         let entries = try FileManager.default.contentsOfDirectory(atPath: preCrashStore.draftsDirectoryURL.path)
-        let remainingStages = entries.filter { EditorDraftStore.isSafeCycleStageFileName($0) }
+        let remainingStages = entries.filter { $0.hasPrefix(".draft.stage.") }
         XCTAssertEqual(remainingStages.count, 1)
         for stageName in remainingStages {
             try FileManager.default.removeItem(
@@ -1180,7 +1160,7 @@ final class EditorDraftStoreTests: XCTestCase {
     }
 
     func testOmittedDisjointCyclePreservesRecoveryFiles() async throws {
-        let workspace = try makeTempWorkspace()
+        let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let state = workspace.appendingPathComponent("state.json")
         let store = EditorDraftStore(stateURL: state)
@@ -1213,7 +1193,7 @@ final class EditorDraftStoreTests: XCTestCase {
     }
 
     func testSweepPreservesUnjournaledCycleArtifacts() async throws {
-        let workspace = try makeTempWorkspace()
+        let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let store = EditorDraftStore(stateURL: workspace.appendingPathComponent("state.json"))
         let directory = store.draftsDirectoryURL
@@ -1230,7 +1210,7 @@ final class EditorDraftStoreTests: XCTestCase {
     }
 
     func testRewrittenCommitCannotSeedClonePrefix() async throws {
-        let workspace = try makeTempWorkspace()
+        let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let store = EditorDraftStore(stateURL: workspace.appendingPathComponent("state.json"))
         let library = UUID()
@@ -1265,7 +1245,7 @@ final class EditorDraftStoreTests: XCTestCase {
     }
 
     func testInterruptedRollbackPreservesBackupsUntilJournalCanBeVerified() async throws {
-        let workspace = try makeTempWorkspace(prefix: "InterruptedRollback")
+        let workspace = try makeTempDirectory(prefix: "InterruptedRollback")
         defer { try? FileManager.default.removeItem(at: workspace) }
         let state = workspace.appendingPathComponent("state.json")
         let store = EditorDraftStore(stateURL: state)
@@ -1311,7 +1291,7 @@ final class EditorDraftStoreTests: XCTestCase {
     }
 
     func testLargeAutosaveKeepsStandaloneJSONWhenBaseOrSlotChanges() async throws {
-        let workspace = try makeTempWorkspace(prefix: "StandaloneAutosave")
+        let workspace = try makeTempDirectory(prefix: "StandaloneAutosave")
         defer { try? FileManager.default.removeItem(at: workspace) }
         let store = EditorDraftStore(stateURL: workspace.appendingPathComponent("state.json"))
         let id = DocumentID(libraryID: UUID(), relativePath: "large.md")
@@ -1332,7 +1312,7 @@ final class EditorDraftStoreTests: XCTestCase {
     }
 
     func testStaleTemporaryFileSweepRemovesOnlyOldOwnedTempFiles() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftStaleTempSweep")
+        let workspace = try makeTempDirectory(prefix: "DraftStaleTempSweep")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -1384,7 +1364,7 @@ final class EditorDraftStoreTests: XCTestCase {
     // MARK: - 9. Bounded Validated-Base Memoization & Corruption Protection (F45)
 
     func testValidatedBaseMemoizationSkipsRehashOnAutosaveButCatchesTamperedBytesAndRespectsBounds() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftBaseMemoization")
+        let workspace = try makeTempDirectory(prefix: "DraftBaseMemoization")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -1466,6 +1446,11 @@ final class EditorDraftStoreTests: XCTestCase {
         XCTAssertEqual(loadMetrics.baseSHA256Hashes, 1)
         XCTAssertEqual(loadMetrics.baseUTF8Validations, 1)
 
+        // Discarding a document evicts its cached base entry.
+        _ = try await store.discard(for: docID)
+        let cachedAfterDiscard = await store.validatedBaseCacheCountForTesting()
+        XCTAssertEqual(cachedAfterDiscard, 0)
+
         // Cache stays bounded at defaultMaxValidatedBaseEntries across many distinct documents.
         for idx in 0..<(EditorDraftStore.defaultMaxValidatedBaseEntries + 4) {
             let otherDoc = DocumentID(libraryID: libraryID, relativePath: "bounded-\(idx).md")
@@ -1482,8 +1467,6 @@ final class EditorDraftStoreTests: XCTestCase {
         let cachedCount = await store.validatedBaseCacheCountForTesting()
         XCTAssertLessThanOrEqual(cachedCount, EditorDraftStore.defaultMaxValidatedBaseEntries)
 
-        // Discarding a document evicts its cached base entry.
-        _ = try await store.discard(for: docID)
         let purgedCount = try await store.purgeLibrary(libraryID)
         XCTAssertGreaterThan(purgedCount, 0)
         let cachedAfterPurge = await store.validatedBaseCacheCountForTesting()
@@ -1495,7 +1478,7 @@ final class EditorDraftStoreTests: XCTestCase {
     // MARK: - 10. Safe Per-Library Draft Presence Probe
 
     func testSafePerLibraryDraftPresenceProbeHandlesMissingPresentSymlinksAndZeroBodyReads() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftPresenceProbe")
+        let workspace = try makeTempDirectory(prefix: "DraftPresenceProbe")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -1535,7 +1518,7 @@ final class EditorDraftStoreTests: XCTestCase {
         XCTAssertTrue(try coldStore.hasRecords(forLibraryID: libA))
 
         // Symlinked Drafts directory fails closed.
-        let symlinkWorkspace = try makeTempWorkspace(prefix: "DraftPresenceSymlinkDir")
+        let symlinkWorkspace = try makeTempDirectory(prefix: "DraftPresenceSymlinkDir")
         defer { try? FileManager.default.removeItem(at: symlinkWorkspace) }
         let symlinkStateURL = symlinkWorkspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
         try FileManager.default.createDirectory(

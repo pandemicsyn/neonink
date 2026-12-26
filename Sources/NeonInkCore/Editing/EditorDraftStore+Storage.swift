@@ -788,13 +788,6 @@ extension EditorDraftStore {
             && fileName.utf8.count > ".draft.cycle-journal..json".utf8.count
     }
 
-    nonisolated static func isSafeCycleStageFileName(_ fileName: String) -> Bool {
-        isSafeSingleComponentName(fileName)
-            && fileName.hasPrefix(".draft.stage.")
-            && fileName.hasSuffix(".tmp")
-            && fileName.utf8.count > ".draft.stage..tmp".utf8.count
-    }
-
     nonisolated static func isOwnedTempFileName(_ fileName: String) -> Bool {
         isSafeSingleComponentName(fileName)
             && fileName.hasPrefix(".draft.")

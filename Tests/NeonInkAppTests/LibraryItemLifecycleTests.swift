@@ -150,7 +150,7 @@ final class LibraryItemLifecycleTests: XCTestCase {
         _ = try await store.privateNoteStore.createNote(documentID: original, anchor: anchor)
         let copy = try LibraryItemPlan(library: library, source: "A.md", action: .copy, destination: "B.md")
         _ = try copy.execute(stateURL: state)
-        try await store.reconcileItemChange(id)
+        await store.reconcileItemChange(id)
         for _ in 0..<200 where store.pendingItemScans[id] != nil || store.applyingItemScans[id, default: 0] != 0 { try await Task.sleep(for: .milliseconds(25)) }
         let remove = try LibraryItemPlan(library: library, source: "A.md", action: .trash)
         try await store.checkHistory(remove)
@@ -158,7 +158,7 @@ final class LibraryItemLifecycleTests: XCTestCase {
         _ = try remove.commit(stateURL: state, trashDirectory: trash)
         store.remapSelection(remove)
         XCTAssertNil(store.currentDocumentID)
-        try await store.reconcileItemChange(id)
+        await store.reconcileItemChange(id)
         for _ in 0..<200 where store.pendingItemScans[id] != nil || store.applyingItemScans[id, default: 0] != 0 { try await Task.sleep(for: .milliseconds(25)) }
         XCTAssertEqual(store.itemFeedback.receipt?.target.id, original)
         XCTAssertEqual(store.itemFeedback.recovery?.open, original)
@@ -207,8 +207,6 @@ final class LibraryItemLifecycleTests: XCTestCase {
         store.scanLibrary(id: id)
         await store.lastMonitoringTask?.value
         XCTAssertNil(store.pendingItemScans[id])
-        XCTAssertEqual(MoveReview(store: store, library: library, source: DocumentID(libraryID: library.id, relativePath: move.source), directory: "", rename: true).verb, "Rename")
-        XCTAssertEqual(MoveReview(store: store, library: library, source: DocumentID(libraryID: library.id, relativePath: move.source), directory: "", rename: false).verb, "Move")
         try await store.checkHistory(move)
         _ = try move.execute(stateURL: state)
         XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Map.md")), data)

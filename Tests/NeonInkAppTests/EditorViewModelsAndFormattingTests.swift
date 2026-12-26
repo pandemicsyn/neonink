@@ -503,7 +503,7 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
 
     // MARK: - Conflict Hunk Merging
 
-    func testConflictMergerAppliesSingleDiskHunkPreservingOtherDraftEdits() {
+    func testConflictMergerAppliesSingleDiskHunkPreservingOtherDraftEdits() throws {
         let draft = [
             "# Migration Plan",
             "",
@@ -544,7 +544,13 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         let secondHunk = diff.hunks[1]
         XCTAssertEqual(EditorConflictMerger.diskCopyText(for: secondHunk), "Disk rollback steps verified.")
 
-        let merged = EditorConflictMerger.applyDiskHunk(secondHunk, toDraft: draft, diskText: disk)
+        let snapshot = EditorConflictDiffSnapshot(
+            inputPair: EditorConflictDiffPair(draftText: draft, diskText: disk),
+            result: diff
+        )
+        let merged = try XCTUnwrap(
+            EditorConflictMerger.applyDiskHunk(secondHunk, from: snapshot, toDraft: draft, diskText: disk)
+        )
         XCTAssertTrue(merged.contains("Draft intro stays untouched."))
         XCTAssertTrue(merged.contains("Disk rollback steps verified."))
         XCTAssertFalse(merged.contains("Disk intro changed."))
@@ -555,7 +561,13 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         let disk = "# Fresh Disk Content\nSecond line\n"
         let diff = DocumentDiffEngine.diff(prior: draft, current: disk, format: .markdown)
         let firstHunk = try XCTUnwrap(diff.hunks.first)
-        let merged = EditorConflictMerger.applyDiskHunk(firstHunk, toDraft: draft, diskText: disk)
+        let snapshot = EditorConflictDiffSnapshot(
+            inputPair: EditorConflictDiffPair(draftText: draft, diskText: disk),
+            result: diff
+        )
+        let merged = try XCTUnwrap(
+            EditorConflictMerger.applyDiskHunk(firstHunk, from: snapshot, toDraft: draft, diskText: disk)
+        )
         XCTAssertEqual(merged, disk)
     }
 
@@ -659,13 +671,9 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         let guidance = try XCTUnwrap(snapshot.incompleteComparisonGuidance)
         XCTAssertTrue(guidance.contains("side by side"))
 
-        // Neither snapshot-backed nor direct hunk merge may wipe the draft.
+        // Snapshot-backed hunk merge must fail closed rather than wiping the draft.
         XCTAssertNil(
             EditorConflictMerger.applyDiskHunk(clippedHunk, from: snapshot, toDraft: draft, diskText: disk)
-        )
-        XCTAssertEqual(
-            EditorConflictMerger.applyDiskHunk(clippedHunk, toDraft: draft, diskText: disk),
-            draft
         )
     }
 
@@ -738,10 +746,6 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         XCTAssertNil(
             EditorConflictMerger.applyDiskHunk(clipHunk, from: clipSnapshot, toDraft: clipDraft, diskText: clipDisk)
         )
-        XCTAssertEqual(
-            EditorConflictMerger.applyDiskHunk(clipHunk, toDraft: clipDraft, diskText: clipDisk),
-            clipDraft
-        )
     }
 
     func testConflictMergerHandlesNormalInsertDeleteZeroContextLargeLineAndTrailingNewlines() throws {
@@ -801,10 +805,6 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         XCTAssertEqual(
             EditorConflictMerger.applyDiskHunk(secondInsertHunk, from: zcSnapshot, toDraft: zcDraft, diskText: zcDisk),
             "A\nB\nC\nY1\nD\nE\n"
-        )
-        XCTAssertEqual(
-            EditorConflictMerger.applyDiskHunk(secondInsertHunk, toDraft: zcDraft, diskText: zcDisk),
-            zcDraft
         )
 
         // 4. Long single line (> maxLineDisplayLength) merges full unclipped bytes without using displayText

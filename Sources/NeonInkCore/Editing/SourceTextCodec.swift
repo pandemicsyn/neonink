@@ -6,14 +6,6 @@ public enum SourceLineEnding: String, Codable, Equatable, Hashable, Sendable {
     case crlf
     case cr
 
-    public var string: String {
-        switch self {
-        case .lf: return "\n"
-        case .crlf: return "\r\n"
-        case .cr: return "\r"
-        }
-    }
-
     public var utf8Bytes: [UInt8] {
         switch self {
         case .lf: return [0x0A]

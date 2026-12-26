@@ -3,53 +3,6 @@ import Foundation
 import XCTest
 
 final class AnnotationStoreIsolationAndRecoveryTests: XCTestCase {
-    // MARK: - Helpers
-
-    private func makeWorkspace(prefix: String = "AnnotationIsolationTests") throws -> (workspace: URL, stateURL: URL) {
-        let workspace = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-        let stateURL = workspace
-            .appendingPathComponent("AppSupport", isDirectory: true)
-            .appendingPathComponent("state.json", isDirectory: false)
-        return (workspace, stateURL)
-    }
-
-    private func captureAnchor(
-        in text: String,
-        substring: String,
-        surface: AnchorSurfaceKind = .renderedMarkdown,
-        revision: String = "rev-1"
-    ) throws -> TextQuoteAnchor {
-        let nsRange = (text as NSString).range(of: substring)
-        XCTAssertNotEqual(nsRange.location, NSNotFound)
-        return try XCTUnwrap(
-            TextQuoteAnchor.capture(
-                in: text,
-                range: nsRange,
-                surface: surface,
-                revision: revision
-            )
-        )
-    }
-
-    private func directorySnapshot(at root: URL) throws -> [String: Data] {
-        var result: [String: Data] = [:]
-        let enumerator = FileManager.default.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: []
-        )
-        while let url = enumerator?.nextObject() as? URL {
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey])
-            if values.isRegularFile == true {
-                let relative = url.path.replacingOccurrences(of: root.path + "/", with: "")
-                result[relative] = try Data(contentsOf: url)
-            }
-        }
-        return result
-    }
-
     // MARK: - Physical Separation, Permissions & No Leaks
 
     func testPhysicalSeparationPermissionsNoLeaksAndLibraryUntouched() async throws {
@@ -187,7 +140,7 @@ final class AnnotationStoreIsolationAndRecoveryTests: XCTestCase {
 
         // Case 3: Duplicate note IDs on disk.
         try await store.resetStorage()
-        let goodNote = try await store.createNote(documentID: docID, anchor: anchor, body: "Valid")
+        _ = try await store.createNote(documentID: docID, anchor: anchor, body: "Valid")
         let validData = try Data(contentsOf: store.storageFileURL)
         if var root = try JSONSerialization.jsonObject(with: validData) as? [String: Any],
            let notes = root["notes"] as? [Any],
@@ -224,7 +177,6 @@ final class AnnotationStoreIsolationAndRecoveryTests: XCTestCase {
         try await store.resetStorage()
         let recovered = try await store.notes(for: docID)
         XCTAssertTrue(recovered.isEmpty)
-        XCTAssertNotEqual(goodNote.id, UUID())
     }
 
     // MARK: - Corrupted Data, Untrusted Authors & Symlink Handling (Shared Comments)
@@ -377,7 +329,6 @@ final class AnnotationStoreIsolationAndRecoveryTests: XCTestCase {
             let badPrivate = Data("{\"schemaVersion\": 1, \"notes\": [], \"tombstones\": \(badTombstones)}".utf8)
             try badPrivate.write(to: privateStore.storageFileURL, options: .atomic)
             await assertThrowsCorrupted { _ = try await privateStore.notes(for: docID) }
-            await assertThrowsCorrupted { _ = try await privateStore.hasRecords(forLibrary: libID) }
             XCTAssertThrowsError(try privateStore.hasRecords(forLibraryID: libID)) {
                 XCTAssertEqual($0 as? AnnotationStoreError, .corruptedStorage)
             }
@@ -385,7 +336,6 @@ final class AnnotationStoreIsolationAndRecoveryTests: XCTestCase {
             let badShared = Data("{\"schemaVersion\": 1, \"threads\": [], \"tombstones\": \(badTombstones)}".utf8)
             try badShared.write(to: sharedStore.storageFileURL, options: .atomic)
             await assertThrowsCorrupted { _ = try await sharedStore.threads(for: docID) }
-            await assertThrowsCorrupted { _ = try await sharedStore.hasRecords(forLibrary: libID) }
             XCTAssertThrowsError(try sharedStore.hasRecords(forLibraryID: libID)) {
                 XCTAssertEqual($0 as? AnnotationStoreError, .corruptedStorage)
             }

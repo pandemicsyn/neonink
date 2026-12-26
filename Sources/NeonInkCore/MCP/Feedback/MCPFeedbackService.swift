@@ -4,7 +4,7 @@ import Foundation
 // MARK: - Test Hooks
 
 package struct MCPFeedbackHooks: Sendable {
-    var fileAccess: MCPFileAccess.TestHooks
+    var fileAccess: PinnedFileAccess.TestHooks
     var beforeRootOpen: (@Sendable () throws -> Void)?
     var beforeStoreRead: (@Sendable () throws -> Void)?
     var beforeReturnGetComments: (@Sendable () throws -> Void)?
@@ -15,7 +15,7 @@ package struct MCPFeedbackHooks: Sendable {
     var forceUnavailableWriteGenerationCount: Bool
 
     init(
-        fileAccess: MCPFileAccess.TestHooks = MCPFileAccess.TestHooks(),
+        fileAccess: PinnedFileAccess.TestHooks = PinnedFileAccess.TestHooks(),
         beforeStoreRead: (@Sendable () throws -> Void)? = nil,
         beforeReturnGetComments: (@Sendable () throws -> Void)? = nil,
         beforeStoreReply: (@Sendable () throws -> Void)? = nil,
@@ -48,7 +48,7 @@ package struct MCPFeedbackHooks: Sendable {
 ///   and root `(dev, ino)` filesystem identity.
 /// - Enforces relative-path syntax, supported formats (Markdown/HTML), library exclusions
 ///   (including case-insensitive volumes, hidden files, and macOS packages), and `O_NOFOLLOW`
-///   containment via `MCPFileAccess`.
+///   containment via `PinnedFileAccess`.
 /// - Resolves the kernel-verified canonical on-disk relative path before scoping `DocumentID`,
 ///   and defensively filters store results to that exact `(libraryID, canonicalPath)`.
 /// - Only explicitly shared comment threads from `SharedCommentStore` are ever queried; private
@@ -356,7 +356,7 @@ public struct MCPFeedbackService: Sendable {
     }
 
     private func validateExpectedRevision(_ revision: String) throws {
-        guard MCPArgumentValidator.isValidRevision(revision) else {
+        guard DocumentRevisionHasher.isValidRevision(revision) else {
             throw MCPFeedbackError.invalidArguments(
                 reason: "Argument 'expected_revision' must be a lowercase 64-character SHA-256 hex digest."
             )
@@ -396,32 +396,20 @@ public struct MCPFeedbackService: Sendable {
     /// Data-only file fingerprint requiring a non-zero kernel `ATTR_CMN_GEN_COUNT`.
     /// When absent (unsupported filesystem or `mmap`'d file), callers fall back to full SHA-256.
     private struct DocumentFastFingerprint: Equatable, Sendable {
-        let deviceID: Int64
-        let inode: UInt64
+        let identity: FilesystemIdentity
         let inodeGeneration: UInt32
         let fileSize: Int64
         let writeGenerationCount: UInt32
     }
 
-    private struct DocumentReadStabilitySnapshot: Equatable, Sendable {
-        let deviceID: Int64
-        let inode: UInt64
-        let inodeGeneration: UInt32
-        let fileSize: Int64
-        let mtimeSeconds: Int64
-        let mtimeNanoseconds: Int64
-        let writeGenerationCount: UInt32?
-
-        var fastFingerprint: DocumentFastFingerprint? {
-            guard let writeGenerationCount else { return nil }
-            return DocumentFastFingerprint(
-                deviceID: deviceID,
-                inode: inode,
-                inodeGeneration: inodeGeneration,
-                fileSize: fileSize,
-                writeGenerationCount: writeGenerationCount
-            )
-        }
+    private static func fastFingerprint(for stat: DocumentFileStat) -> DocumentFastFingerprint? {
+        guard let writeGenerationCount = stat.version.writeGeneration else { return nil }
+        return DocumentFastFingerprint(
+            identity: stat.identity,
+            inodeGeneration: stat.version.inodeGeneration,
+            fileSize: stat.fileSize,
+            writeGenerationCount: writeGenerationCount
+        )
     }
 
     private struct VerifiedLiveDocument: Sendable {
@@ -452,20 +440,20 @@ public struct MCPFeedbackService: Sendable {
         let pinnedRoot = try openAuthorizedPinnedRoot(for: library, requireWrite: requireWrite)
         defer { pinnedRoot.close() }
 
-        guard let rootIdentity = Self.directoryIdentity(of: pinnedRoot.fd) else {
+        guard let rootIdentity = DocumentWritePathGuard.directoryIdentity(of: pinnedRoot.fd) else {
             throw MCPFeedbackError.accessDenied
         }
 
         let inspected: (revision: String, canonicalPath: String, format: DocumentFormat, fastFingerprint: DocumentFastFingerprint?)
         do {
-            let fileFD = try MCPFileAccess.openDocument(
+            let fileFD = try PinnedFileAccess.openDocument(
                 pinnedRoot: pinnedRoot, library: library, path: requestedPath, hooks: hooks.fileAccess
             ).fd
             defer { _ = Darwin.close(fileFD) }
 
             hooks.fileAccess.afterOpenFile?(requestedPath)
 
-            _ = try MCPFileAccess.verifyOpenedFileWithinRoot(
+            _ = try PinnedFileAccess.verifyOpenedFileWithinRoot(
                 fd: fileFD,
                 requestedPath: requestedPath,
                 pinnedRoot: pinnedRoot,
@@ -474,7 +462,7 @@ public struct MCPFeedbackService: Sendable {
             )
 
             let hashed = try hashOpenFileWithStability(fd: fileFD, path: requestedPath)
-            let canonicalPath = try MCPFileAccess.verifyOpenedFileWithinRoot(
+            let canonicalPath = try PinnedFileAccess.verifyOpenedFileWithinRoot(
                 fd: fileFD,
                 requestedPath: requestedPath,
                 pinnedRoot: pinnedRoot,
@@ -516,9 +504,9 @@ public struct MCPFeedbackService: Sendable {
     private func openAuthorizedPinnedRoot(
         for library: LibraryRecord,
         requireWrite: Bool
-    ) throws -> MCPFileAccess.PinnedRoot {
+    ) throws -> PinnedFileAccess.PinnedRoot {
         do {
-            return try MCPFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity, hooks: hooks.fileAccess)
+            return try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity, hooks: hooks.fileAccess)
         } catch let readError as MCPReadError {
             try checkActive()
             _ = try authorize(libraryID: library.id, write: requireWrite)
@@ -545,25 +533,25 @@ public struct MCPFeedbackService: Sendable {
             throw MCPFeedbackError.accessDenied
         }
 
-        let pinnedRoot: MCPFileAccess.PinnedRoot
+        let pinnedRoot: PinnedFileAccess.PinnedRoot
         do {
-            pinnedRoot = try MCPFileAccess.openPinnedRoot(for: activeLibrary, expectedRootIdentity: activeLibrary.rootIdentity, hooks: hooks.fileAccess)
+            pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: activeLibrary, expectedRootIdentity: activeLibrary.rootIdentity, hooks: hooks.fileAccess)
         } catch {
             throw MCPFeedbackError.accessDenied
         }
         defer { pinnedRoot.close() }
 
-        guard let liveRootIdentity = Self.directoryIdentity(of: pinnedRoot.fd),
+        guard let liveRootIdentity = DocumentWritePathGuard.directoryIdentity(of: pinnedRoot.fd),
               liveRootIdentity == expectedRootIdentity else {
             throw MCPFeedbackError.accessDenied
         }
 
-        if MCPFileAccess.isPathExcluded(
+        if PinnedFileAccess.isPathExcluded(
             relativePath: canonicalPath,
             exclusions: activeLibrary.exclusions,
             isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
             isDirectory: false
-        ) || MCPFileAccess.hasPackageAncestorOnDisk(
+        ) || DocumentPathUtilities.hasPackageAncestorOnDisk(
             realRelativePath: canonicalPath,
             pinnedRootRealPath: pinnedRoot.realPath,
             includeLeaf: false
@@ -588,16 +576,16 @@ public struct MCPFeedbackService: Sendable {
         let pinnedRoot = try openAuthorizedPinnedRoot(for: commitLibrary, requireWrite: true)
         defer { pinnedRoot.close() }
 
-        guard let liveRootIdentity = Self.directoryIdentity(of: pinnedRoot.fd),
+        guard let liveRootIdentity = DocumentWritePathGuard.directoryIdentity(of: pinnedRoot.fd),
               liveRootIdentity == initialDocument.rootIdentity else {
             throw MCPFeedbackError.accessDenied
         }
 
         let fileFD: Int32
         let canonicalPathBeforeCheck: String
-        let liveStability: DocumentReadStabilitySnapshot
+        let liveStability: DocumentFileStat
         do {
-            fileFD = try MCPFileAccess.openDocument(
+            fileFD = try PinnedFileAccess.openDocument(
                 pinnedRoot: pinnedRoot, library: commitLibrary, path: initialDocument.canonicalPath, hooks: hooks.fileAccess
             ).fd
         } catch let readError as MCPReadError {
@@ -613,7 +601,7 @@ public struct MCPFeedbackService: Sendable {
 
         do {
             hooks.fileAccess.afterOpenFile?(initialDocument.canonicalPath)
-            canonicalPathBeforeCheck = try MCPFileAccess.verifyOpenedFileWithinRoot(
+            canonicalPathBeforeCheck = try PinnedFileAccess.verifyOpenedFileWithinRoot(
                 fd: fileFD,
                 requestedPath: initialDocument.canonicalPath,
                 pinnedRoot: pinnedRoot,
@@ -650,7 +638,7 @@ public struct MCPFeedbackService: Sendable {
         // verified descriptor, file bytes have not changed and we avoid re-reading/hashing
         // megabytes inside `SharedCommentStore`'s exclusive lock.
         if let expectedFP = initialDocument.fastFingerprint,
-           let liveFP = liveStability.fastFingerprint,
+           let liveFP = Self.fastFingerprint(for: liveStability),
            liveFP == expectedFP {
             try checkActive()
             return
@@ -667,7 +655,7 @@ public struct MCPFeedbackService: Sendable {
                 fd: fileFD,
                 path: initialDocument.canonicalPath
             ).revision
-            canonicalPathAfterRead = try MCPFileAccess.verifyOpenedFileWithinRoot(
+            canonicalPathAfterRead = try PinnedFileAccess.verifyOpenedFileWithinRoot(
                 fd: fileFD,
                 requestedPath: initialDocument.canonicalPath,
                 pinnedRoot: pinnedRoot,
@@ -728,7 +716,7 @@ public struct MCPFeedbackService: Sendable {
             }
             let after = try readStabilitySnapshot(forFD: fd, path: path)
             if before == after {
-                return (revision: digest, fastFingerprint: after.fastFingerprint)
+                return (revision: digest, fastFingerprint: Self.fastFingerprint(for: after))
             }
             guard attempt < maxAttempts, Darwin.lseek(fd, 0, SEEK_SET) == 0 else {
                 throw MCPReadError.unreadableDocument(path: path)
@@ -739,26 +727,14 @@ public struct MCPFeedbackService: Sendable {
     private func readStabilitySnapshot(
         forFD fd: Int32,
         path: String
-    ) throws -> DocumentReadStabilitySnapshot {
-        var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG else {
+    ) throws -> DocumentFileStat {
+        let generation: (Int32) -> UInt32? = hooks.forceUnavailableWriteGenerationCount
+            ? { _ in nil }
+            : { PinnedFileAccess.dataWriteGenerationCount(forFD: $0) }
+        guard let stat = DocumentFileStat.read(fd, generation: generation) else {
             throw MCPReadError.unreadableDocument(path: path)
         }
-
-        let writeGenCount: UInt32? = hooks.forceUnavailableWriteGenerationCount
-            ? nil
-            : MCPFileAccess.dataWriteGenerationCount(forFD: fd)
-
-        return DocumentReadStabilitySnapshot(
-            deviceID: Int64(st.st_dev),
-            inode: UInt64(st.st_ino),
-            inodeGeneration: UInt32(st.st_gen),
-            fileSize: Int64(st.st_size),
-            mtimeSeconds: Int64(st.st_mtimespec.tv_sec),
-            mtimeNanoseconds: Int64(st.st_mtimespec.tv_nsec),
-            writeGenerationCount: writeGenCount
-        )
+        return stat
     }
 
     // MARK: - Store Bridging (Non-Leaky Errors)
@@ -771,10 +747,6 @@ public struct MCPFeedbackService: Sendable {
     ) async throws -> [SharedCommentThread] {
         do {
             return try await commentStore.threads(for: documentID)
-        } catch let cancellation as CancellationError {
-            throw cancellation
-        } catch let feedbackError as MCPFeedbackError {
-            throw feedbackError
         } catch {
             try checkActive()
             try verifyActiveGrantAndScope(
@@ -940,18 +912,6 @@ public struct MCPFeedbackService: Sendable {
     }
 
     // MARK: - Low-Level Helpers & Error Mapping
-
-    private static func directoryIdentity(of fd: Int32) -> FilesystemIdentity? {
-        var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFDIR else {
-            return nil
-        }
-        return FilesystemIdentity(
-            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
-            fileNumber: UInt64(st.st_ino)
-        )
-    }
 
     private static func mapAccessError(_ error: MCPAccessError) -> MCPFeedbackError {
         switch error {

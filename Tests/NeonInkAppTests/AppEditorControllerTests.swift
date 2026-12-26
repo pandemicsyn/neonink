@@ -9,7 +9,7 @@ import SwiftUI
 import XCTest
 
 @MainActor
-final class AppEditorControllerTests: XCTestCase {
+final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
     func testCancellingRenderOnWhatsNewResizeStopsDetachedWorker() async throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -33,29 +33,6 @@ final class AppEditorControllerTests: XCTestCase {
     }
 
     // MARK: - Helpers
-
-    private func makeTempDirectory(prefix: String = "NeonInkAppEditorTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeData(_ data: Data, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: url, options: .atomic)
-        return url
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        try writeData(Data(text.utf8), to: relativePath, in: root)
-    }
 
     private func makeStore(
         appSupportDir: URL,
@@ -82,45 +59,6 @@ final class AppEditorControllerTests: XCTestCase {
         return (store, persistence, reviewStore)
     }
 
-    private func flushDocumentWork(_ store: AppStore) async {
-        for _ in 0..<6 {
-            let load = store.loadTask
-            await load?.value
-            let render = store.renderTask
-            await render?.value
-            let markRead = store.markReadTask
-            await markRead?.value
-            if store.loadTask == nil
-                || (store.loadTask == load && store.renderTask == render && store.markReadTask == markRead) {
-                break
-            }
-        }
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 5.0,
-        condition: @MainActor () -> Bool
-    ) async -> Bool {
-        if condition() {
-            return true
-        }
-        await Task.yield()
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() {
-                return true
-            }
-            try? await Task.sleep(nanoseconds: 5_000_000)
-        }
-        return condition()
-    }
-
-    private func openAndLoad(_ docID: DocumentID, in store: AppStore) async {
-        store.openDocument(docID, recordHistory: false, userInitiated: true)
-        await flushDocumentWork(store)
-        store.sourceEditor.documentDidLoad()
-    }
-
     func testPassiveRefreshKeepsComparisonAndFailedRefreshKeepsDocument() async throws {
         let root = try makeTempDirectory()
         let support = try makeTempDirectory()
@@ -135,14 +73,14 @@ final class AppEditorControllerTests: XCTestCase {
         await openAndLoad(id, in: store)
         let original = try XCTUnwrap(store.currentDocumentRevision)
         try writeUTF8("Revised", to: id.relativePath, in: root)
-        store.reloadCurrentDocumentPreservingAnchor(for: id, expectedRevision: nil)
+        store.reloadCurrentDocumentPreservingAnchor(for: id)
         await flushDocumentWork(store)
         let revised = try XCTUnwrap(store.currentDocumentRevision)
         XCTAssertNotEqual(original, revised)
         XCTAssertEqual(store.currentDocumentComparison?.priorText, "Original")
         XCTAssertEqual(store.currentDocumentComparison?.detectedWhileOpen, true)
         try FileManager.default.removeItem(at: url)
-        store.reloadCurrentDocumentPreservingAnchor(for: id, expectedRevision: nil)
+        store.reloadCurrentDocumentPreservingAnchor(for: id)
         await flushDocumentWork(store)
         XCTAssertEqual(store.currentDocumentRevision, revised)
         XCTAssertEqual(store.loadedDocument?.sourceText, "Revised")
@@ -519,7 +457,7 @@ final class AppEditorControllerTests: XCTestCase {
             let id = try XCTUnwrap(store.currentDocumentID)
             let revised = "# Trip\n\n" + String(repeating: "A new stop 🌊\n\n", count: 40) + body
             try Data(revised.utf8).write(to: url, options: .atomic)
-            store.reloadCurrentDocumentPreservingAnchor(for: id, expectedRevision: nil)
+            store.reloadCurrentDocumentPreservingAnchor(for: id)
             await flushDocumentWork(store)
             let loaded = await waitUntil {
                 panel.contentView?.layoutSubtreeIfNeeded()
@@ -2062,7 +2000,7 @@ final class AppEditorControllerTests: XCTestCase {
         XCTAssertTrue(opened)
         editor.text = "First draft"
         _ = try writeUTF8("External change", to: "plan.md", in: root)
-        store.reloadCurrentDocumentPreservingAnchor(for: id, expectedRevision: nil)
+        store.reloadCurrentDocumentPreservingAnchor(for: id)
         await flushDocumentWork(store)
         let conflicted = await waitUntil { editor.paneState?.conflict != nil }
         XCTAssertTrue(conflicted)

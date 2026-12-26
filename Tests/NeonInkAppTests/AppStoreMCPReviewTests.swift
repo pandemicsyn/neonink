@@ -2,10 +2,11 @@ import Foundation
 @testable import NeonInk
 @testable import NeonInkCore
 import NeonInkMCP
+import Synchronization
 import XCTest
 
 @MainActor
-final class AppStoreMCPReviewTests: XCTestCase {
+final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
     func testSupersededRescanCannotClearReplacementTracking() async throws {
         try await checkRescanReplacement { store, _ in store.stopMCPReviewQueueMonitoring() }
     }
@@ -47,108 +48,6 @@ final class AppStoreMCPReviewTests: XCTestCase {
         store.stopMCPReviewQueueMonitoring()
         XCTAssertTrue(replacement.isCancelled)
         await replacement.value
-    }
-
-    // MARK: - Helpers
-
-    private func makeTempDirectory(prefix: String = "NeonInkAppMCPReviewTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func sha256(_ text: String) -> String {
-        DocumentRevisionHasher.sha256Hex(data: Data(text.utf8))
-    }
-
-    private func directorySnapshot(at root: URL) throws -> [String: Data] {
-        var result: [String: Data] = [:]
-        let enumerator = FileManager.default.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: []
-        )
-        while let url = enumerator?.nextObject() as? URL {
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey])
-            if values.isRegularFile == true {
-                let relative = url.path.replacingOccurrences(of: root.path + "/", with: "")
-                result[relative] = try Data(contentsOf: url)
-            }
-        }
-        return result
-    }
-
-    private func makeStore(
-        appSupportDir: URL,
-        libraries: [LibraryRecord] = [],
-        baselines: [UUID: LibraryBaseline] = [:]
-    ) throws -> (store: AppStore, persistence: PersistenceStore, reviewStore: ReviewInboxStore) {
-        let persistence = PersistenceStore(fileURL: appSupportDir.appendingPathComponent("state.json"))
-        if !libraries.isEmpty || !baselines.isEmpty {
-            try persistence.save(
-                AppStateSnapshot(
-                    libraries: libraries,
-                    selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
-                    currentDocument: nil,
-                    appearance: .default,
-                    libraryBaselines: baselines
-                )
-            )
-        }
-        let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
-        let store = AppStore(
-            persistence: persistence,
-            changeMonitor: LibraryChangeMonitor(),
-            reviewInboxStore: reviewStore,
-            autoLaunchRestore: false
-        )
-        return (store, persistence, reviewStore)
-    }
-
-    private func scanSnapshot(for library: LibraryRecord) async throws -> LibrarySnapshot {
-        let scanner = LibrarySnapshotScanner()
-        return try await scanner.scanSnapshot(for: library).get()
-    }
-
-    private func flushDocumentWork(_ store: AppStore) async {
-        for _ in 0..<4 {
-            let load = store.loadTask
-            await load?.value
-            let render = store.renderTask
-            await render?.value
-            let markRead = store.markReadTask
-            await markRead?.value
-            if store.loadTask == nil || (store.loadTask == load && store.renderTask == render && store.markReadTask == markRead) {
-                break
-            }
-        }
-    }
-
-    private func waitUntil(
-        timeoutSeconds: TimeInterval = 3.0,
-        pollIntervalMilliseconds: UInt64 = 20,
-        condition: @escaping @MainActor () async -> Bool
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while Date() < deadline {
-            if await condition() {
-                return true
-            }
-            try? await Task.sleep(for: .milliseconds(Int(pollIntervalMilliseconds)))
-        }
-        return await condition()
     }
 
     // MARK: - 1. Wake Open App Even When File Is Unchanged
@@ -846,7 +745,7 @@ final class AppStoreMCPReviewTests: XCTestCase {
         // Case 1: shutdownMonitoring cancels in-flight refreshReviewInbox without draining queued MCP requests or restarting monitoring.
         do {
             let appSupport = workspace.appendingPathComponent("RefreshCase", isDirectory: true)
-            let barrier = ReviewScanBarrier()
+            let barrier = ScanBarrier()
             let scanner = LibrarySnapshotScanner(beforeOpenRootForTesting: {
                 barrier.onBeforeOpenRoot()
             })
@@ -894,7 +793,7 @@ final class AppStoreMCPReviewTests: XCTestCase {
         // Case 2: shutdownMonitoring cancels in-flight restoreOnLaunch without leaving watchers running.
         do {
             let appSupport = workspace.appendingPathComponent("RestoreCase", isDirectory: true)
-            let barrier = ReviewScanBarrier()
+            let barrier = ScanBarrier()
             let scanner = LibrarySnapshotScanner(beforeOpenRootForTesting: {
                 barrier.onBeforeOpenRoot()
             })
@@ -1068,10 +967,10 @@ final class AppStoreMCPReviewTests: XCTestCase {
         _ = try writeUTF8(undiscoverableText, to: "undiscoverable.md", in: libRoot)
 
         let library = LibraryRecord(displayName: "Workspace", rootPath: libRoot.path)
-        let scanCounter = AtomicScanCounter()
+        let scanCounter = Mutex(0)
         let scanner = LibrarySnapshotScanner(
             beforeOpenRootForTesting: {
-                scanCounter.increment()
+                scanCounter.withLock { $0 += 1 }
             },
             filterDiscoveredItemsForTesting: { items in
                 items.filter { $0.relativePath != "undiscoverable.md" }
@@ -1096,7 +995,7 @@ final class AppStoreMCPReviewTests: XCTestCase {
         let baselined = await waitUntil { store.reviewBaselineEstablished }
         XCTAssertTrue(baselined)
 
-        let scansAfterBaseline = scanCounter.value
+        let scansAfterBaseline = scanCounter.withLock { $0 }
         let externalQueue = MCPReviewQueue(stateURL: persistence.fileURL)
 
         // 1. Package descendant paths are rejected by on-disk policy (`validateOnDisk` returns `.stale`)
@@ -1123,7 +1022,7 @@ final class AppStoreMCPReviewTests: XCTestCase {
         await store.drainMCPReviewQueue()
         try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(
-            scanCounter.value,
+            scanCounter.withLock { $0 },
             scansAfterBaseline,
             "Rejected package descendant paths must trigger zero catch-up rescans."
         )
@@ -1154,13 +1053,13 @@ final class AppStoreMCPReviewTests: XCTestCase {
         // First drain triggers at most one bounded catch-up rescan for this request ID.
         await store.drainMCPReviewQueue()
         let firstRescanCompleted = await waitUntil {
-            scanCounter.value >= scansAfterBaseline + 1 && store.mcpRescanTasks[library.id] == nil
+            scanCounter.withLock { $0 } >= scansAfterBaseline + 1 && store.mcpRescanTasks[library.id] == nil
         }
         XCTAssertTrue(firstRescanCompleted)
 
         // Give any accidental follow-up rescan loop time to fire if unbounded.
         try? await Task.sleep(for: .milliseconds(100))
-        let scansAfterFirstCatchUp = scanCounter.value
+        let scansAfterFirstCatchUp = scanCounter.withLock { $0 }
         XCTAssertEqual(
             scansAfterFirstCatchUp,
             scansAfterBaseline + 1,
@@ -1176,7 +1075,7 @@ final class AppStoreMCPReviewTests: XCTestCase {
         await store.drainMCPReviewQueue()
         try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(
-            scanCounter.value,
+            scanCounter.withLock { $0 },
             scansAfterFirstCatchUp,
             "Repeated drains must not trigger additional rescans once the per-request bound is exhausted."
         )
@@ -1200,7 +1099,7 @@ final class AppStoreMCPReviewTests: XCTestCase {
             freshApplied,
             "A different request ID in the same library must still be allowed to trigger catch-up rescan."
         )
-        XCTAssertGreaterThanOrEqual(scanCounter.value, scansAfterFirstCatchUp + 1)
+        XCTAssertGreaterThanOrEqual(scanCounter.withLock { $0 }, scansAfterFirstCatchUp + 1)
         XCTAssertEqual(
             try externalQueue.pendingRequests(forLibraryID: library.id).map(\.path),
             ["undiscoverable.md"]
@@ -1921,78 +1820,5 @@ final class AppStoreMCPReviewTests: XCTestCase {
         XCTAssertTrue(resurfacedRow.isUnread)
         XCTAssertTrue(resurfacedRow.isReviewRequested)
         XCTAssertFalse(resurfacedRow.isModifiedSinceSubmission)
-    }
-}
-
-private final class AtomicScanCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-
-    func increment() {
-        lock.lock()
-        count += 1
-        lock.unlock()
-    }
-
-    var value: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return count
-    }
-}
-
-// MARK: - Deterministic Scan Barrier
-
-private final class ReviewScanBarrier: @unchecked Sendable {
-    private let lock = NSLock()
-    private var armed = false
-    private var hasEntered = false
-    private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
-    private let release = DispatchSemaphore(value: 0)
-
-    func arm() {
-        lock.lock()
-        armed = true
-        hasEntered = false
-        lock.unlock()
-    }
-
-    func onBeforeOpenRoot() {
-        let shouldPause: Bool
-        let waitersToResume: [CheckedContinuation<Void, Never>]
-        lock.lock()
-        shouldPause = armed && !hasEntered
-        if shouldPause {
-            hasEntered = true
-            waitersToResume = enteredWaiters
-            enteredWaiters.removeAll()
-        } else {
-            waitersToResume = []
-        }
-        lock.unlock()
-
-        for waiter in waitersToResume {
-            waiter.resume()
-        }
-        if shouldPause {
-            release.wait()
-        }
-    }
-
-    func waitUntilEntered() async {
-        await withCheckedContinuation { continuation in
-            lock.lock()
-            if hasEntered {
-                lock.unlock()
-                continuation.resume()
-                return
-            }
-            enteredWaiters.append(continuation)
-            lock.unlock()
-        }
-    }
-
-    func releasePausedScan() {
-        release.signal()
     }
 }

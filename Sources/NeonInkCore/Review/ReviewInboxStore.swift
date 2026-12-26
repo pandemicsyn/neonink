@@ -301,7 +301,7 @@ public actor ReviewInboxStore {
             case .present, .disconnected:
                 let isExcluded = snapshot.excludedDocumentIDs.contains(oldRecord.id)
                     || (snapshot.activeExclusions.map {
-                        ReviewExclusionMatcher.matches(relativePath: oldPath, exclusions: $0)
+                        LibraryFileSystem.isPathExcluded(relativePath: oldPath, exclusions: $0)
                     } ?? false)
 
                 if isExcluded {
@@ -581,54 +581,6 @@ public actor ReviewInboxStore {
         return .applied(record.toPublicState())
     }
 
-    /// Marks `expectedRevision` as unread for `documentID`, leaving reviewed state unchanged.
-    public func markUnread(
-        documentID: DocumentID,
-        expectedRevision: String,
-        at date: Date = Date()
-    ) throws -> ReviewActionResult {
-        var nextState = state
-        let libKey = nextState.libraryKey(for: documentID.libraryID)
-
-        var record: PersistedDocumentRecord
-        switch revisionTarget(documentID, expectedRevision: expectedRevision) {
-        case .present(let current): record = current
-        case .rejected(let reason): return .rejected(reason)
-        }
-
-        let wasRead = record.isCurrentRevisionRead
-        var filesToDeleteAfterCommit: [String] = []
-
-        if record.isCurrentRevisionRead {
-            record.lastReadRevision = nil
-            record.lastReadGeneration = nil
-            record.lastReadAt = nil
-            if let retained = record.retainedSource, retained.revision == expectedRevision {
-                filesToDeleteAfterCommit.append(retained.fileName)
-                record.retainedSource = nil
-                record.retainedSourceUnavailableReason = .notCaptured
-            }
-        }
-
-        nextState.libraries[libKey]?.documents[documentID.relativePath] = record
-
-        if wasRead {
-            appendHistory(
-                to: &nextState,
-                event: ReviewHistoryEvent(
-                    libraryID: documentID.libraryID,
-                    documentID: documentID,
-                    documentFormat: record.format,
-                    timestamp: date,
-                    kind: .markedUnread(revision: expectedRevision)
-                )
-            )
-        }
-
-        try commit(nextState, deletingSnapshots: filesToDeleteAfterCommit)
-        return .applied(record.toPublicState())
-    }
-
     /// Explicitly marks `expectedRevision` as reviewed for `documentID`. Does not alter read state.
     ///
     /// When the document has a tracked agent submission that was later modified locally on disk
@@ -878,54 +830,6 @@ public actor ReviewInboxStore {
 
     // MARK: - Bounded Last-Read Source Retention
 
-    /// Attaches or replaces the retained last-read source text for `documentID`.
-    /// Succeeds only when `revision` matches the document's `lastReadRevision`.
-    public func retainLastReadSource(
-        _ sourceText: String,
-        for documentID: DocumentID,
-        revision: String,
-        at date: Date = Date()
-    ) throws -> ReviewActionResult {
-        var nextState = state
-        let libKey = nextState.libraryKey(for: documentID.libraryID)
-
-        guard var record = nextState.libraries[libKey]?.documents[documentID.relativePath] else {
-            return .rejected(.unknownDocument(documentID))
-        }
-        guard record.presence == .present else {
-            return .rejected(.documentUnavailable(documentID: documentID, presence: record.presence))
-        }
-        guard let lastReadRevision = record.lastReadRevision, lastReadRevision == revision else {
-            return .rejected(
-                .staleRevision(
-                    documentID: documentID,
-                    expectedRevision: revision,
-                    currentRevision: record.lastReadRevision ?? record.currentRevision
-                )
-            )
-        }
-
-        let outcome = try stageRetainedSource(
-            text: sourceText,
-            revision: revision,
-            for: &record,
-            in: &nextState,
-            excludingKey: (libKey: libKey, relativePath: documentID.relativePath),
-            capturedAt: date
-        )
-
-        nextState.libraries[libKey]?.documents[documentID.relativePath] = record
-
-        do {
-            try commit(nextState, deletingSnapshots: outcome.filesToDeleteAfterCommit)
-        } catch {
-            storage.deleteSnapshotFiles(outcome.stagedFiles)
-            throw error
-        }
-
-        return .applied(record.toPublicState())
-    }
-
     /// Returns the retained last-read source snapshot for `documentID` if available on disk.
     ///
     /// Note: The retained snapshot remains anchored to `lastReadRevision` even after newer
@@ -1003,20 +907,6 @@ public actor ReviewInboxStore {
         if !filesToDelete.isEmpty {
             try commit(nextState, deletingSnapshots: filesToDelete)
         }
-    }
-
-    public func retentionUsage() -> ReviewRetentionUsage {
-        var count = 0
-        var totalBytes = 0
-        for library in state.libraries.values {
-            for doc in library.documents.values {
-                if let retained = doc.retainedSource {
-                    count += 1
-                    totalBytes += retained.byteCount
-                }
-            }
-        }
-        return ReviewRetentionUsage(snapshotCount: count, totalBytes: totalBytes, policy: retentionPolicy)
     }
 
     // MARK: - Queries
@@ -1563,16 +1453,10 @@ public actor ReviewInboxStore {
         switch filter {
         case .pending:
             return record.isPendingInInbox
-        case .unreadOnly:
-            return record.presence == .present && record.status == .unread
-        case .readPendingReviewOnly:
-            return record.presence == .present && record.status == .readPendingReview
         case .reviewed:
             return record.presence == .present && record.status == .reviewed
         case .allPresent:
             return record.presence == .present
-        case .allTracked:
-            return true
         }
     }
 

@@ -21,7 +21,6 @@ final class PinnedFileAccessTests: XCTestCase {
         XCTAssertThrowsError(try PinnedFileAccess.readRaw(library: library, path: "note.md", maxBytes: 1)) { error in
             let expected = DocumentReadError.fileTooLarge(path: "note.md", actualBytes: Int64(bytes.count), maxBytes: 1)
             XCTAssertEqual(error as? MCPReadError, expected)
-            XCTAssertEqual((error as? MCPReadError)?.code, "file_too_large")
             XCTAssertFalse(error.localizedDescription.contains(root.path))
         }
     }

@@ -299,18 +299,10 @@ public struct EditorPane: View {
         .fixedSize()
         .disabled(!state.isStandardSaveEnabled)
         .keyboardShortcut("s", modifiers: .command)
-        .help(
-            state.conflict != nil
-                ? "Review the disk conflict below before saving"
-                : "Write your changes to the Markdown file (⌘S)"
-        )
+        .help("Write your changes to the Markdown file (⌘S)")
         .accessibilityIdentifier("editor.toolbar.saveButton")
         .accessibilityLabel("Save")
-        .accessibilityHint(
-            state.conflict != nil
-                ? "Disabled while a disk conflict requires review"
-                : "Save the Markdown document to disk"
-        )
+        .accessibilityHint("Save the Markdown document to disk")
     }
 
     private var saveStatePill: some View {
@@ -738,7 +730,7 @@ extension EditorPane {
     private var statusBar: some View {
         let metrics = undoController.lineIndexCache.cursorMetrics(for: text, selection: selection)
 
-        return statusBarMetrics(metrics: metrics, compactSelection: false, itemSpacing: 10)
+        return statusBarMetrics(metrics: metrics)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
             .padding(.vertical, 5)
@@ -750,26 +742,18 @@ extension EditorPane {
             )
     }
 
-    private func statusBarMetrics(
-        metrics: EditorCursorMetrics,
-        compactSelection: Bool,
-        itemSpacing: CGFloat
-    ) -> some View {
-        HStack(spacing: itemSpacing) {
+    private func statusBarMetrics(metrics: EditorCursorMetrics) -> some View {
+        HStack(spacing: 10) {
             Text("Ln \(metrics.line), Col \(metrics.column)")
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(colors.mutedText.swiftUIColor)
                 .lineLimit(1)
 
             if metrics.selectedCharacterCount > 0 {
-                Text(
-                    compactSelection
-                        ? "(\(metrics.selectedCharacterCount) sel)"
-                        : "(\(metrics.selectedCharacterCount) selected)"
-                )
-                .font(.system(size: 11))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .lineLimit(1)
+                Text("(\(metrics.selectedCharacterCount) selected)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .lineLimit(1)
             }
 
             if let lineEnding = state.lineEndingDisplayLabel, !lineEnding.isEmpty, lineEnding != "LF" {

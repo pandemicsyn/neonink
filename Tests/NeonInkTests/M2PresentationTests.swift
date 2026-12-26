@@ -236,10 +236,6 @@ final class M2PresentationTests: XCTestCase {
                 state: .results([hitA, hitB, hitC])
             )
         )
-        XCTAssertEqual(
-            FullTextSearchPresentation.duplicateFileNames(in: [hitA, hitB, hitC]),
-            ["readme.md"]
-        )
         XCTAssertEqual(hitC.format, .html)
     }
 
@@ -297,7 +293,6 @@ final class M2PresentationTests: XCTestCase {
 
         // Grouped mentions preserve count and duplicate filename flag
         XCTAssertEqual(groups[0].mentions.count, 2)
-        XCTAssertEqual(groups[0].totalOccurrences, 2)
         XCTAssertTrue(groups[0].isDuplicateFileName)
         XCTAssertTrue(groups[1].isDuplicateFileName)
         XCTAssertFalse(groups[2].isDuplicateFileName)
@@ -364,12 +359,11 @@ final class M2PresentationTests: XCTestCase {
 
     // MARK: - Review Inbox Presentation
 
-    func testReviewInboxRevisionLifecycleReopenPreservesReadHistoryAndLaterRevisionResetsBoth() {
+    func testReviewInboxRevisionStateComputedPropertiesAndRevisionScopedRowID() {
         let libA = UUID()
         let docID = DocumentID(libraryID: libA, relativePath: "plans/migration.md")
         let t1 = Date(timeIntervalSince1970: 1_700_000_100)
         let t2 = Date(timeIntervalSince1970: 1_700_000_200)
-        let t3 = Date(timeIntervalSince1970: 1_700_000_300)
 
         // 1. New revision rev-1 starts unread and needs review
         let rev1Initial = ReviewInboxRevisionState(currentRevisionID: "rev-1")
@@ -378,10 +372,13 @@ final class M2PresentationTests: XCTestCase {
         XCTAssertTrue(rev1Initial.isUnreadPendingReview)
         XCTAssertFalse(rev1Initial.isReadPendingReview)
         XCTAssertFalse(rev1Initial.hasUpdatedSinceLastRead)
-        XCTAssertFalse(rev1Initial.hasUpdatedSinceLastReview)
 
-        // 2. Opening rev-1 marks it read without marking it reviewed
-        let rev1Read = rev1Initial.markingCurrentRevisionRead(at: t1)
+        // 2. Read but still awaiting explicit review
+        let rev1Read = ReviewInboxRevisionState(
+            currentRevisionID: "rev-1",
+            lastReadRevisionID: "rev-1",
+            lastReadAt: t1
+        )
         XCTAssertEqual(rev1Read.readState, .read)
         XCTAssertEqual(rev1Read.reviewState, .needsReview)
         XCTAssertFalse(rev1Read.isUnread)
@@ -389,57 +386,64 @@ final class M2PresentationTests: XCTestCase {
         XCTAssertEqual(rev1Read.lastReadAt, t1)
         XCTAssertNil(rev1Read.lastReviewedAt)
 
-        // 3. Explicit inbox review marks rev-1 reviewed while keeping reading history
-        let rev1Reviewed = rev1Read.markingCurrentRevisionReviewed(at: t2)
+        // 3. Explicitly reviewed while keeping reading history
+        let rev1Reviewed = ReviewInboxRevisionState(
+            currentRevisionID: "rev-1",
+            lastReadRevisionID: "rev-1",
+            lastReviewedRevisionID: "rev-1",
+            lastReadAt: t1,
+            lastReviewedAt: t2
+        )
         XCTAssertEqual(rev1Reviewed.readState, .read)
         XCTAssertEqual(rev1Reviewed.reviewState, .reviewed)
         XCTAssertFalse(rev1Reviewed.needsReview)
         XCTAssertEqual(rev1Reviewed.lastReadAt, t1)
         XCTAssertEqual(rev1Reviewed.lastReviewedAt, t2)
 
-        // 4. Reopening review returns rev-1 to Needs Review WITHOUT erasing reading history
-        let rev1Reopened = rev1Reviewed.reopeningCurrentRevisionReview()
-        XCTAssertEqual(rev1Reopened.readState, .read)
-        XCTAssertEqual(rev1Reopened.reviewState, .needsReview)
-        XCTAssertTrue(rev1Reopened.isReadPendingReview)
-        XCTAssertFalse(rev1Reopened.isUnread)
-        XCTAssertEqual(rev1Reopened.lastReadRevisionID, "rev-1")
-        XCTAssertEqual(rev1Reopened.lastReadAt, t1)
-        XCTAssertNil(rev1Reopened.lastReviewedRevisionID)
-
-        // 5. Reviewing again, then a later revision rev-2 arrives -> rev-2 is unread AND needs review
-        let rev1ReviewedAgain = rev1Reopened.markingCurrentRevisionReviewed(at: t3)
-        let rev2Arrived = rev1ReviewedAgain.advancing(toRevision: "rev-2")
+        // 4. Later revision rev-2 arrives -> unread AND needs review with prior read history preserved
+        let rev2Arrived = ReviewInboxRevisionState(
+            currentRevisionID: "rev-2",
+            lastReadRevisionID: "rev-1",
+            lastReviewedRevisionID: "rev-1",
+            lastReadAt: t1,
+            lastReviewedAt: t2
+        )
         XCTAssertEqual(rev2Arrived.currentRevisionID, "rev-2")
         XCTAssertEqual(rev2Arrived.readState, .unread)
         XCTAssertEqual(rev2Arrived.reviewState, .needsReview)
         XCTAssertTrue(rev2Arrived.isUnreadPendingReview)
         XCTAssertFalse(rev2Arrived.isReadPendingReview)
         XCTAssertTrue(rev2Arrived.hasUpdatedSinceLastRead)
-        XCTAssertTrue(rev2Arrived.hasUpdatedSinceLastReview)
         XCTAssertEqual(rev2Arrived.lastReadRevisionID, "rev-1")
         XCTAssertEqual(rev2Arrived.lastReviewedRevisionID, "rev-1")
 
-        // Row item updating to rev-2 produces a distinct revision-scoped identity
+        // Row items for distinct revisions produce distinct revision-scoped identities
         let rowRev1 = ReviewInboxRowItem(
             documentID: docID,
             title: "Migration Plan",
             libraryName: "Project",
-            revisionState: rev1ReviewedAgain,
+            revisionState: rev1Reviewed,
             revisionLabel: "rev-1"
         )
-        let rowRev2 = rowRev1.updatingRevisionState(rev2Arrived, revisionLabel: "rev-2")
+        let rowRev2 = ReviewInboxRowItem(
+            documentID: docID,
+            title: "Migration Plan",
+            libraryName: "Project",
+            revisionState: rev2Arrived,
+            revisionLabel: "rev-2"
+        )
         XCTAssertNotEqual(rowRev1.id, rowRev2.id)
         XCTAssertTrue(rowRev2.isUnread)
         XCTAssertTrue(rowRev2.needsReview)
 
-        // 6. Explicitly reviewing an unopened revision preserves unread state; reopening keeps it unread
-        let unopenedReviewed = rev1Initial.markingCurrentRevisionReviewed(at: t2)
+        // 5. Unopened reviewed revision preserves unread state
+        let unopenedReviewed = ReviewInboxRevisionState(
+            currentRevisionID: "rev-1",
+            lastReviewedRevisionID: "rev-1",
+            lastReviewedAt: t2
+        )
         XCTAssertEqual(unopenedReviewed.readState, .unread)
         XCTAssertEqual(unopenedReviewed.reviewState, .reviewed)
-        let unopenedReopened = unopenedReviewed.reopeningCurrentRevisionReview()
-        XCTAssertEqual(unopenedReopened.readState, .unread)
-        XCTAssertEqual(unopenedReopened.reviewState, .needsReview)
     }
 
     func testReviewInboxIndependentFilteringCountsScopedBulkActionsAndEmptyStates() {
@@ -508,7 +512,6 @@ final class M2PresentationTests: XCTestCase {
             allCounts,
             ReviewInboxPresentationCounts(
                 needsReview: 3,       // unreadPending + readPending + deletedUnreadPending
-                unread: 2,            // unreadPending + deletedUnreadPending (excludes readPending AND unreadReviewed)
                 unreadNeedsReview: 2, // unreadPending + deletedUnreadPending
                 readNeedsReview: 1,   // readPending
                 reviewed: 2           // readReviewed + unreadReviewed
@@ -537,11 +540,11 @@ final class M2PresentationTests: XCTestCase {
         // Per-library scoping
         XCTAssertEqual(
             ReviewInboxPresentation.counts(for: entries, scopeLibraryID: libA),
-            ReviewInboxPresentationCounts(needsReview: 2, unread: 1, unreadNeedsReview: 1, readNeedsReview: 1, reviewed: 0)
+            ReviewInboxPresentationCounts(needsReview: 2, unreadNeedsReview: 1, readNeedsReview: 1, reviewed: 0)
         )
         XCTAssertEqual(
             ReviewInboxPresentation.counts(for: entries, scopeLibraryID: libB),
-            ReviewInboxPresentationCounts(needsReview: 1, unread: 1, unreadNeedsReview: 1, readNeedsReview: 0, reviewed: 2)
+            ReviewInboxPresentationCounts(needsReview: 1, unreadNeedsReview: 1, readNeedsReview: 0, reviewed: 2)
         )
 
         // Scoped bulk review actions only target currently visible pending entries
@@ -700,7 +703,6 @@ final class M2PresentationTests: XCTestCase {
             counts,
             ReviewInboxPresentationCounts(
                 needsReview: 0,
-                unread: 0,
                 unreadNeedsReview: 0,
                 readNeedsReview: 0,
                 reviewed: 1
@@ -782,11 +784,8 @@ final class M2PresentationTests: XCTestCase {
         XCTAssertEqual(dirtyRow.documentTitle, "Doc Title")
         XCTAssertEqual(dirtyRow.submittedTitle, "Rollback plan  for **staging**")
         XCTAssertEqual(dirtyRow.title, "Rollback plan  for **staging**")
-        XCTAssertEqual(dirtyRow.titlePreview, "Rollback plan for **staging**")
         XCTAssertEqual(dirtyRow.submissionMessage, "First line\n\nSecond line with `code`")
-        XCTAssertEqual(dirtyRow.submissionMessagePreview, "First line Second line with `code`")
         XCTAssertEqual(dirtyRow.agentName, "Codex CLI")
-        XCTAssertEqual(dirtyRow.agentNamePreview, "Codex CLI")
 
         // 2. Empty / control-only metadata collapses to nil and display title falls back cleanly.
         let emptyMetadataRow = ReviewInboxRowItem(
@@ -805,9 +804,7 @@ final class M2PresentationTests: XCTestCase {
         XCTAssertEqual(emptyMetadataRow.title, "migration.md")
         XCTAssertNil(emptyMetadataRow.submittedTitle)
         XCTAssertNil(emptyMetadataRow.submissionMessage)
-        XCTAssertNil(emptyMetadataRow.submissionMessagePreview)
         XCTAssertNil(emptyMetadataRow.agentName)
-        XCTAssertNil(emptyMetadataRow.agentNamePreview)
 
         // 3. Full permitted core UTF-8 byte lengths (160/80/1000/64/256) are preserved without
         //    being truncated by old 140/60/280/40 character caps.
@@ -817,13 +814,6 @@ final class M2PresentationTests: XCTestCase {
         let message1000 = String(repeating: "m", count: 499) + "\n\n" + String(repeating: "n", count: 499)
         let provider64 = String(repeating: "p", count: 64)
         let sessionID256 = String(repeating: "s", count: 256)
-
-        XCTAssertEqual(title160.utf8.count, 160)
-        XCTAssertEqual(docTitle160.utf8.count, 160)
-        XCTAssertEqual(agent80.utf8.count, 80)
-        XCTAssertEqual(message1000.utf8.count, 1000)
-        XCTAssertEqual(provider64.utf8.count, 64)
-        XCTAssertEqual(sessionID256.utf8.count, 256)
 
         let fullLengthRow = ReviewInboxRowItem(
             documentID: docID,
@@ -841,19 +831,12 @@ final class M2PresentationTests: XCTestCase {
 
         XCTAssertEqual(fullLengthRow.submittedTitle, title160)
         XCTAssertEqual(fullLengthRow.title, title160)
-        XCTAssertEqual(fullLengthRow.titlePreview, title160)
         XCTAssertEqual(fullLengthRow.documentTitle, docTitle160)
         XCTAssertEqual(fullLengthRow.agentName, agent80)
-        XCTAssertEqual(fullLengthRow.agentNamePreview, agent80)
         XCTAssertEqual(fullLengthRow.submissionMessage, message1000)
-        XCTAssertEqual(
-            fullLengthRow.submissionMessagePreview,
-            String(repeating: "m", count: 499) + " " + String(repeating: "n", count: 499)
-        )
         XCTAssertEqual(fullLengthRow.conversationAction?.kind, .copySessionID(sessionID: sessionID256))
         XCTAssertEqual(fullLengthRow.conversationAction?.providerLabel, provider64)
         XCTAssertEqual(fullLengthRow.conversationAction?.safeSessionID, sessionID256)
-        XCTAssertEqual(fullLengthRow.conversationAction?.directCopyValue, sessionID256)
         XCTAssertTrue(fullLengthRow.conversationAction?.primaryHelpText.contains(provider64) == true)
         XCTAssertTrue(fullLengthRow.conversationAction?.primaryAccessibilityLabel.contains(provider64) == true)
 
@@ -937,7 +920,6 @@ final class M2PresentationTests: XCTestCase {
             .copyClaudeResumeCommand(command: "claude --resume \(claudeUUID)")
         )
         XCTAssertEqual(claudeAction?.primaryTitle, "Copy Resume Command")
-        XCTAssertEqual(claudeAction?.directCopyValue, "claude --resume \(claudeUUID)")
         XCTAssertEqual(claudeAction?.safeSessionID, claudeUUID)
         XCTAssertEqual(claudeAction?.primaryAccessibilityLabel, "Copy Claude Code resume command")
 
@@ -1069,7 +1051,6 @@ final class M2PresentationTests: XCTestCase {
         XCTAssertEqual(row.relativePath, "plans/migration.md")
         XCTAssertEqual(row.libraryName, "Architecture")
         XCTAssertEqual(row.submissionMessage, "Added staging rollback checklist\nand latency checks.")
-        XCTAssertEqual(row.submissionMessagePreview, "Added staging rollback checklist and latency checks.")
         XCTAssertEqual(row.agentName, "Claude Code")
         XCTAssertEqual(row.activityTimestamp, submittedDate)
         XCTAssertTrue(row.isModifiedSinceSubmission)
@@ -1078,17 +1059,6 @@ final class M2PresentationTests: XCTestCase {
             row.conversationAction?.kind,
             .copyClaudeResumeCommand(command: "claude --resume \(claudeUUID)")
         )
-
-        // Updating revision state preserves submission metadata & flags
-        let readRow = row.updatingRevisionState(row.revisionState.markingCurrentRevisionRead())
-        XCTAssertEqual(readRow.title, "Rollback verification steps")
-        XCTAssertEqual(readRow.documentTitle, "Migration Plan")
-        XCTAssertEqual(readRow.submissionMessage, row.submissionMessage)
-        XCTAssertEqual(readRow.agentName, "Claude Code")
-        XCTAssertEqual(readRow.conversationAction, row.conversationAction)
-        XCTAssertTrue(readRow.isModifiedSinceSubmission)
-        XCTAssertEqual(readRow.submittedAt, submittedDate)
-        XCTAssertEqual(readRow.submittedRevision, "rev-1")
 
         // Compact timestamp formatting covers all ranges cleanly
         var utcCalendar = Calendar(identifier: .gregorian)

@@ -322,20 +322,12 @@ enum AgentActivityFormatting {
 }
 
 enum AppLifecyclePolicy {
-    static func shouldTerminateAfterLastWindowClosed(agentServerEnabled: Bool) -> Bool {
-        !agentServerEnabled
-    }
-
     static func shouldDeferTermination(
         hasPendingLibraryRemovalCleanup: Bool,
         agentServerIsRunning: Bool,
         agentServerIsBusy: Bool
     ) -> Bool {
         hasPendingLibraryRemovalCleanup || agentServerIsRunning || agentServerIsBusy
-    }
-
-    static func shouldReopenMainWindow(hasVisibleWindows: Bool) -> Bool {
-        !hasVisibleWindows
     }
 
     static func parseInitialSettingsTab(arguments: [String]) -> NeonInkSettingsTab? {

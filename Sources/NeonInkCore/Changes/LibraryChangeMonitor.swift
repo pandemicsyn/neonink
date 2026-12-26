@@ -268,16 +268,6 @@ public actor LibraryChangeMonitor {
         states[libraryID]?.currentSnapshot
     }
 
-    public func allSnapshots() -> [UUID: LibrarySnapshot] {
-        var result: [UUID: LibrarySnapshot] = [:]
-        for (id, state) in states {
-            if let snapshot = state.currentSnapshot {
-                result[id] = snapshot
-            }
-        }
-        return result
-    }
-
     /// Returns the latest persistable `LibraryBaseline` for a monitored library (either derived
     /// from its current snapshot or the preserved cold-start baseline if it has not yet come online).
     public func baseline(for libraryID: UUID) -> LibraryBaseline? {

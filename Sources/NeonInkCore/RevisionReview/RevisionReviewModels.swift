@@ -31,18 +31,6 @@ public struct DocumentRevisionAuthority: Codable, Equatable, Hashable, Sendable 
 /// Identifies who granted an approval. Only `.human` is representable and accepted on decode.
 public enum RevisionApprovalActor: String, Codable, Equatable, Hashable, Sendable {
     case human
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let raw = try container.decode(String.self)
-        guard raw == Self.human.rawValue else {
-            throw DecodingError.dataCorruptedError(
-                in: container,
-                debugDescription: "Only human approvals are permitted; found '\(raw)'."
-            )
-        }
-        self = .human
-    }
 }
 
 /// Why a document's pinned review baseline was captured.
@@ -110,7 +98,6 @@ public enum RevisionBaselineSnapshotUnavailableReason: Codable, Equatable, Hasha
     case exceedsTotalBudget(actualBytes: Int, budgetBytes: Int)
     case evictedForBudget
     case expired
-    case clearedByUser
     case missingFromStorage
     case corruptedSnapshot
     case documentUnavailable(ReviewDocumentPresence)
@@ -268,14 +255,6 @@ public enum CurrentRevisionApprovalStatus: Equatable, Hashable, Sendable {
         return false
     }
 
-    /// The active human approval record when `.approved`, or `nil` otherwise.
-    public var activeApproval: RevisionApprovalRecord? {
-        if case .approved(let record) = self {
-            return record
-        }
-        return nil
-    }
-
     /// The most recent approval record when `.approved` or `.invalidatedByChange`.
     public var lastApproval: RevisionApprovalRecord? {
         switch self {
@@ -344,15 +323,6 @@ public enum RevisionBaselineCaptureResult: Equatable, Hashable, Sendable {
     /// Rejected because the document was unavailable or the supplied authority was stale.
     case rejected(RevisionReviewRejection)
 
-    public var baseline: RevisionBaselineMetadata? {
-        switch self {
-        case .captured(let metadata), .keptExisting(let metadata):
-            return metadata
-        case .rejected:
-            return nil
-        }
-    }
-
     public var rejection: RevisionReviewRejection? {
         if case .rejected(let reason) = self {
             return reason
@@ -365,13 +335,6 @@ public enum RevisionBaselineAdvanceResult: Equatable, Hashable, Sendable {
     case advanced(RevisionBaselineMetadata)
     case rejected(RevisionReviewRejection)
 
-    public var baseline: RevisionBaselineMetadata? {
-        if case .advanced(let metadata) = self {
-            return metadata
-        }
-        return nil
-    }
-
     public var rejection: RevisionReviewRejection? {
         if case .rejected(let reason) = self {
             return reason
@@ -383,13 +346,6 @@ public enum RevisionBaselineAdvanceResult: Equatable, Hashable, Sendable {
 public enum RevisionApprovalActionResult: Equatable, Hashable, Sendable {
     case approved(RevisionApprovalRecord)
     case rejected(RevisionReviewRejection)
-
-    public var approval: RevisionApprovalRecord? {
-        if case .approved(let record) = self {
-            return record
-        }
-        return nil
-    }
 
     public var rejection: RevisionReviewRejection? {
         if case .rejected(let reason) = self {

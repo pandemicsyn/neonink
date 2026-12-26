@@ -10,34 +10,6 @@ final class AnnotationStoreReadTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func makeWorkspace(prefix: String = "AnnotationReadTests") throws -> (workspace: URL, stateURL: URL) {
-        let workspace = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-        let stateURL = workspace
-            .appendingPathComponent("AppSupport", isDirectory: true)
-            .appendingPathComponent("state.json", isDirectory: false)
-        return (workspace, stateURL)
-    }
-
-    private func captureAnchor(
-        in text: String,
-        substring: String,
-        surface: AnchorSurfaceKind = .renderedMarkdown,
-        revision: String = "rev-1"
-    ) throws -> TextQuoteAnchor {
-        let nsRange = (text as NSString).range(of: substring)
-        XCTAssertNotEqual(nsRange.location, NSNotFound)
-        return try XCTUnwrap(
-            TextQuoteAnchor.capture(
-                in: text,
-                range: nsRange,
-                surface: surface,
-                revision: revision
-            )
-        )
-    }
-
     private func statInfo(at url: URL) throws -> stat {
         var st = stat()
         guard Darwin.lstat(url.path, &st) == 0 else {
@@ -130,11 +102,9 @@ final class AnnotationStoreReadTests: XCTestCase {
         for _ in 0..<5 {
             let emptyN = try await readerPrivate.notes(for: emptyDoc)
             let docN = try await readerPrivate.notes(for: annotatedDoc)
-            let singleN = try await readerPrivate.note(documentID: annotatedDoc, noteID: note2.id)
             let allN = try await readerPrivate.allNotes(in: libraryID)
             XCTAssertTrue(emptyN.isEmpty)
             XCTAssertEqual(docN, [note1, note2])
-            XCTAssertEqual(singleN, note2)
             XCTAssertEqual(allN, [note1, note2])
 
             let emptyT = try await readerShared.threads(for: emptyDoc)
@@ -259,7 +229,7 @@ final class AnnotationStoreReadTests: XCTestCase {
         let thread = try await sharedStore.startThread(documentID: docID, anchor: anchor, body: "shared-token-AAAA")
 
         // Confirm warm cache hits before external edit.
-        let warmNote = try await privateStore.note(documentID: docID, noteID: note.id)
+        let warmNote = try await privateStore.notes(for: docID).first { $0.id == note.id }
         let warmThread = try await sharedStore.thread(documentID: docID, threadID: thread.id)
         XCTAssertEqual(warmNote?.body, "private-token-AAAA")
         XCTAssertEqual(warmThread?.messages.first?.body, "shared-token-AAAA")
@@ -278,7 +248,7 @@ final class AnnotationStoreReadTests: XCTestCase {
             with: "shared-token-BBBB"
         )
 
-        let refreshedNote = try await privateStore.note(documentID: docID, noteID: note.id)
+        let refreshedNote = try await privateStore.notes(for: docID).first { $0.id == note.id }
         let refreshedThread = try await sharedStore.thread(documentID: docID, threadID: thread.id)
         XCTAssertEqual(refreshedNote?.body, "private-token-BBBB")
         XCTAssertEqual(refreshedThread?.messages.first?.body, "shared-token-BBBB")
@@ -437,11 +407,11 @@ final class AnnotationStoreReadTests: XCTestCase {
         XCTAssertEqual(sharedCachedAfterWrite, 0)
 
         let n1 = try await privateStore.notes(for: docID)
-        let n2 = try await privateStore.note(documentID: docID, noteID: note.id)
+        let n2 = try await privateStore.notes(for: docID)
         let t1 = try await sharedStore.threads(for: docID)
         let t2 = try await sharedStore.thread(documentID: docID, threadID: thread.id)
         XCTAssertEqual(n1, [note])
-        XCTAssertEqual(n2, note)
+        XCTAssertEqual(n2, [note])
         XCTAssertEqual(t1, [thread])
         XCTAssertEqual(t2, thread)
 
@@ -526,10 +496,10 @@ final class AnnotationStoreReadTests: XCTestCase {
         let decodesAfterTombstone = await mcpShared.debugDecodeCount
         XCTAssertEqual(decodesAfterTombstone, 2)
 
-        // Presence probe detects tombstoned data and reuses the warm read cache without extra decodes.
+        // Synchronous presence probe detects tombstoned data without disturbing the actor's read cache.
         for _ in 0..<3 {
-            let hasLib = try await mcpShared.hasRecords(forLibrary: libraryID)
-            let hasOther = try await mcpShared.hasRecords(forLibrary: otherLibraryID)
+            let hasLib = try mcpShared.hasRecords(forLibraryID: libraryID)
+            let hasOther = try mcpShared.hasRecords(forLibraryID: otherLibraryID)
             XCTAssertTrue(hasLib)
             XCTAssertFalse(hasOther)
         }

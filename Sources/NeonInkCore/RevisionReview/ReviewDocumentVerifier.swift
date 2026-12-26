@@ -26,7 +26,7 @@ public enum ReviewDocumentVerificationResult: Equatable, Sendable {
 /// Pinned-root, symlink-proof, exclusion- and package-enforcing disk verifier for human
 /// revision review and approval flows.
 ///
-/// Backed by `PinnedFileAccess.openPinnedRoot` and `PinnedFileAccess.hashFileWithCanonicalPathUnderPinnedRoot`
+/// Backed by `PinnedFileAccess.openPinnedRoot` and `PinnedFileAccess.inspectFileUnderPinnedRoot`
 /// with no MCP agent grant requirements.
 public enum ReviewDocumentVerifier {
     /// Verifies that `documentID` inside `library` still resolves through a pinned, non-symlinked
@@ -79,9 +79,9 @@ public enum ReviewDocumentVerifier {
             return .unavailable(.libraryUnavailable)
         }
 
-        let hashed: (revision: String, canonicalPath: String)
+        let inspected: PinnedFileAccess.FileRevisionIdentity
         do {
-            hashed = try PinnedFileAccess.hashFileWithCanonicalPathUnderPinnedRoot(
+            inspected = try PinnedFileAccess.inspectFileUnderPinnedRoot(
                 pinnedRoot: pinnedRoot,
                 library: library,
                 path: relativePath
@@ -103,14 +103,14 @@ public enum ReviewDocumentVerifier {
         }
 
         let expectedCanonicalPath = relativePath.precomposedStringWithCanonicalMapping
-        guard hashed.canonicalPath == expectedCanonicalPath else {
+        guard inspected.canonicalPath == expectedCanonicalPath else {
             return .unavailable(.canonicalPathMismatch)
         }
 
-        if hashed.revision == expectedRevision {
-            return .matches(revision: hashed.revision, canonicalPath: hashed.canonicalPath)
+        if inspected.revision == expectedRevision {
+            return .matches(revision: inspected.revision, canonicalPath: inspected.canonicalPath)
         }
-        return .staleOnDisk(liveRevision: hashed.revision, canonicalPath: hashed.canonicalPath)
+        return .staleOnDisk(liveRevision: inspected.revision, canonicalPath: inspected.canonicalPath)
     }
 
     private static func mapReadError(_ error: DocumentReadError) -> ReviewDocumentVerificationFailure {

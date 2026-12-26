@@ -4,24 +4,6 @@ import NeonInkCore
 import XCTest
 
 final class MCPDiscoverySearchBacklinksTests: XCTestCase {
-    private func makeTempDirectory(prefix: String = "MCPDiscoverySearchBacklinks") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let fileURL = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: fileURL, options: .atomic)
-        return fileURL
-    }
-
     // MARK: - Discovery, Prefix Filtering, Format Filtering & Pagination
 
     func testListDocumentsMultiLibraryFiltersAndPagination() throws {
@@ -458,7 +440,7 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         XCTAssertFalse(result.incomplete)
         XCTAssertEqual(result.backlinks.map(\.path), ["Notes/A.md"])
         let entry = try XCTUnwrap(result.backlinks.first)
-        XCTAssertEqual(entry.revision, SearchRecord.contentRevision(for: source))
+        XCTAssertEqual(entry.revision, DocumentRevisionHasher.sha256Hex(data: Data(source.utf8)))
         XCTAssertEqual(entry.references.map(\.rawHref), ["[[map#Trip|Read]]", "[[map#Trip|Read]]", "![[./Plan#Next]]",
                                                          "[[Plan.mkd]]", "[[/Notes/Plan]]", "[[../Notes/Plan.mkd]]", "Plan", "Plan.mkd"])
         XCTAssertEqual(entry.references.map(\.line), [5, 5, 5, 5, 6, 6, 6, 6])

@@ -2,33 +2,12 @@ import Foundation
 @testable import NeonInk
 @testable import NeonInkCore
 import NeonInkMCP
+import Synchronization
 import XCTest
 
 @MainActor
-final class AppStoreMCPCanonicalPathReviewTests: XCTestCase {
+final class AppStoreMCPCanonicalPathReviewTests: XCTestCase, BoolWaitUntilTestSupport {
     // MARK: - Helpers
-
-    private func makeTempDirectory(prefix: String = "NeonInkAppMCPCanonicalPathTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func sha256(_ text: String) -> String {
-        DocumentRevisionHasher.sha256Hex(data: Data(text.utf8))
-    }
 
     private func markAsPackageDirectory(_ url: URL) throws {
         var mutableURL = url
@@ -74,11 +53,6 @@ final class AppStoreMCPCanonicalPathReviewTests: XCTestCase {
         )
         let handler = MCPLiveToolHandler(stateURL: persistence.fileURL)
         return (store, persistence, reviewStore, handler)
-    }
-
-    private func scanSnapshot(for library: LibraryRecord) async throws -> LibrarySnapshot {
-        let scanner = LibrarySnapshotScanner()
-        return try await scanner.scanSnapshot(for: library).get()
     }
 
     // MARK: - Canonical Casing Integration (MCPLiveToolHandler + AppStore)
@@ -344,10 +318,10 @@ final class AppStoreMCPCanonicalPathReviewTests: XCTestCase {
         //    leaves `acknowledged/` unpoisoned, and triggers zero catch-up rescans.
         // Count only launch and queue-driven scans. A delayed filesystem event
         // from the pre-launch rename can otherwise add an unrelated rescan.
-        let firstLaunchScans = CanonicalPathScanCounter()
+        let firstLaunchScans = Mutex(0)
         let firstScanner = LibrarySnapshotScanner(
             beforeOpenRootForTesting: {
-                firstLaunchScans.increment()
+                firstLaunchScans.withLock { $0 += 1 }
             }
         )
         let firstReviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
@@ -382,7 +356,7 @@ final class AppStoreMCPCanonicalPathReviewTests: XCTestCase {
             "Stale cleanup must not poison acknowledged/ for the old path."
         )
         XCTAssertEqual(
-            firstLaunchScans.value,
+            firstLaunchScans.withLock { $0 },
             1,
             "Stale case-renamed request must trigger zero catch-up rescans beyond the single launch scan."
         )
@@ -392,10 +366,10 @@ final class AppStoreMCPCanonicalPathReviewTests: XCTestCase {
         firstStore.shutdownMonitoring()
 
         // 4. Second launch (restart): `pending/` stays empty and zero catch-up rescans occur.
-        let secondLaunchScans = CanonicalPathScanCounter()
+        let secondLaunchScans = Mutex(0)
         let secondScanner = LibrarySnapshotScanner(
             beforeOpenRootForTesting: {
-                secondLaunchScans.increment()
+                secondLaunchScans.withLock { $0 += 1 }
             }
         )
         let secondReviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
@@ -418,7 +392,7 @@ final class AppStoreMCPCanonicalPathReviewTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(50))
 
         XCTAssertEqual(
-            secondLaunchScans.value,
+            secondLaunchScans.withLock { $0 },
             1,
             "Restart after stale pending cleanup must trigger zero catch-up rescans."
         )
@@ -441,37 +415,5 @@ final class AppStoreMCPCanonicalPathReviewTests: XCTestCase {
         XCTAssertTrue(
             closedAppQueue.hasAcknowledged(libraryID: library.id, path: "Plans/Migration.md", revision: planRev)
         )
-    }
-
-    private func waitUntil(
-        timeoutSeconds: TimeInterval = 3.0,
-        pollIntervalMilliseconds: UInt64 = 20,
-        condition: @escaping @MainActor () async -> Bool
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while Date() < deadline {
-            if await condition() {
-                return true
-            }
-            try? await Task.sleep(for: .milliseconds(pollIntervalMilliseconds))
-        }
-        return await condition()
-    }
-}
-
-private final class CanonicalPathScanCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-
-    func increment() {
-        lock.lock()
-        count += 1
-        lock.unlock()
-    }
-
-    var value: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return count
     }
 }

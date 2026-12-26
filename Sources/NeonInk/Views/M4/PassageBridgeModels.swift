@@ -519,15 +519,4 @@ public enum PassageHighlightPalette {
             )
         }
     }
-
-    /// Generates a bounded, deterministic dictionary of CSS `rgba(...)` strings keyed by bucket name
-    /// (`"<role>"` and `"<role>-emph"`) for passing into `WKWebView.callAsyncJavaScript` arguments.
-    public static func cssPaletteDictionary(for themeColors: ThemePaletteColors) -> [String: String] {
-        var palette: [String: String] = [:]
-        for role in PassageHighlightRole.allCases {
-            palette[role.rawValue] = colors(for: role, isEmphasized: false, themeColors: themeColors).cssRGBA
-            palette["\(role.rawValue)-emph"] = colors(for: role, isEmphasized: true, themeColors: themeColors).cssRGBA
-        }
-        return palette
-    }
 }

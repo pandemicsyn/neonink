@@ -7,13 +7,9 @@ import NeonInkCore
 enum NeonInkMCPTools {
     static let librariesResourceURI = "neonink://libraries"
 
-    static func makeServer(handler: any MCPToolHandler) async throws -> MCP.Server {
-        try await makeServer(handler: handler, configuration: MCPServerConfiguration())
-    }
-
     static func makeServer(
         handler: any MCPToolHandler,
-        configuration: MCPServerConfiguration
+        configuration: MCPServerConfiguration = MCPServerConfiguration()
     ) async throws -> MCP.Server {
         let server = MCP.Server(
             info: MCP.Implementation(

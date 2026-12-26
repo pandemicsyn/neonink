@@ -1,4 +1,3 @@
-import AppKit
 import NeonInkCore
 import NeonInkRendering
 import SwiftUI
@@ -43,7 +42,6 @@ public struct DocumentChangesView: View {
     @State private var displayStyle: DocumentChangesDisplayStyle
     @State private var diffResult: DocumentDiffResult?
     @State private var computedInputKey: DiffInputKey?
-    @State private var isComputing: Bool = false
 
     private static let synchronousDiffByteThreshold: Int = 256 * 1024
 
@@ -550,12 +548,18 @@ public struct DocumentChangesView: View {
                 .padding(.vertical, 3)
 
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(attributedLineText(for: line))
-                    .font(.system(size: codeFontSize, weight: .regular, design: .monospaced))
-                    .foregroundStyle(colors.text.swiftUIColor)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(
+                    DiffInlineHighlightRenderer.attributedText(
+                        for: line,
+                        addedHighlight: diffPalette.addedInlineHighlight,
+                        removedHighlight: diffPalette.removedInlineHighlight
+                    )
+                )
+                .font(.system(size: codeFontSize, weight: .regular, design: .monospaced))
+                .foregroundStyle(colors.text.swiftUIColor)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 if line.isClipped {
                     Text("clipped")
@@ -579,14 +583,8 @@ public struct DocumentChangesView: View {
 
     // MARK: - Split (Side-by-Side) Body
 
-    private struct SplitRow: Identifiable {
-        let id: String
-        let left: DiffLine?
-        let right: DiffLine?
-    }
-
     private func splitHunkBody(hunk: DiffHunk) -> some View {
-        let rows = buildSplitRows(from: hunk.lines)
+        let rows = SplitDiffRow.build(from: hunk.lines, idPrefix: "s")
         return VStack(spacing: 0) {
             ForEach(rows) { row in
                 HStack(alignment: .top, spacing: 0) {
@@ -605,17 +603,10 @@ public struct DocumentChangesView: View {
         .background(colors.readerBackground.swiftUIColor)
     }
 
+    @ViewBuilder
     private func splitCell(line: DiffLine?, isLeft: Bool) -> some View {
-        guard let line else {
-            return AnyView(
-                Rectangle()
-                    .fill(colors.windowBackground.swiftUIColor.opacity(0.32))
-                    .frame(minHeight: codeFontSize + 8)
-            )
-        }
-
-        let lineNum = isLeft ? line.priorLineNumber : line.currentLineNumber
-        return AnyView(
+        if let line {
+            let lineNum = isLeft ? line.priorLineNumber : line.currentLineNumber
             HStack(alignment: .top, spacing: 0) {
                 Rectangle()
                     .fill(stripeColor(for: line.kind))
@@ -628,19 +619,29 @@ public struct DocumentChangesView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
 
-                Text(attributedLineText(for: line))
-                    .font(.system(size: codeFontSize, weight: .regular, design: .monospaced))
-                    .foregroundStyle(colors.text.swiftUIColor)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.trailing, 8)
-                    .padding(.vertical, 3)
+                Text(
+                    DiffInlineHighlightRenderer.attributedText(
+                        for: line,
+                        addedHighlight: diffPalette.addedInlineHighlight,
+                        removedHighlight: diffPalette.removedInlineHighlight
+                    )
+                )
+                .font(.system(size: codeFontSize, weight: .regular, design: .monospaced))
+                .foregroundStyle(colors.text.swiftUIColor)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, 8)
+                .padding(.vertical, 3)
             }
             .background(backgroundColor(for: line.kind))
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Self.accessibilityDescription(for: line, lineNumber: lineNum))
-        )
+        } else {
+            Rectangle()
+                .fill(colors.windowBackground.swiftUIColor.opacity(0.32))
+                .frame(minHeight: codeFontSize + 8)
+        }
     }
 
     static func accessibilityDescription(for line: DiffLine, lineNumber: Int?) -> String {
@@ -659,36 +660,6 @@ public struct DocumentChangesView: View {
             return "\(linePrefix), blank line"
         }
         return "\(linePrefix): \(line.displayText)"
-    }
-
-    private func buildSplitRows(from lines: [DiffLine]) -> [SplitRow] {
-        var rows: [SplitRow] = []
-        var i = 0
-        while i < lines.count {
-            if lines[i].kind == .context {
-                rows.append(SplitRow(id: "s-\(lines[i].id)", left: lines[i], right: lines[i]))
-                i += 1
-            } else {
-                var removed: [DiffLine] = []
-                var added: [DiffLine] = []
-                while i < lines.count && lines[i].kind == .removed {
-                    removed.append(lines[i])
-                    i += 1
-                }
-                while i < lines.count && lines[i].kind == .added {
-                    added.append(lines[i])
-                    i += 1
-                }
-                let count = max(removed.count, added.count)
-                for pairIdx in 0..<count {
-                    let left = pairIdx < removed.count ? removed[pairIdx] : nil
-                    let right = pairIdx < added.count ? added[pairIdx] : nil
-                    let rowID = "s-\(left?.id ?? "nil")-\(right?.id ?? "nil")-\(pairIdx)"
-                    rows.append(SplitRow(id: rowID, left: left, right: right))
-                }
-            }
-        }
-        return rows
     }
 
     // MARK: - Empty / Summary States
@@ -807,43 +778,7 @@ public struct DocumentChangesView: View {
         )
     }
 
-    // MARK: - Attributed Inline Highlighting & Styling Helpers
-
-    private func attributedLineText(for line: DiffLine) -> AttributedString {
-        let display = line.displayText.isEmpty ? " " : line.displayText
-        var attributed = AttributedString(display)
-        guard !line.inlineHighlights.isEmpty, !line.displayText.isEmpty else {
-            return attributed
-        }
-
-        let highlightColor: Color
-        switch line.kind {
-        case .added:
-            highlightColor = diffPalette.addedInlineHighlight
-        case .removed:
-            highlightColor = diffPalette.removedInlineHighlight
-        case .context:
-            return attributed
-        }
-
-        let utf16View = display.utf16
-        let utf16Length = utf16View.count
-
-        for span in line.inlineHighlights {
-            let startOffset = min(max(0, span.location), utf16Length)
-            let endOffset = min(max(startOffset, span.location + span.length), utf16Length)
-            guard endOffset > startOffset else { continue }
-
-            let startUTF16 = utf16View.index(utf16View.startIndex, offsetBy: startOffset)
-            let endUTF16 = utf16View.index(utf16View.startIndex, offsetBy: endOffset)
-            if let lower = AttributedString.Index(startUTF16, within: attributed),
-               let upper = AttributedString.Index(endUTF16, within: attributed),
-               lower < upper {
-                attributed[lower..<upper].backgroundColor = highlightColor
-            }
-        }
-        return attributed
-    }
+    // MARK: - Styling Helpers
 
     private func backgroundColor(for kind: DiffLineKind) -> Color {
         switch kind {
@@ -898,7 +833,6 @@ public struct DocumentChangesView: View {
             return
         }
 
-        isComputing = true
         cursor = ChangeCursor()
         let prior = priorText
         let current = currentText
@@ -917,7 +851,84 @@ public struct DocumentChangesView: View {
         guard !Task.isCancelled else { return }
         diffResult = computed
         computedInputKey = key
-        isComputing = false
+    }
+}
+
+// MARK: - Shared Diff Helpers
+
+struct SplitDiffRow: Identifiable {
+    let id: String
+    let left: DiffLine?
+    let right: DiffLine?
+
+    static func build(from lines: [DiffLine], idPrefix: String) -> [SplitDiffRow] {
+        var rows: [SplitDiffRow] = []
+        var i = 0
+        while i < lines.count {
+            if lines[i].kind == .context {
+                rows.append(SplitDiffRow(id: "\(idPrefix)-\(lines[i].id)", left: lines[i], right: lines[i]))
+                i += 1
+            } else {
+                var removed: [DiffLine] = []
+                var added: [DiffLine] = []
+                while i < lines.count && lines[i].kind == .removed {
+                    removed.append(lines[i])
+                    i += 1
+                }
+                while i < lines.count && lines[i].kind == .added {
+                    added.append(lines[i])
+                    i += 1
+                }
+                let count = max(removed.count, added.count)
+                for idx in 0..<count {
+                    let left = idx < removed.count ? removed[idx] : nil
+                    let right = idx < added.count ? added[idx] : nil
+                    let rowID = "\(idPrefix)-\(left?.id ?? "nil")-\(right?.id ?? "nil")-\(idx)"
+                    rows.append(SplitDiffRow(id: rowID, left: left, right: right))
+                }
+            }
+        }
+        return rows
+    }
+}
+
+enum DiffInlineHighlightRenderer {
+    static func attributedText(
+        for line: DiffLine,
+        addedHighlight: Color,
+        removedHighlight: Color
+    ) -> AttributedString {
+        let display = line.displayText.isEmpty ? " " : line.displayText
+        var attributed = AttributedString(display)
+        guard !line.inlineHighlights.isEmpty, !line.displayText.isEmpty else {
+            return attributed
+        }
+
+        let highlightColor: Color
+        switch line.kind {
+        case .added:
+            highlightColor = addedHighlight
+        case .removed:
+            highlightColor = removedHighlight
+        case .context:
+            return attributed
+        }
+
+        let utf16View = display.utf16
+        let utf16Length = utf16View.count
+        for span in line.inlineHighlights {
+            let startOffset = min(max(0, span.location), utf16Length)
+            let endOffset = min(max(startOffset, span.location + span.length), utf16Length)
+            guard endOffset > startOffset else { continue }
+            let startIdx = utf16View.index(utf16View.startIndex, offsetBy: startOffset)
+            let endIdx = utf16View.index(utf16View.startIndex, offsetBy: endOffset)
+            if let lower = AttributedString.Index(startIdx, within: attributed),
+               let upper = AttributedString.Index(endIdx, within: attributed),
+               lower < upper {
+                attributed[lower..<upper].backgroundColor = highlightColor
+            }
+        }
+        return attributed
     }
 }
 

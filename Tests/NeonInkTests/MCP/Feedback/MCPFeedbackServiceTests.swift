@@ -10,13 +10,6 @@ final class MCPFeedbackServiceTests: XCTestCase {
 
     private struct AbortBeforePersistError: Error, Equatable, Sendable {}
 
-    private func makeTempDirectory(prefix: String = "MCPFeedbackServiceTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
     @discardableResult
     private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> String {
         let fileURL = root.appendingPathComponent(relativePath, isDirectory: false)
@@ -27,11 +20,6 @@ final class MCPFeedbackServiceTests: XCTestCase {
         let data = Data(text.utf8)
         try data.write(to: fileURL, options: .atomic)
         return DocumentRevisionHasher.sha256Hex(data: data)
-    }
-
-    private func saveLibraries(_ libraries: [LibraryRecord], to stateURL: URL) throws {
-        let persistence = PersistenceStore(fileURL: stateURL)
-        try persistence.save(AppStateSnapshot(libraries: libraries))
     }
 
     private func makeLibrary(
@@ -2417,7 +2405,7 @@ final class MCPFeedbackServiceTests: XCTestCase {
             let fd = Darwin.open(docURL.path, O_RDONLY | O_CLOEXEC)
             guard fd >= 0 else { return false }
             defer { _ = Darwin.close(fd) }
-            return MCPFileAccess.dataWriteGenerationCount(forFD: fd) != nil
+            return PinnedFileAccess.dataWriteGenerationCount(forFD: fd) != nil
         }()
 
         // 1. Unchanged file while waiting on write lock skips full SHA-256 re-hash inside lock.

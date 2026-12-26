@@ -43,17 +43,6 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
 
     // MARK: - Helpers
 
-    @discardableResult
-    private func writeBytes(_ data: Data, relativePath: String) throws -> URL {
-        let url = libraryRoot.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: url, options: .atomic)
-        return url
-    }
-
     private func persistLibraries(
         _ libraries: [LibraryRecord],
         baselines: [UUID: LibraryBaseline] = [:]
@@ -100,7 +89,7 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
         let lib = library!
         let originalBytes = Data("# Plan\n\nOriginal version from inode A.\n".utf8)
         let replacementBytes = Data("# Plan\n\nCompeting agent version from inode B.\n".utf8)
-        let fileURL = try writeBytes(originalBytes, relativePath: "notes/plan.md")
+        let fileURL = try writeBytes(originalBytes, to: "notes/plan.md", in: libraryRoot)
 
         let pastDate = Date(timeIntervalSince1970: 1_700_000_000)
         try setMtime(pastDate, at: fileURL)
@@ -195,7 +184,7 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
 
         let initialBytes = Data("# Plan\n\nInitial.\n".utf8)
         let updatedBytes = Data("# Plan\n\nUpdated.\n".utf8)
-        _ = try writeBytes(initialBytes, relativePath: "notes/plan.md")
+        _ = try writeBytes(initialBytes, to: "notes/plan.md", in: libraryRoot)
 
         let hasGenCount = supportsDataWriteGenCount(at: stateURL)
 
@@ -240,7 +229,7 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
         let lib = library!
         let initialBytes = Data("# Plan\n\nInitial.\n".utf8)
         let updatedBytes = Data("# Plan\n\nBlocked.\n".utf8)
-        let fileURL = try writeBytes(initialBytes, relativePath: "notes/plan.md")
+        let fileURL = try writeBytes(initialBytes, to: "notes/plan.md", in: libraryRoot)
         let initialRevision = DocumentRevisionHasher.sha256Hex(data: initialBytes)
 
         // 1. Mid-flight atomic state.json update adding an exclusion while holding the write lock.
@@ -357,7 +346,7 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
         let lib = library!
         let initialBytes = Data("# Plan\n\n## Rollout\nStep 1.\n".utf8)
         let humanBytes = Data("# Plan\n\n## Rollout\nStep 1 (human).\n".utf8)
-        let fileURL = try writeBytes(initialBytes, relativePath: "docs/plan.md")
+        let fileURL = try writeBytes(initialBytes, to: "docs/plan.md", in: libraryRoot)
         let initialIdentity = try lstatIdentityAndMtime(at: fileURL).identity
         let initialRevision = DocumentRevisionHasher.sha256Hex(data: initialBytes)
 
@@ -511,65 +500,5 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
             XCTAssertFalse(PinnedRootIdentityGuard.matchesBoundRootIdentity(wrongVolume, liveRootIdentity: live))
             XCTAssertFalse(PinnedRootIdentityGuard.matchesBoundRootIdentity(wrongVolume, pinnedRootFD: dirFD))
         }
-    }
-
-    // MARK: - F91: Neutral PinnedDocumentWriteTransaction Shared by Human & MCP Writers
-
-    func testNeutralWriteTransactionSerializesHumanAndMCPWritesAndPreservesSeparateContracts() throws {
-        let lib = library!
-        let initialBytes = Data([0xEF, 0xBB, 0xBF]) + Data("# Notes\r\n\r\n## Body\r\nLine 1.\r\n".utf8)
-        let humanBytes = Data([0xEF, 0xBB, 0xBF]) + Data("# Notes\r\n\r\n## Body\r\nLine 1 human.\r\n".utf8)
-        let mdURL = try writeBytes(initialBytes, relativePath: "notes/shared.md")
-        let htmlURL = try writeBytes(Data("<html><body>v1</body></html>\n".utf8), relativePath: "reports/r.html")
-        let initialRevision = DocumentRevisionHasher.sha256Hex(data: initialBytes)
-        let htmlRevision = DocumentRevisionHasher.sha256Hex(data: Data("<html><body>v1</body></html>\n".utf8))
-
-        // HumanMarkdownSaveService rejects HTML while MCPWriteService rejects full-file Markdown edits.
-        XCTAssertThrowsError(
-            try HumanMarkdownSaveService.save(
-                library: lib,
-                path: "reports/r.html",
-                expectedRevision: htmlRevision,
-                data: Data("<html><body>v2</body></html>\n".utf8),
-                stateURL: stateURL,
-                reauthorize: { lib }
-            )
-        ) { error in
-            guard case MCPWriteError.invalidOperation = error else {
-                return XCTFail("Expected invalidOperation for human HTML save, got \(error)")
-            }
-        }
-        XCTAssertEqual(try Data(contentsOf: htmlURL), Data("<html><body>v1</body></html>\n".utf8))
-
-        XCTAssertThrowsError(
-            try MCPWriteService.apply(
-                library: lib,
-                path: "notes/shared.md",
-                expectedRevision: initialRevision,
-                content: "# Replaced\n",
-                sectionID: nil,
-                preview: false,
-                stateURL: stateURL,
-                resolveSection: MCPReadService.sectionRange(in:sectionID:),
-                reauthorize: { lib }
-            )
-        ) { error in
-            guard case MCPWriteError.invalidOperation = error else {
-                return XCTFail("Expected invalidOperation for MCP full-file Markdown save, got \(error)")
-            }
-        }
-
-        // Human save preserves BOM + CRLF bytes verbatim through PinnedDocumentWriteTransaction.
-        let saveResult = try HumanMarkdownSaveService.save(
-            library: lib,
-            path: "notes/shared.md",
-            expectedRevision: initialRevision,
-            data: humanBytes,
-            stateURL: stateURL,
-            reauthorize: { lib }
-        )
-        XCTAssertTrue(saveResult.applied)
-        XCTAssertEqual(try Data(contentsOf: mdURL), humanBytes)
-        XCTAssertEqual(saveResult.filesystemIdentity, try lstatIdentityAndMtime(at: mdURL).identity)
     }
 }

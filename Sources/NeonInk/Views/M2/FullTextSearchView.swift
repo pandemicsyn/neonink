@@ -241,22 +241,13 @@ public struct FullTextSearchView: View {
         }
         .onChange(of: query) { localCursor = nil; visibleAnchor = nil }
         .onChange(of: scope) { localCursor = nil; visibleAnchor = nil }
-        .onKeyPress(.upArrow) {
-            if isQueryFocused && completing { return moveTag(-1) }
+        .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+            let delta = key.key == .upArrow ? -1 : 1
+            if isQueryFocused && completing { return moveTag(delta) }
             guard isQueryFocused, !currentResults.isEmpty else { return .ignored }
             keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
                 current: keyboardSelectedIndex,
-                delta: -1,
-                count: currentResults.count
-            )
-            return .handled
-        }
-        .onKeyPress(.downArrow) {
-            if isQueryFocused && completing { return moveTag(1) }
-            guard isQueryFocused, !currentResults.isEmpty else { return .ignored }
-            keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
-                current: keyboardSelectedIndex,
-                delta: 1,
+                delta: delta,
                 count: currentResults.count
             )
             return .handled

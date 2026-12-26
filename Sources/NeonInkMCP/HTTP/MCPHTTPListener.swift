@@ -95,11 +95,7 @@ actor MCPHTTPListener {
     private var generation: UInt64 = 0
     private var startSettlementWaiters: [CheckedContinuation<Void, Never>] = []
 
-    init() {
-        self.configuration = .default
-    }
-
-    init(configuration: Configuration) {
+    init(configuration: Configuration = .default) {
         self.configuration = configuration
     }
 

@@ -1,4 +1,3 @@
-import Foundation
 @testable import NeonInk
 import SentrySwift
 import XCTest

@@ -53,7 +53,7 @@ struct OpenedParentDirectory {
 
 enum LeafInspection {
     case missing
-    case regularFile(size: Int64, mode: mode_t)
+    case regularFile
 }
 
 enum DocumentWritePathGuard {
@@ -559,7 +559,7 @@ enum DocumentWritePathGuard {
            ICloudDrive.current.metadata(at: URL(fileURLWithPath: parent + "/" + fileName, isDirectory: false)).needsDownload {
             throw DocumentWriteError.ioFailure(operation: "create", errno: EEXIST)
         }
-        return .regularFile(size: Int64(st.st_size), mode: st.st_mode & 0o777)
+        return .regularFile
     }
 
     /// Opens an existing regular file strictly with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`,

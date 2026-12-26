@@ -144,7 +144,6 @@ public struct ReviewBaselineOption: Identifiable, Equatable, Hashable, Sendable 
     public let id: String
     public let title: String
     public let revision: ReviewRevisionToken
-    public let detail: String?
     public let isSelected: Bool
     public let canSelect: Bool
 
@@ -152,14 +151,12 @@ public struct ReviewBaselineOption: Identifiable, Equatable, Hashable, Sendable 
         id: String,
         title: String,
         revision: ReviewRevisionToken,
-        detail: String? = nil,
         isSelected: Bool = false,
         canSelect: Bool = true
     ) {
         self.id = id
         self.title = title
         self.revision = revision
-        self.detail = detail
         self.isSelected = isSelected
         self.canSelect = canSelect
     }
@@ -383,7 +380,6 @@ public struct ReviewPrivateNoteItem: Identifiable, Equatable, Hashable, Sendable
     public let quote: String
     public let body: String
     public let anchorStatus: ReviewAnchorStatus
-    public let anchoredRevisionLabel: String?
     public let timestampLabel: String
     public let canNavigate: Bool
     public let canEdit: Bool
@@ -403,7 +399,6 @@ public struct ReviewPrivateNoteItem: Identifiable, Equatable, Hashable, Sendable
         quote: String,
         body: String = "",
         anchorStatus: ReviewAnchorStatus = .attached(),
-        anchoredRevisionLabel: String? = nil,
         timestampLabel: String,
         canNavigate: Bool = true,
         canEdit: Bool = true,
@@ -414,7 +409,6 @@ public struct ReviewPrivateNoteItem: Identifiable, Equatable, Hashable, Sendable
         self.quote = quote
         self.body = body
         self.anchorStatus = anchorStatus
-        self.anchoredRevisionLabel = anchoredRevisionLabel
         self.timestampLabel = timestampLabel
         self.canNavigate = canNavigate
         self.canEdit = canEdit
@@ -462,9 +456,7 @@ public struct ReviewSharedThreadItem: Identifiable, Equatable, Hashable, Sendabl
     public let quote: String
     public let messages: [ReviewThreadMessageItem]
     public let anchorStatus: ReviewAnchorStatus
-    public let anchoredRevisionLabel: String?
     public let isResolved: Bool
-    public let resolvedAtLabel: String?
     public let updatedAtLabel: String
     public let canNavigate: Bool
     public let canReply: Bool
@@ -481,9 +473,7 @@ public struct ReviewSharedThreadItem: Identifiable, Equatable, Hashable, Sendabl
         quote: String,
         messages: [ReviewThreadMessageItem],
         anchorStatus: ReviewAnchorStatus = .attached(),
-        anchoredRevisionLabel: String? = nil,
         isResolved: Bool = false,
-        resolvedAtLabel: String? = nil,
         updatedAtLabel: String,
         canNavigate: Bool = true,
         canReply: Bool = true,
@@ -495,9 +485,7 @@ public struct ReviewSharedThreadItem: Identifiable, Equatable, Hashable, Sendabl
         self.quote = quote
         self.messages = messages
         self.anchorStatus = anchorStatus
-        self.anchoredRevisionLabel = anchoredRevisionLabel
         self.isResolved = isResolved
-        self.resolvedAtLabel = resolvedAtLabel
         self.updatedAtLabel = updatedAtLabel
         self.canNavigate = canNavigate
         self.canReply = canReply
@@ -519,22 +507,11 @@ public enum ReviewAnnotationItem: Identifiable, Equatable, Hashable, Sendable {
         }
     }
 
-    public var audience: ReviewAnnotationAudience {
-        id.kind
-    }
-
     public var anchorStatus: ReviewAnchorStatus {
         switch self {
         case .privateNote(let note): return note.anchorStatus
         case .sharedThread(let thread): return thread.anchorStatus
         }
-    }
-
-    public var isResolvedSharedThread: Bool {
-        if case .sharedThread(let thread) = self {
-            return thread.isResolved
-        }
-        return false
     }
 }
 

@@ -77,14 +77,6 @@ public struct DocumentSource: Sendable {
         guard let text = String(data: data, encoding: .utf8) else {
             return excerpt(.invalidUTF8, revision: revision, bytes: size)
         }
-        let count = text.utf8.count
-        if count > maxRenderBytes {
-            return excerpt(
-                .parserRejected(actualBytes: count, limitBytes: maxRenderBytes),
-                revision: revision,
-                bytes: Int64(count)
-            )
-        }
         return DocumentSource(
             id: documentID,
             fileURL: fileURL,

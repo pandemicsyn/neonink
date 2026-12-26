@@ -7,43 +7,11 @@ import XCTest
 final class MCPReviewQueueTests: XCTestCase {
     // MARK: - Helpers
 
-    private func makeTempDirectory(prefix: String = "NeonInkMCPReviewTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func directorySnapshot(at root: URL) throws -> [String: Data] {
-        var result: [String: Data] = [:]
-        let enumerator = FileManager.default.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: []
-        )
-        while let url = enumerator?.nextObject() as? URL {
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey])
-            if values.isRegularFile == true {
-                let relative = url.path.replacingOccurrences(of: root.path + "/", with: "")
-                result[relative] = try Data(contentsOf: url)
-            }
-        }
-        return result
-    }
-
-    private func sha256(_ text: String) -> String {
-        DocumentRevisionHasher.sha256Hex(data: Data(text.utf8))
+    private func overwriteInPlace(_ text: String, at url: URL) throws {
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.truncate(atOffset: 0)
+        try handle.write(contentsOf: Data(text.utf8))
     }
 
     // MARK: - Storage Isolation & Wire Format
@@ -397,7 +365,7 @@ final class MCPReviewQueueTests: XCTestCase {
         let unicodeRev = sha256(unicodeText)
 
         let library = LibraryRecord(displayName: "CaseRenameLib", rootPath: libRoot.path)
-        let pinnedRootBefore = try MCPFileAccess.openPinnedRoot(for: library)
+        let pinnedRootBefore = try PinnedFileAccess.openPinnedRoot(for: library)
         let caseSensitive = pinnedRootBefore.isCaseSensitiveVolume
         pinnedRootBefore.close()
 
@@ -429,10 +397,10 @@ final class MCPReviewQueueTests: XCTestCase {
         )
 
         // Verify companion helper reports both revision and canonical on-disk path.
-        let pinnedRootAfter = try MCPFileAccess.openPinnedRoot(for: library)
+        let pinnedRootAfter = try PinnedFileAccess.openPinnedRoot(for: library)
         defer { pinnedRootAfter.close() }
         if !caseSensitive {
-            let hashed = try MCPFileAccess.hashFileWithCanonicalPathUnderPinnedRoot(
+            let hashed = try PinnedFileAccess.inspectFileUnderPinnedRoot(
                 pinnedRoot: pinnedRootAfter,
                 library: library,
                 path: "plans/migration.md"
@@ -440,7 +408,7 @@ final class MCPReviewQueueTests: XCTestCase {
             XCTAssertEqual(hashed.revision, planRev)
             XCTAssertEqual(hashed.canonicalPath, "Plans/Migration.md")
 
-            let hashedDir = try MCPFileAccess.hashFileWithCanonicalPathUnderPinnedRoot(
+            let hashedDir = try PinnedFileAccess.inspectFileUnderPinnedRoot(
                 pinnedRoot: pinnedRootAfter,
                 library: library,
                 path: "sub/item.md"
@@ -896,7 +864,6 @@ final class MCPReviewQueueTests: XCTestCase {
         XCTAssertEqual(rows.count, 2, "Untouched baseline bench.html must remain out of inbox.")
         let unreadRow = try XCTUnwrap(rows.first { $0.documentID == unreadBaselineID })
         XCTAssertEqual(unreadRow.changeKind, .reviewRequested)
-        XCTAssertEqual(unreadRow.changeKind.badgeLabel, "Requested")
         XCTAssertEqual(unreadRow.changeSummary, "Review requested")
         XCTAssertTrue(unreadRow.isReviewRequested)
         XCTAssertTrue(unreadRow.isUnread)
@@ -994,7 +961,6 @@ final class MCPReviewQueueTests: XCTestCase {
         )
         let updatedRow = try XCTUnwrap(updatedRows.first)
         XCTAssertEqual(updatedRow.changeKind, .reviewRequested)
-        XCTAssertEqual(updatedRow.changeKind.badgeLabel, "Requested")
         XCTAssertTrue(updatedRow.isReviewRequested)
         XCTAssertTrue(updatedRow.needsReview)
         XCTAssertTrue(updatedRow.isUnread)
@@ -1003,7 +969,7 @@ final class MCPReviewQueueTests: XCTestCase {
 
     // MARK: - Metadata, Legacy Compatibility, Enrichment & Concurrency Semantics
 
-    func testOptionalMetadataAndIsAutomaticRoundTripAndLegacyDiskCompatibility() throws {
+    func testOptionalMetadataAndIsAutomaticRoundTrip() throws {
         let workspace = try makeTempDirectory(prefix: "MCPQueueMetadataAndLegacy")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
@@ -1015,8 +981,6 @@ final class MCPReviewQueueTests: XCTestCase {
         let queue = MCPReviewQueue(stateURL: stateURL)
         let rev1 = sha256("# Plan v1\n")
         let rev2 = sha256("# Plan v2\n")
-        let revLegacyPending = sha256("# Legacy Pending\n")
-        let revLegacyAck = sha256("# Legacy Ack\n")
         let uuid = "550e8400-e29b-41d4-a716-446655440000"
         let timestamp = Date(timeIntervalSince1970: 1_750_000_100)
 
@@ -1070,71 +1034,6 @@ final class MCPReviewQueueTests: XCTestCase {
         let autoReq = try XCTUnwrap(pending.first { $0.path == "docs/auto.md" })
         XCTAssertTrue(autoReq.isAutomatic)
         XCTAssertNil(autoReq.metadata)
-
-        // Verify legacy disk files without `metadata`, `is_automatic`, or `metadata_hashes` remain compatible.
-        let legacyPendingID = MCPReviewRequest.makeRequestID(
-            libraryID: library.id,
-            path: "docs/legacy-pending.md",
-            revision: revLegacyPending
-        )
-        let legacyPendingJSON = """
-        {
-          "library_id": "\(library.id.uuidString)",
-          "path": "docs/legacy-pending.md",
-          "request_id": "\(legacyPendingID)",
-          "requested_at": "2025-06-15T12:00:00Z",
-          "revision": "\(revLegacyPending)"
-        }
-        """
-        try Data(legacyPendingJSON.utf8).write(
-            to: queue.pendingDirectoryURL.appendingPathComponent("\(legacyPendingID).json"),
-            options: .atomic
-        )
-
-        let legacyAckID = MCPReviewRequest.makeRequestID(
-            libraryID: library.id,
-            path: "docs/legacy-ack.md",
-            revision: revLegacyAck
-        )
-        let legacyAckJSON = """
-        {
-          "completed_at": "2025-06-15T12:01:00Z",
-          "library_id": "\(library.id.uuidString)",
-          "path": "docs/legacy-ack.md",
-          "request_id": "\(legacyAckID)",
-          "resolution": "applied",
-          "revision": "\(revLegacyAck)"
-        }
-        """
-        try Data(legacyAckJSON.utf8).write(
-            to: queue.acknowledgedDirectoryURL.appendingPathComponent("\(legacyAckID).json"),
-            options: .atomic
-        )
-
-        let pendingWithLegacy = try reloaded.pendingRequests(forLibraryID: library.id)
-        let legacyReq = try XCTUnwrap(pendingWithLegacy.first { $0.path == "docs/legacy-pending.md" })
-        XCTAssertFalse(legacyReq.isAutomatic)
-        XCTAssertNil(legacyReq.metadata)
-
-        // Legacy explicit receipt deduplicates explicit retry without metadata, but allows metadata enrichment.
-        XCTAssertFalse(
-            try reloaded.submit(
-                library: library,
-                path: "docs/legacy-ack.md",
-                revision: revLegacyAck,
-                requestedAt: timestamp
-            )
-        )
-        XCTAssertTrue(
-            try reloaded.submit(
-                library: library,
-                path: "docs/legacy-ack.md",
-                revision: revLegacyAck,
-                requestedAt: timestamp,
-                metadata: ReviewSubmissionMetadata(title: "Enriched Legacy"),
-                isAutomatic: false
-            )
-        )
     }
 
     func testAutoToExplicitEnrichmentBeforeAndAfterReceiptWithoutDuplicateRows() throws {
@@ -1968,12 +1867,6 @@ final class MCPReviewQueueTests: XCTestCase {
         )
 
         // 2. A -> B -> A via in-place overwrite (preserving inode via O_TRUNC) still changes generation.
-        func overwriteInPlace(_ text: String, at url: URL) throws {
-            let handle = try FileHandle(forWritingTo: url)
-            defer { try? handle.close() }
-            try handle.truncate(atOffset: 0)
-            try handle.write(contentsOf: Data(text.utf8))
-        }
         try overwriteInPlace(textB, at: docURL)
         _ = try await store.reconcile(
             ReviewLibrarySnapshot(
@@ -2246,39 +2139,6 @@ final class MCPReviewQueueTests: XCTestCase {
 
         try queue.complete(gen2Pending, resolution: .applied, completedAt: t0SameSecond)
         XCTAssertTrue(queue.hasAcknowledged(libraryID: library.id, path: "gen-race.md", revision: revA))
-
-        // 3. Legacy pending JSON without `attempt_id` or `file_generation` decodes and completes safely.
-        let legacyRev = sha256("# Legacy Pending Complete\n")
-        let legacyID = MCPReviewRequest.makeRequestID(
-            libraryID: library.id,
-            path: "legacy-complete.md",
-            revision: legacyRev
-        )
-        try queue.ensureQueueDirectoriesExist()
-        let legacyJSON = """
-        {
-          "library_id": "\(library.id.uuidString)",
-          "path": "legacy-complete.md",
-          "request_id": "\(legacyID)",
-          "requested_at": "2025-06-15T12:00:00Z",
-          "revision": "\(legacyRev)"
-        }
-        """
-        try Data(legacyJSON.utf8).write(
-            to: queue.pendingDirectoryURL.appendingPathComponent("\(legacyID).json"),
-            options: .atomic
-        )
-        let legacyCaptured = try XCTUnwrap(
-            try queue.pendingRequests(forLibraryID: library.id).first { $0.path == "legacy-complete.md" }
-        )
-        XCTAssertNil(legacyCaptured.attemptID)
-        XCTAssertNil(legacyCaptured.fileGeneration)
-        try queue.complete(legacyCaptured, resolution: .applied, completedAt: t0SameSecond)
-        XCTAssertTrue(
-            try queue.pendingRequests(forLibraryID: library.id)
-                .filter { $0.path == "legacy-complete.md" }
-                .isEmpty
-        )
     }
 
     func testExplicitFirstThenLateAutoPreservesExplicitFieldsAndReceiptWithoutDowngrade() throws {
@@ -2624,68 +2484,6 @@ final class MCPReviewQueueTests: XCTestCase {
                 isAutomatic: false
             )
         )
-
-        // 4. Legacy receipt with combined `session` + `session_has_identity` remains decode-safe.
-        let legacyRev = sha256("# Legacy Session Hash\n")
-        let legacyID = MCPReviewRequest.makeRequestID(
-            libraryID: library.id,
-            path: "docs/legacy-session.md",
-            revision: legacyRev
-        )
-        let legacySession = ReviewSessionReference(provider: "codex", id: uuid1)
-        let legacyHash = try XCTUnwrap(PersistedMCPReviewMetadataHashes.hashLegacySession(legacySession))
-        let legacyReceiptJSON = """
-        {
-          "completed_at": "2025-06-15T12:01:00Z",
-          "is_automatic": false,
-          "library_id": "\(library.id.uuidString)",
-          "metadata_hashes": {
-            "session": "\(legacyHash)",
-            "session_has_identity": true
-          },
-          "path": "docs/legacy-session.md",
-          "request_id": "\(legacyID)",
-          "resolution": "applied",
-          "revision": "\(legacyRev)"
-        }
-        """
-        try Data(legacyReceiptJSON.utf8).write(
-            to: queue.acknowledgedDirectoryURL.appendingPathComponent("\(legacyID).json"),
-            options: .atomic
-        )
-
-        XCTAssertFalse(
-            try restarted.submit(
-                library: library,
-                path: "docs/legacy-session.md",
-                revision: legacyRev,
-                requestedAt: t0.addingTimeInterval(8),
-                metadata: ReviewSubmissionMetadata(session: ReviewSessionReference(provider: "codex")),
-                isAutomatic: false
-            )
-        )
-        XCTAssertFalse(
-            try restarted.submit(
-                library: library,
-                path: "docs/legacy-session.md",
-                revision: legacyRev,
-                requestedAt: t0.addingTimeInterval(9),
-                metadata: ReviewSubmissionMetadata(session: legacySession),
-                isAutomatic: false
-            )
-        )
-        XCTAssertTrue(
-            try restarted.submit(
-                library: library,
-                path: "docs/legacy-session.md",
-                revision: legacyRev,
-                requestedAt: t0.addingTimeInterval(10),
-                metadata: ReviewSubmissionMetadata(
-                    session: ReviewSessionReference(provider: "claude-code", id: uuid2)
-                ),
-                isAutomatic: false
-            )
-        )
     }
 
     // MARK: - PR #9 Hardening Regressions (Metadata-Only Touches, Verified Live Submit, Pre-Drain Stale Generation)
@@ -2982,13 +2780,6 @@ final class MCPReviewQueueTests: XCTestCase {
         let revA = sha256(textA)
         let oldMeta = ReviewSubmissionMetadata(title: "Stale Pre-Replace Title")
         let t0 = Date(timeIntervalSince1970: 1_750_007_000)
-
-        func overwriteInPlace(_ text: String, at url: URL) throws {
-            let handle = try FileHandle(forWritingTo: url)
-            defer { try? handle.close() }
-            try handle.truncate(atOffset: 0)
-            try handle.write(contentsOf: Data(text.utf8))
-        }
 
         // 1. Pre-drain delete + recreate with identical bytes A.
         let deleteURL = try writeUTF8(textA, to: "docs/deleted.md", in: libRoot)

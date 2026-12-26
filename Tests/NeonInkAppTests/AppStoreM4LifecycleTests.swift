@@ -5,123 +5,7 @@ import NeonInkMCP
 import XCTest
 
 @MainActor
-final class AppStoreM4LifecycleTests: XCTestCase {
-    // MARK: - Helpers
-
-    private func makeTempDirectory(prefix: String = "NeonInkM4LifecycleTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func sha256(_ text: String) -> String {
-        DocumentRevisionHasher.sha256Hex(data: Data(text.utf8))
-    }
-
-    private func directorySnapshot(at root: URL) throws -> [String: Data] {
-        var result: [String: Data] = [:]
-        let enumerator = FileManager.default.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: []
-        )
-        while let url = enumerator?.nextObject() as? URL {
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey])
-            if values.isRegularFile == true {
-                let relative = url.path.replacingOccurrences(of: root.path + "/", with: "")
-                result[relative] = try Data(contentsOf: url)
-            }
-        }
-        return result
-    }
-
-    private func makeStore(
-        appSupportDir: URL,
-        libraries: [LibraryRecord] = [],
-        baselines: [UUID: LibraryBaseline] = [:]
-    ) throws -> (store: AppStore, persistence: PersistenceStore, reviewStore: ReviewInboxStore) {
-        let persistence = PersistenceStore(fileURL: appSupportDir.appendingPathComponent("state.json"))
-        if !libraries.isEmpty || !baselines.isEmpty {
-            try persistence.save(
-                AppStateSnapshot(
-                    libraries: libraries,
-                    selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
-                    currentDocument: nil,
-                    appearance: .default,
-                    libraryBaselines: baselines
-                )
-            )
-        }
-        let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
-        let store = AppStore(
-            persistence: persistence,
-            changeMonitor: LibraryChangeMonitor(),
-            reviewInboxStore: reviewStore,
-            autoLaunchRestore: false
-        )
-        return (store, persistence, reviewStore)
-    }
-
-    private func scanSnapshot(for library: LibraryRecord) async throws -> LibrarySnapshot {
-        let scanner = LibrarySnapshotScanner()
-        return try await scanner.scanSnapshot(for: library).get()
-    }
-
-    private func makeAnchor(quote: String, in text: String, revision: String) throws -> TextQuoteAnchor {
-        let nsText = text as NSString
-        let range = nsText.range(of: quote)
-        XCTAssertNotEqual(range.location, NSNotFound)
-        return try XCTUnwrap(
-            TextQuoteAnchor.capture(
-                in: text,
-                range: range,
-                surface: .markdownSource,
-                revision: revision
-            )
-        )
-    }
-
-    private func flushDocumentWork(_ store: AppStore) async {
-        for _ in 0..<4 {
-            let load = store.loadTask
-            await load?.value
-            let render = store.renderTask
-            await render?.value
-            let markRead = store.markReadTask
-            await markRead?.value
-            if store.loadTask == nil || (store.loadTask == load && store.renderTask == render && store.markReadTask == markRead) {
-                break
-            }
-        }
-    }
-
-    private func waitUntil(
-        timeoutSeconds: TimeInterval = 3.0,
-        pollIntervalMilliseconds: UInt64 = 20,
-        condition: @escaping @MainActor () async -> Bool
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while Date() < deadline {
-            if await condition() {
-                return true
-            }
-            try? await Task.sleep(for: .milliseconds(Int(pollIntervalMilliseconds)))
-        }
-        return await condition()
-    }
-
+final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
     // MARK: - 1. Inspector Tab, Store Wiring & RevisionReviewStore Error Surfacing
 
     func testInspectorTabAndM4StoresWireFromPersistenceAndSurfaceRevisionStoreOpenError() async throws {
@@ -235,10 +119,10 @@ final class AppStoreM4LifecycleTests: XCTestCase {
         await store.applySuccessfulSnapshot(baselineSnap, reconciliation: nil, isInitialBaseline: true)
 
         // Seed private notes, shared comments, baselines/approvals, and drafts on A, B, X, and Y.
-        let anchorA = try makeAnchor(quote: "Alpha rollout", in: textA, revision: sha256(textA))
-        let anchorB = try makeAnchor(quote: "Beta rollback", in: textB, revision: sha256(textB))
-        let anchorX = try makeAnchor(quote: "Incoming file X", in: textX, revision: sha256(textX))
-        let anchorY = try makeAnchor(quote: "Old file Y", in: textY, revision: sha256(textY))
+        let anchorA = try captureAnchor(in: textA, quote: "Alpha rollout", surface: .markdownSource, revision: sha256(textA))
+        let anchorB = try captureAnchor(in: textB, quote: "Beta rollback", surface: .markdownSource, revision: sha256(textB))
+        let anchorX = try captureAnchor(in: textX, quote: "Incoming file X", surface: .markdownSource, revision: sha256(textX))
+        let anchorY = try captureAnchor(in: textY, quote: "Old file Y", surface: .markdownSource, revision: sha256(textY))
 
         _ = try await store.privateNoteStore.createNote(documentID: docA, anchor: anchorA, body: "Private A")
         _ = try await store.privateNoteStore.createNote(documentID: docB, anchor: anchorB, body: "Private B")
@@ -353,7 +237,6 @@ final class AppStoreM4LifecycleTests: XCTestCase {
         let trackedID = DocumentID(libraryID: library.id, relativePath: "tracked.md")
         let deletableID = DocumentID(libraryID: library.id, relativePath: "deletable.md")
         let excludedID = DocumentID(libraryID: library.id, relativePath: "drafts/secret.md")
-        let personalID = DocumentID(libraryID: library.id, relativePath: "personal.md")
 
         let (store, _, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
@@ -374,12 +257,11 @@ final class AppStoreM4LifecycleTests: XCTestCase {
             FileManager.default.fileExists(atPath: revisionStore.storeFileURL.path),
             "Editing untracked personal notes must not persist per-record RevisionReview state."
         )
-        _ = personalID
 
         // Seed annotations, baselines, approvals, and drafts on tracked, deletable, and excluded docs.
-        let deletableAnchor = try makeAnchor(quote: "Temporary plan", in: deletableText, revision: sha256(deletableText))
-        let excludedAnchor = try makeAnchor(quote: "Excluded folder note", in: excludedText, revision: sha256(excludedText))
-        let trackedAnchor = try makeAnchor(quote: "Rollback procedure v1", in: trackedV1, revision: sha256(trackedV1))
+        let deletableAnchor = try captureAnchor(in: deletableText, quote: "Temporary plan", surface: .markdownSource, revision: sha256(deletableText))
+        let excludedAnchor = try captureAnchor(in: excludedText, quote: "Excluded folder note", surface: .markdownSource, revision: sha256(excludedText))
+        let trackedAnchor = try captureAnchor(in: trackedV1, quote: "Rollback procedure v1", surface: .markdownSource, revision: sha256(trackedV1))
 
         _ = try await store.privateNoteStore.createNote(documentID: deletableID, anchor: deletableAnchor, body: "Old private")
         _ = try await store.sharedCommentStore.startThread(documentID: deletableID, anchor: deletableAnchor, body: "Old shared")
@@ -699,7 +581,7 @@ final class AppStoreM4LifecycleTests: XCTestCase {
             (docB, textB, "Beta passage"),
             (docOffline, textOffline, "Offline passage")
         ] {
-            let anchor = try makeAnchor(quote: quote, in: text, revision: sha256(text))
+            let anchor = try captureAnchor(in: text, quote: quote, surface: .markdownSource, revision: sha256(text))
             _ = try await store.privateNoteStore.createNote(documentID: doc, anchor: anchor, body: "Private \(quote)")
             _ = try await store.sharedCommentStore.startThread(documentID: doc, anchor: anchor, body: "Shared \(quote)")
             let rawState = await reviewStore.documentState(for: doc)
@@ -738,7 +620,7 @@ final class AppStoreM4LifecycleTests: XCTestCase {
 
         // Seed orphaned libA records again and move libOffline away, then verify relaunch pruning
         // removes orphaned libA while preserving registered offline libOffline.
-        let orphanAnchor = try makeAnchor(quote: "Alpha passage", in: textA, revision: sha256(textA))
+        let orphanAnchor = try captureAnchor(in: textA, quote: "Alpha passage", surface: .markdownSource, revision: sha256(textA))
         _ = try await store.privateNoteStore.createNote(documentID: docA, anchor: orphanAnchor, body: "Orphan")
         _ = try await store.sharedCommentStore.startThread(documentID: docA, anchor: orphanAnchor, body: "Orphan")
         _ = try await store.editorDraftStore.save(
@@ -802,7 +684,7 @@ final class AppStoreM4LifecycleTests: XCTestCase {
             weakStore = store
             XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
 
-            let anchor = try makeAnchor(quote: "Rollback steps", in: docText, revision: docRev)
+            let anchor = try captureAnchor(in: docText, quote: "Rollback steps", surface: .markdownSource, revision: docRev)
             _ = try await store.privateNoteStore.createNote(documentID: docID, anchor: anchor, body: "Strictly private note")
             let thread = try await store.sharedCommentStore.startThread(
                 documentID: docID,
@@ -875,8 +757,8 @@ final class AppStoreM4LifecycleTests: XCTestCase {
         let baselineSnap = try await scanSnapshot(for: library)
         await store.applySuccessfulSnapshot(baselineSnap, reconciliation: nil, isInitialBaseline: true)
 
-        let anchorA = try makeAnchor(quote: "Original alpha", in: textA, revision: sha256(textA))
-        let anchorStale = try makeAnchor(quote: "Old target", in: textStale, revision: sha256(textStale))
+        let anchorA = try captureAnchor(in: textA, quote: "Original alpha", surface: .markdownSource, revision: sha256(textA))
+        let anchorStale = try captureAnchor(in: textStale, quote: "Old target", surface: .markdownSource, revision: sha256(textStale))
 
         let noteA = try await store.privateNoteStore.createNote(documentID: docA, anchor: anchorA, body: "Private A")
         _ = try await store.privateNoteStore.createNote(documentID: docStale, anchor: anchorStale, body: "Stale Private")
@@ -960,7 +842,7 @@ final class AppStoreM4LifecycleTests: XCTestCase {
         let snap1 = try await scanSnapshot(for: library)
         await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: true)
 
-        let excludedAnchor = try makeAnchor(quote: "Secret draft", in: excludedText, revision: sha256(excludedText))
+        let excludedAnchor = try captureAnchor(in: excludedText, quote: "Secret draft", surface: .markdownSource, revision: sha256(excludedText))
         let excludedNote = try await store.privateNoteStore.createNote(documentID: excludedID, anchor: excludedAnchor, body: "Keep hidden note")
         let excludedThread = try await store.sharedCommentStore.startThread(documentID: excludedID, anchor: excludedAnchor, body: "Keep hidden thread")
 
@@ -1025,7 +907,7 @@ final class AppStoreM4LifecycleTests: XCTestCase {
         await store.applySuccessfulSnapshot(snapV1, reconciliation: nil, isInitialBaseline: true)
 
         // Seed private note, shared thread (with agent reply + resolved state), and human approval on v1.
-        let anchorV1 = try makeAnchor(quote: "drain connections", in: planV1, revision: planV1Rev)
+        let anchorV1 = try captureAnchor(in: planV1, quote: "drain connections", surface: .markdownSource, revision: planV1Rev)
         let privateNote = try await store.privateNoteStore.createNote(
             documentID: planID,
             anchor: anchorV1,
@@ -1067,12 +949,8 @@ final class AppStoreM4LifecycleTests: XCTestCase {
         // Active queries hide tombstoned annotations while per-library presence probes still report data.
         let notesWhileDeleted = try await store.privateNoteStore.notes(for: planID)
         let threadsWhileDeleted = try await store.sharedCommentStore.threads(for: planID)
-        let hasPrivateWhileDeleted = try await store.privateNoteStore.hasRecords(forLibrary: library.id)
-        let hasSharedWhileDeleted = try await store.sharedCommentStore.hasRecords(forLibrary: library.id)
         XCTAssertTrue(notesWhileDeleted.isEmpty)
         XCTAssertTrue(threadsWhileDeleted.isEmpty)
-        XCTAssertTrue(hasPrivateWhileDeleted)
-        XCTAssertTrue(hasSharedWhileDeleted)
         XCTAssertTrue(try store.privateNoteStore.hasRecords(forLibraryID: library.id))
         XCTAssertTrue(try store.sharedCommentStore.hasRecords(forLibraryID: library.id))
 
@@ -1212,10 +1090,10 @@ final class AppStoreM4LifecycleTests: XCTestCase {
         let snap1 = try await scanSnapshot(for: library)
         await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: true)
 
-        let anchorA = try makeAnchor(quote: "Alpha content", in: textA, revision: sha256(textA))
-        let anchorB = try makeAnchor(quote: "Beta content", in: textB, revision: sha256(textB))
-        let anchorTarget = try makeAnchor(quote: "Stale target content", in: textTarget, revision: sha256(textTarget))
-        let anchorSource = try makeAnchor(quote: "Moving content", in: textSource, revision: sha256(textSource))
+        let anchorA = try captureAnchor(in: textA, quote: "Alpha content", surface: .markdownSource, revision: sha256(textA))
+        let anchorB = try captureAnchor(in: textB, quote: "Beta content", surface: .markdownSource, revision: sha256(textB))
+        let anchorTarget = try captureAnchor(in: textTarget, quote: "Stale target content", surface: .markdownSource, revision: sha256(textTarget))
+        let anchorSource = try captureAnchor(in: textSource, quote: "Moving content", surface: .markdownSource, revision: sha256(textSource))
 
         let noteA = try await store.privateNoteStore.createNote(documentID: docA, anchor: anchorA, body: "Note A")
         let noteB = try await store.privateNoteStore.createNote(documentID: docB, anchor: anchorB, body: "Note B")
@@ -1320,8 +1198,8 @@ final class AppStoreM4LifecycleTests: XCTestCase {
         let snapOffline = try await scanSnapshot(for: offlineLib)
         await store.applySuccessfulSnapshot(snapOffline, reconciliation: nil, isInitialBaseline: true)
 
-        let orphanAnchor = try makeAnchor(quote: "Orphan passage", in: orphanText, revision: sha256(orphanText))
-        let offlineAnchor = try makeAnchor(quote: "Offline passage", in: offlineText, revision: sha256(offlineText))
+        let orphanAnchor = try captureAnchor(in: orphanText, quote: "Orphan passage", surface: .markdownSource, revision: sha256(orphanText))
+        let offlineAnchor = try captureAnchor(in: offlineText, quote: "Offline passage", surface: .markdownSource, revision: sha256(offlineText))
 
         // Seed tombstoned-only records for both an unregistered orphan library and a registered offline library.
         _ = try await store.privateNoteStore.createNote(documentID: orphanDoc, anchor: orphanAnchor, body: "Orphan private")

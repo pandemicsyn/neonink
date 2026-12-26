@@ -60,7 +60,7 @@ final class AnchorTests: XCTestCase {
 
     // MARK: - API, Codable & Surface Kinds
 
-    func testCodableHashableAndSurfaceKindsRoundTrip() throws {
+    func testCodableAndSurfaceKindsRoundTrip() throws {
         let surfaces: [AnchorSurfaceKind] = [
             .renderedMarkdown,
             .markdownSource,
@@ -83,16 +83,8 @@ final class AnchorTests: XCTestCase {
             let encoded = try JSONEncoder().encode(anchor)
             let decoded = try JSONDecoder().decode(TextQuoteAnchor.self, from: encoded)
             XCTAssertEqual(decoded, anchor)
-            XCTAssertEqual(decoded.hashValue, anchor.hashValue)
             XCTAssertEqual(decoded.resolve(in: text, revision: "rev-1"), .attached(range))
         }
-
-        let resolutions: Set<AnchorResolution> = [
-            .attached(range),
-            .ambiguous([range, NSRange(location: 0, length: 5)]),
-            .missing
-        ]
-        XCTAssertEqual(resolutions.count, 3)
     }
 
     // MARK: - Validation & Bounds

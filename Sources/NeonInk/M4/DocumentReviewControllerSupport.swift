@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import NeonInkCore
 
@@ -7,11 +6,6 @@ import NeonInkCore
 enum DocumentReviewFormatting {
     static func documentKey(for documentID: DocumentID) -> String {
         "\(documentID.libraryID.uuidString.lowercased())::\(documentID.relativePath)"
-    }
-
-    static func shortRevision(_ revision: String) -> String {
-        let trimmed = revision.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.count > 7 ? String(trimmed.prefix(7)) : trimmed
     }
 
     static func anchorSurface(for passageSurface: PassageSurfaceKind) -> AnchorSurfaceKind? {
@@ -101,8 +95,6 @@ enum DocumentReviewFormatting {
             return "Neon Ink removed this comparison copy to make room for newer ones."
         case .expired:
             return "The saved copy expired."
-        case .clearedByUser:
-            return "The saved copy was cleared."
         case .missingFromStorage:
             return "The saved copy is missing from local storage."
         case .corruptedSnapshot:
@@ -110,7 +102,7 @@ enum DocumentReviewFormatting {
         case .documentUnavailable(let presence):
             return presenceMessage(presence)
         case .staleAuthority(_, let lastObserved):
-            return "A newer revision (rev \(shortRevision(lastObserved.revision))) has already been observed."
+            return "A newer revision (rev \(ReviewInboxPresentationAdapter.shortRevisionLabel(lastObserved.revision))) has already been observed."
         }
     }
 
@@ -123,9 +115,9 @@ enum DocumentReviewFormatting {
         case .documentUnavailable(_, let presence):
             return presenceMessage(presence)
         case .staleRevision(_, _, let current):
-            return "The document changed on disk (now \(shortRevision(current.revision))). Review the latest revision before continuing."
+            return "The document changed on disk (now \(ReviewInboxPresentationAdapter.shortRevisionLabel(current.revision))). Review the latest revision before continuing."
         case .staleAuthority(_, _, let lastObserved):
-            return "A newer revision (\(shortRevision(lastObserved.revision)), gen \(lastObserved.revisionGeneration)) has already been observed."
+            return "A newer revision (\(ReviewInboxPresentationAdapter.shortRevisionLabel(lastObserved.revision)), gen \(lastObserved.revisionGeneration)) has already been observed."
         }
     }
 
@@ -134,7 +126,7 @@ enum DocumentReviewFormatting {
         case .unknownDocument:
             return "This document is not yet tracked in the review store."
         case .staleRevision(_, _, let currentRevision):
-            return "The document changed on disk (now \(shortRevision(currentRevision))). Wait for reload and try again."
+            return "The document changed on disk (now \(ReviewInboxPresentationAdapter.shortRevisionLabel(currentRevision))). Wait for reload and try again."
         case .documentUnavailable(_, let presence):
             return presenceMessage(presence)
         }

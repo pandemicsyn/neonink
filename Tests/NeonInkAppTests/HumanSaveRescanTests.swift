@@ -149,17 +149,6 @@ final class HumanSaveRescanTests: XCTestCase {
         )
     }
 
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
     /// Overwrites a file in place through a hard-link alias outside the watched library root while
     /// preserving identical `(dev, ino, size, mtime)` metadata. This lets tests
     /// observe whether `LibrarySnapshotScanner` rehashed a file or reused cache.
@@ -200,10 +189,6 @@ final class HumanSaveRescanTests: XCTestCase {
         XCTAssertEqual(restored.st_size, originalStat.st_size)
         XCTAssertEqual(restored.st_mtimespec.tv_sec, originalStat.st_mtimespec.tv_sec)
         XCTAssertEqual(restored.st_mtimespec.tv_nsec, originalStat.st_mtimespec.tv_nsec)
-    }
-
-    private func sha256(_ text: String) -> String {
-        DocumentRevisionHasher.sha256Hex(data: Data(text.utf8))
     }
 
     // MARK: - 1. Overlapping Human Saves Keep Library Monitored & Observe Latest Bytes
@@ -428,8 +413,7 @@ final class HumanSaveRescanTests: XCTestCase {
             [
                 RawFileSystemEvent(
                     path: fsEventPath,
-                    flags: UInt32(kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile),
-                    eventID: 1
+                    flags: UInt32(kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile)
                 )
             ],
             libraryID: harness.library.id
@@ -451,8 +435,7 @@ final class HumanSaveRescanTests: XCTestCase {
             [
                 RawFileSystemEvent(
                     path: harness.libraryRoot.path,
-                    flags: UInt32(kFSEventStreamEventFlagMustScanSubDirs),
-                    eventID: 2
+                    flags: UInt32(kFSEventStreamEventFlagMustScanSubDirs)
                 )
             ],
             libraryID: harness.library.id

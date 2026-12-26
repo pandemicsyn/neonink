@@ -259,8 +259,6 @@ def has_relevant_unstaged_edits(unstaged: list[str], plan: HookPlan) -> bool:
             return True
         if plan.run_script_tests and is_script_test_path(path):
             return True
-        if plan.run_portability_test and (path in MANIFESTS or path.startswith(PORTABLE_PREFIXES)):
-            return True
     return False
 
 

@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import NeonInkCore
 import NeonInkKit
 
 public extension EditorSaveState {

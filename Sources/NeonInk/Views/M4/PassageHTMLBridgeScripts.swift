@@ -94,7 +94,6 @@ enum PassageHTMLBridgeScripts {
       }
 
       const state = {
-        installed: true,
         token: "",
         highlightPrefix: "h0-",
         maxPreviewLength: 240,
@@ -122,8 +121,6 @@ enum PassageHTMLBridgeScripts {
         nativeNeedsValidation: false,
         lastPostedNativeRectsSignature: "",
         appliedPalette: {},
-        overlaySpecs: [],
-        overlayPalette: {},
         ownedNodes: new WeakSet(),
         overlayContainer: null,
         styleElement: null,
@@ -200,26 +197,6 @@ enum PassageHTMLBridgeScripts {
             isNodeInShadowDOM(range.commonAncestorContainer)
           ) {
             return true;
-          }
-          const rangeText = safeRangeText(range);
-          if (rangeText.length === 0) {
-            if (getNodeType(range.startContainer) === Node.ELEMENT_NODE && getShadowRoot(range.startContainer)) {
-              return true;
-            }
-            if (getNodeType(range.endContainer) === Node.ELEMENT_NODE && getShadowRoot(range.endContainer)) {
-              return true;
-            }
-            if (
-              getNodeType(range.startContainer) === Node.ELEMENT_NODE &&
-              range.startContainer === range.endContainer &&
-              range.endOffset === range.startOffset + 1
-            ) {
-              const kids = getChildNodes(range.startContainer);
-              const child = kids && kids[range.startOffset];
-              if (child && getNodeType(child) === Node.ELEMENT_NODE && getShadowRoot(child)) {
-                return true;
-              }
-            }
           }
           return false;
         } catch (_) {
@@ -565,7 +542,6 @@ enum PassageHTMLBridgeScripts {
           if (!anyChanged && !dirtyLayout) {
             return;
           }
-          state.overlaySpecs = activeSpecs;
           if (activeSpecs.length === 0) {
             removeOwnedOverlay();
             return;
@@ -573,9 +549,8 @@ enum PassageHTMLBridgeScripts {
           for (let i = 0; i < activeSpecs.length; i += 1) {
             ensureSpecTextRangesValid(activeSpecs[i]);
           }
-          const outcome = renderOverlayRects(activeSpecs, state.overlayPalette);
+          const outcome = renderOverlayRects(activeSpecs, state.appliedPalette);
           if (!outcome.ok) {
-            state.overlaySpecs = [];
             state.activeHighlightSpecs = [];
             state.highlightMode = "none";
           }
@@ -1731,8 +1706,6 @@ enum PassageHTMLBridgeScripts {
         state.activeHighlightSpecs = [];
         state.highlightMode = "none";
         state.appliedPalette = {};
-        state.overlaySpecs = [];
-        state.overlayPalette = {};
 
         removeOwnedOverlay();
         if (removeStyleElement) {
@@ -1879,7 +1852,7 @@ enum PassageHTMLBridgeScripts {
         }
       }
 
-      function handleTrustedKeyDown(event) {
+      function handleTrustedGestureStart(event) {
         if (event && event.isTrusted) {
           state.lastTrustedGestureAt = Date.now();
         }
@@ -1900,12 +1873,6 @@ enum PassageHTMLBridgeScripts {
           state.lastTrustedGestureAt = Date.now();
           flushImmediatelyIfPending();
           state.lastTrustedGestureAt = 0;
-        }
-      }
-
-      function handleTrustedSelectStart(event) {
-        if (event && event.isTrusted) {
-          state.lastTrustedGestureAt = Date.now();
         }
       }
 
@@ -1940,12 +1907,7 @@ enum PassageHTMLBridgeScripts {
         handleLayoutChange(true);
       }
 
-      function handleToggleEvent() {
-        invalidateWalkCache();
-        handleLayoutChange(true);
-      }
-
-      function handleResize() {
+      function handleCacheInvalidatingLayoutEvent() {
         invalidateWalkCache();
         handleLayoutChange(true);
       }
@@ -1983,11 +1945,11 @@ enum PassageHTMLBridgeScripts {
         eventAddListener.call(document, "mouseup", handleTrustedPointerUp, true);
         eventAddListener.call(document, "dblclick", handleTrustedSelectionGesture, true);
         eventAddListener.call(document, "contextmenu", handleTrustedSelectionGesture, true);
-        eventAddListener.call(document, "keydown", handleTrustedKeyDown, true);
+        eventAddListener.call(document, "keydown", handleTrustedGestureStart, true);
         eventAddListener.call(document, "keyup", handleTrustedKeyUp, true);
-        eventAddListener.call(document, "selectstart", handleTrustedSelectStart, true);
+        eventAddListener.call(document, "selectstart", handleTrustedGestureStart, true);
         eventAddListener.call(document, "change", invalidateWalkCache, true);
-        eventAddListener.call(document, "toggle", handleToggleEvent, true);
+        eventAddListener.call(document, "toggle", handleCacheInvalidatingLayoutEvent, true);
         eventAddListener.call(document, "load", handlePassiveLayoutEvent, true);
         eventAddListener.call(document, "transitionend", handleValidatingLayoutEvent, true);
         eventAddListener.call(document, "transitioncancel", handleValidatingLayoutEvent, true);
@@ -1996,7 +1958,7 @@ enum PassageHTMLBridgeScripts {
         eventAddListener.call(window, "blur", handleBlur, false);
         eventAddListener.call(window, "hashchange", invalidateWalkCache, { passive: true });
         eventAddListener.call(window, "scroll", handleScroll, { capture: true, passive: true });
-        eventAddListener.call(window, "resize", handleResize, { passive: true });
+        eventAddListener.call(window, "resize", handleCacheInvalidatingLayoutEvent, { passive: true });
         try {
           const fonts = getDocFonts(document);
           if (fonts) eventAddListener.call(fonts, "loadingdone", handlePassiveLayoutEvent, false);
@@ -2013,11 +1975,11 @@ enum PassageHTMLBridgeScripts {
         eventRemoveListener.call(document, "mouseup", handleTrustedPointerUp, true);
         eventRemoveListener.call(document, "dblclick", handleTrustedSelectionGesture, true);
         eventRemoveListener.call(document, "contextmenu", handleTrustedSelectionGesture, true);
-        eventRemoveListener.call(document, "keydown", handleTrustedKeyDown, true);
+        eventRemoveListener.call(document, "keydown", handleTrustedGestureStart, true);
         eventRemoveListener.call(document, "keyup", handleTrustedKeyUp, true);
-        eventRemoveListener.call(document, "selectstart", handleTrustedSelectStart, true);
+        eventRemoveListener.call(document, "selectstart", handleTrustedGestureStart, true);
         eventRemoveListener.call(document, "change", invalidateWalkCache, true);
-        eventRemoveListener.call(document, "toggle", handleToggleEvent, true);
+        eventRemoveListener.call(document, "toggle", handleCacheInvalidatingLayoutEvent, true);
         eventRemoveListener.call(document, "load", handlePassiveLayoutEvent, true);
         eventRemoveListener.call(document, "transitionend", handleValidatingLayoutEvent, true);
         eventRemoveListener.call(document, "transitioncancel", handleValidatingLayoutEvent, true);
@@ -2026,7 +1988,7 @@ enum PassageHTMLBridgeScripts {
         eventRemoveListener.call(window, "blur", handleBlur, false);
         eventRemoveListener.call(window, "hashchange", invalidateWalkCache, false);
         eventRemoveListener.call(window, "scroll", handleScroll, true);
-        eventRemoveListener.call(window, "resize", handleResize, false);
+        eventRemoveListener.call(window, "resize", handleCacheInvalidatingLayoutEvent, false);
         try {
           const fonts = getDocFonts(document);
           if (fonts) eventRemoveListener.call(fonts, "loadingdone", handlePassiveLayoutEvent, false);
@@ -2322,8 +2284,6 @@ enum PassageHTMLBridgeScripts {
             state.activeHighlightSpecs = resolvedSpecs;
             state.highlightMode = "overlay";
             state.appliedPalette = palette || {};
-            state.overlaySpecs = resolvedSpecs;
-            state.overlayPalette = palette || {};
             return {
               mode: "overlay",
               appliedCount: appliedCount,

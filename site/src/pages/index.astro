@@ -25,10 +25,6 @@ const milestones = roadmap.milestones.map((m, i) => {
 	};
 });
 
-const m4 = milestones.find((m) => m.number === 4);
-const m4Ready = m4?.state === 'done';
-const m4Status = m4Ready ? null : m4 && m4.done > 0 ? 'In progress' : 'Up next';
-
 const rows = (['light', 'dark'] as const).map((appearance) => ({
 	appearance,
 	label: appearance === 'light' ? 'By day' : 'By night',
@@ -113,15 +109,15 @@ const cardStyle = (c: Record<string, string>) =>
 						<p>Your agent sends a migration plan and a read-only HTML report to your Inbox.</p>
 					</li>
 					<li>
-						<span class:list={['when', { accent: m4Ready }]}>02 · Ask a question{m4Status && ` · ${m4Status}`}</span>
+						<span class="when accent">02 · Ask a question</span>
 						<p>Select the rollout paragraph and ask in a shared comment, “How do we roll back if the migration fails?” Your private notes stay on your Mac.</p>
 					</li>
 					<li>
-						<span class:list={['when', { accent: m4Ready }]}>03 · Your agent replies{m4Status && ` · ${m4Status}`}</span>
+						<span class="when accent">03 · Your agent replies</span>
 						<p>Your agent reads the plan and your shared comment, replies in the thread and submits a revision with rollback steps.</p>
 					</li>
 					<li>
-						<span class:list={['when', { accent: m4Ready }]}>04 · Approve{m4Status && ` · ${m4Status}`}</span>
+						<span class="when accent">04 · Approve</span>
 						<p>Compare the two versions. Resolve the thread when you have an answer. Approve the revised plan when you’re ready. Later edits clear approval and leave resolved threads closed.</p>
 					</li>
 				</ol>
@@ -166,7 +162,7 @@ const cardStyle = (c: Record<string, string>) =>
 					<li>
 						<span class="num">04</span>
 						<div>
-							<h3>Save as you write{m4Status && <span class="when"> · {m4Status}</span>}</h3>
+							<h3>Save as you write</h3>
 							<p>
 								Press ⌘N to create a Markdown file in your folder. Edits save automatically in Live Preview and Source. If someone changes the file while you’re writing, compare both versions and choose what to keep. HTML stays read-only.
 							</p>
@@ -559,10 +555,6 @@ const cardStyle = (c: Record<string, string>) =>
 		font-size: 0.9375rem;
 		margin-bottom: 0.75rem;
 		letter-spacing: 0;
-	}
-
-	.section-title.narrow {
-		max-width: 16ch;
 	}
 
 	.section-lede {

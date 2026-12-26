@@ -35,26 +35,6 @@ public enum MCPJSONValue: Equatable, Hashable, Sendable {
         guard case .object(let value) = self else { return nil }
         return value
     }
-
-    /// Computes the maximum nesting depth of arrays and objects in this value.
-    public func nestingDepth() -> Int {
-        switch self {
-        case .null, .bool, .int, .double, .string:
-            return 0
-        case .array(let elements):
-            var deepest = 0
-            for element in elements {
-                deepest = max(deepest, element.nestingDepth())
-            }
-            return 1 + deepest
-        case .object(let dictionary):
-            var deepest = 0
-            for value in dictionary.values {
-                deepest = max(deepest, value.nestingDepth())
-            }
-            return 1 + deepest
-        }
-    }
 }
 
 extension MCPJSONValue: Codable {
@@ -173,17 +153,5 @@ public enum MCPJSONCodec {
             )
         }
         return string
-    }
-
-    /// Converts an `Encodable` value into an `MCPJSONValue` tree.
-    public static func toJSONValue(_ value: some Encodable) throws -> MCPJSONValue {
-        let data = try encodeCompact(value)
-        return try JSONDecoder().decode(MCPJSONValue.self, from: data)
-    }
-
-    /// Decodes a UTF-8 JSON buffer into `MCPJSONValue` after enforcing a nesting depth limit.
-    public static func decodeValue(from data: Data, maxDepth: Int) throws -> MCPJSONValue {
-        try validateDepth(in: data, maxDepth: maxDepth)
-        return try JSONDecoder().decode(MCPJSONValue.self, from: data)
     }
 }

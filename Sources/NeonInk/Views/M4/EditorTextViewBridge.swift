@@ -205,25 +205,6 @@ public final class MarkdownSourceTextView: NSTextView {
         setAccessibilityHelp(Self.sourceAccessibilityHelp)
     }
 
-    /// Computes source-editor attributes matching `MarkdownDocumentRenderer.makeSourceAttributedString`.
-    public static func makeSourceAttributes(
-        for snapshot: ResolvedThemeSnapshot
-    ) -> [NSAttributedString.Key: Any] {
-        let baseSize = CGFloat(snapshot.typography.fontSize)
-        let lineMultiple = CGFloat(snapshot.typography.lineSpacingMultiple)
-        let monoFont = NSFont.monospacedSystemFont(ofSize: max(11, baseSize * 0.9), weight: .regular)
-
-        let paragraphStyle = NSMutableParagraphStyle()
-        paragraphStyle.lineHeightMultiple = max(1.25, lineMultiple * 0.92)
-        paragraphStyle.lineBreakMode = .byWordWrapping
-
-        return [
-            .font: monoFont,
-            .foregroundColor: snapshot.colors.text.nsColor,
-            .paragraphStyle: paragraphStyle
-        ]
-    }
-
     /// Applies theme colors and source typography without registering an undo action or losing selection.
     public func applyThemeSnapshot(_ snapshot: ResolvedThemeSnapshot, restyleStorage: Bool = true) {
         let colors = snapshot.colors
@@ -233,7 +214,7 @@ public final class MarkdownSourceTextView: NSTextView {
             .backgroundColor: colors.selection.nsColor
         ]
 
-        let attributes = livePreview == nil ? Self.makeSourceAttributes(for: snapshot) : MarkdownLivePreview.bodyAttributes(for: snapshot)
+        let attributes = livePreview == nil ? MarkdownDocumentRenderer.sourceAttributes(for: snapshot) : MarkdownLivePreview.bodyAttributes(for: snapshot)
         editorTypingAttributes = attributes
         typingAttributes = attributes
 

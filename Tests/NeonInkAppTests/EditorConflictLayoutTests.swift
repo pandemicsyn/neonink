@@ -31,15 +31,10 @@ final class EditorConflictLayoutTests: XCTestCase {
         XCTAssertFalse(layout.showsPaneRoleBadges)
         XCTAssertFalse(layout.showsPaneLineMetrics)
         XCTAssertTrue(layout.usesIconOnlyPaneCopyButtons)
-        XCTAssertTrue(layout.usesTwoRowDiffCardHeader)
         XCTAssertEqual(layout.diffCardCopyButtonTitle, "")
-        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Use Saved Change")
         XCTAssertTrue(layout.stacksIncompleteDiffBanner)
         XCTAssertEqual(layout.incompleteDiffBannerLineLimit, 4)
-        XCTAssertTrue(layout.usesTwoRowFooter)
         XCTAssertEqual(layout.reviewConfirmationLineLimit, 3)
-        XCTAssertEqual(layout.useDiskButtonTitle, "Discard Draft and Use Saved File…")
-        XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Draft to File")
     }
 
     func testCompactLayoutAt460KeepsFullRecoveryLabelsAndCompactMetrics() {
@@ -51,14 +46,10 @@ final class EditorConflictLayoutTests: XCTestCase {
         XCTAssertTrue(layout.showsPaneLineMetrics)
         XCTAssertTrue(layout.usesCompactCursorMetric)
         XCTAssertTrue(layout.usesIconOnlyPaneCopyButtons)
-        XCTAssertTrue(layout.usesTwoRowDiffCardHeader)
         XCTAssertEqual(layout.diffCardCopyButtonTitle, "Copy")
-        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Use Saved Change")
+        XCTAssertTrue(layout.stacksIncompleteDiffBanner)
         XCTAssertEqual(layout.incompleteDiffBannerLineLimit, 4)
-        XCTAssertTrue(layout.usesTwoRowFooter)
         XCTAssertEqual(layout.reviewConfirmationLineLimit, 2)
-        XCTAssertEqual(layout.useDiskButtonTitle, "Discard Draft and Use Saved File…")
-        XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Draft to File")
     }
 
     func testMediumLayoutAt690PreventsPaneCopyWrapAndFooterClip() {
@@ -72,15 +63,10 @@ final class EditorConflictLayoutTests: XCTestCase {
         XCTAssertFalse(layout.usesIconOnlyPaneCopyButtons)
         XCTAssertEqual(layout.draftCopyButtonTitle, "Copy")
         XCTAssertEqual(layout.diskCopyButtonTitle, "Copy")
-        XCTAssertFalse(layout.usesTwoRowDiffCardHeader)
         XCTAssertEqual(layout.diffCardCopyButtonTitle, "Copy")
-        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Use Saved Change")
         XCTAssertFalse(layout.stacksIncompleteDiffBanner)
         XCTAssertEqual(layout.incompleteDiffBannerLineLimit, 3)
-        XCTAssertTrue(layout.usesTwoRowFooter)
         XCTAssertEqual(layout.reviewConfirmationLineLimit, 2)
-        XCTAssertEqual(layout.useDiskButtonTitle, "Discard Draft and Use Saved File…")
-        XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Draft to File")
     }
 
     func testRegularLayoutAt960PreservesFullDesign() {
@@ -94,15 +80,10 @@ final class EditorConflictLayoutTests: XCTestCase {
         XCTAssertFalse(layout.usesIconOnlyPaneCopyButtons)
         XCTAssertEqual(layout.draftCopyButtonTitle, "Copy Draft")
         XCTAssertEqual(layout.diskCopyButtonTitle, "Copy Saved Text")
-        XCTAssertFalse(layout.usesTwoRowDiffCardHeader)
         XCTAssertEqual(layout.diffCardCopyButtonTitle, "Copy Saved Text")
-        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Use Saved Change")
         XCTAssertFalse(layout.stacksIncompleteDiffBanner)
         XCTAssertEqual(layout.incompleteDiffBannerLineLimit, 3)
-        XCTAssertFalse(layout.usesTwoRowFooter)
         XCTAssertEqual(layout.reviewConfirmationLineLimit, 2)
-        XCTAssertEqual(layout.useDiskButtonTitle, "Discard Draft and Use Saved File…")
-        XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Draft to File")
     }
 
     func testChangeCursorWrapsAndClampsAfterMerge() {
@@ -117,11 +98,9 @@ final class EditorConflictLayoutTests: XCTestCase {
         XCTAssertEqual(cursor.stepping(-1, count: 0), 0)
     }
 
-    func testDisplayModePreservesFullTitlesAndProvidesCompactLabels() {
+    func testDisplayModePreservesFullTitles() {
         XCTAssertEqual(EditorConflictDisplayMode.sideBySideMerge.title, "Edit Draft")
         XCTAssertEqual(EditorConflictDisplayMode.sideBySideDiff.title, "Diff")
-        XCTAssertEqual(EditorConflictDisplayMode.sideBySideMerge.compactTitle, "Edit Draft")
-        XCTAssertEqual(EditorConflictDisplayMode.sideBySideDiff.compactTitle, "Diff")
     }
 
     func testConflictViewDefaultHostingSizingKeepsPracticalMinimumHeight() {

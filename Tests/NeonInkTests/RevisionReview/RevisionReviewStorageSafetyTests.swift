@@ -6,44 +6,12 @@ import XCTest
 final class RevisionReviewStorageSafetyTests: XCTestCase {
     // MARK: - Helpers
 
-    private func makeTempDirectory(prefix: String = "RevisionReviewSafety") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    private func sha256(_ text: String) -> String {
-        DocumentRevisionHasher.sha256Hex(data: Data(text.utf8))
-    }
-
     private func posixPermissions(at url: URL) throws -> mode_t {
         var st = stat()
         guard Darwin.lstat(url.path, &st) == 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
         return st.st_mode & 0o777
-    }
-
-    private func snapshotDirectoryTree(at root: URL) throws -> [String: Data] {
-        let fm = FileManager.default
-        guard let enumerator = fm.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: []
-        ) else {
-            return [:]
-        }
-
-        var entries: [String: Data] = [:]
-        let standardizedRoot = root.standardizedFileURL.path
-        for case let fileURL as URL in enumerator {
-            let values = try fileURL.resourceValues(forKeys: [.isRegularFileKey])
-            guard values.isRegularFile == true else { continue }
-            let relative = String(fileURL.standardizedFileURL.path.dropFirst(standardizedRoot.count + 1))
-            entries[relative] = try Data(contentsOf: fileURL)
-        }
-        return entries
     }
 
     // MARK: - 1. Symlink at RevisionReview Directory Level
@@ -83,7 +51,7 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
             options: .atomic
         )
 
-        let sentinelBefore = try snapshotDirectoryTree(at: sentinelDir)
+        let sentinelBefore = try directorySnapshot(at: sentinelDir)
 
         let stateURL = appDir.appendingPathComponent("state.json", isDirectory: false)
         let reviewLinkURL = appDir.appendingPathComponent("RevisionReview", isDirectory: true)
@@ -118,7 +86,7 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
         engine.pruneOrphanSnapshots(keeping: [])
         engine.deleteSnapshotFiles([sentinelUUIDFile, "user-note.md", "nested-user-dir"])
 
-        let sentinelAfter = try snapshotDirectoryTree(at: sentinelDir)
+        let sentinelAfter = try directorySnapshot(at: sentinelDir)
         XCTAssertEqual(sentinelBefore, sentinelAfter, "Sentinel directory must remain completely untouched")
     }
 
@@ -177,7 +145,7 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
             options: .atomic
         )
 
-        let sentinelBefore = try snapshotDirectoryTree(at: sentinelDir)
+        let sentinelBefore = try directorySnapshot(at: sentinelDir)
 
         // Replace snapshots/ with a symlink to sentinelDir while store is open.
         try FileManager.default.removeItem(at: store.snapshotsDirectoryURL)
@@ -236,7 +204,7 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
             }
         }
 
-        let sentinelAfter = try snapshotDirectoryTree(at: sentinelDir)
+        let sentinelAfter = try directorySnapshot(at: sentinelDir)
         XCTAssertEqual(sentinelBefore, sentinelAfter, "Sentinel directory must remain completely untouched")
     }
 

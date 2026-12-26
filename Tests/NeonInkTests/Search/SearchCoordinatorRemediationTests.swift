@@ -1,5 +1,6 @@
 import Foundation
 @testable import NeonInkCore
+import Synchronization
 import XCTest
 
 final class SearchCoordinatorRemediationTests: XCTestCase {
@@ -17,24 +18,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
             }
             await Task.yield()
         }
-    }
-
-    private func makeTempDirectory(prefix: String = "NeonInkSearchRemediation") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ content: String, to relativePath: String, in root: URL) throws -> URL {
-        let fileURL = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(content.utf8).write(to: fileURL, options: .atomic)
-        return fileURL
     }
 
     // MARK: - Full-text query lifecycle
@@ -144,12 +127,12 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let alphaID = DocumentID(libraryID: library.id, relativePath: "Alpha.md")
         let obsoleteID = DocumentID(libraryID: library.id, relativePath: "Obsolete.md")
 
-        let injected = LockedOnce()
-        let sawPendingDuringRebuild = LockedBool()
+        let injected = Mutex(false)
+        let sawPendingDuringRebuild = Mutex(false)
 
         // Inject edits AFTER `targetIndex.rebuild` has finished scanning disk, while `isRebuilding` is still true.
         await coordinator.setHooks(onRebuildDidScanDisk: {
-            guard injected.take() else { return }
+            guard injected.withLock({ guard !$0 else { return false }; $0 = true; return true }) else { return }
             try? Data("# Target\n\nTarget created after disk scan.\n".utf8).write(
                 to: libRoot.appendingPathComponent("docs/target.md"),
                 options: .atomic
@@ -172,12 +155,12 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
             )
             try? await coordinator.enqueueSync(for: library, reconciliation: reconciliation, forceFullSync: false)
             let pending = await coordinator.hasPendingWork(for: library.id)
-            sawPendingDuringRebuild.set(pending)
+            sawPendingDuringRebuild.withLock { $0 = pending }
         })
 
         let summary = try await coordinator.rebuild(libraries: [library])
 
-        XCTAssertTrue(sawPendingDuringRebuild.value, "Late sync should have queued while rebuild was active.")
+        XCTAssertTrue(sawPendingDuringRebuild.withLock { $0 }, "Late sync should have queued while rebuild was active.")
         let pendingAfterRebuild = await coordinator.hasPendingWork()
         let libPendingAfterRebuild = await coordinator.hasPendingWork(for: library.id)
         XCTAssertFalse(pendingAfterRebuild, "Coordinator must drain all mid-rebuild queued work before returning.")
@@ -227,10 +210,10 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         let enteredStart = AsyncSignal()
         let releaseStart = AsyncSignal()
-        let pauseOnce = LockedOnce()
+        let pauseOnce = Mutex(false)
 
         await coordinator.setHooks(onRebuildDidStart: {
-            guard pauseOnce.take() else { return }
+            guard pauseOnce.withLock({ guard !$0 else { return false }; $0 = true; return true }) else { return }
             await enteredStart.signal()
             await releaseStart.wait()
         })
@@ -290,10 +273,10 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         let enteredStart = AsyncSignal()
         let releaseStart = AsyncSignal()
-        let pauseOnce = LockedOnce()
+        let pauseOnce = Mutex(false)
 
         await coordinator.setHooks(onRebuildDidStart: {
-            guard pauseOnce.take() else { return }
+            guard pauseOnce.withLock({ guard !$0 else { return false }; $0 = true; return true }) else { return }
             await enteredStart.signal()
             await releaseStart.wait()
         })
@@ -329,9 +312,9 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         let failEntered = AsyncSignal()
         let failRelease = AsyncSignal()
-        let failPauseOnce = LockedOnce()
+        let failPauseOnce = Mutex(false)
         await failingCoordinator.setHooks(onRebuildDidStart: {
-            guard failPauseOnce.take() else { return }
+            guard failPauseOnce.withLock({ guard !$0 else { return false }; $0 = true; return true }) else { return }
             await failEntered.signal()
             await failRelease.wait()
         })
@@ -385,9 +368,9 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let libB = LibraryRecord(displayName: "B", rootPath: rootB.path)
         let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
 
-        let removedOnce = LockedOnce()
+        let removedOnce = Mutex(false)
         await coordinator.setHooks(onRebuildDidScanDisk: {
-            guard removedOnce.take() else { return }
+            guard removedOnce.withLock({ guard !$0 else { return false }; $0 = true; return true }) else { return }
             // Queue a sync for libA and then remove libA AFTER disk scan already indexed libA.
             try? await coordinator.enqueueSync(for: libA, reconciliation: nil, forceFullSync: true)
             try? await coordinator.removeLibrary(libA.id)
@@ -432,9 +415,9 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let offlineLib = LibraryRecord(displayName: "Offline", rootPath: offlineRoot.path)
         let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
 
-        let injected = LockedOnce()
+        let injected = Mutex(false)
         await coordinator.setHooks(onRebuildDidScanDisk: {
-            guard injected.take() else { return }
+            guard injected.withLock({ guard !$0 else { return false }; $0 = true; return true }) else { return }
             try? Data("# Late Online\n\nUnique survivoronlinetoken.\n".utf8).write(
                 to: onlineRoot.appendingPathComponent("late-online.md"),
                 options: .atomic
@@ -714,9 +697,9 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         let enteredStart = AsyncSignal()
         let releaseStart = AsyncSignal()
-        let pauseOnce = LockedOnce()
+        let pauseOnce = Mutex(false)
         await coordinator.setHooks(onRebuildDidStart: {
-            guard pauseOnce.take() else { return }
+            guard pauseOnce.withLock({ guard !$0 else { return false }; $0 = true; return true }) else { return }
             await enteredStart.signal()
             await releaseStart.wait()
         })
@@ -830,10 +813,10 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let library = LibraryRecord(displayName: "SummarySyncLib", rootPath: libRoot.path)
         let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
 
-        let rebuildPassCount = LockedInt()
-        let injectedPostScan = LockedOnce()
-        let injectedDuringSummary = LockedOnce()
-        let sawPendingDuringSummary = LockedBool()
+        let rebuildPassCount = Mutex(0)
+        let injectedPostScan = Mutex(false)
+        let injectedDuringSummary = Mutex(false)
+        let sawPendingDuringSummary = Mutex(false)
 
         let midDocID = DocumentID(libraryID: library.id, relativePath: "mid-scan.md")
         let lateDocID = DocumentID(libraryID: library.id, relativePath: "late-summary.md")
@@ -841,10 +824,10 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         await coordinator.setHooks(
             onRebuildDidStart: {
-                rebuildPassCount.increment()
+                rebuildPassCount.withLock { $0 += 1 }
             },
             onRebuildDidScanDisk: {
-                guard injectedPostScan.take() else { return }
+                guard injectedPostScan.withLock({ guard !$0 else { return false }; $0 = true; return true }) else { return }
                 try? Data("# Mid Scan\n\nTriggers phase-2 drain.\n".utf8).write(
                     to: libRoot.appendingPathComponent("mid-scan.md"),
                     options: .atomic
@@ -856,7 +839,7 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
                 )
             },
             onRebuildDidRefreshSummary: {
-                guard injectedDuringSummary.take() else { return }
+                guard injectedDuringSummary.withLock({ guard !$0 else { return false }; $0 = true; return true }) else { return }
                 try? Data("# Late Summary\n\nContains latesummarysynctoken marker.\n".utf8).write(
                     to: libRoot.appendingPathComponent("late-summary.md"),
                     options: .atomic
@@ -871,14 +854,14 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
                     forceFullSync: false
                 )
                 let pending = await coordinator.hasPendingWork(for: library.id)
-                sawPendingDuringSummary.set(pending)
+                sawPendingDuringSummary.withLock { $0 = pending }
             }
         )
 
         let summary = try await coordinator.rebuild(libraries: [library])
 
-        XCTAssertTrue(sawPendingDuringSummary.value, "Late sync should have queued during summary refresh suspension.")
-        XCTAssertEqual(rebuildPassCount.value, 1, "Normal late sync during summary refresh must drain incrementally without an unnecessary full rescan.")
+        XCTAssertTrue(sawPendingDuringSummary.withLock { $0 }, "Late sync should have queued during summary refresh suspension.")
+        XCTAssertEqual(rebuildPassCount.withLock { $0 }, 1, "Normal late sync during summary refresh must drain incrementally without an unnecessary full rescan.")
         let pendingAfter = await coordinator.hasPendingWork()
         XCTAssertFalse(pendingAfter, "Coordinator must drain late syncs arriving during summary refresh before returning.")
         XCTAssertEqual(summary.totalIndexedDocuments, 4)
@@ -911,19 +894,19 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let libB = LibraryRecord(displayName: "B", rootPath: rootB.path)
         let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
 
-        let rebuildPassCount = LockedInt()
-        let injectedPostScan = LockedOnce()
-        let injectedRebuildDuringSummary = LockedOnce()
-        let secondaryTaskBox = LockedBox<Task<SearchRebuildSummary, Error>>()
+        let rebuildPassCount = Mutex(0)
+        let injectedPostScan = Mutex(false)
+        let injectedRebuildDuringSummary = Mutex(false)
+        let secondaryTaskBox = Mutex<Task<SearchRebuildSummary, Error>?>(nil)
 
         let midDocID = DocumentID(libraryID: libA.id, relativePath: "mid-a.md")
 
         await coordinator.setHooks(
             onRebuildDidStart: {
-                rebuildPassCount.increment()
+                rebuildPassCount.withLock { $0 += 1 }
             },
             onRebuildDidScanDisk: {
-                guard injectedPostScan.take() else { return }
+                guard injectedPostScan.withLock({ guard !$0 else { return false }; $0 = true; return true }) else { return }
                 try? Data("# Mid A\n\nTriggers phase-2 summary refresh.\n".utf8).write(
                     to: rootA.appendingPathComponent("mid-a.md"),
                     options: .atomic
@@ -935,21 +918,21 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
                 )
             },
             onRebuildDidRefreshSummary: {
-                guard injectedRebuildDuringSummary.take() else { return }
+                guard injectedRebuildDuringSummary.withLock({ guard !$0 else { return false }; $0 = true; return true }) else { return }
                 let secondary = Task {
                     try await coordinator.rebuild(libraries: [libA, libB])
                 }
-                secondaryTaskBox.set(secondary)
+                secondaryTaskBox.withLock { $0 = secondary }
                 // Wait deterministically until secondary has registered in `pendingRebuildRequests` before hook returns.
                 await Self.waitForQueuedRebuild(on: coordinator)
             }
         )
 
         let summary1 = try await coordinator.rebuild(libraries: [libA])
-        let secondaryTask = try XCTUnwrap(secondaryTaskBox.value)
+        let secondaryTask = try XCTUnwrap(secondaryTaskBox.withLock { $0 })
         let summary2 = try await secondaryTask.value
 
-        XCTAssertEqual(rebuildPassCount.value, 2, "Coalesced rebuild arriving during summary refresh must execute a follow-up rebuild pass.")
+        XCTAssertEqual(rebuildPassCount.withLock { $0 }, 2, "Coalesced rebuild arriving during summary refresh must execute a follow-up rebuild pass.")
         XCTAssertEqual(summary1, summary2)
         XCTAssertEqual(summary2.totalIndexedDocuments, 3)
         XCTAssertEqual(Set(summary2.librarySummaries.map(\.libraryID)), [libA.id, libB.id])
@@ -1027,9 +1010,9 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         XCTAssertFalse(onSyncedCalled)
 
         // Also verify a late enqueueSync arriving during an active rebuild after removal stays tombstoned.
-        let injectedAfterRemoval = LockedOnce()
+        let injectedAfterRemoval = Mutex(false)
         await coordinator.setHooks(onRebuildDidScanDisk: {
-            guard injectedAfterRemoval.take() else { return }
+            guard injectedAfterRemoval.withLock({ guard !$0 else { return false }; $0 = true; return true }) else { return }
             try? await coordinator.enqueueSync(for: libB, reconciliation: nil, forceFullSync: true)
         })
         let summary = try await coordinator.rebuild(libraries: [libA])
@@ -1094,69 +1077,5 @@ private actor AsyncSignal {
             }
             waiters.append(continuation)
         }
-    }
-}
-
-private final class LockedOnce: @unchecked Sendable {
-    private let lock = NSLock()
-    private var taken = false
-
-    func take() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        if taken { return false }
-        taken = true
-        return true
-    }
-}
-
-private final class LockedBool: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage = false
-
-    func set(_ newValue: Bool) {
-        lock.lock()
-        storage = newValue
-        lock.unlock()
-    }
-
-    var value: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return storage
-    }
-}
-
-private final class LockedInt: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage = 0
-
-    func increment() {
-        lock.lock()
-        storage += 1
-        lock.unlock()
-    }
-
-    var value: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return storage
-    }
-}
-
-private final class LockedBox<Value>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: Value?
-
-    func set(_ newValue: Value) {
-        lock.lock()
-        storage = newValue
-        lock.unlock()
-    }
-
-    var value: Value? {
-        lock.lock()
-        defer { lock.unlock() }
-        return storage
     }
 }

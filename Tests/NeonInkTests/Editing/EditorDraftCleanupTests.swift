@@ -6,19 +6,8 @@ import XCTest
 final class EditorDraftCleanupTests: XCTestCase {
     // MARK: - Helpers
 
-    private func makeTempWorkspace(prefix: String = "EditorDraftCleanupTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    private func canonicalHash(for seed: String) -> String {
-        DocumentRevisionHasher.sha256Hex(data: Data(seed.utf8))
-    }
-
     private func canonicalSlotFileName(libraryID: UUID, seed: String) -> String {
-        "\(libraryID.uuidString.lowercased()).\(canonicalHash(for: seed)).draft.json"
+        "\(libraryID.uuidString.lowercased()).\(sha256(seed)).draft.json"
     }
 
     private func pathExistsIgnoringSymlinkTarget(_ url: URL) -> Bool {
@@ -60,7 +49,7 @@ final class EditorDraftCleanupTests: XCTestCase {
 
         let lowerUUID = libID.uuidString.lowercased()
         let upperUUID = libID.uuidString.uppercased()
-        let validHash = canonicalHash(for: "valid")
+        let validHash = sha256("valid")
         let upperHash = validHash.uppercased()
         let shortHash = String(validHash.dropLast())
         let longHash = validHash + "a"
@@ -95,7 +84,7 @@ final class EditorDraftCleanupTests: XCTestCase {
     // MARK: - 2. Confirmed Removal: Corrupt/Oversized Slots, Malformed Names & Retained Libraries
 
     func testPurgeLibraryCleansValidCorruptAndOversizedCanonicalSlotsWithoutTouchingMalformedOrRetainedFiles() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftPurgeConfirmed")
+        let workspace = try makeTempDirectory(prefix: "DraftPurgeConfirmed")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -164,7 +153,7 @@ final class EditorDraftCleanupTests: XCTestCase {
 
         // Seed malformed same-prefix filenames, temp files, unrecognized files, and same-prefix dirs.
         let lowerRemoved = libRemoved.uuidString.lowercased()
-        let validHash = canonicalHash(for: "malformed-seed")
+        let validHash = sha256("malformed-seed")
         let preservedFiles: [(URL, Data)] = [
             (draftsDir.appendingPathComponent("\(lowerRemoved).short.draft.json"), Data("short".utf8)),
             (draftsDir.appendingPathComponent("\(lowerRemoved).\(validHash.uppercased()).draft.json"), Data("upper".utf8)),
@@ -212,7 +201,7 @@ final class EditorDraftCleanupTests: XCTestCase {
     // MARK: - 3. Version Floor Preservation for Delayed Writes (Warm & Cold)
 
     func testPurgeAndPrunePreserveVersionFloorsAcrossWarmAndColdStores() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftCleanupVersionFloors")
+        let workspace = try makeTempDirectory(prefix: "DraftCleanupVersionFloors")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -301,7 +290,7 @@ final class EditorDraftCleanupTests: XCTestCase {
     // MARK: - 4. Authoritative Prune Bounded Work & Retained Private Draft Isolation
 
     func testPruneLibrariesSkipsRetainedPrivateDraftsBeforeAnyReadOrBodyDecode() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftPruneBoundedWork")
+        let workspace = try makeTempDirectory(prefix: "DraftPruneBoundedWork")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -416,7 +405,7 @@ final class EditorDraftCleanupTests: XCTestCase {
     // MARK: - 5. Symlinked Drafts Directory & Non-Directory Rejection (No Traversal)
 
     func testCleanupRejectsSymlinkedOrNonDirectoryDraftsPathWithoutTraversal() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftCleanupUnsafeDir")
+        let workspace = try makeTempDirectory(prefix: "DraftCleanupUnsafeDir")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
@@ -476,7 +465,7 @@ final class EditorDraftCleanupTests: XCTestCase {
     // MARK: - 6. Canonical Symlink & Directory Slots Inside Real Drafts Dir
 
     func testCleanupLeavesCanonicalSymlinkAndDirectorySlotsUntouchedWhileCleaningRegularSiblingsAndSurfacingError() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftCleanupUnsafeSlots")
+        let workspace = try makeTempDirectory(prefix: "DraftCleanupUnsafeSlots")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -574,7 +563,7 @@ final class EditorDraftCleanupTests: XCTestCase {
     // MARK: - 7. Genuine I/O Error Surfacing & Task Cancellation
 
     func testCleanupSurfacesPermissionErrorsAndHonorsTaskCancellation() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftCleanupErrorsAndCancel")
+        let workspace = try makeTempDirectory(prefix: "DraftCleanupErrorsAndCancel")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
@@ -650,7 +639,7 @@ final class EditorDraftCleanupTests: XCTestCase {
     // MARK: - 8. Cleanup Recovers Pending Cycle Journals & Syncs Directory
 
     func testPruneLibrariesRecoversPendingCycleJournalForRetainedLibraryBeforeCleanup() async throws {
-        let workspace = try makeTempWorkspace(prefix: "DraftCleanupCycleRecovery")
+        let workspace = try makeTempDirectory(prefix: "DraftCleanupCycleRecovery")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)

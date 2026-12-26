@@ -20,7 +20,6 @@ public struct BacklinksPanelView: View {
     private let targetDocumentID: DocumentID?
     private let targetDocumentTitle: String?
     private let state: BacklinksPanelState
-    private let selectedSourceDocumentID: DocumentID?
     private let location: (DocumentID) -> String
     private let colors: ThemePaletteColors
     private let onOpenBacklink: (BacklinkRowItem) -> Void
@@ -37,7 +36,6 @@ public struct BacklinksPanelView: View {
         targetDocumentID: DocumentID?,
         targetDocumentTitle: String? = nil,
         state: BacklinksPanelState,
-        selectedSourceDocumentID: DocumentID? = nil,
         location: @escaping (DocumentID) -> String = { $0.directoryPath },
         colors: ThemePaletteColors,
         onOpenBacklink: @escaping (BacklinkRowItem) -> Void,
@@ -46,7 +44,6 @@ public struct BacklinksPanelView: View {
         self.targetDocumentID = targetDocumentID
         self.targetDocumentTitle = targetDocumentTitle
         self.state = state
-        self.selectedSourceDocumentID = selectedSourceDocumentID
         self.location = location
         self.colors = colors
         self.onOpenBacklink = onOpenBacklink
@@ -86,7 +83,6 @@ public struct BacklinksPanelView: View {
 
     public var body: some View {
         let mentions = flattenedMentions
-        let groups = sourceGroups
         let selectedIndex = mentions.firstIndex { $0.id == navigation.selectedID } ?? 0
 
         VStack(alignment: .leading, spacing: 0) {
@@ -109,7 +105,7 @@ public struct BacklinksPanelView: View {
                     .frame(maxHeight: allItems.isEmpty ? .infinity : nil)
             }
             if indexingProgress == nil || !allItems.isEmpty {
-                contentArea(groups: groups, flattenedMentions: mentions)
+                contentArea(flattenedMentions: mentions)
             }
         }
         .background(colors.sidebarBackground.swiftUIColor)
@@ -220,7 +216,7 @@ public struct BacklinksPanelView: View {
     // MARK: - Content
 
     @ViewBuilder
-    private func contentArea(groups: [BacklinkSourceGroup], flattenedMentions: [BacklinkRowItem]) -> some View {
+    private func contentArea(flattenedMentions: [BacklinkRowItem]) -> some View {
         switch state {
         case .noDocumentSelected:
             M2EmptyStateView(
@@ -274,7 +270,7 @@ public struct BacklinksPanelView: View {
                     colors: colors,
                     maxMessageWidth: 195
                 )
-            } else if groups.isEmpty {
+            } else if flattenedMentions.isEmpty {
                 M2EmptyStateView(
                     systemImage: "line.3.horizontal.decrease.circle",
                     title: "No matching backlinks",

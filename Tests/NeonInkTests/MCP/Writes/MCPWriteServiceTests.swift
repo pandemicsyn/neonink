@@ -6,11 +6,6 @@ import XCTest
 final class MCPWriteServiceTests: XCTestCase {
     // MARK: - Fixtures & Helpers
 
-    private enum TestAuthError: Error, Equatable {
-        case revoked
-        case readOnly
-    }
-
     private enum TestResolverError: Error, Equatable {
         case sectionNotFound(String)
         case ambiguousSection(String)
@@ -65,10 +60,6 @@ final class MCPWriteServiceTests: XCTestCase {
 
     private func writeUTF8(_ text: String, relativePath: String, in root: URL? = nil) throws -> URL {
         try writeBytes(Data(text.utf8), relativePath: relativePath, in: root)
-    }
-
-    private func sha256(_ data: Data) -> String {
-        DocumentRevisionHasher.sha256Hex(data: data)
     }
 
     /// Real UTF-8 byte-range Markdown section fixture resolver (ATX headings outside fenced code blocks).
@@ -177,11 +168,6 @@ final class MCPWriteServiceTests: XCTestCase {
         return result
     }
 
-    private func listAllEntries(in root: URL) throws -> [String] {
-        let canonical = LibraryFileSystem.canonicalDirectoryURL(for: root)
-        return try FileManager.default.subpathsOfDirectory(atPath: canonical.path).sorted()
-    }
-
     // MARK: - Public Signature & Contract Tests
 
     func testExactEightParameterPublicSignatureCompilesAndRuns() throws {
@@ -218,7 +204,7 @@ final class MCPWriteServiceTests: XCTestCase {
         XCTAssertEqual(result.revision.count, 64)
         XCTAssertEqual(result.revision, result.revision.lowercased())
         // Preview must not create any files or directories
-        XCTAssertEqual(try listAllEntries(in: libraryRoot), [])
+        XCTAssertEqual(try allEntries(in: libraryRoot), [])
     }
 
     func testCreateMarkdownAndHTMLAndNoClobberConflictWithFreshRevision() throws {
@@ -240,7 +226,7 @@ final class MCPWriteServiceTests: XCTestCase {
         XCTAssertTrue(mdResult.applied)
         XCTAssertEqual(mdResult.operation, .create)
         XCTAssertNil(mdResult.previousRevision)
-        XCTAssertEqual(mdResult.revision, sha256(Data(mdContent.utf8)))
+        XCTAssertEqual(mdResult.revision, DocumentRevisionHasher.sha256Hex(data: Data(mdContent.utf8)))
         XCTAssertTrue(mdResult.diff.unifiedDiff.contains("--- /dev/null"))
         XCTAssertTrue(mdResult.diff.unifiedDiff.contains("+++ b/plans/v1/migration.md"))
 
@@ -291,20 +277,20 @@ final class MCPWriteServiceTests: XCTestCase {
         )
         XCTAssertEqual(htmlResult.format, .html)
         XCTAssertEqual(htmlResult.operation, .create)
-        XCTAssertEqual(htmlResult.revision, sha256(Data(htmlContent.utf8)))
+        XCTAssertEqual(htmlResult.revision, DocumentRevisionHasher.sha256Hex(data: Data(htmlContent.utf8)))
         XCTAssertEqual(
             try Data(contentsOf: libraryRoot.appendingPathComponent("reports/bench.html")),
             Data(htmlContent.utf8)
         )
 
         // Verify zero lock or metadata files were placed inside the user library
-        let libraryEntries = try listAllEntries(in: libraryRoot)
+        let libraryEntries = try allEntries(in: libraryRoot)
         XCTAssertEqual(
             libraryEntries,
             ["plans", "plans/v1", "plans/v1/migration.md", "reports", "reports/bench.html"]
         )
         // Lock files live outside library under stateURL's MCP/locks directory
-        let lockDir = MCPWriteService.lockDirectoryURL(stateURL: stateURL)
+        let lockDir = DocumentWriteLockDirectory.lockDirectoryURL(stateURL: stateURL)
         let lockFiles = try FileManager.default.contentsOfDirectory(atPath: lockDir.path)
         XCTAssertFalse(lockFiles.isEmpty)
         XCTAssertTrue(lockFiles.allSatisfy { $0.hasSuffix(".lock") })
@@ -313,9 +299,9 @@ final class MCPWriteServiceTests: XCTestCase {
     func testWriteContractInvalidCombinations() throws {
         let lib = library!
         let mdURL = try writeUTF8("# Title\n\n## Intro\n\nBody.\n", relativePath: "doc.md")
-        let mdRev = sha256(try Data(contentsOf: mdURL))
+        let mdRev = DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: mdURL))
         let htmlURL = try writeUTF8("<html><body>Hi</body></html>\n", relativePath: "report.html")
-        let htmlRev = sha256(try Data(contentsOf: htmlURL))
+        let htmlRev = DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: htmlURL))
 
         // 1. Create (nil revision) with sectionID -> invalidOperation
         XCTAssertThrowsError(
@@ -437,7 +423,7 @@ final class MCPWriteServiceTests: XCTestCase {
         let original = "# Plan\n\n## Rollout\n\nStep 1.\n\n## Metrics\n\nLatency.\n"
         let fileURL = try writeUTF8(original, relativePath: "plan.md")
         let initialData = try Data(contentsOf: fileURL)
-        let initialRev = sha256(initialData)
+        let initialRev = DocumentRevisionHasher.sha256Hex(data: initialData)
         let initialIdentity = LibraryFileSystem.fileIdentity(of: fileURL)
 
         let previewResult = try MCPWriteService.apply(
@@ -465,7 +451,7 @@ final class MCPWriteServiceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fileURL), initialData)
         XCTAssertEqual(LibraryFileSystem.fileIdentity(of: fileURL), initialIdentity)
         // Preview must not create lock files either
-        let lockDir = MCPWriteService.lockDirectoryURL(stateURL: stateURL)
+        let lockDir = DocumentWriteLockDirectory.lockDirectoryURL(stateURL: stateURL)
         XCTAssertFalse(FileManager.default.fileExists(atPath: lockDir.path))
     }
 
@@ -516,7 +502,7 @@ final class MCPWriteServiceTests: XCTestCase {
         fullOriginal.append(suffixBytes)
 
         let fileURL = try writeBytes(fullOriginal, relativePath: "complex.md")
-        let rev = sha256(fullOriginal)
+        let rev = DocumentRevisionHasher.sha256Hex(data: fullOriginal)
         let targetRange = prefixBytes.count..<(prefixBytes.count + middleSection.count)
 
         // Caller sends LF-only content WITHOUT a trailing newline!
@@ -535,7 +521,7 @@ final class MCPWriteServiceTests: XCTestCase {
         )
 
         let written = try Data(contentsOf: fileURL)
-        XCTAssertEqual(result.revision, sha256(written))
+        XCTAssertEqual(result.revision, DocumentRevisionHasher.sha256Hex(data: written))
 
         // Exact prefix and suffix must be preserved bit-for-bit!
         XCTAssertEqual(written.prefix(prefixBytes.count), prefixBytes)
@@ -551,7 +537,7 @@ final class MCPWriteServiceTests: XCTestCase {
         let lib = library!
         let original = "# Guide\n\n## Alpha\nOld A\n\n## Beta\nOld B\n"
         let fileURL = try writeUTF8(original, relativePath: "guide.md")
-        let rev = sha256(Data(original.utf8))
+        let rev = DocumentRevisionHasher.sha256Hex(data: Data(original.utf8))
 
         let result = try MCPWriteService.apply(
             library: lib,
@@ -568,7 +554,7 @@ final class MCPWriteServiceTests: XCTestCase {
         let written = try String(contentsOf: fileURL, encoding: .utf8)
         XCTAssertEqual(written, "# Guide\n\n## Alpha\nNew A\n\n## Beta\nOld B\n")
         XCTAssertFalse(written.contains("\r"))
-        XCTAssertEqual(result.revision, sha256(Data(written.utf8)))
+        XCTAssertEqual(result.revision, DocumentRevisionHasher.sha256Hex(data: Data(written.utf8)))
     }
 
     func testHTMLReplacementPreservesCRLFLineEndingsAndBOM() throws {
@@ -576,7 +562,7 @@ final class MCPWriteServiceTests: XCTestCase {
         var original = Data([0xEF, 0xBB, 0xBF])
         original.append(Data("<!doctype html>\r\n<html>\r\n<body>Old</body>\r\n</html>\r\n".utf8))
         let fileURL = try writeBytes(original, relativePath: "report.html")
-        let rev = sha256(original)
+        let rev = DocumentRevisionHasher.sha256Hex(data: original)
 
         let result = try MCPWriteService.apply(
             library: lib,
@@ -594,7 +580,7 @@ final class MCPWriteServiceTests: XCTestCase {
         var expected = Data([0xEF, 0xBB, 0xBF])
         expected.append(Data("<!doctype html>\r\n<html>\r\n<body>New Report</body>\r\n</html>\r\n".utf8))
         XCTAssertEqual(written, expected)
-        XCTAssertEqual(result.revision, sha256(expected))
+        XCTAssertEqual(result.revision, DocumentRevisionHasher.sha256Hex(data: expected))
         XCTAssertEqual(result.operation, .replaceDocument)
     }
 
@@ -602,7 +588,7 @@ final class MCPWriteServiceTests: XCTestCase {
         let lib = library!
         let fileURL = try writeUTF8("<html><body>v1</body></html>\n", relativePath: "secure.html")
         XCTAssertEqual(Darwin.chmod(fileURL.path, 0o600), 0)
-        let rev = sha256(try Data(contentsOf: fileURL))
+        let rev = DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: fileURL))
 
         _ = try MCPWriteService.apply(
             library: lib,
@@ -620,7 +606,7 @@ final class MCPWriteServiceTests: XCTestCase {
         XCTAssertEqual(Darwin.lstat(fileURL.path, &st), 0)
         XCTAssertEqual(st.st_mode & 0o777, 0o600)
 
-        let entries = try listAllEntries(in: libraryRoot)
+        let entries = try allEntries(in: libraryRoot)
         XCTAssertEqual(entries, ["secure.html"])
     }
 
@@ -628,7 +614,7 @@ final class MCPWriteServiceTests: XCTestCase {
         let lib = library!
         let content = "<html><body>Same</body></html>\n"
         let fileURL = try writeUTF8(content, relativePath: "same.html")
-        let rev = sha256(Data(content.utf8))
+        let rev = DocumentRevisionHasher.sha256Hex(data: Data(content.utf8))
         let beforeIdentity = LibraryFileSystem.fileIdentity(of: fileURL)
 
         let result = try MCPWriteService.apply(
@@ -656,7 +642,7 @@ final class MCPWriteServiceTests: XCTestCase {
         let lib = library!
         let doc = "# Doc\n\n## Notes\nFirst.\n\n## Notes\nSecond.\n"
         let url = try writeUTF8(doc, relativePath: "ambig.md")
-        let rev = sha256(try Data(contentsOf: url))
+        let rev = DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: url))
 
         XCTAssertThrowsError(
             try MCPWriteService.apply(
@@ -681,7 +667,7 @@ final class MCPWriteServiceTests: XCTestCase {
         let doc = "# Hi 🚀\r\nBody\r\n"
         let data = Data(doc.utf8)
         _ = try writeBytes(data, relativePath: "bounds.md")
-        let rev = sha256(data)
+        let rev = DocumentRevisionHasher.sha256Hex(data: data)
 
         // Find index inside multi-byte UTF-8 sequence for 🚀
         let emojiStart = "# Hi ".utf8.count
@@ -741,7 +727,7 @@ final class MCPWriteServiceTests: XCTestCase {
         // 2. Existing file exceeds maxFileBytes
         let existingLarge = "# H\n" + String(repeating: "x", count: 120) + "\n"
         let largeURL = try writeUTF8(existingLarge, relativePath: "existing-large.md")
-        let largeRev = sha256(try Data(contentsOf: largeURL))
+        let largeRev = DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: largeURL))
         XCTAssertThrowsError(
             try MCPWriteService.apply(
                 library: lib,
@@ -765,7 +751,7 @@ final class MCPWriteServiceTests: XCTestCase {
         // 3. Resulting spliced file exceeds maxFileBytes
         let existingSmall = "# H\n" + String(repeating: "y", count: 60) + "\n## S\na\n"
         let smallURL = try writeUTF8(existingSmall, relativePath: "grows.md")
-        let smallRev = sha256(try Data(contentsOf: smallURL))
+        let smallRev = DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: smallURL))
         XCTAssertThrowsError(
             try MCPWriteService.apply(
                 library: lib,
@@ -895,9 +881,9 @@ final class MCPWriteServiceTests: XCTestCase {
     func testSymlinkEscapesInternalSymlinksDanglingSymlinksAndSpecialFilesRejected() throws {
         let lib = library!
         let outsideFile = try writeUTF8("<html><body>Secret</body></html>\n", relativePath: "secret.html", in: outsideRoot)
-        let outsideRev = sha256(try Data(contentsOf: outsideFile))
+        let outsideRev = DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: outsideFile))
         let insideFile = try writeUTF8("<html><body>Inside</body></html>\n", relativePath: "real.html")
-        let insideRev = sha256(try Data(contentsOf: insideFile))
+        let insideRev = DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: insideFile))
 
         // 1. Leaf symlink escaping outside library (edit & preview)
         let escapeLeaf = libraryRoot.appendingPathComponent("escape.html")
@@ -1175,7 +1161,7 @@ final class MCPWriteServiceTests: XCTestCase {
         """
         let written = try String(contentsOf: fileURL, encoding: .utf8)
         XCTAssertEqual(written, expected)
-        XCTAssertEqual(writeResult.revision, sha256(Data(expected.utf8)))
+        XCTAssertEqual(writeResult.revision, DocumentRevisionHasher.sha256Hex(data: Data(expected.utf8)))
 
         let updatedOutline = try MCPReadService.outline(library: lib, path: "reports/metrics.md")
         XCTAssertEqual(updatedOutline.sections.map(\.title), ["Benchmark Report", "Metrics", "Notes"])
@@ -1244,7 +1230,7 @@ final class MCPWriteServiceTests: XCTestCase {
         """
         let written = try String(contentsOf: fileURL, encoding: .utf8)
         XCTAssertEqual(written, expected)
-        XCTAssertEqual(writeResult.revision, sha256(Data(expected.utf8)))
+        XCTAssertEqual(writeResult.revision, DocumentRevisionHasher.sha256Hex(data: Data(expected.utf8)))
 
         let updatedOutline = try MCPReadService.outline(library: lib, path: "plans/rollout.md")
         XCTAssertEqual(updatedOutline.sections.map(\.title), ["Rollout", "Checklist", "Sign-off"])
@@ -1329,7 +1315,7 @@ final class MCPWriteServiceTests: XCTestCase {
         """
         let written = try String(contentsOf: fileURL, encoding: .utf8)
         XCTAssertEqual(written, expected)
-        XCTAssertEqual(writeResult.revision, sha256(Data(expected.utf8)))
+        XCTAssertEqual(writeResult.revision, DocumentRevisionHasher.sha256Hex(data: Data(expected.utf8)))
 
         let updatedOutline = try MCPReadService.outline(library: lib, path: "ops/diagnostics.md")
         XCTAssertEqual(updatedOutline.sections.map(\.title), ["Diagnostics", "Snippets", "Appendix"])
@@ -1384,7 +1370,7 @@ final class MCPWriteServiceTests: XCTestCase {
 
         let writtenData = try Data(contentsOf: fileURL)
         XCTAssertEqual(writtenData, expectedData)
-        XCTAssertEqual(writeResult.revision, sha256(expectedData))
+        XCTAssertEqual(writeResult.revision, DocumentRevisionHasher.sha256Hex(data: expectedData))
 
         let updatedOutline = try MCPReadService.outline(library: lib, path: "plans/frontmatter.md")
         XCTAssertEqual(updatedOutline.sections.map(\.title), ["Overview", "Risks"])
@@ -1436,7 +1422,7 @@ final class MCPWriteServiceTests: XCTestCase {
         let flowWritten = try Data(contentsOf: flowURL)
         XCTAssertEqual(flowWritten, flowExpected)
         XCTAssertEqual(flowWritten.prefix(flowFrontmatter.utf8.count), Data(flowFrontmatter.utf8))
-        XCTAssertEqual(flowWrite.revision, sha256(flowExpected))
+        XCTAssertEqual(flowWrite.revision, DocumentRevisionHasher.sha256Hex(data: flowExpected))
 
         // Case 2: `$schema` and `@context` keys in CRLF frontmatter with UTF-8 BOM
         let bom = Data([0xEF, 0xBB, 0xBF])
@@ -1477,6 +1463,6 @@ final class MCPWriteServiceTests: XCTestCase {
             schemaWritten.prefix(bom.count + schemaFrontmatter.utf8.count),
             bom + Data(schemaFrontmatter.utf8)
         )
-        XCTAssertEqual(schemaWrite.revision, sha256(schemaExpected))
+        XCTAssertEqual(schemaWrite.revision, DocumentRevisionHasher.sha256Hex(data: schemaExpected))
     }
 }

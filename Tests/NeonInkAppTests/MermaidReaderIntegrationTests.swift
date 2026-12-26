@@ -6,7 +6,7 @@ import NeonInkCore
 import XCTest
 
 @MainActor
-final class MermaidReaderIntegrationTests: XCTestCase {
+final class MermaidReaderIntegrationTests: XCTestCase, BoolWaitUntilTestSupport {
     func testFlushCancelsBothDeferredPositionReports() async throws {
         var reports = 0
         let (_, _, rendered, coordinator, scroll) = try await openReader(
@@ -99,20 +99,6 @@ final class MermaidReaderIntegrationTests: XCTestCase {
         )
     }
 
-    private func renderMarkdown(
-        _ md: String,
-        in root: URL,
-        theme: ResolvedThemeSnapshot,
-        width: CGFloat = 680
-    ) async throws -> (LoadedDocument, RenderedMarkdownDocument) {
-        try Data(md.utf8).write(to: root.appendingPathComponent("note.md"), options: .atomic)
-        let lib = LibraryRecord(displayName: "MermaidLib", rootPath: root.path)
-        let loaded = try DocumentLoader.load(documentID: DocumentID(libraryID: lib.id, relativePath: "note.md"), in: lib)
-        let parsed = try XCTUnwrap(loaded.parsedDocument)
-        let rendered = await MarkdownDocumentRenderer.render(document: parsed, outline: loaded.outline, snapshot: theme, contentWidth: width)
-        return (loaded, rendered)
-    }
-
     private func makeView(
         loaded: LoadedDocument,
         rendered: RenderedMarkdownDocument?,
@@ -167,23 +153,6 @@ final class MermaidReaderIntegrationTests: XCTestCase {
         return (root, loaded, rendered, coordinator, scrollView)
     }
 
-    private func makeSnapshot(width: Int, height: Int, scale: CGFloat = 2.0) throws -> MermaidSnapshot {
-        let pxW = max(1, Int((CGFloat(width) * scale).rounded()))
-        let pxH = max(1, Int((CGFloat(height) * scale).rounded()))
-        var bytes = [UInt8](repeating: 220, count: pxW * pxH * 4)
-        let ctx = try XCTUnwrap(CGContext(
-            data: &bytes,
-            width: pxW,
-            height: pxH,
-            bitsPerComponent: 8,
-            bytesPerRow: pxW * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        let cgImage = try XCTUnwrap(ctx.makeImage())
-        return try XCTUnwrap(MermaidSnapshot(cgImage: cgImage, intrinsicSize: CGSize(width: width, height: height), scale: scale))
-    }
-
     private func makeKeyEvent(keyCode: UInt16, characters: String, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
         try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown,
@@ -197,15 +166,6 @@ final class MermaidReaderIntegrationTests: XCTestCase {
             isARepeat: false,
             keyCode: keyCode
         ))
-    }
-
-    private func waitUntil(_ condition: @MainActor () async -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(3.0)
-        while Date() < deadline {
-            if await condition() { return true }
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
-        return await condition()
     }
 
     func testReaderSnapshotsStayWithTheSelectedStateDirectory() async throws {

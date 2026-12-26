@@ -1291,11 +1291,6 @@ public enum MCPAllowedFormats: Sendable {
 }
 
 public enum MCPArgumentValidator {
-    /// Checks whether `value` is a lowercase 64-character hexadecimal SHA-256 digest.
-    public static func isValidRevision(_ value: String) -> Bool {
-        DocumentRevisionHasher.isValidRevision(value)
-    }
-
     public static func validateAllowedKeys(
         _ arguments: [String: MCPJSONValue],
         allowed: Set<String>
@@ -1341,7 +1336,7 @@ public enum MCPArgumentValidator {
         guard let raw = arguments[key] else {
             throw MCPArgumentValidationError("Missing required argument '\(key)'.")
         }
-        guard case .string(let value) = raw, isValidRevision(value) else {
+        guard case .string(let value) = raw, DocumentRevisionHasher.isValidRevision(value) else {
             throw MCPArgumentValidationError(
                 "Argument '\(key)' must be a lowercase 64-character SHA-256 hex digest."
             )
@@ -1356,7 +1351,7 @@ public enum MCPArgumentValidator {
         guard let raw = arguments[key], raw != .null else {
             return nil
         }
-        guard case .string(let value) = raw, isValidRevision(value) else {
+        guard case .string(let value) = raw, DocumentRevisionHasher.isValidRevision(value) else {
             throw MCPArgumentValidationError(
                 "Argument '\(key)' must be a lowercase 64-character SHA-256 hex digest."
             )
@@ -1557,17 +1552,7 @@ public enum MCPArgumentValidator {
         default defaultValue: Int,
         range: ClosedRange<Int>
     ) throws -> Int {
-        guard let raw = arguments[key], raw != .null else {
-            return defaultValue
-        }
-        guard case .int(let int64Value) = raw,
-              let intValue = Int(exactly: int64Value),
-              range.contains(intValue) else {
-            throw MCPArgumentValidationError(
-                "Argument '\(key)' must be an integer between \(range.lowerBound) and \(range.upperBound)."
-            )
-        }
-        return intValue
+        try optionalNilableBoundedInt(key, in: arguments, range: range) ?? defaultValue
     }
 
     public static func optionalNilableBoundedInt(

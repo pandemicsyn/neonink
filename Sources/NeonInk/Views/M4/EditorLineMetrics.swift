@@ -158,7 +158,7 @@ final class EditorLineIndexCache {
     }
 
     func applyEdit(to previous: String, range: NSRange, replacement: String, result: String) {
-        guard let cachedText, let cachedIndex, Self.sharesContiguousUTF8Buffer(cachedText, previous) else { return }
+        guard let cachedText, let cachedIndex, EditorTextComparison.isFastSameString(cachedText, previous) else { return }
         self.cachedIndex = EditorLineIndex(updating: cachedIndex, range: range, replacement: replacement)
         self.cachedText = result
         cachedSelection = nil
@@ -167,7 +167,7 @@ final class EditorLineIndexCache {
 
     func lineIndex(for text: String) -> EditorLineIndex {
         if let cachedText, let cachedIndex {
-            if Self.sharesContiguousUTF8Buffer(cachedText, text) {
+            if EditorTextComparison.isFastSameString(cachedText, text) {
                 return cachedIndex
             }
             if cachedText.utf8.count == text.utf8.count,
@@ -186,13 +186,5 @@ final class EditorLineIndexCache {
         cachedSelection = nil
         cachedMetrics = nil
         return index
-    }
-
-    private static func sharesContiguousUTF8Buffer(_ lhs: String, _ rhs: String) -> Bool {
-        lhs.utf8.withContiguousStorageIfAvailable { lhsBuf in
-            rhs.utf8.withContiguousStorageIfAvailable { rhsBuf in
-                lhsBuf.baseAddress == rhsBuf.baseAddress && lhsBuf.count == rhsBuf.count
-            } ?? false
-        } ?? false
     }
 }

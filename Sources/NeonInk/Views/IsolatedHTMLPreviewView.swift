@@ -177,11 +177,15 @@ struct IsolatedHTMLPreviewView: View {
         .accessibilityHint("Inspect the HTML file safely in source view")
     }
 
-    private var retryPreviewButton: some View {
-        Button {
-            retryNonce &+= 1
-        } label: {
-            Label("Retry", systemImage: "arrow.clockwise")
+    private func secondaryActionButton(
+        title: String,
+        systemImage: String,
+        accessibilityLabel: String,
+        accessibilityHint: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(colors.text.swiftUIColor)
                 .padding(.horizontal, 12)
@@ -197,56 +201,41 @@ struct IsolatedHTMLPreviewView: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .accessibilityLabel("Retry Isolated Preview")
-        .accessibilityHint("Attempt to compile WebKit remote-blocking rules again")
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityHint(accessibilityHint)
+    }
+
+    private var retryPreviewButton: some View {
+        secondaryActionButton(
+            title: "Retry",
+            systemImage: "arrow.clockwise",
+            accessibilityLabel: "Retry Isolated Preview",
+            accessibilityHint: "Attempt to compile WebKit remote-blocking rules again"
+        ) {
+            retryNonce &+= 1
+        }
     }
 
     private var revealInFinderButton: some View {
-        Button {
+        secondaryActionButton(
+            title: "Show in Finder",
+            systemImage: "finder",
+            accessibilityLabel: "Show in Finder",
+            accessibilityHint: "Show this HTML file in Finder without modifying it"
+        ) {
             NSWorkspace.shared.activateFileViewerSelecting([documentURL])
-        } label: {
-            Label("Show in Finder", systemImage: "finder")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(colors.text.swiftUIColor)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(colors.windowBackground.swiftUIColor)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                )
         }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .accessibilityLabel("Show in Finder")
-        .accessibilityHint("Show this HTML file in Finder without modifying it")
     }
 
     private var openInDefaultAppButton: some View {
-        Button {
+        secondaryActionButton(
+            title: "Open in Default App",
+            systemImage: "arrow.up.forward.app",
+            accessibilityLabel: "Open in Default App",
+            accessibilityHint: "Open this HTML file in its default macOS application"
+        ) {
             NSWorkspace.shared.open(documentURL)
-        } label: {
-            Label("Open in Default App", systemImage: "arrow.up.forward.app")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(colors.text.swiftUIColor)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(colors.windowBackground.swiftUIColor)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                )
         }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .accessibilityLabel("Open in Default App")
-        .accessibilityHint("Open this HTML file in its default macOS application")
     }
 }
 

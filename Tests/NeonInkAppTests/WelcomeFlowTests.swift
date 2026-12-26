@@ -36,23 +36,17 @@ final class WelcomeFlowTests: XCTestCase {
         XCTAssertEqual(launch(persistence).welcomeFlow.step, .welcome)
     }
 
-    func testSkipAndSampleCompletionSurviveRelaunchWithoutAddingLibraries() throws {
-        for skip in [true, false] {
-            let persistence = try makePersistence()
-            let store = launch(persistence)
-            if skip {
-                store.welcomeFlow.skip()
-            } else {
-                store.welcomeFlow.complete()
-            }
-            let restored = launch(persistence)
-            XCTAssertTrue(restored.libraries.isEmpty)
-            XCTAssertNil(restored.currentDocumentID)
-            restored.welcomeFlow.back()
-            XCTAssertEqual(restored.welcomeFlow.step, .folder)
-            XCTAssertFalse(restored.welcomeFlow.canGoBack)
-            XCTAssertEqual(launch(try makePersistence()).welcomeFlow.step, .welcome)
-        }
+    func testCompletionSurvivesRelaunchWithoutAddingLibraries() throws {
+        let persistence = try makePersistence()
+        let store = launch(persistence)
+        store.welcomeFlow.complete()
+        let restored = launch(persistence)
+        XCTAssertTrue(restored.libraries.isEmpty)
+        XCTAssertNil(restored.currentDocumentID)
+        restored.welcomeFlow.back()
+        XCTAssertEqual(restored.welcomeFlow.step, .folder)
+        XCTAssertFalse(restored.welcomeFlow.canGoBack)
+        XCTAssertEqual(launch(try makePersistence()).welcomeFlow.step, .welcome)
     }
 
     func testPreTourEmptyWorkspaceBypassesSetup() throws {

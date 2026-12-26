@@ -4,23 +4,6 @@ import NeonInkCore
 import XCTest
 
 final class LibraryReconciliationTests: XCTestCase {
-    private func makeTempDirectory(prefix: String = "NeonInkChangesUnit") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    private func writeBytes(_ data: Data, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: url, options: .atomic)
-        return url
-    }
-
     private func makeMetadata(
         libraryID: UUID,
         path: String,

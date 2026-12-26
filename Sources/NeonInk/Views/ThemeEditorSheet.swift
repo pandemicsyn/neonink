@@ -19,7 +19,6 @@ enum ThemeEditorMode: Identifiable {
 
 struct ThemeEditorSheet: View {
     let store: AppearanceStore
-    let mode: ThemeEditorMode
 
     @Environment(\.dismiss) private var dismiss
 
@@ -55,7 +54,6 @@ struct ThemeEditorSheet: View {
 
     init(store: AppearanceStore, mode: ThemeEditorMode) {
         self.store = store
-        self.mode = mode
 
         switch mode {
         case .createNew(let source, let useExtended):
@@ -465,48 +463,7 @@ struct ThemeEditorSheet: View {
     @ViewBuilder
     private func contrastBanner(report: ThemeContrastReport) -> some View {
         if report.hasWarnings {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                    Text("Low Contrast Warning")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Text("\(report.issues.count) \(report.issues.count == 1 ? "issue" : "issues")")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                ForEach(report.issues) { issue in
-                    HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                        Text(issue.label)
-                            .font(.caption)
-                        Spacer()
-                        Text(
-                            String(
-                                format: "%.1f:1 (recommend ≥ %.1f:1)",
-                                issue.ratio,
-                                issue.minimumRecommended
-                            )
-                        )
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.primary)
-                    }
-                }
-            }
-            .padding(10)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.orange.opacity(0.12))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.orange.opacity(0.4), lineWidth: 1)
-            )
-            .accessibilityElement(children: .combine)
+            ThemeLowContrastWarningCard(report: report)
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 Label("Contrast checks passed", systemImage: "checkmark.shield.fill")
@@ -896,5 +853,54 @@ struct ThemeEditorSheet: View {
         previewInReader = false
         store.endLivePreview()
         dismiss()
+    }
+}
+
+struct ThemeLowContrastWarningCard: View {
+    let report: ThemeContrastReport
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text("Low Contrast Warning")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("\(report.issues.count) \(report.issues.count == 1 ? "issue" : "issues")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            ForEach(report.issues) { issue in
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                    Text(issue.label)
+                        .font(.caption)
+                    Spacer()
+                    Text(
+                        String(
+                            format: "%.1f:1 (recommend ≥ %.1f:1)",
+                            issue.ratio,
+                            issue.minimumRecommended
+                        )
+                    )
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.primary)
+                }
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.orange.opacity(0.12))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.4), lineWidth: 1)
+        )
+        .accessibilityElement(children: .combine)
     }
 }

@@ -7,41 +7,6 @@ import XCTest
 final class AppStoreLibraryRemovalTests: XCTestCase {
     // MARK: - Helpers
 
-    private func makeTempDirectory(prefix: String = "NeonInkRemovalTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func directorySnapshot(at root: URL) throws -> [String: Data] {
-        var result: [String: Data] = [:]
-        let enumerator = FileManager.default.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: []
-        )
-        while let url = enumerator?.nextObject() as? URL {
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey])
-            if values.isRegularFile == true {
-                let relative = url.path.replacingOccurrences(of: root.path + "/", with: "")
-                result[relative] = try Data(contentsOf: url)
-            }
-        }
-        return result
-    }
-
     private func makeStore(
         appSupportDir: URL,
         libraries: [LibraryRecord] = [],
@@ -69,20 +34,6 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
             autoLaunchRestore: false
         )
         return (store, persistence, reviewStore)
-    }
-
-    private func flushDocumentWork(_ store: AppStore) async {
-        for _ in 0..<4 {
-            let load = store.loadTask
-            await load?.value
-            let render = store.renderTask
-            await render?.value
-            let markRead = store.markReadTask
-            await markRead?.value
-            if store.loadTask == nil || (store.loadTask == load && store.renderTask == render && store.markReadTask == markRead) {
-                break
-            }
-        }
     }
 
     // MARK: - 1. Late Refresh After Removal
@@ -504,72 +455,5 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
 
         // Reconnected folder on disk must remain strictly read-only.
         XCTAssertEqual(try directorySnapshot(at: movedRoot), movedBefore)
-    }
-}
-
-// MARK: - Deterministic Scan Barrier
-
-private final class ScanBarrier: @unchecked Sendable {
-    private let lock = NSLock()
-    private var armed = false
-    private var hasEntered = false
-    private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
-    private let release = DispatchSemaphore(value: 0)
-    private var scanCountAfterArm = 0
-
-    func arm() {
-        lock.lock()
-        armed = true
-        hasEntered = false
-        scanCountAfterArm = 0
-        lock.unlock()
-    }
-
-    func onBeforeOpenRoot() {
-        let shouldPause: Bool
-        let waitersToResume: [CheckedContinuation<Void, Never>]
-        lock.lock()
-        shouldPause = armed && scanCountAfterArm == 0
-        if armed {
-            scanCountAfterArm += 1
-        }
-        if shouldPause {
-            hasEntered = true
-            waitersToResume = enteredWaiters
-            enteredWaiters.removeAll()
-        } else {
-            waitersToResume = []
-        }
-        lock.unlock()
-
-        for waiter in waitersToResume {
-            waiter.resume()
-        }
-        if shouldPause {
-            release.wait()
-        }
-    }
-
-    var scansSinceArm: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return scanCountAfterArm
-    }
-
-    func waitUntilEntered() async {
-        await withCheckedContinuation { continuation in
-            lock.lock()
-            if hasEntered {
-                lock.unlock()
-                continuation.resume()
-                return
-            }
-            enteredWaiters.append(continuation)
-            lock.unlock()
-        }
-    }
-
-    func releasePausedScan() {
-        release.signal()
     }
 }

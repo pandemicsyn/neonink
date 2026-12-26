@@ -7,37 +7,7 @@ import WebKit
 import XCTest
 
 @MainActor
-final class HTMLPassageNativeOverlayTests: XCTestCase {
-    private func makeWorkspace(_ prefix: String) throws -> (workspace: URL, root: URL, ruleDir: URL) {
-        let raw = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: raw, withIntermediateDirectories: true)
-        let workspace = LibraryFileSystem.canonicalDirectoryURL(for: raw)
-        let root = workspace.appendingPathComponent("Reports", isDirectory: true)
-        let ruleDir = workspace.appendingPathComponent("Rules", isDirectory: true)
-        for dir in [root, ruleDir] {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
-        return (workspace, root, ruleDir)
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func waitUntil(timeout: TimeInterval = 10.0, _ condition: @MainActor () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() { return true }
-            try? await Task.sleep(nanoseconds: 25_000_000)
-        }
-        return condition()
-    }
-
+final class HTMLPassageNativeOverlayTests: XCTestCase, HTMLPassageHarnessSupport {
     private func makePreview(
         policy: HTMLPreviewJavaScriptPolicy = .enabled,
         ruleDir: URL,
@@ -64,26 +34,6 @@ final class HTMLPassageNativeOverlayTests: XCTestCase {
             bridge.handleDocumentNavigationDidFinish(documentURL: url, contentRevision: rev)
         }
         return (container, webView, preview, bridge, selection)
-    }
-
-    private func load(
-        _ url: URL,
-        root: URL,
-        revision: String,
-        preview: IsolatedHTMLPreviewController,
-        bridge: PassageHTMLWebViewBridge,
-        selection: PassageSelectionController
-    ) async {
-        bridge.handleDocumentWillLoad(documentURL: url, contentRevision: revision, retryNonce: 0)
-        preview.load(documentURL: url, libraryRootURL: root, contentRevision: revision, forceReload: false)
-        let ready = await waitUntil {
-            selection.isReady && selection.activeDocumentIdentity?.contentRevision == revision
-        }
-        XCTAssertTrue(ready)
-    }
-
-    private func nativeOverlay(in container: NSView) -> PassageHTMLHighlightOverlayView? {
-        container.subviews.compactMap { $0 as? PassageHTMLHighlightOverlayView }.first
     }
 
     // MARK: - [25.8] Pure Decoder Trust-Boundary Tests

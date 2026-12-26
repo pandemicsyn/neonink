@@ -117,6 +117,13 @@ public final class MermaidPlaceholderAttachment: NSTextAttachment {
     }
 }
 
+/// Immutable rendered Markdown snapshot passed across concurrency boundaries.
+///
+/// `@unchecked Sendable` is safe because `NSAttributedString` is not marked `Sendable` in the macOS
+/// SDK, yet every `RenderedMarkdownDocument` holds an immutable snapshot (`.empty` or an immutable
+/// `NSAttributedString(attributedString:)` copy created off-actor) whose storage and attachments
+/// are never mutated in place by readers (`MermaidReaderController` replaces attachments in the
+/// reader's own `NSTextStorage`).
 public struct RenderedMarkdownDocument: @unchecked Sendable {
     public static let empty = RenderedMarkdownDocument(
         attributedString: NSAttributedString(),
@@ -292,7 +299,7 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
         let windowLength = min(160, totalLength - offset)
         if windowLength > 0 {
             let raw = nsString.substring(with: NSRange(location: offset, length: windowLength))
-            if let snippet = firstMeaningfulLine(in: raw) {
+            if let snippet = UTF16TextUtilities.firstMeaningfulLine(in: raw) {
                 return snippet
             }
         }
@@ -301,7 +308,7 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
         let backStart = max(0, offset - 160)
         if offset > backStart {
             let rawBack = nsString.substring(with: NSRange(location: backStart, length: offset - backStart))
-            if let snippet = lastMeaningfulLine(in: rawBack) {
+            if let snippet = UTF16TextUtilities.lastMeaningfulLine(in: rawBack) {
                 return snippet
             }
         }
@@ -311,26 +318,6 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
             return String(block.plainTextSnippet.prefix(96))
         }
         return ""
-    }
-
-    private func firstMeaningfulLine(in text: String) -> String? {
-        for rawLine in text.split(whereSeparator: \.isNewline) {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                return String(trimmed.prefix(96))
-            }
-        }
-        return nil
-    }
-
-    private func lastMeaningfulLine(in text: String) -> String? {
-        for rawLine in text.split(whereSeparator: \.isNewline).reversed() {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                return String(trimmed.prefix(96))
-            }
-        }
-        return nil
     }
 
     private func findMatchingHeadingIndex(for headingPath: [String]) -> Int? {
@@ -757,10 +744,9 @@ public enum MarkdownDocumentRenderer {
         )
     }
 
-    public static func makeSourceAttributedString(
-        text: String,
-        snapshot: ResolvedThemeSnapshot
-    ) -> NSAttributedString {
+    public static func sourceAttributes(
+        for snapshot: ResolvedThemeSnapshot
+    ) -> [NSAttributedString.Key: Any] {
         let baseSize = CGFloat(snapshot.typography.fontSize)
         let lineMultiple = CGFloat(snapshot.typography.lineSpacingMultiple)
         let monoFont = NSFont.monospacedSystemFont(ofSize: max(11, baseSize * 0.9), weight: .regular)
@@ -769,12 +755,18 @@ public enum MarkdownDocumentRenderer {
         paragraphStyle.lineHeightMultiple = max(1.25, lineMultiple * 0.92)
         paragraphStyle.lineBreakMode = .byWordWrapping
 
-        let attributes: [NSAttributedString.Key: Any] = [
+        return [
             .font: monoFont,
             .foregroundColor: snapshot.colors.text.nsColor,
             .paragraphStyle: paragraphStyle
         ]
-        return NSAttributedString(string: text, attributes: attributes)
+    }
+
+    public static func makeSourceAttributedString(
+        text: String,
+        snapshot: ResolvedThemeSnapshot
+    ) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: sourceAttributes(for: snapshot))
     }
 
     // MARK: - Block Styling Helpers

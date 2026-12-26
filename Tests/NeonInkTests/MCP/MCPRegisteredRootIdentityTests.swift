@@ -5,18 +5,6 @@ import XCTest
 final class MCPRegisteredRootIdentityTests: XCTestCase {
     // MARK: - Helpers
 
-    private func makeTempDirectory(prefix: String = "MCPRegisteredRootIdentity") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    private func saveLibraries(_ libraries: [LibraryRecord], to stateURL: URL) throws {
-        let persistence = PersistenceStore(fileURL: stateURL)
-        try persistence.save(AppStateSnapshot(libraries: libraries))
-    }
-
     private func distinctVolumeUUID(from current: String) -> String {
         current == "11111111-2222-3333-4444-555555555555"
             ? "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"

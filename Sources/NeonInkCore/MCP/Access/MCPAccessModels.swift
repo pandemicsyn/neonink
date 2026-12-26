@@ -29,17 +29,6 @@ public enum MCPAccessLevel: String, Codable, Sendable, CaseIterable, Equatable, 
         case .readWrite: return "Read & Write"
         }
     }
-
-    public var summaryDescription: String {
-        switch self {
-        case .off:
-            return "Private through Neon Ink. MCP agents cannot discover, search, read, or edit this library or its comments."
-        case .readOnly:
-            return "Agents can search and read non-excluded Markdown sections, HTML files, outlines, and backlinks. They can also see explicitly shared comments with their selected quotes."
-        case .readWrite:
-            return "Agents can also reply to shared comments, create files, revise Markdown sections and HTML files, and request review with revision checks."
-        }
-    }
 }
 
 /// Fail-closed errors returned by `MCPAccessStore`.

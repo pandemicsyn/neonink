@@ -990,7 +990,6 @@ final class ReviewInspectorTests: XCTestCase {
             currentSelection: makeSelection()
         )
         let host = NSHostingView(rootView: ReviewInspectorView(colors: colors, state: state, draftSession: ReviewInspectorDraftSession()) { _ in })
-        XCTAssertTrue(host.sizingOptions.contains(.minSize))
         host.frame = NSRect(x: 0, y: 0, width: 320, height: 640)
         host.layoutSubtreeIfNeeded()
 

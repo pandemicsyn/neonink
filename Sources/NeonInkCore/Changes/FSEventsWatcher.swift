@@ -2,12 +2,12 @@
     import CoreServices
     import Darwin
     import Foundation
+    import os
 
     /// Raw macOS FSEvents notification delivered on a background serial queue.
     package struct RawFileSystemEvent: Equatable, Sendable {
         package let path: String
         package let flags: UInt32
-        let eventID: UInt64
     }
 
     struct FSEventsSource: LibraryEventSource {
@@ -189,33 +189,24 @@
         }
     }
 
-    private final class FSEventsCallbackBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var handler: (@Sendable ([RawFileSystemEvent]) -> Void)?
-        private var stopped = false
+    private final class FSEventsCallbackBox: Sendable {
+        private let handler: OSAllocatedUnfairLock<(@Sendable ([RawFileSystemEvent]) -> Void)?>
 
         init(handler: @escaping @Sendable ([RawFileSystemEvent]) -> Void) {
-            self.handler = handler
+            self.handler = OSAllocatedUnfairLock(initialState: handler)
         }
 
         var isStopped: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return stopped
+            handler.withLock { $0 == nil }
         }
 
         func deliver(_ events: [RawFileSystemEvent]) {
-            lock.lock()
-            let activeHandler = stopped ? nil : handler
-            lock.unlock()
+            let activeHandler = handler.withLock { $0 }
             activeHandler?(events)
         }
 
         func invalidate() {
-            lock.lock()
-            stopped = true
-            handler = nil
-            lock.unlock()
+            handler.withLock { $0 = nil }
         }
     }
 
@@ -225,7 +216,7 @@
         numEvents: Int,
         eventPaths: UnsafeMutableRawPointer,
         eventFlags: UnsafePointer<FSEventStreamEventFlags>,
-        eventIds: UnsafePointer<FSEventStreamEventId>
+        _: UnsafePointer<FSEventStreamEventId>
     ) in
         guard let clientCallBackInfo, numEvents > 0 else { return }
         let box = Unmanaged<FSEventsCallbackBox>.fromOpaque(clientCallBackInfo).takeUnretainedValue()
@@ -241,8 +232,7 @@
             batch.append(
                 RawFileSystemEvent(
                     path: paths[index],
-                    flags: eventFlags[index],
-                    eventID: eventIds[index]
+                    flags: eventFlags[index]
                 )
             )
         }

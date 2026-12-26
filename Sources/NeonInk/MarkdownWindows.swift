@@ -4,7 +4,6 @@ import NeonInkCore
 import NeonInkKit
 import NeonInkLinks
 import Observation
-import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor

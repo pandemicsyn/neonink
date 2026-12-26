@@ -1,5 +1,4 @@
 import Darwin
-import Foundation
 
 /// Identity of the physical placeholder, solely for tracking moves while content is absent.
 /// Never use this to infer that content is unchanged or to follow a hard link.

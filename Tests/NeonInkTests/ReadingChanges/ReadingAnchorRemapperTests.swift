@@ -1,19 +1,10 @@
-import AppKit
 import Foundation
-import MarkdownKit
 import NeonInkCore
 @testable import NeonInkRendering
 import XCTest
 
 final class ReadingAnchorRemapperTests: XCTestCase {
     // MARK: - Helpers
-
-    private func makeTempDirectory(prefix: String = "NeonInkAnchorRemapTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     private func renderMarkdown(
         _ markdown: String,
@@ -124,8 +115,8 @@ final class ReadingAnchorRemapperTests: XCTestCase {
         // 1. Remap with prior + current rendered documents
         let remappedWithPrior = ReadingAnchorRemapper.remap(
             anchor: anchor,
-            from: priorRendered,
-            to: currentRendered
+            from: .renderedMarkdown(priorRendered),
+            to: .renderedMarkdown(currentRendered)
         )
         XCTAssertEqual(remappedWithPrior.utf16Offset, expectedCurrentRange.location)
         XCTAssertEqual(remappedWithPrior.anchor.characterOffset, expectedCurrentRange.location)
@@ -137,7 +128,7 @@ final class ReadingAnchorRemapperTests: XCTestCase {
         // 2. Stateless remap (e.g. after app relaunch) also lands on the exact shifted paragraph
         let remappedStateless = ReadingAnchorRemapper.remap(
             anchor: anchor,
-            to: currentRendered
+            to: .renderedMarkdown(currentRendered)
         )
         XCTAssertEqual(remappedStateless.utf16Offset, expectedCurrentRange.location)
         XCTAssertFalse(remappedStateless.wasPassageRemoved)
@@ -542,9 +533,8 @@ final class ReadingAnchorRemapperTests: XCTestCase {
 
         let result = ReadingAnchorRemapper.remap(
             anchor: anchor,
-            fromSource: priorHTML,
-            toSource: currentHTML,
-            format: .html
+            from: priorSnapshot,
+            to: currentSnapshot
         )
 
         XCTAssertEqual(result.utf16Offset, expectedCurrent.location)

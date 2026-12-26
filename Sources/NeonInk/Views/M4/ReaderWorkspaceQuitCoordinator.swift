@@ -1,5 +1,4 @@
 import AppKit
-import Foundation
 
 /// Coordinates editor draft flushing with existing bounded MCP server and library-removal
 /// termination without altering bounded server shutdown semantics or allowing double replies.

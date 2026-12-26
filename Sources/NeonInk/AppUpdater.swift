@@ -178,13 +178,8 @@ public struct AvailableUpdateReminder: Equatable, Sendable {
     }
 }
 
-/// Controls whether Sparkle presents scheduled updates directly or hands them off
-/// to Neon Ink's quiet sidebar and menu bar reminder.
+/// Maps Sparkle's update presentation decision to Neon Ink's quiet sidebar and menu bar reminder.
 enum GentleUpdateReminderPolicy {
-    static func shouldSparkleHandleScheduledUpdate(isCriticalUpdate: Bool) -> Bool {
-        isCriticalUpdate
-    }
-
     static func nextReminder(
         handleShowingUpdate: Bool,
         version: String,

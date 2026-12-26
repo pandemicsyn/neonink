@@ -35,29 +35,6 @@ final class MCPReadSecurityTests: XCTestCase {
         XCTAssertEqual(subset.documents.map(\.path), [first])
     }
 
-    private func makeTempDirectory(prefix: String = "MCPReadSecurity") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeBytes(_ data: Data, to relativePath: String, in root: URL) throws -> URL {
-        let fileURL = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: fileURL, options: .atomic)
-        return fileURL
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        try writeBytes(Data(text.utf8), to: relativePath, in: root)
-    }
-
     private func assertNoHostPathLeak(_ error: Error, forbiddenSubstrings: [String]) {
         let description = error.localizedDescription
         for forbidden in forbiddenSubstrings where !forbidden.isEmpty {
@@ -522,7 +499,7 @@ final class MCPReadSecurityTests: XCTestCase {
             exclusions: LibraryRecord.defaultExclusions + ["secretdir"]
         )
 
-        let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+        let pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library)
         let isCaseSensitive = pinnedRoot.isCaseSensitiveVolume
         pinnedRoot.close()
 
@@ -578,16 +555,16 @@ final class MCPReadSecurityTests: XCTestCase {
 
         // 1. File descriptor moves outside root right after openat -> readRawUnderPinnedRoot fails closed
         do {
-            let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            let pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library)
             defer { pinnedRoot.close() }
             let movedOutsideDest = outside.appendingPathComponent("escaped-read.md")
-            let hooks = MCPFileAccess.TestHooks(
+            let hooks = PinnedFileAccess.TestHooks(
                 afterOpenFile: { _ in
                     try? FileManager.default.moveItem(at: moveTargetRead, to: movedOutsideDest)
                 }
             )
             XCTAssertThrowsError(
-                try MCPFileAccess.readRawUnderPinnedRoot(
+                try PinnedFileAccess.readRawUnderPinnedRoot(
                     pinnedRoot: pinnedRoot,
                     library: library,
                     path: "docs/note.md",
@@ -602,18 +579,18 @@ final class MCPReadSecurityTests: XCTestCase {
             }
         }
 
-        // 2. File descriptor moves outside root right after openat -> hashFileUnderPinnedRoot fails closed
+        // 2. File descriptor moves outside root right after openat -> inspectFileUnderPinnedRoot fails closed
         do {
-            let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            let pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library)
             defer { pinnedRoot.close() }
             let movedOutsideDest = outside.appendingPathComponent("escaped-hash.md")
-            let hooks = MCPFileAccess.TestHooks(
+            let hooks = PinnedFileAccess.TestHooks(
                 afterOpenFile: { _ in
                     try? FileManager.default.moveItem(at: moveTargetHash, to: movedOutsideDest)
                 }
             )
             XCTAssertThrowsError(
-                try MCPFileAccess.hashFileUnderPinnedRoot(
+                try PinnedFileAccess.inspectFileUnderPinnedRoot(
                     pinnedRoot: pinnedRoot,
                     library: library,
                     path: "docs/hashme.md",
@@ -626,16 +603,16 @@ final class MCPReadSecurityTests: XCTestCase {
 
         // 3. File descriptor moves into an excluded directory right after openat -> rejected as excludedPath
         do {
-            let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            let pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library)
             defer { pinnedRoot.close() }
             let excludedDest = root.appendingPathComponent("SecretDir/moving.md")
-            let hooks = MCPFileAccess.TestHooks(
+            let hooks = PinnedFileAccess.TestHooks(
                 afterOpenFile: { _ in
                     try? FileManager.default.moveItem(at: moveIntoExcluded, to: excludedDest)
                 }
             )
             XCTAssertThrowsError(
-                try MCPFileAccess.readRawUnderPinnedRoot(
+                try PinnedFileAccess.readRawUnderPinnedRoot(
                     pinnedRoot: pinnedRoot,
                     library: library,
                     path: "docs/moving.md",
@@ -651,16 +628,16 @@ final class MCPReadSecurityTests: XCTestCase {
 
         // 4. F_GETPATH failure on opened file fd fails closed in BOTH read and hash (never skips checks)
         do {
-            let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            let pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library)
             defer { pinnedRoot.close() }
             let rootFD = pinnedRoot.fd
-            let failFilePathHooks = MCPFileAccess.TestHooks(
+            let failFilePathHooks = PinnedFileAccess.TestHooks(
                 realPathForFD: { fd in
-                    fd == rootFD ? MCPFileAccess.realPathForFD(fd) : nil
+                    fd == rootFD ? DocumentPathUtilities.realPathForFD(fd) : nil
                 }
             )
             XCTAssertThrowsError(
-                try MCPFileAccess.readRawUnderPinnedRoot(
+                try PinnedFileAccess.readRawUnderPinnedRoot(
                     pinnedRoot: pinnedRoot,
                     library: library,
                     path: "docs/stable.md",
@@ -673,7 +650,7 @@ final class MCPReadSecurityTests: XCTestCase {
                 XCTAssertEqual(error as? MCPReadError, .unreadableDocument(path: "docs/stable.md"))
             }
             XCTAssertThrowsError(
-                try MCPFileAccess.hashFileUnderPinnedRoot(
+                try PinnedFileAccess.inspectFileUnderPinnedRoot(
                     pinnedRoot: pinnedRoot,
                     library: library,
                     path: "docs/stable.md",
@@ -685,8 +662,8 @@ final class MCPReadSecurityTests: XCTestCase {
         }
 
         // 5. F_GETPATH failure on openPinnedRoot itself fails closed
-        let failRootHooks = MCPFileAccess.TestHooks(realPathForFD: { _ in nil })
-        XCTAssertThrowsError(try MCPFileAccess.openPinnedRoot(for: library, hooks: failRootHooks)) { error in
+        let failRootHooks = PinnedFileAccess.TestHooks(realPathForFD: { _ in nil })
+        XCTAssertThrowsError(try PinnedFileAccess.openPinnedRoot(for: library, hooks: failRootHooks)) { error in
             XCTAssertEqual(error as? MCPReadError, .libraryUnavailable(libraryID: library.id))
         }
     }
@@ -702,7 +679,7 @@ final class MCPReadSecurityTests: XCTestCase {
             try writeUTF8("# Notes", to: "readme.md", in: root)
             try writeUTF8("<p>Original</p>", to: "Reports/old.html", in: root)
             let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-            let hooks = MCPFileAccess.TestHooks(afterOpenDirectory: { relativePath in
+            let hooks = PinnedFileAccess.TestHooks(afterOpenDirectory: { relativePath in
                 guard relativePath == "Reports" else { return }
                 do {
                     try FileManager.default.moveItem(at: original, to: moved)
@@ -735,9 +712,9 @@ final class MCPReadSecurityTests: XCTestCase {
         let impact = try await inventory.impact(saved: library.exclusions, proposed: library.exclusions + ["*"])
         XCTAssertEqual(impact.newlyExcluded.sample, catalog)
 
-        let pinned = try MCPFileAccess.openPinnedRoot(for: library)
+        let pinned = try PinnedFileAccess.openPinnedRoot(for: library)
         defer { pinned.close() }
-        let agentFiles = try MCPFileAccess.discoverDocuments(under: pinned, exclusions: library.exclusions)
+        let agentFiles = try PinnedFileAccess.discoverDocuments(under: pinned, exclusions: library.exclusions)
         XCTAssertEqual(agentFiles.map(\.relativePath), pinned.isCaseSensitiveVolume ? catalog : [])
         let baseline = LibraryRecord(displayName: "Notes", rootPath: root.path, exclusions: ["private"])
         let before = try await ExclusionInventory.load(baseline)
@@ -771,14 +748,14 @@ final class MCPReadSecurityTests: XCTestCase {
 
         // 1. Subdirectory moved outside root AND another subdirectory moved into excluded dir mid-discovery
         do {
-            let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            let pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library)
             defer { pinnedRoot.close() }
             let subURL = root.appendingPathComponent("sub", isDirectory: true)
             let sub2URL = root.appendingPathComponent("sub2", isDirectory: true)
             let escapedSubDest = outside.appendingPathComponent("escaped-sub", isDirectory: true)
             let excludedSubDest = root.appendingPathComponent("SecretDir/sub2", isDirectory: true)
 
-            let hooks = MCPFileAccess.TestHooks(
+            let hooks = PinnedFileAccess.TestHooks(
                 afterOpenDirectory: { relDir in
                     if relDir == "sub" {
                         try? FileManager.default.moveItem(at: subURL, to: escapedSubDest)
@@ -788,7 +765,7 @@ final class MCPReadSecurityTests: XCTestCase {
                 }
             )
 
-            let discovered = try MCPFileAccess.discoverDocuments(
+            let discovered = try PinnedFileAccess.discoverDocuments(
                 under: pinnedRoot,
                 exclusions: library.exclusions,
                 hooks: hooks
@@ -799,15 +776,15 @@ final class MCPReadSecurityTests: XCTestCase {
         // 2. Child directory F_GETPATH returns nil -> skipped (fail closed)
         try writeUTF8("# Good Child\n", to: "child/doc.md", in: root)
         do {
-            let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            let pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library)
             defer { pinnedRoot.close() }
             let rootFD = pinnedRoot.fd
-            let hooks = MCPFileAccess.TestHooks(
+            let hooks = PinnedFileAccess.TestHooks(
                 realPathForFD: { fd in
-                    fd == rootFD ? MCPFileAccess.realPathForFD(fd) : nil
+                    fd == rootFD ? DocumentPathUtilities.realPathForFD(fd) : nil
                 }
             )
-            let discovered = try MCPFileAccess.discoverDocuments(
+            let discovered = try PinnedFileAccess.discoverDocuments(
                 under: pinnedRoot,
                 exclusions: library.exclusions,
                 hooks: hooks
@@ -817,10 +794,10 @@ final class MCPReadSecurityTests: XCTestCase {
 
         // 3. Pinned root itself moves beyond its authorized path mid-discovery -> throws libraryUnavailable
         do {
-            let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            let pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library)
             defer { pinnedRoot.close() }
             let movedRootDest = outside.appendingPathComponent("moved-root", isDirectory: true)
-            let hooks = MCPFileAccess.TestHooks(
+            let hooks = PinnedFileAccess.TestHooks(
                 afterOpenDirectory: { relDir in
                     if relDir == "child" {
                         try? FileManager.default.moveItem(at: root, to: movedRootDest)
@@ -828,7 +805,7 @@ final class MCPReadSecurityTests: XCTestCase {
                 }
             )
             XCTAssertThrowsError(
-                try MCPFileAccess.discoverDocuments(
+                try PinnedFileAccess.discoverDocuments(
                     under: pinnedRoot,
                     exclusions: library.exclusions,
                     hooks: hooks

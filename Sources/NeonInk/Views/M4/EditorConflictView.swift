@@ -959,7 +959,7 @@ public struct EditorConflictView: View {
                 }
             }
         }
-        .padding(.horizontal, layout.usesTwoRowDiffCardHeader ? 10 : 12)
+        .padding(.horizontal, layout.stacksIncompleteDiffBanner ? 10 : 12)
         .padding(.vertical, 9)
         .editorChromeSurface(
             fill: colors.windowBackground.swiftUIColor,
@@ -977,7 +977,7 @@ public struct EditorConflictView: View {
         isDiskFresh: Bool,
         layout: EditorConflictLayout
     ) -> some View {
-        let rows = buildSplitRows(from: hunk.lines)
+        let rows = SplitDiffRow.build(from: hunk.lines, idPrefix: "c")
         let diskCopy = EditorConflictMerger.diskCopyText(for: hunk)
         let canMerge = isEditable && snapshot.canMergeHunks
         let canCopyDisk = snapshot.canMergeHunks && !diskCopy.isEmpty
@@ -996,14 +996,14 @@ public struct EditorConflictView: View {
             Divider()
             ForEach(rows) { row in
                 HStack(alignment: .top, spacing: 0) {
-                    diffSplitCell(line: row.draftLine, isDraftSide: true, layout: layout)
+                    diffSplitCell(line: row.left, isDraftSide: true, layout: layout)
                         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
                     Rectangle()
                         .fill(colors.border.swiftUIColor)
                         .frame(width: 1)
 
-                    diffSplitCell(line: row.diskLine, isDraftSide: false, layout: layout)
+                    diffSplitCell(line: row.right, isDraftSide: false, layout: layout)
                         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -1057,7 +1057,7 @@ public struct EditorConflictView: View {
             Button {
                 applyDiskHunk(hunk, from: snapshot)
             } label: {
-                Label(layout.diffCardMergeButtonTitle, systemImage: "arrow.left.to.line")
+                Label("Use Saved Change", systemImage: "arrow.left.to.line")
                     .font(.system(size: 10.5, weight: .semibold))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -1113,14 +1113,20 @@ public struct EditorConflictView: View {
                     .padding(.horizontal, layout.diffLineNumberHorizontalPadding)
                     .padding(.vertical, 3)
 
-                Text(attributedDiffLine(line))
-                    .font(.system(size: codeFontSize, design: .monospaced))
-                    .foregroundStyle(colors.text.swiftUIColor)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.trailing, layout.tier == .narrow ? 4 : 8)
-                    .padding(.vertical, 3)
+                Text(
+                    DiffInlineHighlightRenderer.attributedText(
+                        for: line,
+                        addedHighlight: diffPalette.diskInlineHighlight,
+                        removedHighlight: diffPalette.draftInlineHighlight
+                    )
+                )
+                .font(.system(size: codeFontSize, design: .monospaced))
+                .foregroundStyle(colors.text.swiftUIColor)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, layout.tier == .narrow ? 4 : 8)
+                .padding(.vertical, 3)
             }
             .background(bg)
         } else {
@@ -1180,7 +1186,7 @@ public struct EditorConflictView: View {
         Button(role: .destructive) {
             isUseDiskConfirmationPresented = true
         } label: {
-            Label(layout.useDiskButtonTitle, systemImage: "arrow.uturn.backward")
+            Label("Discard Draft and Use Saved File…", systemImage: "arrow.uturn.backward")
                 .font(.system(size: layout.footerFontSize, weight: .medium))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
@@ -1210,7 +1216,7 @@ public struct EditorConflictView: View {
                         .fixedSize(horizontal: true, vertical: false)
                 }
             } else {
-                Label(layout.saveReviewedButtonTitle, systemImage: "checkmark.circle.fill")
+                Label("Save Draft to File", systemImage: "checkmark.circle.fill")
                     .font(.system(size: layout.footerFontSize, weight: .semibold))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -1272,81 +1278,6 @@ public struct EditorConflictView: View {
         pasteboard.setString(EditorSourceNormalizer.normalizeToLF(text), forType: .string)
         copiedFeedbackLabel = label
         copiedFeedbackToken += 1
-    }
-
-    private func attributedDiffLine(_ line: DiffLine) -> AttributedString {
-        let display = line.displayText.isEmpty ? " " : line.displayText
-        var attributed = AttributedString(display)
-        guard !line.inlineHighlights.isEmpty, !line.displayText.isEmpty else {
-            return attributed
-        }
-
-        let highlightColor: Color
-        switch line.kind {
-        case .added:
-            highlightColor = diffPalette.diskInlineHighlight
-        case .removed:
-            highlightColor = diffPalette.draftInlineHighlight
-        case .context:
-            return attributed
-        }
-
-        let utf16View = display.utf16
-        let utf16Length = utf16View.count
-        for span in line.inlineHighlights {
-            let startOffset = min(max(0, span.location), utf16Length)
-            let endOffset = min(max(startOffset, span.location + span.length), utf16Length)
-            guard endOffset > startOffset else { continue }
-            let startIdx = utf16View.index(utf16View.startIndex, offsetBy: startOffset)
-            let endIdx = utf16View.index(utf16View.startIndex, offsetBy: endOffset)
-            if let lower = AttributedString.Index(startIdx, within: attributed),
-               let upper = AttributedString.Index(endIdx, within: attributed),
-               lower < upper {
-                attributed[lower..<upper].backgroundColor = highlightColor
-            }
-        }
-        return attributed
-    }
-
-    private struct SplitConflictRow: Identifiable {
-        let id: String
-        let draftLine: DiffLine?
-        let diskLine: DiffLine?
-    }
-
-    private func buildSplitRows(from lines: [DiffLine]) -> [SplitConflictRow] {
-        var rows: [SplitConflictRow] = []
-        var i = 0
-        while i < lines.count {
-            if lines[i].kind == .context {
-                rows.append(SplitConflictRow(id: "c-\(lines[i].id)", draftLine: lines[i], diskLine: lines[i]))
-                i += 1
-            } else {
-                var draftOnly: [DiffLine] = []
-                var diskOnly: [DiffLine] = []
-                while i < lines.count && lines[i].kind == .removed {
-                    draftOnly.append(lines[i])
-                    i += 1
-                }
-                while i < lines.count && lines[i].kind == .added {
-                    diskOnly.append(lines[i])
-                    i += 1
-                }
-                let count = max(draftOnly.count, diskOnly.count)
-                for idx in 0..<count {
-                    let left = idx < draftOnly.count ? draftOnly[idx] : nil
-                    let right = idx < diskOnly.count ? diskOnly[idx] : nil
-                    rows.append(
-                        SplitConflictRow(
-                            id: "c-\(left?.id ?? "nil")-\(right?.id ?? "nil")-\(idx)",
-                            draftLine: left,
-                            diskLine: right
-                        )
-                    )
-                }
-            }
-        }
-        return rows
     }
 }
 

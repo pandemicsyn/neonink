@@ -330,6 +330,9 @@ final class DocumentDiffEngineTests: XCTestCase {
         let addedLine = try XCTUnwrap(result.hunks[0].lines.first(where: { $0.kind == .added }))
         XCTAssertTrue(addedLine.isClipped)
         XCTAssertTrue(addedLine.displayText.hasSuffix("…"))
+        let clippedPrefix = String(addedLine.displayText.dropLast())
+        XCTAssertTrue(currentHTML.hasPrefix(clippedPrefix), "Clipped display text must preserve whole composed characters without splitting emoji.")
+        XCTAssertFalse(clippedPrefix.contains("\u{FFFD}"), "Clipped display text must not contain replacement characters from a split surrogate pair.")
         XCTAssertTrue(addedLine.inlineHighlights.isEmpty, "Clipped/oversized single lines must skip intraline diff.")
         XCTAssertLessThanOrEqual((addedLine.displayText as NSString).length, 124)
     }

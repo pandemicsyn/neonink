@@ -149,15 +149,6 @@ public enum ReviewInboxPresentationAdapter {
         }
     }
 
-    /// Maps a single `ReviewDocumentState` into a `ReviewInboxRowItem`.
-    public static func makeRowItem(
-        from state: ReviewDocumentState,
-        libraryName: String,
-        isDuplicateFileName: Bool = false
-    ) -> ReviewInboxRowItem {
-        makeRowItem(fromSource: state, libraryName: libraryName, isDuplicateFileName: isDuplicateFileName)
-    }
-
     /// Maps a single `ReviewInboxDocumentSource` into a `ReviewInboxRowItem`.
     public static func makeRowItem(
         fromSource state: some ReviewInboxDocumentSource,
@@ -202,10 +193,6 @@ public enum ReviewInboxPresentationAdapter {
             submittedAt: submissionTimestamp,
             submittedRevision: state.lastReviewRequestedRevision
         )
-    }
-
-    public static func makeRevisionState(from state: ReviewDocumentState) -> ReviewInboxRevisionState {
-        makeRevisionState(fromSource: state)
     }
 
     public static func makeRevisionState(fromSource state: some ReviewInboxDocumentSource) -> ReviewInboxRevisionState {
@@ -353,7 +340,7 @@ public enum LibraryRenameAnchorCarryover {
         for (oldID, newID) in libraryRenames {
             if let carriedAnchor = readingPositions[oldID.relativePath] {
                 nextPositions[newID.relativePath] = carriedAnchor
-            } else if destinationPaths.contains(newID.relativePath) && sourcePaths.contains(newID.relativePath) {
+            } else if sourcePaths.contains(newID.relativePath) {
                 nextPositions.removeValue(forKey: newID.relativePath)
             }
         }
@@ -556,7 +543,6 @@ public enum SearchPresentationAdapter {
                     contextSnippet: reference?.excerpt,
                     sourceHeading: reference?.heading,
                     sourceHeadingSlug: reference?.slug,
-                    occurrenceCount: 1,
                     isCrossLibrary: docID.libraryID != targetLibraryID,
                     isDuplicateFileName: isDuplicate
                 )
@@ -699,10 +685,7 @@ public actor SearchIndexCoordinator {
 
         let incomingPaths: Set<String>
         let needsFull: Bool
-        if forceFullSync || reconciliation == nil {
-            incomingPaths = []
-            needsFull = true
-        } else if let reconciliation {
+        if !forceFullSync, let reconciliation {
             if !reconciliation.hasChanges, reconciliation.availabilityChanged.isEmpty {
                 return
             }

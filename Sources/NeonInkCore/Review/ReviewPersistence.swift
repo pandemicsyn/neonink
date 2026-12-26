@@ -397,13 +397,6 @@ struct ReviewStorageEngine: Sendable {
             )
         }
 
-        if decoded.schemaVersion > PersistedReviewStore.currentSchemaVersion || decoded.schemaVersion < 1 {
-            throw ReviewStoreError.unsupportedSchemaVersion(
-                found: decoded.schemaVersion,
-                supported: PersistedReviewStore.currentSchemaVersion
-            )
-        }
-
         // Verify referenced snapshots exist on disk and prune orphaned snapshot files.
         var referencedFiles = Set<String>()
         var repaired = false
@@ -482,13 +475,7 @@ struct ReviewStorageEngine: Sendable {
         }
 
         let fileName = "\(UUID().uuidString).utf8"
-        guard let url = snapshotURL(for: fileName) else {
-            throw ReviewStoreError.storageIOFailure(
-                operation: "resolve snapshot path",
-                path: snapshotsDirectoryURL.path,
-                underlyingDescription: "Invalid snapshot filename."
-            )
-        }
+        let url = snapshotsDirectoryURL.appendingPathComponent(fileName, isDirectory: false)
 
         let data = Data(text.utf8)
         do {
@@ -539,13 +526,5 @@ struct ReviewStorageEngine: Sendable {
             return nil
         }
         return snapshotsDirectoryURL.appendingPathComponent(fileName, isDirectory: false)
-    }
-}
-
-// MARK: - Exclusion Matcher
-
-enum ReviewExclusionMatcher {
-    static func matches(relativePath: String, exclusions: [String]) -> Bool {
-        LibraryFileSystem.isPathExcluded(relativePath: relativePath, exclusions: exclusions)
     }
 }

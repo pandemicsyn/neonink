@@ -6,103 +6,49 @@ import SwiftUI
 import XCTest
 
 @MainActor
-final class ReviewVisibilityTests: XCTestCase {
-    private actor DiskVerifyCounter {
-        private(set) var count: Int = 0
-
-        func increment() {
-            count += 1
+final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
+    private static func settleHostingView(
+        _ hostingView: NSView,
+        store: AppStore,
+        turns: Int = 2
+    ) async {
+        for _ in 0..<turns {
+            hostingView.layoutSubtreeIfNeeded()
+            await Task.yield()
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                DispatchQueue.main.async {
+                    continuation.resume()
+                }
+            }
+            await store.documentReview.waitForPendingTasks()
         }
+        hostingView.layoutSubtreeIfNeeded()
     }
 
-    // MARK: - Helpers
-
-    private func makeTempDirectory(prefix: String) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    @discardableResult
-    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
+    private func assertAppSupportOmitsDraftStrings(
+        _ forbiddenStrings: [String],
+        in appSupportDir: URL,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let enumerator = FileManager.default.enumerator(
+            at: appSupportDir,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: []
         )
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func makeStore(
-        appSupportDir: URL,
-        libraries: [LibraryRecord]
-    ) throws -> (store: AppStore, reviewStore: ReviewInboxStore) {
-        let persistence = PersistenceStore(fileURL: appSupportDir.appendingPathComponent("state.json"))
-        try persistence.save(
-            AppStateSnapshot(
-                libraries: libraries,
-                selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
-                currentDocument: nil,
-                appearance: .default,
-                libraryBaselines: [:]
-            )
-        )
-        let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
-        let store = AppStore(
-            persistence: persistence,
-            changeMonitor: LibraryChangeMonitor(),
-            reviewInboxStore: reviewStore,
-            autoLaunchRestore: false
-        )
-        return (store, reviewStore)
-    }
-
-    private func reconcileLibrary(
-        _ library: LibraryRecord,
-        into store: AppStore,
-        previousSnapshot: LibrarySnapshot? = nil
-    ) async throws -> LibrarySnapshot {
-        let scanner = LibrarySnapshotScanner()
-        let snapshot = try await scanner.scanSnapshot(for: library).get()
-        let reconciliation = previousSnapshot.map {
-            LibraryReconciler.reconcile(previous: $0, current: snapshot)
-        }
-        await store.applySuccessfulSnapshot(
-            snapshot,
-            reconciliation: reconciliation,
-            isInitialBaseline: previousSnapshot == nil
-        )
-        return snapshot
-    }
-
-    private func flushDocumentWork(_ store: AppStore) async {
-        for _ in 0..<4 {
-            let load = store.loadTask
-            await load?.value
-            let render = store.renderTask
-            await render?.value
-            let markRead = store.markReadTask
-            await markRead?.value
-            if store.loadTask == nil
-                || (store.loadTask == load && store.renderTask == render && store.markReadTask == markRead) {
-                break
+        while let fileURL = enumerator?.nextObject() as? URL {
+            let values = try fileURL.resourceValues(forKeys: [.isRegularFileKey])
+            guard values.isRegularFile == true else { continue }
+            let contents = String(decoding: try Data(contentsOf: fileURL), as: UTF8.self)
+            for forbidden in forbiddenStrings {
+                XCTAssertFalse(
+                    contents.contains(forbidden),
+                    "Unsent draft string '\(forbidden)' leaked to disk at \(fileURL.path)",
+                    file: file,
+                    line: line
+                )
             }
         }
-    }
-
-    private func installDiskVerifyCounter(on controller: DocumentReviewController) -> DiskVerifyCounter {
-        let counter = DiskVerifyCounter()
-        controller.diskVerifier = { documentID, library, expectedRevision in
-            await counter.increment()
-            return await DocumentReviewDiskVerifier.verifyOffMain(
-                documentID: documentID,
-                in: library,
-                expectedRevision: expectedRevision
-            )
-        }
-        return counter
     }
 
     @MainActor
@@ -159,19 +105,14 @@ final class ReviewVisibilityTests: XCTestCase {
         }
 
         func settleUI(turns: Int = 2) async {
-            for _ in 0..<turns {
-                hostingView.layoutSubtreeIfNeeded()
-                await Task.yield()
-                await awaitMainQueueTurn()
-                await store.documentReview.waitForPendingTasks()
-            }
+            await ReviewVisibilityTests.settleHostingView(hostingView, store: store, turns: turns)
             if store.documentReview.state.isLoading {
                 _ = await waitUntil {
                     await store.documentReview.waitForPendingTasks()
                     return !store.documentReview.state.isLoading
                 }
+                hostingView.layoutSubtreeIfNeeded()
             }
-            hostingView.layoutSubtreeIfNeeded()
         }
 
         func waitForBaselinePin() async -> Bool {
@@ -664,14 +605,15 @@ final class ReviewVisibilityTests: XCTestCase {
         // Review drafts stay strictly in memory (never written into library or appSupport).
         let libraryContents = try FileManager.default.contentsOfDirectory(atPath: fixture.libraryDir.path)
         XCTAssertEqual(Set(libraryContents), Set(["plan-a.md", "plan-b.md"]))
-        let appSupportEnumerator = FileManager.default.enumerator(atPath: fixture.appSupportDir.path)
-        var draftFilesOnDisk: [String] = []
-        while let path = appSupportEnumerator?.nextObject() as? String {
-            if path.localizedCaseInsensitiveContains("reviewdraft") {
-                draftFilesOnDisk.append(path)
-            }
-        }
-        XCTAssertTrue(draftFilesOnDisk.isEmpty)
+        try assertAppSupportOmitsDraftStrings(
+            [
+                "Unsent private note on Plan A",
+                "Edited private note draft",
+                "Unsent reply on Plan A",
+                "Unsent shared comment on Plan B"
+            ],
+            in: fixture.appSupportDir
+        )
     }
 
     func testParentReconcilesCompletedAndFailedOperationsWhileReviewHiddenAndEnforcesRevisionSafety() async throws {
@@ -847,23 +789,9 @@ final class ReviewVisibilityTests: XCTestCase {
             return (window, hostingView)
         }
 
-        func settleHostingView(_ hostingView: NSHostingView<MainContentView>) async {
-            for _ in 0..<2 {
-                hostingView.layoutSubtreeIfNeeded()
-                await Task.yield()
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    DispatchQueue.main.async {
-                        continuation.resume()
-                    }
-                }
-                await store.documentReview.waitForPendingTasks()
-            }
-            hostingView.layoutSubtreeIfNeeded()
-        }
-
         // 1. Open initial main window and create unsent drafts in Library A and Library B.
         let (firstWindow, firstHostingView) = mountMainWindow()
-        await settleHostingView(firstHostingView)
+        await Self.settleHostingView(firstHostingView, store: store)
 
         let docAContext = try XCTUnwrap(store.documentReview.state.document)
         XCTAssertEqual(docAContext.documentID, docAKey)
@@ -893,7 +821,7 @@ final class ReviewVisibilityTests: XCTestCase {
         // Open identically named document in Library B and record a separate shared draft.
         store.openDocument(docB, recordHistory: false, userInitiated: true)
         await flushDocumentWork(store)
-        await settleHostingView(firstHostingView)
+        await Self.settleHostingView(firstHostingView, store: store)
 
         let docBContext = try XCTUnwrap(store.documentReview.state.document)
         XCTAssertEqual(docBContext.documentID, docBKey)
@@ -925,7 +853,7 @@ final class ReviewVisibilityTests: XCTestCase {
             reopenedWindow.contentView = nil
             reopenedWindow.close()
         }
-        await settleHostingView(reopenedHostingView)
+        await Self.settleHostingView(reopenedHostingView, store: store)
 
         // Library A drafts survived window close/reopen intact and remained private (never auto-shared).
         let restoredBucketA = appDraftSession.draftStore.bucket(for: docAKey)
@@ -953,13 +881,14 @@ final class ReviewVisibilityTests: XCTestCase {
             Set(try FileManager.default.contentsOfDirectory(atPath: libraryBDir.path)),
             Set(["plan.md"])
         )
-        let enumerator = FileManager.default.enumerator(atPath: appSupportDir.path)
-        var draftFilesOnDisk: [String] = []
-        while let path = enumerator?.nextObject() as? String {
-            if path.localizedCaseInsensitiveContains("reviewdraft") {
-                draftFilesOnDisk.append(path)
-            }
-        }
-        XCTAssertTrue(draftFilesOnDisk.isEmpty)
+        try assertAppSupportOmitsDraftStrings(
+            [
+                "Unsent private draft in Library A",
+                "Edited private note in Library A",
+                "Unsent reply in Library A",
+                "Unsent shared draft in Library B"
+            ],
+            in: appSupportDir
+        )
     }
 }

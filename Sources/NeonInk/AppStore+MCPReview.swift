@@ -161,8 +161,9 @@ public extension AppStore {
                           isLibraryRegistrationUnchanged(library) else {
                         continue
                     }
-                    reviewStoreErrorMessage = "Could not apply MCP review request: \(error.localizedDescription)"
-                    showBanner(reviewStoreErrorMessage!, kind: .warning)
+                    let message = "Could not apply MCP review request: \(error.localizedDescription)"
+                    reviewStoreErrorMessage = message
+                    showBanner(message, kind: .warning)
                 }
             }
         }

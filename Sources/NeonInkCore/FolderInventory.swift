@@ -21,11 +21,11 @@ package extension WikiLibrary {
         guard (try? DocumentWritePathGuard.validateComponents(path: path)) != nil,
               !PinnedFileAccess.isPathExcluded(relativePath: path, exclusions: library.exclusions,
                                                isCaseSensitiveVolume: root.isCaseSensitiveVolume, isDirectory: true),
-              !PinnedFileAccess.hasPackageAncestorOnDisk(realRelativePath: path, pinnedRootRealPath: root.realPath, includeLeaf: true) else { return nil }
+              !DocumentPathUtilities.hasPackageAncestorOnDisk(realRelativePath: path, pinnedRootRealPath: root.realPath, includeLeaf: true) else { return nil }
         let fd = openat(root.fd, path, (listing ? O_RDONLY : O_SEARCH) | O_DIRECTORY | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
-        guard let real = PinnedFileAccess.realPathForFD(fd), real == root.realPath + "/" + path else { return nil }
+        guard let real = DocumentPathUtilities.realPathForFD(fd), real == root.realPath + "/" + path else { return nil }
         return body(fd, real, root.isCaseSensitiveVolume)
     }
 
@@ -39,7 +39,7 @@ package extension WikiLibrary {
                 guard fd >= 0 else { return nil }
                 defer { close(fd) }
                 guard PinnedRootIdentityGuard.matchesBoundRootIdentity(identity, pinnedRootFD: fd),
-                      PinnedFileAccess.realPathForFD(fd) == root.canonicalPath else { return nil }
+                      DocumentPathUtilities.realPathForFD(fd) == root.canonicalPath else { return nil }
                 return URL(fileURLWithPath: root.canonicalPath, isDirectory: true)
             }
         }

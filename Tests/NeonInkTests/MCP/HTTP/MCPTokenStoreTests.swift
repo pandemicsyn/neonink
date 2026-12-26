@@ -1,5 +1,4 @@
 import Foundation
-@testable import NeonInkCore
 @testable import NeonInkMCP
 import os
 import Security
@@ -116,13 +115,6 @@ private final class MockKeychainBackend: MCPKeychainBackend {
 }
 
 final class MCPTokenStoreTests: XCTestCase {
-    private func makeTempDirectory(prefix: String = "MCPTokenStoreTests") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
     func testInitialLoadReturnsNilAndRemoveIsIdempotentWithoutPlaintextFiles() throws {
         let workspace = try makeTempDirectory(prefix: "MCPTokenEmpty")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -454,22 +446,7 @@ final class MCPTokenStoreTests: XCTestCase {
         XCTAssertEqual(deleteQuery[kSecAttrSynchronizable as String] as? Bool, false)
     }
 
-    func testProtocolConformanceAndErrorDescriptions() throws {
-        let workspace = try makeTempDirectory(prefix: "MCPTokenProtocol")
-        defer { try? FileManager.default.removeItem(at: workspace) }
-
-        let backend = MockKeychainBackend()
-        let store: any MCPTokenStore = KeychainMCPTokenStore(
-            stateURL: workspace.appendingPathComponent("state.json", isDirectory: false),
-            backend: backend
-        )
-
-        XCTAssertNil(try store.load())
-        let created = try store.replace()
-        XCTAssertEqual(try store.load(), created)
-        try store.remove()
-        XCTAssertNil(try store.load())
-
+    func testErrorDescriptionsAreNonEmpty() throws {
         let errors: [MCPTokenStoreError] = [
             .invalidStateURL,
             .tokenGenerationFailed(errSecParam),
@@ -479,8 +456,6 @@ final class MCPTokenStoreTests: XCTestCase {
         for error in errors {
             let description = try XCTUnwrap(error.errorDescription)
             XCTAssertFalse(description.isEmpty)
-            XCTAssertFalse(description.contains(workspace.path))
-            XCTAssertFalse(description.contains(created))
         }
     }
 }

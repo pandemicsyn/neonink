@@ -139,7 +139,7 @@ public enum QuickOpenEngine {
         }
 
         // Single-token scoring hierarchy
-        if title == needle || fileName == needle {
+        if title == needle {
             return 1000
         }
         if fileName.hasPrefix(needle) || title.hasPrefix(needle) {

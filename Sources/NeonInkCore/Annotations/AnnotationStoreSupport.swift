@@ -637,10 +637,9 @@ struct AnnotationReadSnapshot<Record: Codable & Equatable & Sendable>: Sendable 
     let records: [Record]
     let tombstones: [PersistedAnnotationTombstone<Record>]
     private let recordsByDocument: [DocumentID: [Record]]?
-    private let libraryIDsWithRecords: Set<UUID>?
 
     static var empty: Self {
-        Self(records: [], tombstones: [], recordsByDocument: [:], libraryIDsWithRecords: [])
+        Self(records: [], tombstones: [], recordsByDocument: [:])
     }
 
     init(
@@ -652,14 +651,9 @@ struct AnnotationReadSnapshot<Record: Codable & Equatable & Sendable>: Sendable 
         self.records = records
         self.tombstones = tombstones
         var grouped: [DocumentID: [Record]] = [:]
-        var libraryIDs = Set<UUID>()
         for record in records {
             let docID = documentID(record)
             grouped[docID, default: []].append(record)
-            libraryIDs.insert(docID.libraryID)
-        }
-        for tombstone in tombstones {
-            libraryIDs.insert(documentID(tombstone.record).libraryID)
         }
         for key in grouped.keys {
             if let bucket = grouped[key], bucket.count > 1 {
@@ -667,7 +661,6 @@ struct AnnotationReadSnapshot<Record: Codable & Equatable & Sendable>: Sendable 
             }
         }
         self.recordsByDocument = grouped
-        self.libraryIDsWithRecords = libraryIDs
     }
 
     init(
@@ -677,19 +670,16 @@ struct AnnotationReadSnapshot<Record: Codable & Equatable & Sendable>: Sendable 
         self.records = records
         self.tombstones = tombstones
         self.recordsByDocument = nil
-        self.libraryIDsWithRecords = nil
     }
 
     private init(
         records: [Record],
         tombstones: [PersistedAnnotationTombstone<Record>],
-        recordsByDocument: [DocumentID: [Record]]?,
-        libraryIDsWithRecords: Set<UUID>?
+        recordsByDocument: [DocumentID: [Record]]?
     ) {
         self.records = records
         self.tombstones = tombstones
         self.recordsByDocument = recordsByDocument
-        self.libraryIDsWithRecords = libraryIDsWithRecords
     }
 
     func records(
@@ -712,17 +702,6 @@ struct AnnotationReadSnapshot<Record: Codable & Equatable & Sendable>: Sendable 
             return recordsByDocument[documentID]?.first(where: predicate)
         }
         return records.first { $0[keyPath: keyPath] == documentID && predicate($0) }
-    }
-
-    func hasRecords(
-        forLibrary libraryID: UUID,
-        documentID keyPath: KeyPath<Record, DocumentID>
-    ) -> Bool {
-        if let libraryIDsWithRecords {
-            return libraryIDsWithRecords.contains(libraryID)
-        }
-        return records.contains(where: { $0[keyPath: keyPath].libraryID == libraryID })
-            || tombstones.contains(where: { $0.record[keyPath: keyPath].libraryID == libraryID })
     }
 }
 
@@ -817,5 +796,75 @@ struct AnnotationReadCache<Record: Codable & Equatable & Sendable>: Sendable {
 
     mutating func clear() {
         entry = nil
+    }
+
+    mutating func storageFileExists(in storage: AnnotationFileStorage) throws -> Bool {
+        do {
+            let exists = try storage.fileExists()
+            if !exists {
+                clear()
+            }
+            return exists
+        } catch {
+            clear()
+            throw error
+        }
+    }
+}
+
+// MARK: - Internal Record Sorting
+
+protocol AnnotationSortableRecord {
+    var id: UUID { get }
+    var documentID: DocumentID { get }
+    var createdAt: Date { get }
+}
+
+extension PrivateNote: AnnotationSortableRecord {}
+extension SharedCommentThread: AnnotationSortableRecord {}
+
+enum AnnotationRecordSorting {
+    static func sortForDisplay<Record: AnnotationSortableRecord>(_ records: [Record]) -> [Record] {
+        records.sorted { lhs, rhs in
+            if lhs.createdAt != rhs.createdAt {
+                return lhs.createdAt < rhs.createdAt
+            }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+    }
+
+    static func sortForStorage<Record: AnnotationSortableRecord>(_ records: [Record]) -> [Record] {
+        records.sorted { lhs, rhs in
+            if lhs.documentID.libraryID.uuidString != rhs.documentID.libraryID.uuidString {
+                return lhs.documentID.libraryID.uuidString < rhs.documentID.libraryID.uuidString
+            }
+            if lhs.documentID.relativePath != rhs.documentID.relativePath {
+                return lhs.documentID.relativePath < rhs.documentID.relativePath
+            }
+            if lhs.createdAt != rhs.createdAt {
+                return lhs.createdAt < rhs.createdAt
+            }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+    }
+
+    static func sortTombstonesForStorage<Record: AnnotationSortableRecord & Codable & Equatable & Sendable>(
+        _ tombstones: [PersistedAnnotationTombstone<Record>]
+    ) -> [PersistedAnnotationTombstone<Record>] {
+        tombstones.sorted { lhs, rhs in
+            if lhs.record.documentID.libraryID.uuidString != rhs.record.documentID.libraryID.uuidString {
+                return lhs.record.documentID.libraryID.uuidString < rhs.record.documentID.libraryID.uuidString
+            }
+            if lhs.record.documentID.relativePath != rhs.record.documentID.relativePath {
+                return lhs.record.documentID.relativePath < rhs.record.documentID.relativePath
+            }
+            if lhs.deletedRevision != rhs.deletedRevision {
+                return lhs.deletedRevision < rhs.deletedRevision
+            }
+            if lhs.record.createdAt != rhs.record.createdAt {
+                return lhs.record.createdAt < rhs.record.createdAt
+            }
+            return lhs.record.id.uuidString < rhs.record.id.uuidString
+        }
     }
 }

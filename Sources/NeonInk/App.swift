@@ -79,9 +79,7 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
         _ update: SUAppcastItem,
         andInImmediateFocus immediateFocus: Bool
     ) -> Bool {
-        GentleUpdateReminderPolicy.shouldSparkleHandleScheduledUpdate(
-            isCriticalUpdate: update.isCriticalUpdate
-        )
+        update.isCriticalUpdate
     }
 
     nonisolated func standardUserDriverWillHandleShowingUpdate(
@@ -331,9 +329,7 @@ struct NeonInkApp: App {
         }
         delegate.shouldTerminateAfterLastWindowClosed = {
             store.noteDrafts.park()
-            let willTerminate = AppLifecyclePolicy.shouldTerminateAfterLastWindowClosed(
-                agentServerEnabled: store.agentServer.enabled
-            )
+            let willTerminate = !store.agentServer.enabled
             if !willTerminate, store.needsWorkspaceDraftFlush {
                 quitCoordinator.scheduleWindowCloseDraftFlush(
                     flush: {
@@ -352,7 +348,7 @@ struct NeonInkApp: App {
             return willTerminate
         }
         delegate.onReopen = { hasVisibleWindows in
-            guard AppLifecyclePolicy.shouldReopenMainWindow(hasVisibleWindows: hasVisibleWindows) else {
+            guard !hasVisibleWindows else {
                 return true
             }
             NSApp.activate(ignoringOtherApps: true)
@@ -1046,11 +1042,10 @@ struct MainContentView: View {
                     case .recentlyChanged:
                         RecentlyChangedView(
                             items: store.recentFeed,
-                            duplicateFileNames: store.recentChanges.duplicateFileNames,
                             libraries: store.searchLibraryOptions,
                             scope: Binding(
                                 get: { store.recentChanges.scope },
-                                set: { store.updateRecentlyChangedScope($0) }
+                                set: { store.recentChanges.scope = $0 }
                             ),
                             selectedDocumentID: store.currentDocumentID,
                             scanningLibraryIDs: store.scanningLibraryIDs,

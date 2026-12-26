@@ -48,7 +48,6 @@ final class ReaderWorkspaceTests: XCTestCase {
             documentFormat: .html,
             isEditing: true,
             canBeginEditing: true,
-            isStandardSaveEnabled: true,
             canReturnToReaderState: true,
             hasRecoverableDraft: true,
             isDistractionFree: false,
@@ -61,7 +60,6 @@ final class ReaderWorkspaceTests: XCTestCase {
         XCTAssertTrue(capabilities.isHTMLDocument)
         XCTAssertFalse(capabilities.canStartEditing)
         XCTAssertFalse(capabilities.shouldDisplayEditorPane)
-        XCTAssertFalse(capabilities.canSaveInEditor)
         XCTAssertFalse(capabilities.showsRecoverableDraftCue)
         XCTAssertTrue(capabilities.showsPassageCaptureBar)
         XCTAssertEqual(
@@ -76,7 +74,6 @@ final class ReaderWorkspaceTests: XCTestCase {
             documentFormat: .markdown,
             isEditing: true,
             canBeginEditing: true,
-            isStandardSaveEnabled: false,
             canReturnToReaderState: true,
             hasRecoverableDraft: true,
             isDistractionFree: false,
@@ -88,8 +85,6 @@ final class ReaderWorkspaceTests: XCTestCase {
         )
 
         XCTAssertTrue(editingWithConflict.shouldDisplayEditorPane)
-        XCTAssertFalse(editingWithConflict.showsReaderOnlyToolbarControls)
-        XCTAssertFalse(editingWithConflict.canSaveInEditor)
         XCTAssertTrue(editingWithConflict.canReturnToReader)
         XCTAssertFalse(editingWithConflict.showsRecoverableDraftCue)
         XCTAssertFalse(editingWithConflict.showsPassageCaptureBar)
@@ -97,7 +92,6 @@ final class ReaderWorkspaceTests: XCTestCase {
         var normalEditor = editingWithConflict
         normalEditor.hasEditorConflict = false
         XCTAssertTrue(normalEditor.canFindInDocument)
-        XCTAssertFalse(editingWithConflict.canToggleSourceView(storeCanToggleSourceView: true))
     }
 
     func testReaderModeShowsRecoverableDraftCueAndDeduplicatesPassageCaptureWhenReviewHasSelection() {
@@ -106,7 +100,6 @@ final class ReaderWorkspaceTests: XCTestCase {
             documentFormat: .markdown,
             isEditing: false,
             canBeginEditing: true,
-            isStandardSaveEnabled: false,
             canReturnToReaderState: true,
             hasRecoverableDraft: true,
             isDistractionFree: false,
@@ -129,7 +122,6 @@ final class ReaderWorkspaceTests: XCTestCase {
             documentFormat: .markdown,
             isEditing: false,
             canBeginEditing: true,
-            isStandardSaveEnabled: false,
             canReturnToReaderState: true,
             hasRecoverableDraft: false,
             isDistractionFree: false,
@@ -140,14 +132,12 @@ final class ReaderWorkspaceTests: XCTestCase {
         )
 
         XCTAssertFalse(readerWithVisibleReviewAndSyncedSelection.showsPassageCaptureBar)
-        XCTAssertTrue(readerWithVisibleReviewAndSyncedSelection.canCapturePassageForReview)
 
         let readerWithVisibleReviewAwaitingCapture = ReaderWorkspaceCapabilities(
             hasDocument: true,
             documentFormat: .html,
             isEditing: false,
             canBeginEditing: false,
-            isStandardSaveEnabled: false,
             canReturnToReaderState: true,
             hasRecoverableDraft: false,
             isDistractionFree: false,
@@ -197,7 +187,6 @@ final class ReaderWorkspaceTests: XCTestCase {
         let summary = ReaderWorkspaceReviewSummary(state: ReviewInspectorState(document: document))
 
         XCTAssertEqual(summary.itemCount, 2)
-        XCTAssertEqual(summary.openSharedCount, 1)
         XCTAssertEqual(summary.needsAttentionCount, 2)
         XCTAssertTrue(summary.hasAttentionNeeded)
         XCTAssertEqual(
@@ -230,7 +219,7 @@ final class ReaderWorkspaceTests: XCTestCase {
             "Hide Review"
         )
 
-        let oneAttention = ReaderWorkspaceReviewSummary(itemCount: 1, openSharedCount: 0, needsAttentionCount: 1)
+        let oneAttention = ReaderWorkspaceReviewSummary(itemCount: 1, needsAttentionCount: 1)
         XCTAssertEqual(
             ReaderWorkspaceCopy.reviewButtonHelp(isActive: false, summary: oneAttention),
             "Show Review (⌥⌘R) · 1 passage needs attention"
@@ -240,7 +229,7 @@ final class ReaderWorkspaceTests: XCTestCase {
             "Hide Review · 1 passage needs attention"
         )
 
-        let twoAttention = ReaderWorkspaceReviewSummary(itemCount: 2, openSharedCount: 1, needsAttentionCount: 2)
+        let twoAttention = ReaderWorkspaceReviewSummary(itemCount: 2, needsAttentionCount: 2)
         XCTAssertEqual(
             ReaderWorkspaceCopy.reviewButtonHelp(isActive: true, summary: twoAttention),
             "Hide Review · 2 passages need attention"

@@ -18,32 +18,6 @@ final class STLMeshLoaderTests: XCTestCase {
         try super.tearDownWithError()
     }
 
-    private func asciiSTL(scale: Float = 1) -> Data {
-        Data("""
-        solid part
-          facet normal 0 0 1
-            outer loop
-              vertex 0 0 0
-              vertex \(scale) 0 0
-              vertex 0 \(scale) 0
-            endloop
-          endfacet
-        endsolid part
-        """.utf8)
-    }
-
-    private func write(_ data: Data, to url: URL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
-    }
-
-    private func markAsPackageDirectory(_ url: URL, isPackage: Bool = true) throws {
-        var mutableURL = url
-        var values = URLResourceValues()
-        values.isPackage = isPackage
-        try mutableURL.setResourceValues(values)
-    }
-
     private func createUnixSocket(at url: URL) throws -> Int32 {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -72,16 +46,6 @@ final class STLMeshLoaderTests: XCTestCase {
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
         return fd
-    }
-
-    private func makeLibrary(at dir: URL, exclusions: [String] = LibraryRecord.defaultExclusions) throws -> LibraryRecord {
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return LibraryRecord(
-            displayName: "CAD",
-            rootPath: dir.path,
-            exclusions: exclusions,
-            rootIdentity: LibraryRootIdentity.capture(at: dir)
-        )
     }
 
     func testLeadingCombiningMarksPreserveModelLinkBoundaries() throws {
@@ -140,7 +104,7 @@ final class STLMeshLoaderTests: XCTestCase {
     func testStandaloneLoadRevisionInvalidationAndRejections() async throws {
         let stlURL = tempRoot.appendingPathComponent("hook.stl")
         let v1 = asciiSTL(scale: 1)
-        try write(v1, to: stlURL)
+        try writeAtomic(v1, to: stlURL)
 
         let loaded1 = try await STLMeshLoader.load(standaloneURL: stlURL)
         XCTAssertEqual(loaded1.mesh.triangleCount, 1)
@@ -151,7 +115,7 @@ final class STLMeshLoaderTests: XCTestCase {
 
         // Revision invalidates when file bytes change
         let v2 = asciiSTL(scale: 2)
-        try write(v2, to: stlURL)
+        try writeAtomic(v2, to: stlURL)
         let loaded2 = try await STLMeshLoader.load(standaloneURL: stlURL)
         XCTAssertNotEqual(loaded1.contentRevision, loaded2.contentRevision)
         XCTAssertEqual(loaded2.contentRevision, DocumentRevisionHasher.sha256Hex(data: v2))
@@ -178,7 +142,7 @@ final class STLMeshLoaderTests: XCTestCase {
         await assertThrowsSTL({ _ = try await STLMeshLoader.load(standaloneURL: pipe) }, expected: .notRegularFile("stream.stl"))
 
         let objURL = tempRoot.appendingPathComponent("hook.obj")
-        try write(v1, to: objURL)
+        try writeAtomic(v1, to: objURL)
         let dirSTL = tempRoot.appendingPathComponent("dir.stl", isDirectory: true)
         try FileManager.default.createDirectory(at: dirSTL, withIntermediateDirectories: true)
 
@@ -196,14 +160,14 @@ final class STLMeshLoaderTests: XCTestCase {
         let library = try makeLibrary(at: libDir, exclusions: ["build", "private/*.stl"])
 
         let modelBytes = asciiSTL(scale: 3)
-        try write(modelBytes, to: libDir.appendingPathComponent("models/hook.stl"))
-        try write(modelBytes, to: libDir.appendingPathComponent("models/50%-scale.stl"))
-        try write(modelBytes, to: libDir.appendingPathComponent("build/excluded.stl"))
-        try write(modelBytes, to: libDir.appendingPathComponent("private/secret.stl"))
-        try write(modelBytes, to: libDir.appendingPathComponent(".hidden/part.stl"))
-        try write(modelBytes, to: libDir.appendingPathComponent("Pack.bundle/part.stl"))
+        try writeAtomic(modelBytes, to: libDir.appendingPathComponent("models/hook.stl"))
+        try writeAtomic(modelBytes, to: libDir.appendingPathComponent("models/50%-scale.stl"))
+        try writeAtomic(modelBytes, to: libDir.appendingPathComponent("build/excluded.stl"))
+        try writeAtomic(modelBytes, to: libDir.appendingPathComponent("private/secret.stl"))
+        try writeAtomic(modelBytes, to: libDir.appendingPathComponent(".hidden/part.stl"))
+        try writeAtomic(modelBytes, to: libDir.appendingPathComponent("Pack.bundle/part.stl"))
         let outsideFile = outsideDir.appendingPathComponent("escape.stl")
-        try write(modelBytes, to: outsideFile)
+        try writeAtomic(modelBytes, to: outsideFile)
         try FileManager.default.createSymbolicLink(at: libDir.appendingPathComponent("models/leafLink.stl"), withDestinationURL: outsideFile)
         try FileManager.default.createSymbolicLink(at: libDir.appendingPathComponent("dirLink"), withDestinationURL: outsideDir)
         try FileManager.default.createSymbolicLink(
@@ -249,7 +213,7 @@ final class STLMeshLoaderTests: XCTestCase {
         // Root identity mismatch when folder at rootPath is swapped
         let movedAway = tempRoot.appendingPathComponent("LibraryOld", isDirectory: true)
         let replacement = tempRoot.appendingPathComponent("LibraryNew", isDirectory: true)
-        try write(modelBytes, to: replacement.appendingPathComponent("models/hook.stl"))
+        try writeAtomic(modelBytes, to: replacement.appendingPathComponent("models/hook.stl"))
         try FileManager.default.moveItem(at: libDir, to: movedAway)
         try FileManager.default.moveItem(at: replacement, to: libDir)
         await assertThrowsSTL({ _ = try await STLMeshLoader.load(relativePath: "models/hook.stl", in: library) }, expected: .rootIdentityMismatch(libraryID: library.id))
@@ -300,18 +264,18 @@ final class STLMeshLoaderTests: XCTestCase {
         let libDir = tempRoot.appendingPathComponent("CaseAndPackageLibrary", isDirectory: true)
         let library = try makeLibrary(at: libDir, exclusions: exclusions)
         let modelBytes = asciiSTL(scale: 4)
-        try write(modelBytes, to: libDir.appendingPathComponent("models/hook.stl"))
-        try write(modelBytes, to: libDir.appendingPathComponent("build/excluded.stl"))
-        try write(modelBytes, to: libDir.appendingPathComponent("private/secret.stl"))
-        try write(modelBytes, to: libDir.appendingPathComponent("Pack.BUNDLE/part.stl"))
+        try writeAtomic(modelBytes, to: libDir.appendingPathComponent("models/hook.stl"))
+        try writeAtomic(modelBytes, to: libDir.appendingPathComponent("build/excluded.stl"))
+        try writeAtomic(modelBytes, to: libDir.appendingPathComponent("private/secret.stl"))
+        try writeAtomic(modelBytes, to: libDir.appendingPathComponent("Pack.BUNDLE/part.stl"))
 
         let customPackageDir = libDir.appendingPathComponent("CustomPackage", isDirectory: true)
-        try write(modelBytes, to: customPackageDir.appendingPathComponent("part.stl"))
+        try writeAtomic(modelBytes, to: customPackageDir.appendingPathComponent("part.stl"))
         try markAsPackageDirectory(customPackageDir, isPackage: true)
         defer { try? markAsPackageDirectory(customPackageDir, isPackage: false) }
 
         let nestedPackageDir = libDir.appendingPathComponent("models/NestedPackage", isDirectory: true)
-        try write(modelBytes, to: nestedPackageDir.appendingPathComponent("sub/part.stl"))
+        try writeAtomic(modelBytes, to: nestedPackageDir.appendingPathComponent("sub/part.stl"))
         try markAsPackageDirectory(nestedPackageDir, isPackage: true)
         defer { try? markAsPackageDirectory(nestedPackageDir, isPackage: false) }
 
@@ -332,8 +296,8 @@ final class STLMeshLoaderTests: XCTestCase {
             let canonicalLoaded = try await STLMeshLoader.load(relativePath: "MODELS/HOOK.STL", in: library)
             XCTAssertEqual(canonicalLoaded.canonicalRelativePath, "models/hook.stl")
         } else {
-            try write(modelBytes, to: libDir.appendingPathComponent("BUILD/allowed.stl"))
-            try write(modelBytes, to: libDir.appendingPathComponent("Private/allowed.stl"))
+            try writeAtomic(modelBytes, to: libDir.appendingPathComponent("BUILD/allowed.stl"))
+            try writeAtomic(modelBytes, to: libDir.appendingPathComponent("Private/allowed.stl"))
             let loadedBuild = try await STLMeshLoader.load(relativePath: "BUILD/allowed.stl", in: library)
             let loadedPrivate = try await STLMeshLoader.load(relativePath: "Private/allowed.stl", in: library)
             XCTAssertEqual(loadedBuild.canonicalRelativePath, "BUILD/allowed.stl")
@@ -344,7 +308,7 @@ final class STLMeshLoaderTests: XCTestCase {
     func testClearsNonBlockingFlagAfterRegularFileCheck() throws {
         let stlURL = tempRoot.appendingPathComponent("nonblock.stl")
         let expected = asciiSTL(scale: 1)
-        try write(expected, to: stlURL)
+        try writeAtomic(expected, to: stlURL)
 
         let fd = Darwin.open(stlURL.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         XCTAssertGreaterThanOrEqual(fd, 0)
@@ -360,7 +324,7 @@ final class STLMeshLoaderTests: XCTestCase {
         // Both the standalone and library loader use this exact read loop.
         let url = tempRoot.appendingPathComponent("growing.stl")
         let size = STLMeshLoader.readChunkBytes + 4096
-        try write(Data(repeating: 0x20, count: size), to: url)
+        try writeAtomic(Data(repeating: 0x20, count: size), to: url)
 
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }

@@ -32,14 +32,11 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
 
     private let state = Mutex<RecordedCalls>(RecordedCalls())
     private let injectedError: (any Error & Sendable)?
-    private let reviewCreated: Bool
 
     init(
-        injectedError: (any Error & Sendable)? = nil,
-        reviewCreated: Bool = true
+        injectedError: (any Error & Sendable)? = nil
     ) {
         self.injectedError = injectedError
-        self.reviewCreated = reviewCreated
     }
 
     var recordedCalls: RecordedCalls {
@@ -269,7 +266,7 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
             path: request.path,
             format: format,
             revision: request.expectedRevision,
-            created: reviewCreated,
+            created: true,
             status: "pending"
         )
     }

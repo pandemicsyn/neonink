@@ -15,33 +15,6 @@ final class NeonInkMCPToolsTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func connectClient(
-        handler: any MCPToolHandler,
-        configuration: MCPServerConfiguration = MCPServerConfiguration()
-    ) async throws -> (MCP.Server, MCP.Client) {
-        let server = try await NeonInkMCPTools.makeServer(handler: handler, configuration: configuration)
-        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        try await server.start(transport: serverTransport)
-        let client = MCP.Client(
-            name: "neonink-sdk-tool-tests",
-            version: "1.0.0",
-            configuration: [.stateless(version: MCP.Version.v2026_07_28)]
-        )
-        try await client.connect(transport: clientTransport)
-        return (server, client)
-    }
-
-    private func decodeToolPayloadText(_ result: MCP.CallTool.Result) throws -> [String: MCP.Value] {
-        XCTAssertEqual(result.content.count, 1)
-        let first = try XCTUnwrap(result.content.first)
-        guard case .text(let text, _, _) = first else {
-            XCTFail("Expected single text content block, got \(first)")
-            return [:]
-        }
-        let decoded = try JSONDecoder().decode(MCP.Value.self, from: Data(text.utf8))
-        return try XCTUnwrap(decoded.objectValue)
-    }
-
     private func assertSuccessPayloadMatchesStructured(
         _ result: MCP.CallTool.Result,
         file: StaticString = #filePath,
@@ -1015,30 +988,13 @@ final class NeonInkMCPToolsTests: XCTestCase {
         try await server.start(transport: transport)
         defer { Task { await server.stop() } }
 
-        let callBody: MCP.Value = .object([
-            "jsonrpc": .string("2.0"),
-            "id": .int(1),
-            "method": .string(MCP.CallTool.name),
-            "params": .object([
+        let httpReq = try makeStatelessPOST(
+            id: 1,
+            method: MCP.CallTool.name,
+            params: [
                 "name": .string("list_libraries"),
-                "arguments": .object([:]),
-                "_meta": .object([
-                    MCP.MetaKey.protocolVersion: .string(MCP.Version.v2026_07_28),
-                    MCP.MetaKey.clientCapabilities: .object([:])
-                ])
-            ])
-        ])
-        let httpReq = MCP.HTTPRequest(
-            method: "POST",
-            headers: [
-                MCP.HTTPHeaderName.contentType: "application/json",
-                MCP.HTTPHeaderName.accept: "application/json, text/event-stream",
-                MCP.HTTPHeaderName.protocolVersion: MCP.Version.v2026_07_28,
-                MCP.HTTPHeaderName.mcpMethod: MCP.CallTool.name,
-                MCP.HTTPHeaderName.mcpName: "list_libraries"
-            ],
-            body: try JSONEncoder().encode(callBody),
-            path: "/mcp"
+                "arguments": .object([:])
+            ]
         )
         let httpResp = await transport.handleRequest(httpReq)
         XCTAssertEqual(httpResp.statusCode, 200)
@@ -1055,30 +1011,13 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(text, "{\"libraries\":[]}")
 
         // Accessing an unshared library fails closed with access_denied and does not create state.json.
-        let deniedBody: MCP.Value = .object([
-            "jsonrpc": .string("2.0"),
-            "id": .int(2),
-            "method": .string(MCP.CallTool.name),
-            "params": .object([
+        let deniedReq = try makeStatelessPOST(
+            id: 2,
+            method: MCP.CallTool.name,
+            params: [
                 "name": .string("list_documents"),
-                "arguments": .object(["library_id": .string(sampleLibraryID.uuidString)]),
-                "_meta": .object([
-                    MCP.MetaKey.protocolVersion: .string(MCP.Version.v2026_07_28),
-                    MCP.MetaKey.clientCapabilities: .object([:])
-                ])
-            ])
-        ])
-        let deniedReq = MCP.HTTPRequest(
-            method: "POST",
-            headers: [
-                MCP.HTTPHeaderName.contentType: "application/json",
-                MCP.HTTPHeaderName.accept: "application/json, text/event-stream",
-                MCP.HTTPHeaderName.protocolVersion: MCP.Version.v2026_07_28,
-                MCP.HTTPHeaderName.mcpMethod: MCP.CallTool.name,
-                MCP.HTTPHeaderName.mcpName: "list_documents"
-            ],
-            body: try JSONEncoder().encode(deniedBody),
-            path: "/mcp"
+                "arguments": .object(["library_id": .string(sampleLibraryID.uuidString)])
+            ]
         )
         let deniedResp = await transport.handleRequest(deniedReq)
         XCTAssertEqual(deniedResp.statusCode, 200)
@@ -1428,7 +1367,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         let (server, client) = try await connectClient(handler: handler)
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        // 1. Private unshared library fails closed for both get_comments and reply_to_comment.
+        // 1. Private unshared library fails closed for get_comments.
         let privateGet = try await client.callTool(name: "get_comments", arguments: [
             "library_id": .string(privateLibrary.id.uuidString),
             "path": .string("diary.md")

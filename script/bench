@@ -182,10 +182,6 @@ def _resolve_corpus_with_source(
     )
 
 
-def resolve_corpus(corpus_arg: object, env: dict[str, str], repo_root: Path, runner=run_cmd) -> Path | None:
-    return _resolve_corpus_with_source(corpus_arg, env, repo_root, runner)[0]
-
-
 def _num(obj: dict, key: str, label: str, *, allow_zero: bool = True, decimals: int = 2, integer: bool = False, minimum: int = 0):
     raw = obj.get(key)
     if integer:
@@ -210,20 +206,18 @@ def _rel_path(raw: object, label: str) -> str:
 
 def _extract_metadata(raw: dict, workload: str) -> dict:
     meta: dict = {}
-    for src in ([raw["metadata"], raw] if isinstance(raw.get("metadata"), dict) else [raw]):
-        if "viewport_points" not in meta and src.get("viewport_points") is not None:
-            raw_vp = src["viewport_points"]
-            vp = [raw_vp.get("width"), raw_vp.get("height")] if isinstance(raw_vp, dict) else raw_vp
-            if not (isinstance(vp, list) and len(vp) == 2 and all(not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in vp)):
-                raise BenchError(f"Invalid viewport_points in {workload}: {raw_vp!r}.")
-            meta["viewport_points"] = [round(float(vp[0]), 2), round(float(vp[1]), 2)]
-        if "backing_scale" not in meta and src.get("backing_scale") is not None:
-            meta["backing_scale"] = _num(src, "backing_scale", workload, allow_zero=False)
-        if "document_revision" not in meta and src.get("document_revision") is not None:
-            revision = src["document_revision"]
-            if not isinstance(revision, str) or not re.fullmatch("[a-f0-9]{64}", revision):
-                raise BenchError(f"Invalid document_revision in {workload}.")
-            meta["document_revision"] = revision
+    if raw.get("viewport_points") is not None:
+        vp = raw["viewport_points"]
+        if not (isinstance(vp, list) and len(vp) == 2 and all(not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in vp)):
+            raise BenchError(f"Invalid viewport_points in {workload}: {vp!r}.")
+        meta["viewport_points"] = [round(float(vp[0]), 2), round(float(vp[1]), 2)]
+    if raw.get("backing_scale") is not None:
+        meta["backing_scale"] = _num(raw, "backing_scale", workload, allow_zero=False)
+    if raw.get("document_revision") is not None:
+        revision = raw["document_revision"]
+        if not isinstance(revision, str) or not re.fullmatch("[a-f0-9]{64}", revision):
+            raise BenchError(f"Invalid document_revision in {workload}.")
+        meta["document_revision"] = revision
     for required in COMMON_WORKLOAD_FIELDS:
         if required not in meta:
             raise BenchError(f"Missing {required} in {workload}.")
@@ -330,9 +324,6 @@ def summarize_series(values: list[float], *, decimals: int = 2) -> dict[str, flo
         raise BenchError("Cannot summarize empty benchmark samples.")
     ordered = sorted(float(v) for v in values)
     return {"median": round(float(statistics.median(ordered)), decimals), "min": round(ordered[0], decimals), "max": round(ordered[-1], decimals)}
-
-
-summarize_ms = summarize_series
 
 
 def _aggregate_samples(kind: str, samples: list[dict]) -> dict:

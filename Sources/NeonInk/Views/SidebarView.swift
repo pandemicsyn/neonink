@@ -44,7 +44,6 @@ struct SidebarView: View {
                         }
                         .accessibilityLabel("Favorites")
                         .accessibilityHint("Browse starred documents across libraries")
-                        .accessibilityAddTraits(favoritesSelected ? .isSelected : [])
 
                         searchRow(colors: colors)
 
@@ -84,13 +83,8 @@ struct SidebarView: View {
                         if store.libraries.isEmpty {
                             emptyLibrariesHint(colors: colors)
                         } else {
-                            ForEach(Array(store.libraries.enumerated()), id: \.element.id) { index, library in
-                                libraryRowBlock(
-                                    library: library,
-                                    index: index,
-                                    totalCount: store.libraries.count,
-                                    colors: colors
-                                )
+                            ForEach(store.libraries) { library in
+                                libraryRowBlock(library: library, colors: colors)
                             }
                         }
                     }
@@ -446,7 +440,6 @@ struct SidebarView: View {
             "Inbox, \(pendingCount) to review, \(counts.unreadNeedsReview) unread, \(counts.readNeedsReview) already opened"
         )
         .accessibilityHint("See files agents sent for review")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func recentlyChangedRow(colors: ThemePaletteColors) -> some View {
@@ -476,7 +469,6 @@ struct SidebarView: View {
         }
         .accessibilityLabel("Recently Changed")
         .accessibilityHint("Browse Markdown and HTML documents sorted by modification date")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func sectionHeader(_ title: String, colors: ThemePaletteColors) -> some View {
@@ -505,8 +497,6 @@ struct SidebarView: View {
     @ViewBuilder
     private func libraryRowBlock(
         library: LibraryRecord,
-        index: Int,
-        totalCount: Int,
         colors: ThemePaletteColors
     ) -> some View {
         let label = store.libraryLabel(for: library.id)

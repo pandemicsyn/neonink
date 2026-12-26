@@ -39,10 +39,6 @@ final class WelcomeFlow {
         step = step == .folder ? .appearance : .welcome
     }
 
-    func skip() {
-        complete()
-    }
-
     func complete(persistImmediately: Bool = true) {
         guard !isComplete else { return }
         step = .folder

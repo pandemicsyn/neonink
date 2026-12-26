@@ -1,5 +1,3 @@
-import Foundation
-
 /// Copyable Streamable HTTP configuration templates for connecting MCP clients to Neon Ink's
 /// loopback endpoint (`http://127.0.0.1:<port>/mcp`).
 ///

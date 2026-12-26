@@ -147,15 +147,14 @@ public final class MarkdownEditorSession {
             diskRelation: EditorDraftDiskRelation
         )
         case invalid(
-            sourceDocumentID: DocumentID,
-            reason: EditorDraftInvalidReason
+            sourceDocumentID: DocumentID
         )
 
         var sourceDocumentID: DocumentID {
             switch self {
             case .valid(_, let sourceID, _, _):
                 return sourceID
-            case .invalid(let sourceID, _):
+            case .invalid(let sourceID):
                 return sourceID
             }
         }
@@ -171,8 +170,7 @@ public final class MarkdownEditorSession {
         case discard(
             documentID: DocumentID,
             upToVersion: UInt64,
-            generation: UInt64,
-            requiresPriorDraftCheck: Bool
+            generation: UInt64
         )
     }
 
@@ -1663,7 +1661,7 @@ public final class MarkdownEditorSession {
         if let migrated = relocatedDraftFromOldID {
             return acceptRelocatedDraft(
                 migrated, from: oldID, active: latestActive, owned: preRenameOwnedDraftVersion != nil,
-                flushOK: flushOK, storageHealth: storageHealth
+                flushOK: flushOK
             )
         }
 
@@ -1730,15 +1728,10 @@ public final class MarkdownEditorSession {
             return flushOK && applyRenamesError == nil
         }
 
-        if storageIsBlocked {
+        if case .blocked(let reason) = storageHealth {
             requiresPriorDraftCheckBeforePersist = true
             isEditable = true
-            let detail: String
-            if case .blocked(let reason) = storageHealth {
-                detail = "File moved to \(newID.relativePath), but recovery drafts storage is unavailable (\(reason)). Your edits stay in memory until draft storage is available."
-            } else {
-                detail = "File moved to \(newID.relativePath), but recovery drafts storage is unavailable."
-            }
+            let detail = "File moved to \(newID.relativePath), but recovery drafts storage is unavailable (\(reason)). Your edits stay in memory until draft storage is available."
             showDraftError(detail)
             return false
         }
@@ -1779,7 +1772,6 @@ public final class MarkdownEditorSession {
                 applyDestinationRestoreState(
                     for: newID,
                     baseRevision: latestActive.baseRevision,
-                    storageHealth: storageHealth,
                     loadResult: .loaded(existingDestDraft),
                     isAfterRename: true
                 )
@@ -1818,7 +1810,6 @@ public final class MarkdownEditorSession {
                 applyDestinationRestoreState(
                     for: newID,
                     baseRevision: latestActive.baseRevision,
-                    storageHealth: storageHealth,
                     loadResult: .invalid(reason),
                     isAfterRename: true
                 )
@@ -1838,7 +1829,7 @@ public final class MarkdownEditorSession {
 
     private func acceptRelocatedDraft(
         _ migrated: EditorDraft, from oldID: DocumentID, active: ActiveDocumentContext,
-        owned: Bool, flushOK: Bool, storageHealth: DraftStorageHealth
+        owned: Bool, flushOK: Bool
     ) -> Bool {
         let newID = active.documentID
         draftQueue.advanceVersion(to: migrated.version)
@@ -1880,7 +1871,6 @@ public final class MarkdownEditorSession {
             applyDestinationRestoreState(
                 for: newID,
                 baseRevision: active.baseRevision,
-                storageHealth: storageHealth,
                 loadResult: .loaded(migrated),
                 isAfterRename: true
             )
@@ -2038,7 +2028,6 @@ public final class MarkdownEditorSession {
                         writeResult: writeResult,
                         savedData: savedData,
                         savedText: savedEditorText,
-                        encodingProfile: savedProfile,
                         hasRemainingUnsavedChanges: false
                     )
                 )
@@ -2106,7 +2095,6 @@ public final class MarkdownEditorSession {
                     writeResult: writeResult,
                     savedData: savedData,
                     savedText: savedEditorText,
-                    encodingProfile: savedProfile,
                     hasRemainingUnsavedChanges: editedDuringSave
                 )
             )
@@ -2436,8 +2424,7 @@ public final class MarkdownEditorSession {
             .discard(
                 documentID: documentID,
                 upToVersion: upToVersion,
-                generation: generation,
-                requiresPriorDraftCheck: false
+                generation: generation
             ),
             for: self
         )
@@ -2520,10 +2507,9 @@ public final class MarkdownEditorSession {
                 }
             }
 
-        case .discard(let targetDocID, let upToVersion, let generation, let actionRequiresPriorDraftCheck):
+        case .discard(let targetDocID, let upToVersion, let generation):
             let isCurrent = (generation == sessionGeneration && activeDocument?.documentID == targetDocID)
-            if actionRequiresPriorDraftCheck
-                || (isCurrent && (requiresPriorDraftCheckBeforePersist || pendingRecoverableDraft != nil)) {
+            if isCurrent && (requiresPriorDraftCheckBeforePersist || pendingRecoverableDraft != nil) {
                 return
             }
             do {
@@ -2599,7 +2585,6 @@ public final class MarkdownEditorSession {
             applyDestinationRestoreState(
                 for: targetDocID,
                 baseRevision: currentActive.baseRevision,
-                storageHealth: storageHealth,
                 loadResult: loadResult,
                 isAfterRename: false
             )
@@ -2609,7 +2594,6 @@ public final class MarkdownEditorSession {
     private func applyDestinationRestoreState(
         for targetDocID: DocumentID,
         baseRevision currentBaseRevision: String,
-        storageHealth: DraftStorageHealth,
         loadResult: EditorDraftLoadResult,
         isAfterRename: Bool
     ) {
@@ -2640,25 +2624,12 @@ public final class MarkdownEditorSession {
             activeStatusBannerIsDraftError = false
 
         case .invalid(let reason):
-            if case .blocked(let detail) = storageHealth {
-                pendingRecoverableDraft = nil
-                draftRecovery = nil
-                isEditable = true
-                draftQueue.persistedVersion = nil
-                requiresPriorDraftCheckBeforePersist = true
-                let message = "Could not access recovery drafts storage (\(detail)). Edits stay in memory until draft storage is available."
-                showDraftError(message)
-                return
-            }
-
             pendingRecoverableDraft = .invalid(
-                sourceDocumentID: targetDocID,
-                reason: reason
+                sourceDocumentID: targetDocID
             )
             draftRecovery = EditorDraftRecoveryState(
                 summary: Self.invalidDraftSummary(reason),
                 draftSavedAt: nil,
-                draftByteCount: nil,
                 canRecover: false,
                 canDiscard: true
             )
@@ -2819,13 +2790,11 @@ public final class MarkdownEditorSession {
             }
 
             pendingRecoverableDraft = .invalid(
-                sourceDocumentID: invalidRecordSourceID,
-                reason: reason
+                sourceDocumentID: invalidRecordSourceID
             )
             draftRecovery = EditorDraftRecoveryState(
                 summary: Self.invalidDraftSummary(reason),
                 draftSavedAt: nil,
-                draftByteCount: nil,
                 canRecover: false,
                 canDiscard: true
             )
@@ -2867,7 +2836,6 @@ public final class MarkdownEditorSession {
         return EditorDraftRecoveryState(
             summary: summary,
             draftSavedAt: draft.updatedAt,
-            draftByteCount: draft.editedText.utf8.count,
             canRecover: true,
             canDiscard: true
         )
@@ -3059,17 +3027,16 @@ public final class MarkdownEditorSession {
                     pending.append(action)
                 }
 
-            case .discard(let targetDocID, let upToVersion, let generation, let incomingRequiresCheck):
+            case .discard(let targetDocID, let upToVersion, let generation):
                 // Prune queued (not yet started) saves for this document that this discard supersedes.
                 pruneQueuedSaves(for: targetDocID, through: upToVersion)
                 if let lastIndex = pending.indices.last,
-                   case .discard(let queuedDocID, let queuedUpTo, let queuedGeneration, let queuedRequiresCheck) = pending[lastIndex],
+                   case .discard(let queuedDocID, let queuedUpTo, let queuedGeneration) = pending[lastIndex],
                    queuedDocID == targetDocID {
                     pending[lastIndex] = .discard(
                         documentID: targetDocID,
                         upToVersion: max(upToVersion, queuedUpTo),
-                        generation: max(queuedGeneration, generation),
-                        requiresPriorDraftCheck: queuedRequiresCheck || incomingRequiresCheck
+                        generation: max(queuedGeneration, generation)
                     )
                 } else {
                     pending.append(action)
@@ -3156,7 +3123,7 @@ public final class MarkdownEditorSession {
                 switch action {
                 case .save(let draft, _, _, _):
                     return draft.documentID == documentID
-                case .discard(let targetDocID, _, _, _):
+                case .discard(let targetDocID, _, _):
                     return targetDocID == documentID
                 }
             }

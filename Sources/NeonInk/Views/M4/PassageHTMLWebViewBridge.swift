@@ -118,8 +118,6 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         selectionController: PassageSelectionController?,
         themeColors: ThemePaletteColors
     ) {
-        self.themeColors = themeColors
-
         if self.webView !== webView {
             let tokensToClear = ownedTokensForCleanup()
             let previousWebView = self.webView

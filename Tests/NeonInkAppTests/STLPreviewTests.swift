@@ -92,18 +92,18 @@ final class STLPreviewTests: XCTestCase {
     func testLocalOnlyRouting() throws {
         let doc = DocumentID(libraryID: UUID(), relativePath: "docs/spec.md")
 
-        XCTAssertTrue(STLPreviewRequest.isLocalSTLReference("part.stl"))
-        XCTAssertTrue(STLPreviewRequest.isLocalSTLReference("../models/My%20Part.STL?v=1#view"))
-        XCTAssertTrue(STLPreviewRequest.isLocalSTLReference("/assets/cube.stl"))
+        XCTAssertTrue(STLMeshLoader.isLocalSTLReference("part.stl"))
+        XCTAssertTrue(STLMeshLoader.isLocalSTLReference("../models/My%20Part.STL?v=1#view"))
+        XCTAssertTrue(STLMeshLoader.isLocalSTLReference("/assets/cube.stl"))
 
-        XCTAssertFalse(STLPreviewRequest.isLocalSTLReference("https://example.com/part.stl"))
-        XCTAssertFalse(STLPreviewRequest.isLocalSTLReference("http://example.com/part.stl"))
-        XCTAssertFalse(STLPreviewRequest.isLocalSTLReference("file:///tmp/part.stl"))
-        XCTAssertFalse(STLPreviewRequest.isLocalSTLReference("mailto:a@b.stl"))
-        XCTAssertFalse(STLPreviewRequest.isLocalSTLReference("#heading.stl"))
-        XCTAssertFalse(STLPreviewRequest.isLocalSTLReference("?file=part.stl"))
-        XCTAssertFalse(STLPreviewRequest.isLocalSTLReference("docs/other.md"))
-        XCTAssertFalse(STLPreviewRequest.isLocalSTLReference("models/folder.stl/"))
+        XCTAssertFalse(STLMeshLoader.isLocalSTLReference("https://example.com/part.stl"))
+        XCTAssertFalse(STLMeshLoader.isLocalSTLReference("http://example.com/part.stl"))
+        XCTAssertFalse(STLMeshLoader.isLocalSTLReference("file:///tmp/part.stl"))
+        XCTAssertFalse(STLMeshLoader.isLocalSTLReference("mailto:a@b.stl"))
+        XCTAssertFalse(STLMeshLoader.isLocalSTLReference("#heading.stl"))
+        XCTAssertFalse(STLMeshLoader.isLocalSTLReference("?file=part.stl"))
+        XCTAssertFalse(STLMeshLoader.isLocalSTLReference("docs/other.md"))
+        XCTAssertFalse(STLMeshLoader.isLocalSTLReference("models/folder.stl/"))
 
         let resolved = try STLPreviewRequest.resolve(rawHref: "../models/bracket.stl", from: doc)
         XCTAssertEqual(

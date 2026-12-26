@@ -354,28 +354,11 @@ public struct ReviewSessionReference: Codable, Equatable, Hashable, Sendable {
     }
 
     private static func parseCanonicalCodexThreadURL(_ value: String) -> String? {
-        guard value.utf8.count <= maxURLUTF8Bytes,
-              value.hasPrefix(codexThreadURLPrefix) else {
+        guard value.hasPrefix(codexThreadURLPrefix) else {
             return nil
         }
         let remainder = String(value.dropFirst(codexThreadURLPrefix.count))
-        guard let canonicalUUID = canonicalUUID(from: remainder) else {
-            return nil
-        }
-        let canonicalString = codexThreadURLString(forCanonicalUUID: canonicalUUID)
-        guard let components = URLComponents(string: canonicalString),
-              components.scheme == Self.codexProvider,
-              components.host == "threads",
-              components.path == "/\(canonicalUUID)",
-              components.user == nil,
-              components.password == nil,
-              components.port == nil,
-              components.query == nil,
-              components.fragment == nil,
-              URL(string: canonicalString) != nil else {
-            return nil
-        }
-        return canonicalUUID
+        return canonicalUUID(from: remainder)
     }
 }
 

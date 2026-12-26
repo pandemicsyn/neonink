@@ -72,7 +72,6 @@ export function apply(): void {
 		const appearance = button.dataset.niAppearance as Appearance;
 		button.setAttribute('aria-pressed', String(button.dataset.niTry === getPick(appearance)));
 	}
-	document.dispatchEvent(new CustomEvent('neonink:theme'));
 }
 
 export function setMode(mode: Mode): void {

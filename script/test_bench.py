@@ -129,8 +129,7 @@ class BenchTests(unittest.TestCase):
         doc = bench.parse_sample(
             "log\n" + doc_line(
                 "synthetic_2mib", 114.0, 290.0,
-                meta={"metadata": {"viewport_points": [780, 700], "backing_scale": 2.0}},
-                omit=("viewport_points", "backing_scale"),
+                meta={"viewport_points": [780, 700], "backing_scale": 2.0},
             ),
             "synthetic_2mib", 16.67,
         )
@@ -170,7 +169,7 @@ class BenchTests(unittest.TestCase):
 
         self.assertEqual(bench.summarize_series([0.041, 0.044, 0.0425], decimals=4), {"median": 0.0425, "min": 0.041, "max": 0.044})
         with self.assertRaises(bench.BenchError):
-            bench.summarize_ms([])
+            bench.summarize_series([])
 
     def test_precision_and_comparison_guards(self):
         def sample(revision, width=780, steps=None):
@@ -286,23 +285,23 @@ class BenchTests(unittest.TestCase):
             wt_gen = make_corpus(wt / "Benchmarks" / "Generated")
             porcelain = f"worktree /gone\x00branch refs/heads/test/reader-corpus\x00prunable x\x00\x00worktree {wt}\x00branch refs/heads/test/reader-corpus\x00\x00"
 
-            self.assertIsNone(bench.resolve_corpus(None, {"NEONINK_CORPUS_DIR": " "}, root))
-            self.assertEqual(bench.resolve_corpus(bench.AUTO_CORPUS, {"NEONINK_CORPUS_DIR": str(env_dir)}, root), env_dir.resolve())
-            self.assertEqual(bench.resolve_corpus(bench.AUTO_CORPUS, {}, root), local_dir.resolve())
+            self.assertIsNone(bench._resolve_corpus_with_source(None, {"NEONINK_CORPUS_DIR": " "}, root)[0])
+            self.assertEqual(bench._resolve_corpus_with_source(bench.AUTO_CORPUS, {"NEONINK_CORPUS_DIR": str(env_dir)}, root)[0], env_dir.resolve())
+            self.assertEqual(bench._resolve_corpus_with_source(bench.AUTO_CORPUS, {}, root)[0], local_dir.resolve())
 
             # Altering an embedded PNG in .build/reader-corpus must fail validation.
             flag = local_dir / "Harbor" / "assets" / "flag.png"
             flag.write_bytes(flag.read_bytes() + b"\x00")
             with self.assertRaisesRegex(bench.BenchError, "Changed file"):
-                bench.resolve_corpus(bench.AUTO_CORPUS, {}, root)
+                bench._resolve_corpus_with_source(bench.AUTO_CORPUS, {}, root)
 
             # Without .build/reader-corpus, fall back to git worktree, then fail with generator hint.
             empty_repo = root / "empty_repo"
             empty_repo.mkdir()
-            self.assertEqual(bench.resolve_corpus(bench.AUTO_CORPUS, {}, empty_repo, runner=lambda *_: cp(0, porcelain)), wt_gen.resolve())
-            self.assertEqual(bench.resolve_corpus(str(wt), {}, empty_repo), wt_gen.resolve())
+            self.assertEqual(bench._resolve_corpus_with_source(bench.AUTO_CORPUS, {}, empty_repo, runner=lambda *_: cp(0, porcelain))[0], wt_gen.resolve())
+            self.assertEqual(bench._resolve_corpus_with_source(str(wt), {}, empty_repo)[0], wt_gen.resolve())
             with self.assertRaises(bench.BenchError) as ctx:
-                bench.resolve_corpus(bench.AUTO_CORPUS, {}, empty_repo, runner=lambda *_: cp(0, ""))
+                bench._resolve_corpus_with_source(bench.AUTO_CORPUS, {}, empty_repo, runner=lambda *_: cp(0, ""))
             self.assertIn("python3 -B script/reader_corpus.py generate", str(ctx.exception))
 
     def test_generated_corpus_fingerprint_single_validation_and_altered_png(self):

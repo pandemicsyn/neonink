@@ -274,18 +274,6 @@ public struct RetainedReadSource: Equatable, Hashable, Sendable {
     }
 }
 
-public struct ReviewRetentionUsage: Equatable, Hashable, Sendable {
-    public let snapshotCount: Int
-    public let totalBytes: Int
-    public let policy: ReviewRetentionPolicy
-
-    public init(snapshotCount: Int, totalBytes: Int, policy: ReviewRetentionPolicy) {
-        self.snapshotCount = snapshotCount
-        self.totalBytes = totalBytes
-        self.policy = policy
-    }
-}
-
 // MARK: - Document State & Queries
 
 public struct ReviewDocumentState: Identifiable, Equatable, Hashable, Sendable {
@@ -448,16 +436,10 @@ public struct ReviewDocumentState: Identifiable, Equatable, Hashable, Sendable {
 public enum ReviewInboxFilter: Equatable, Hashable, Sendable {
     /// Active pending review items (`presence == .present`, status `.unread` or `.readPendingReview`).
     case pending
-    /// Active unread items only (`presence == .present`, status `.unread`).
-    case unreadOnly
-    /// Active items read for their current revision but not yet reviewed (`presence == .present`, status `.readPendingReview`).
-    case readPendingReviewOnly
     /// Active reviewed items (`presence == .present`, status `.reviewed`).
     case reviewed
     /// All currently present tracked documents (including baseline).
     case allPresent
-    /// All tracked documents regardless of presence (including deleted, excluded, and disconnected).
-    case allTracked
 }
 
 public struct ReviewInboxCounts: Equatable, Hashable, Sendable {
@@ -648,13 +630,6 @@ public enum ReviewRequestApplicationOutcome: Equatable, Sendable {
         case .rejected:
             return nil
         }
-    }
-
-    public var rejection: ReviewActionRejection? {
-        if case .rejected(let reason) = self {
-            return reason
-        }
-        return nil
     }
 }
 

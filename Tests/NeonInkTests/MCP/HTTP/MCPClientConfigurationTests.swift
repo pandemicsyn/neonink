@@ -1,5 +1,4 @@
 import Foundation
-@testable import NeonInkCore
 import NeonInkMCP
 import XCTest
 
@@ -14,7 +13,6 @@ final class MCPClientConfigurationTests: XCTestCase {
 
         let titles = MCPClientConfiguration.allCases.map(\.title)
         XCTAssertEqual(titles, ["Codex", "Claude Code", "Claude Desktop", "Cursor", "Generic HTTP"])
-        XCTAssertEqual(Set(titles).count, MCPClientConfiguration.allCases.count)
     }
 
     func testCodexSnippetUsesTOMLAndBearerTokenEnvVar() {

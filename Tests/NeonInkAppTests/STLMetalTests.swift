@@ -747,41 +747,15 @@ final class STLMetalTests: XCTestCase {
         XCTAssertEqual(transitions, [.uploading, .ready])
         view.releaseResources()
 
-        actor UploadGate {
-            private var startedContinuation: CheckedContinuation<Void, Never>?
-            private var hasStarted = false
-            private var releaseContinuation: CheckedContinuation<Void, Never>?
-            private var isReleased = false
-
-            func signalStartedAndWait() async {
-                hasStarted = true
-                startedContinuation?.resume()
-                startedContinuation = nil
-                guard !isReleased else { return }
-                await withCheckedContinuation { releaseContinuation = $0 }
-            }
-
-            func waitUntilStarted() async {
-                guard !hasStarted else { return }
-                await withCheckedContinuation { startedContinuation = $0 }
-            }
-
-            func release() {
-                isReleased = true
-                releaseContinuation?.resume()
-                releaseContinuation = nil
-            }
-        }
-
         // Stale upload returning a buffer after switching to cube must not overwrite cube.
-        let successGate = UploadGate()
+        let successGate = RenderGate()
         let successView = STLMetalCanvasView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), pipeline: pipeline) { pipeline, mesh in
-            await successGate.signalStartedAndWait()
+            await successGate.enterAndWait()
             return try pipeline.makeVertexBuffer(for: mesh).buffer
         }
         successView.updateMesh(large)
         let staleSuccessTask = try XCTUnwrap(successView.uploadTask)
-        await successGate.waitUntilStarted()
+        await successGate.waitUntilEntered()
         XCTAssertEqual(successView.uploadState, .uploading)
         XCTAssertNil(successView.vertexBuffer)
 
@@ -798,14 +772,14 @@ final class STLMetalTests: XCTestCase {
         successView.releaseResources()
 
         // Stale upload failing with a non-cancellation error after switching to cube must not clobber cube.
-        let errorGate = UploadGate()
+        let errorGate = RenderGate()
         let errorView = STLMetalCanvasView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), pipeline: pipeline) { _, _ in
-            await errorGate.signalStartedAndWait()
+            await errorGate.enterAndWait()
             throw STLMetalError.failed("stale upload failed")
         }
         errorView.updateMesh(large)
         let staleErrorTask = try XCTUnwrap(errorView.uploadTask)
-        await errorGate.waitUntilStarted()
+        await errorGate.waitUntilEntered()
 
         errorView.updateMesh(cube)
         let errorViewCubeID = ObjectIdentifier(try XCTUnwrap(errorView.vertexBuffer) as AnyObject)

@@ -121,7 +121,6 @@ final class ReaderSidebarAndPassageActionTests: XCTestCase {
         XCTAssertTrue(composer.isExpanded)
         XCTAssertEqual(composer.audience, .privateNote)
         XCTAssertEqual(composer.capturedQuote, "Verify rollback steps")
-        XCTAssertEqual(composer.capturedLocationLabel, "Rollback")
         session.handleDocumentChange(from: document.documentID, to: "another-document")
         XCTAssertNil(session.requestedPrivateNoteFocus)
     }

@@ -11,7 +11,6 @@ final class EditorDiskAuthorizationTests: XCTestCase {
 
     private struct Workspace {
         let rootURL: URL
-        let appSupportURL: URL
         let stateURL: URL
         let libraryURL: URL
         let alternateLibraryURL: URL
@@ -58,7 +57,6 @@ final class EditorDiskAuthorizationTests: XCTestCase {
 
         return Workspace(
             rootURL: rootURL,
-            appSupportURL: appSupportURL,
             stateURL: stateURL,
             libraryURL: libraryURL,
             alternateLibraryURL: alternateLibraryURL,

@@ -501,8 +501,6 @@ enum AppStateFileStorage {
         String(cString: strerror(err))
     }
 
-    // MARK: - Private Helpers
-
     static func writeAllBytes(_ data: Data, to fd: Int32) -> Int32? {
         data.withUnsafeBytes { rawBuffer in
             guard let baseAddress = rawBuffer.baseAddress else { return nil }

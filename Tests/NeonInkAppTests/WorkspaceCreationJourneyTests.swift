@@ -270,7 +270,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         }
         XCTAssertEqual(outcome.remaining, [])
         XCTAssertTrue(outcome.failureReasons.isEmpty)
-        try await store.reconcileItemChange(library.id)
+        await store.reconcileItemChange(library.id)
         store.finishItemFeedback(library.id)
         try await waitUntil {
             store.pendingEditorSaves[id] == nil && store.applyingItemScans[library.id] == 0 &&

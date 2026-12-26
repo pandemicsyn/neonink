@@ -98,15 +98,51 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
 
     // MARK: - Real Undo Groups
 
-    func testMarkdownCommandsCreateDistinctRealUndoGroupsAndPreserveSelection() {
-        let undoManager = UndoManager()
+    private func makeEditor(
+        text: String = "",
+        selection: EditorSelection = EditorSelection(),
+        undoManager: UndoManager = UndoManager()
+    ) -> (textView: MarkdownSourceTextView, undoManager: UndoManager) {
         let textView = MarkdownSourceTextView.makeTextKit2Editor()
         textView.fallbackUndoManager = undoManager
         textView.applyThemeSnapshot(lightTheme, restyleStorage: false)
         textView.replaceDocumentTextWithoutUndo(
-            "Rollback plan",
-            selection: EditorSelection(location: 0, length: 8), // "Rollback"
+            text,
+            selection: selection,
             clearUndoStack: true
+        )
+        return (textView, undoManager)
+    }
+
+    private func attachAndSync(
+        _ bridge: EditorTextViewBridge,
+        text: String,
+        selection: EditorSelection,
+        documentID: String
+    ) -> (coordinator: EditorTextViewBridge.Coordinator, textView: MarkdownSourceTextView) {
+        let coordinator = bridge.makeCoordinator()
+        let textView = coordinator.undoController.attach(
+            coordinator: coordinator,
+            to: NSScrollView(),
+            accessibilityLabel: "Editor",
+            isEditable: true,
+            themeSnapshot: lightTheme
+        )
+        coordinator.textView = textView
+        coordinator.syncInitialContent(
+            text: text,
+            selection: selection,
+            documentID: documentID,
+            undoResetRevision: 0,
+            themeSnapshot: lightTheme
+        )
+        return (coordinator, textView)
+    }
+
+    func testMarkdownCommandsCreateDistinctRealUndoGroupsAndPreserveSelection() {
+        let (textView, undoManager) = makeEditor(
+            text: "Rollback plan",
+            selection: EditorSelection(location: 0, length: 8) // "Rollback"
         )
 
         XCTAssertFalse(undoManager.canUndo)
@@ -149,10 +185,7 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         let undoManager = UndoManager()
         XCTAssertTrue(undoManager.groupsByEvent)
 
-        let textView = MarkdownSourceTextView.makeTextKit2Editor()
-        textView.fallbackUndoManager = undoManager
-        textView.applyThemeSnapshot(lightTheme, restyleStorage: false)
-        textView.replaceDocumentTextWithoutUndo("", selection: EditorSelection(), clearUndoStack: true)
+        let (textView, _) = makeEditor(undoManager: undoManager)
 
         // 1. Ordinary typing across event turns coalesces under AppKit's default groupsByEvent.
         textView.insertText("Pl", replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -245,10 +278,7 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         let undoManager = UndoManager()
         XCTAssertTrue(undoManager.groupsByEvent)
 
-        let textView = MarkdownSourceTextView.makeTextKit2Editor()
-        textView.fallbackUndoManager = undoManager
-        textView.applyThemeSnapshot(lightTheme, restyleStorage: false)
-        textView.replaceDocumentTextWithoutUndo("", selection: EditorSelection(), clearUndoStack: true)
+        let (textView, _) = makeEditor(undoManager: undoManager)
 
         // Typing, formatting, and further typing within a single run-loop turn must never
         // corrupt NSUndoManager's implicit event group or leave an unbalanced run-loop callback.
@@ -274,14 +304,9 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
     }
 
     func testApplyUndoableEditRespectsExplicitOuterUndoGrouping() {
-        let undoManager = UndoManager()
-        let textView = MarkdownSourceTextView.makeTextKit2Editor()
-        textView.fallbackUndoManager = undoManager
-        textView.applyThemeSnapshot(lightTheme, restyleStorage: false)
-        textView.replaceDocumentTextWithoutUndo(
-            "Notes",
-            selection: EditorSelection(location: 0, length: 5),
-            clearUndoStack: true
+        let (textView, undoManager) = makeEditor(
+            text: "Notes",
+            selection: EditorSelection(location: 0, length: 5)
         )
 
         undoManager.beginUndoGrouping()
@@ -303,15 +328,7 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
     }
 
     func testApplyUndoableEditZeroLengthInsideHigherOrderGraphemeDoesNotClobber() {
-        let undoManager = UndoManager()
-        let textView = MarkdownSourceTextView.makeTextKit2Editor()
-        textView.fallbackUndoManager = undoManager
-        textView.applyThemeSnapshot(lightTheme, restyleStorage: false)
-        textView.replaceDocumentTextWithoutUndo(
-            "A👨‍👩‍👧‍👦B",
-            selection: EditorSelection(location: 0, length: 0),
-            clearUndoStack: true
-        )
+        let (textView, undoManager) = makeEditor(text: "A👨‍👩‍👧‍👦B")
 
         let edit = EditorTextEdit(
             replacementRange: NSRange(location: 5, length: 0), // interior of 👨‍👩‍👧‍👦
@@ -332,14 +349,9 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
     // MARK: - Plain LF-Normalized Insertion
 
     func testInsertPlainLFTextNormalizesCRLFAndCreatesSingleUndoablePasteGroup() {
-        let undoManager = UndoManager()
-        let textView = MarkdownSourceTextView.makeTextKit2Editor()
-        textView.fallbackUndoManager = undoManager
-        textView.applyThemeSnapshot(lightTheme, restyleStorage: false)
-        textView.replaceDocumentTextWithoutUndo(
-            "Start\n",
-            selection: EditorSelection(location: 6, length: 0),
-            clearUndoStack: true
+        let (textView, undoManager) = makeEditor(
+            text: "Start\n",
+            selection: EditorSelection(location: 6, length: 0)
         )
 
         let pasted = "\"quoted\" -- step 1\r\nstep 2\rstep 3..."
@@ -361,14 +373,9 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
-        let undoManager = UndoManager()
-        let textView = MarkdownSourceTextView.makeTextKit2Editor()
-        textView.fallbackUndoManager = undoManager
-        textView.applyThemeSnapshot(lightTheme, restyleStorage: false)
-        textView.replaceDocumentTextWithoutUndo(
-            "Verify backups",
-            selection: EditorSelection(location: 0, length: 6), // "Verify"
-            clearUndoStack: true
+        let (textView, _) = makeEditor(
+            text: "Verify backups",
+            selection: EditorSelection(location: 0, length: 6) // "Verify"
         )
 
         window.contentView = textView
@@ -419,14 +426,9 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
     // MARK: - Theme Switching Without Undo Pollution
 
     func testThemeUpdatePreservesSelectionAndDoesNotRegisterUndo() {
-        let undoManager = UndoManager()
-        let textView = MarkdownSourceTextView.makeTextKit2Editor()
-        textView.fallbackUndoManager = undoManager
-        textView.applyThemeSnapshot(lightTheme, restyleStorage: false)
-        textView.replaceDocumentTextWithoutUndo(
-            "# Migration Plan\n\nPreserve my selection.",
-            selection: EditorSelection(location: 18, length: 8), // "Preserve"
-            clearUndoStack: true
+        let (textView, undoManager) = makeEditor(
+            text: "# Migration Plan\n\nPreserve my selection.",
+            selection: EditorSelection(location: 18, length: 8) // "Preserve"
         )
 
         textView.applyThemeSnapshot(darkTheme, restyleStorage: true)
@@ -451,19 +453,11 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             isEditable: true,
             themeSnapshot: lightTheme
         )
-        let coordinator = bridge.makeCoordinator()
-        let textView = coordinator.undoController.attach(
-            coordinator: coordinator, to: NSScrollView(), accessibilityLabel: "Editor",
-            isEditable: true, themeSnapshot: lightTheme
-        )
-        coordinator.textView = textView
-
-        coordinator.syncInitialContent(
+        let (coordinator, textView) = attachAndSync(
+            bridge,
             text: text,
             selection: selection,
-            documentID: "doc-a",
-            undoResetRevision: 0,
-            themeSnapshot: lightTheme
+            documentID: "doc-a"
         )
         XCTAssertEqual(textView.string, "Initial note")
 
@@ -516,13 +510,12 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             selection: Binding(get: { selection }, set: { echoPreviousState(); selection = $0 }),
             documentID: "typing", undoResetRevision: 0, isEditable: true, themeSnapshot: lightTheme
         )
-        let coordinator = bridge.makeCoordinator()
-        let scroll = NSScrollView()
-        let view = coordinator.undoController.attach(coordinator: coordinator, to: scroll, accessibilityLabel: "Editor",
-                                                     isEditable: true, themeSnapshot: lightTheme)
-        coordinator.textView = view
-        coordinator.syncInitialContent(text: text, selection: selection, documentID: "typing",
-                                       undoResetRevision: 0, themeSnapshot: lightTheme)
+        let (coordinator, view) = attachAndSync(
+            bridge,
+            text: text,
+            selection: selection,
+            documentID: "typing"
+        )
         updating = coordinator
         let phrase = "1234567890"
         for key in phrase {
@@ -562,19 +555,11 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             isEditable: true,
             themeSnapshot: lightTheme
         )
-        let coordinator = bridge.makeCoordinator()
-        let textView = coordinator.undoController.attach(
-            coordinator: coordinator, to: NSScrollView(), accessibilityLabel: "Editor",
-            isEditable: true, themeSnapshot: lightTheme
-        )
-        coordinator.textView = textView
-
-        coordinator.syncInitialContent(
+        let (coordinator, textView) = attachAndSync(
+            bridge,
             text: text,
             selection: selection,
-            documentID: "doc-unicode",
-            undoResetRevision: 0,
-            themeSnapshot: lightTheme
+            documentID: "doc-unicode"
         )
         XCTAssertTrue(SourceTextCodec.utf8BytesEqual(textView.string, nfc))
 
@@ -710,24 +695,16 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             themeSnapshot: lightTheme,
             onSaveShortcut: { savedSnapshot = text }
         )
-        let coordinator = bridge.makeCoordinator()
-        let textView = coordinator.undoController.attach(
-            coordinator: coordinator, to: NSScrollView(), accessibilityLabel: "Editor",
-            isEditable: true, themeSnapshot: lightTheme
+        let (coordinator, textView) = attachAndSync(
+            bridge,
+            text: text,
+            selection: selection,
+            documentID: "doc-undo-sync"
         )
         textView.onSaveShortcut = { [weak coordinator] in
             coordinator?.syncTextAndSelectionToParentIfNeeded()
             coordinator?.parent.onSaveShortcut()
         }
-        coordinator.textView = textView
-
-        coordinator.syncInitialContent(
-            text: text,
-            selection: selection,
-            documentID: "doc-undo-sync",
-            undoResetRevision: 0,
-            themeSnapshot: lightTheme
-        )
 
         // 1. Ordinary typing -> undo -> echo check -> immediate Save -> redo.
         textView.insertText(" plan", replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -824,15 +801,7 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         let nfd = "cafe\u{0301}"
 
         // Direct applyExternalTextChangeUndoably honors exact bytes and preserves no-op.
-        let undoManager = UndoManager()
-        let editableView = MarkdownSourceTextView.makeTextKit2Editor()
-        editableView.fallbackUndoManager = undoManager
-        editableView.applyThemeSnapshot(lightTheme, restyleStorage: false)
-        editableView.replaceDocumentTextWithoutUndo(
-            nfc,
-            selection: EditorSelection(location: 0, length: 0),
-            clearUndoStack: true
-        )
+        let (editableView, undoManager) = makeEditor(text: nfc)
         XCTAssertFalse(
             editableView.applyExternalTextChangeUndoably(
                 to: nfc,

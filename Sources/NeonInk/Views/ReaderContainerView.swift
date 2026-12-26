@@ -52,7 +52,6 @@ struct ReaderContainerView: View {
             documentFormat: store.loadedDocument?.format,
             isEditing: store.sourceEditor.isEditing,
             canBeginEditing: store.sourceEditor.canBeginEditing,
-            isStandardSaveEnabled: store.sourceEditor.paneState?.isStandardSaveEnabled ?? false,
             canReturnToReaderState: store.sourceEditor.paneState?.canReturnToReader ?? true,
             hasRecoverableDraft: store.sourceEditor.hasRecoverableDraft,
             isDistractionFree: store.isDistractionFree,
@@ -333,7 +332,7 @@ struct ReaderContainerView: View {
                         .fill(colors.border.swiftUIColor)
                         .frame(width: 1)
 
-                    inspectorPanel(colors: colors, reviewSummary: reviewSummary)
+                    inspectorPanel(colors: colors)
                         .frame(width: inspectorWidth)
                 }
             }
@@ -561,19 +560,7 @@ struct ReaderContainerView: View {
             Button {
                 NSWorkspace.shared.activateFileViewerSelecting([loaded.fileURL])
             } label: {
-                Label("Show in Finder", systemImage: "finder")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(colors.text.swiftUIColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(colors.windowBackground.swiftUIColor)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                    )
+                fallbackBannerButtonLabel("Show in Finder", systemImage: "finder", colors: colors)
             }
             .buttonStyle(.plain)
             .fixedSize()
@@ -583,19 +570,7 @@ struct ReaderContainerView: View {
             Button {
                 NSWorkspace.shared.open(loaded.fileURL)
             } label: {
-                Label("Open in Default App", systemImage: "arrow.up.forward.app")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(colors.text.swiftUIColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(colors.windowBackground.swiftUIColor)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                    )
+                fallbackBannerButtonLabel("Open in Default App", systemImage: "arrow.up.forward.app", colors: colors)
             }
             .buttonStyle(.plain)
             .fixedSize()
@@ -1207,11 +1182,30 @@ struct ReaderContainerView: View {
         )
     }
 
+    private func fallbackBannerButtonLabel(
+        _ title: String,
+        systemImage: String,
+        colors: ThemePaletteColors
+    ) -> some View {
+        Label(title, systemImage: systemImage)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(colors.text.swiftUIColor)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(colors.windowBackground.swiftUIColor)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
+            )
+    }
+
     // MARK: - Right Inspector (Outline + Backlinks + Review)
 
     private func inspectorPanel(
-        colors: ThemePaletteColors,
-        reviewSummary summary: ReaderWorkspaceReviewSummary
+        colors: ThemePaletteColors
     ) -> some View {
         let headings = outlineHiddenForSource ? [] : (store.loadedDocument?.outline ?? [])
 
@@ -1244,7 +1238,6 @@ struct ReaderContainerView: View {
                         store.documentsByLibrary[docID.libraryID]?.first(where: { $0.id == docID })?.title
                     },
                     state: store.backlinksState,
-                    selectedSourceDocumentID: nil,
                     location: { store.displayLocation($0) },
                     colors: colors,
                     onOpenBacklink: { mention in

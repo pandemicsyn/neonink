@@ -14,7 +14,6 @@ struct RawHTTPResponse: Sendable {
 }
 
 struct ToolCallOutcome: Sendable {
-    let httpStatus: Int
     let isError: Bool
     let payload: [String: MCPJSONValue]
     let rawText: String
@@ -24,6 +23,24 @@ struct ToolCallOutcome: Sendable {
 /// ephemeral listener and synthetic credentials owned by the current test.
 final class LoopbackMCPClient: Sendable {
     static let protocolVersion = "2026-07-28"
+    static let expectedToolNames: Set<String> = [
+        "list_libraries",
+        "list_documents",
+        "list_tags",
+        "search",
+        "research_web",
+        "get_metadata",
+        "get_outline",
+        "read_document",
+        "read_section",
+        "get_backlinks",
+        "create_document",
+        "update_section",
+        "replace_report",
+        "request_review",
+        "get_comments",
+        "reply_to_comment"
+    ]
 
     let endpoint: URL
     let token: String
@@ -175,7 +192,6 @@ final class LoopbackMCPClient: Sendable {
         let decoded = try JSONDecoder().decode(MCPJSONValue.self, from: Data(text.utf8))
         let payload = try XCTUnwrap(decoded.objectValue, "Tool payload for \(name) was not JSON object: \(text)", file: file, line: line)
         return ToolCallOutcome(
-            httpStatus: response.statusCode,
             isError: isError,
             payload: payload,
             rawText: text

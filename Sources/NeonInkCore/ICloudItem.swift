@@ -30,7 +30,7 @@ struct ICloudItem: Equatable {
         let components = LibraryFileSystem.pathComponents(path)
         guard let identity = library.rootIdentity, let name = components.last,
               !path.utf8.contains(0), !components.contains(where: { $0.isEmpty || $0.unicodeScalars.first == "." }),
-              !PinnedFileAccess.hasPackageAncestorComponent(components, includeLeaf: false)
+              !DocumentPathUtilities.hasPackageAncestorComponent(components, includeLeaf: false)
         else { throw ICloudDownloadError.inaccessible }
         guard let root = try? PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: identity)
         else { throw ICloudDownloadError.unavailable }
@@ -51,7 +51,7 @@ struct ICloudItem: Equatable {
             if directory != root.fd { close(directory) }
             directory = fd
             guard fstat(directory, &info) == 0, info.st_flags & UInt32(UF_HIDDEN) == 0,
-                  let real = PinnedFileAccess.realPathForFD(directory),
+                  let real = DocumentPathUtilities.realPathForFD(directory),
                   let actual = LibraryFileSystem.pathSuffix(real, afterFolderPrefix: base + "/").map(String.init),
                   Self.matches(actual, component, sensitive: root.isCaseSensitiveVolume),
                   !DocumentPathUtilities.isPackageDirectory(atRealPath: real)
@@ -95,7 +95,7 @@ struct ICloudItem: Equatable {
               fstatat(root.fd, physical, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0
         else { throw Self.lookupError(errno) }
         guard alias == false, info.st_mode & S_IFMT == S_IFREG else { throw ICloudDownloadError.inaccessible }
-        guard Identity(info) == file, PinnedFileAccess.realPathForFD(root.fd) == root.realPath
+        guard Identity(info) == file, DocumentPathUtilities.realPathForFD(root.fd) == root.realPath
         else { throw ICloudDownloadError.unavailable }
     }
 

@@ -39,7 +39,7 @@ public enum MCPReadService {
         path: String,
         maxBytes: Int = defaultMaxFileBytes
     ) throws -> MCPRawDocument {
-        try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes, expectedRootIdentity: library.rootIdentity)
+        try PinnedFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes, expectedRootIdentity: library.rootIdentity)
     }
 
     /// Resolves the canonical on-disk relative path (exact on-disk casing and NFC normalization)
@@ -48,7 +48,7 @@ public enum MCPReadService {
         library: LibraryRecord,
         path: String
     ) throws -> String {
-        try MCPFileAccess.canonicalRelativePath(library: library, path: path)
+        try PinnedFileAccess.canonicalRelativePath(library: library, path: path)
     }
 
     /// Reads a UTF-8 Markdown or HTML document along with its live SHA-256 revision.
@@ -59,7 +59,7 @@ public enum MCPReadService {
         expectedRevision: String? = nil,
         maxBytes: Int = defaultMaxFileBytes
     ) throws -> MCPDocumentReadResult {
-        let raw = try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes, expectedRootIdentity: library.rootIdentity)
+        let raw = try PinnedFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes, expectedRootIdentity: library.rootIdentity)
         if let expectedRevision, expectedRevision != raw.revision {
             throw MCPReadError.staleRevision(
                 expectedRevision: expectedRevision,
@@ -112,20 +112,20 @@ public enum MCPReadService {
         limit: Int = 200,
         offset: Int = 0
     ) throws -> MCPDocumentListResult {
-        let validatedPrefix = try MCPFileAccess.validateOptionalPathPrefix(pathPrefix)
+        let validatedPrefix = try PinnedFileAccess.validateOptionalPathPrefix(pathPrefix)
         let selectedLibraries = try selectLibraries(from: libraries, libraryID: libraryID)
 
         struct PendingItem {
             let library: LibraryRecord
-            let file: MCPFileAccess.DiscoveredFile
+            let file: PinnedFileAccess.DiscoveredFile
         }
 
         var allPending: [PendingItem] = []
         var incomplete = false
         for library in selectedLibraries {
-            let pinnedRoot: MCPFileAccess.PinnedRoot
+            let pinnedRoot: PinnedFileAccess.PinnedRoot
             do {
-                pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
+                pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
             } catch {
                 if libraryID != nil {
                     throw error
@@ -135,9 +135,9 @@ public enum MCPReadService {
             }
             defer { pinnedRoot.close() }
 
-            let files: [MCPFileAccess.DiscoveredFile]
+            let files: [PinnedFileAccess.DiscoveredFile]
             do {
-                files = try MCPFileAccess.discoverDocuments(
+                files = try PinnedFileAccess.discoverDocuments(
                     under: pinnedRoot,
                     exclusions: library.exclusions,
                     pathPrefix: validatedPrefix,
@@ -181,7 +181,7 @@ public enum MCPReadService {
         let hasMore = endIndex < totalCount
 
         // Group pinned roots per library on the requested page to hash efficiently when needed.
-        var pinnedByLibrary: [UUID: MCPFileAccess.PinnedRoot] = [:]
+        var pinnedByLibrary: [UUID: PinnedFileAccess.PinnedRoot] = [:]
         defer {
             for root in pinnedByLibrary.values {
                 root.close()
@@ -195,21 +195,21 @@ public enum MCPReadService {
             var revision: String?
             var availability: MCPDocumentAvailability?
             if includeRevisions {
-                let pinnedRoot: MCPFileAccess.PinnedRoot
+                let pinnedRoot: PinnedFileAccess.PinnedRoot
                 if let existing = pinnedByLibrary[entry.library.id] {
                     pinnedRoot = existing
-                } else if let opened = try? MCPFileAccess.openPinnedRoot(for: entry.library, expectedRootIdentity: entry.library.rootIdentity) {
+                } else if let opened = try? PinnedFileAccess.openPinnedRoot(for: entry.library, expectedRootIdentity: entry.library.rootIdentity) {
                     pinnedByLibrary[entry.library.id] = opened
                     pinnedRoot = opened
                 } else {
                     incomplete = true
                     continue
                 }
-                revision = try? MCPFileAccess.hashFileUnderPinnedRoot(
+                revision = try? PinnedFileAccess.inspectFileUnderPinnedRoot(
                     pinnedRoot: pinnedRoot,
                     library: entry.library,
                     path: entry.file.relativePath
-                )
+                ).revision
                 // A confirmed offloaded file still occupies its page in the listing. Never
                 // manufacture a revision, or turn an unrelated read failure into a summary.
                 if revision != nil {
@@ -250,7 +250,7 @@ public enum MCPReadService {
     package static func offloadedDocument(
         in library: LibraryRecord, path: String
     ) -> (path: String, format: DocumentFormat, availability: MCPDocumentAvailability)? {
-        guard let (_, format) = try? MCPFileAccess.validateDocumentPath(path, exclusions: library.exclusions),
+        guard let (_, format) = try? PinnedFileAccess.validateDocumentPath(path, exclusions: library.exclusions),
               let (item, metadata) = try? ICloudDrive.current.snapshot(library, path),
               metadata.needsDownload else { return nil }
         return (item.relativePath, format, metadata.availability == .downloading ? .downloading : .cloudOnly)
@@ -283,7 +283,7 @@ public enum MCPReadService {
         expectedRevision: String? = nil,
         maxBytes: Int = defaultMaxFileBytes
     ) throws -> MCPOutlineResult {
-        let raw = try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes, expectedRootIdentity: library.rootIdentity)
+        let raw = try PinnedFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes, expectedRootIdentity: library.rootIdentity)
         if let expectedRevision, expectedRevision != raw.revision {
             throw MCPReadError.staleRevision(
                 expectedRevision: expectedRevision,
@@ -349,7 +349,7 @@ public enum MCPReadService {
         expectedRevision: String? = nil,
         maxBytes: Int = defaultMaxFileBytes
     ) throws -> MCPSectionReadResult {
-        let raw = try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes, expectedRootIdentity: library.rootIdentity)
+        let raw = try PinnedFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes, expectedRootIdentity: library.rootIdentity)
         guard raw.format == .markdown else {
             throw MCPReadError.unsupportedOperation(
                 "Section reads are only supported for Markdown documents."
@@ -395,7 +395,7 @@ public enum MCPReadService {
         limit: Int = 50,
         maxFileBytes: Int = defaultMaxFileBytes
     ) throws -> MCPSearchResult {
-        let validatedPrefix = try MCPFileAccess.validateOptionalPathPrefix(pathPrefix)
+        let validatedPrefix = try PinnedFileAccess.validateOptionalPathPrefix(pathPrefix)
         let selectedLibraries = try selectLibraries(from: libraries, libraryID: libraryID)
 
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -497,9 +497,9 @@ public enum MCPReadService {
     ) throws -> Bool {
         var incomplete = false
         for library in selectedLibraries {
-            let pinnedRoot: MCPFileAccess.PinnedRoot
+            let pinnedRoot: PinnedFileAccess.PinnedRoot
             do {
-                pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
+                pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
             } catch {
                 if libraryID != nil {
                     throw error
@@ -509,9 +509,9 @@ public enum MCPReadService {
             }
             defer { pinnedRoot.close() }
 
-            let files: [MCPFileAccess.DiscoveredFile]
+            let files: [PinnedFileAccess.DiscoveredFile]
             do {
-                files = try MCPFileAccess.discoverDocuments(
+                files = try PinnedFileAccess.discoverDocuments(
                     under: pinnedRoot,
                     exclusions: library.exclusions,
                     pathPrefix: validatedPrefix,
@@ -527,7 +527,7 @@ public enum MCPReadService {
             }
 
             try scanFiles(files, incomplete: &incomplete) { file in
-                let raw = try MCPFileAccess.readRawUnderPinnedRoot(
+                let raw = try PinnedFileAccess.readRawUnderPinnedRoot(
                     pinnedRoot: pinnedRoot, library: library, path: file.relativePath,
                     components: LibraryFileSystem.pathComponents(file.relativePath),
                     format: file.format, maxBytes: maxFileBytes
@@ -546,9 +546,9 @@ public enum MCPReadService {
     /// Worker failures flag incomplete coverage. Only the calling thread
     /// combines results, so scheduling never changes a page or a tie-break.
     private static func scanFiles<Record: Sendable>(
-        _ files: [MCPFileAccess.DiscoveredFile], incomplete: inout Bool,
-        prepare: @Sendable (MCPFileAccess.DiscoveredFile) throws -> Record,
-        collect: (MCPFileAccess.DiscoveredFile, Record) -> Void
+        _ files: [PinnedFileAccess.DiscoveredFile], incomplete: inout Bool,
+        prepare: @Sendable (PinnedFileAccess.DiscoveredFile) throws -> Record,
+        collect: (PinnedFileAccess.DiscoveredFile, Record) -> Void
     ) throws {
         do {
             try SearchDocumentBatches.process(files, serial: false) { file in
@@ -575,15 +575,15 @@ public enum MCPReadService {
         limit: Int = 100,
         maxFileBytes: Int = defaultMaxFileBytes
     ) throws -> MCPBacklinksResult {
-        let (targetComponents, targetFormat) = try MCPFileAccess.validateDocumentPath(
+        let (targetComponents, targetFormat) = try PinnedFileAccess.validateDocumentPath(
             path,
             exclusions: library.exclusions
         )
-        let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
+        let pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
         defer { pinnedRoot.close() }
 
         // Validate target exists as a non-excluded, non-symlink regular file and capture its live revision.
-        let targetRaw = try MCPFileAccess.readRawUnderPinnedRoot(
+        let targetRaw = try PinnedFileAccess.readRawUnderPinnedRoot(
             pinnedRoot: pinnedRoot,
             library: library,
             path: path,
@@ -595,15 +595,15 @@ public enum MCPReadService {
         let canonicalTargetPath = targetRaw.path
 
         var incomplete = false
-        let files = try MCPFileAccess.discoverDocuments(
+        let files = try PinnedFileAccess.discoverDocuments(
             under: pinnedRoot, exclusions: library.exclusions, onIncomplete: { incomplete = true }
         )
         var paths = Set(files.map(\.relativePath))
         paths.insert(canonicalTargetPath)
 
-        @Sendable func read(_ file: MCPFileAccess.DiscoveredFile) throws -> RawDocument {
+        @Sendable func read(_ file: PinnedFileAccess.DiscoveredFile) throws -> RawDocument {
             if file.relativePath == canonicalTargetPath { return targetRaw }
-            return try MCPFileAccess.readRawUnderPinnedRoot(
+            return try PinnedFileAccess.readRawUnderPinnedRoot(
                 pinnedRoot: pinnedRoot, library: library, path: file.relativePath,
                 components: LibraryFileSystem.pathComponents(file.relativePath),
                 format: file.format, maxBytes: maxFileBytes
@@ -835,37 +835,13 @@ public enum MCPReadService {
         score += bestHeadingScore
 
         // Find best matching line for snippet & enclosing section
-        var bestLine: MCPMarkdownSectionParser.UTF8Line?
-        var bestLineScore = 0
-        var matchingLineCount = 0
-
-        for line in parsed.lines {
-            let foldedLine = foldForSearch(line.text)
-            guard !foldedLine.isEmpty else { continue }
-            var lineScore = 0
-            if foldedLine.contains(normalizedQuery) {
-                lineScore += 40
-            }
-            let termHits = queryTerms.filter { foldedLine.contains($0) }.count
-            if termHits > 0 {
-                lineScore += termHits * 12
-                if termHits == queryTerms.count {
-                    lineScore += 15
-                }
-            }
-            if lineScore > 0 {
-                matchingLineCount += 1
-                if lineScore > bestLineScore {
-                    bestLineScore = lineScore
-                    bestLine = line
-                }
-            }
-        }
-
-        if foldedText.contains(normalizedQuery) {
-            score += 30
-        }
-        score += min(20, matchingLineCount * 2)
+        let (bestLine, lineBonus) = scoreMatchingLines(
+            parsed.lines.lazy.map { (lineNumber: $0.lineNumber, text: $0.text) },
+            foldedBody: foldedText,
+            normalizedQuery: normalizedQuery,
+            queryTerms: queryTerms
+        )
+        score += lineBonus
         if score == 0 {
             score = 10
         }
@@ -954,37 +930,13 @@ public enum MCPReadService {
         }
         score += bestHeadingScore
 
-        var bestLine: (lineNumber: Int, text: String)?
-        var bestLineScore = 0
-        var matchingLineCount = 0
-
-        for line in extracted.visibleLines {
-            let foldedLine = foldForSearch(line.text)
-            guard !foldedLine.isEmpty else { continue }
-            var lineScore = 0
-            if foldedLine.contains(normalizedQuery) {
-                lineScore += 40
-            }
-            let termHits = queryTerms.filter { foldedLine.contains($0) }.count
-            if termHits > 0 {
-                lineScore += termHits * 12
-                if termHits == queryTerms.count {
-                    lineScore += 15
-                }
-            }
-            if lineScore > 0 {
-                matchingLineCount += 1
-                if lineScore > bestLineScore {
-                    bestLineScore = lineScore
-                    bestLine = line
-                }
-            }
-        }
-
-        if foldedVisibleBody.contains(normalizedQuery) {
-            score += 30
-        }
-        score += min(20, matchingLineCount * 2)
+        let (bestLine, lineBonus) = scoreMatchingLines(
+            extracted.visibleLines,
+            foldedBody: foldedVisibleBody,
+            normalizedQuery: normalizedQuery,
+            queryTerms: queryTerms
+        )
+        score += lineBonus
         if score == 0 {
             score = 10
         }
@@ -1011,6 +963,46 @@ public enum MCPReadService {
             snippet: snippet,
             score: score
         )
+    }
+
+    private static func scoreMatchingLines(
+        _ lines: some Sequence<(lineNumber: Int, text: String)>,
+        foldedBody: String,
+        normalizedQuery: String,
+        queryTerms: [String]
+    ) -> (bestLine: (lineNumber: Int, text: String)?, lineScoreBonus: Int) {
+        var bestLine: (lineNumber: Int, text: String)?
+        var bestLineScore = 0
+        var matchingLineCount = 0
+
+        for line in lines {
+            let foldedLine = foldForSearch(line.text)
+            guard !foldedLine.isEmpty else { continue }
+            var lineScore = 0
+            if foldedLine.contains(normalizedQuery) {
+                lineScore += 40
+            }
+            let termHits = queryTerms.filter { foldedLine.contains($0) }.count
+            if termHits > 0 {
+                lineScore += termHits * 12
+                if termHits == queryTerms.count {
+                    lineScore += 15
+                }
+            }
+            if lineScore > 0 {
+                matchingLineCount += 1
+                if lineScore > bestLineScore {
+                    bestLineScore = lineScore
+                    bestLine = line
+                }
+            }
+        }
+
+        var bonus = min(20, matchingLineCount * 2)
+        if foldedBody.contains(normalizedQuery) {
+            bonus += 30
+        }
+        return (bestLine, bonus)
     }
 
     private static func enclosingSection(

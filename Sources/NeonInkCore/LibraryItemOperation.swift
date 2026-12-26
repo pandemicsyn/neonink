@@ -180,7 +180,7 @@ public struct LibraryItemPlan: Sendable {
         let fd = LocalFileAccess.openat(root.fd, path.isEmpty ? "." : path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard fd >= 0 else { throw ItemOperationError.changed }
         let expected = root.realPath + (path.isEmpty ? "" : "/" + path)
-        guard PinnedFileAccess.realPathForFD(fd) == expected else {
+        guard DocumentPathUtilities.realPathForFD(fd) == expected else {
             close(fd)
             throw ItemOperationError.changed
         }
@@ -268,7 +268,7 @@ public struct LibraryItemPlan: Sendable {
                 if info.st_flags & UInt32(UF_HIDDEN) != 0 {
                     throw ItemOperationError.unsafeItem(.init(sourcePath: source, offendingPath: path, isSourceFolder: isSourceFolder, reason: .hiddenItem))
                 }
-                if entry.folder, PinnedFileAccess.isPackageDirectory(atRealPath: root.realPath + "/" + path) {
+                if entry.folder, DocumentPathUtilities.isPackageDirectory(atRealPath: root.realPath + "/" + path) {
                     throw ItemOperationError.unsafeItem(.init(sourcePath: source, offendingPath: path, isSourceFolder: isSourceFolder, reason: .package))
                 }
                 for target in targets {
@@ -278,7 +278,7 @@ public struct LibraryItemPlan: Sendable {
                         }
                         throw ItemOperationError.unsafeItem(.init(sourcePath: source, offendingPath: target, isSourceFolder: isSourceFolder, reason: .hiddenItem))
                     }
-                    if PinnedFileAccess.hasPackageAncestorComponent(target.itemComponents, includeLeaf: entry.folder) {
+                    if DocumentPathUtilities.hasPackageAncestorComponent(target.itemComponents, includeLeaf: entry.folder) {
                         throw ItemOperationError.unsafeItem(.init(sourcePath: source, offendingPath: target, isSourceFolder: isSourceFolder, reason: .package))
                     }
                     if PinnedFileAccess.isPathExcluded(relativePath: target, exclusions: library.exclusions,
@@ -381,7 +381,7 @@ public struct LibraryItemPlan: Sendable {
             defer { close(check) }
             var info = stat()
             guard fstat(check, &info) == 0, info.st_ino == entries[source]?.inode,
-                  PinnedFileAccess.realPathForFD(check) == root.realPath + "/" + source else { throw ItemOperationError.changed }
+                  DocumentPathUtilities.realPathForFD(check) == root.realPath + "/" + source else { throw ItemOperationError.changed }
             var result: NSURL?
             try FileManager.default.trashItem(at: original, resultingItemURL: &result)
             guard let url = result as URL? else { throw ItemOperationError.noReceipt }

@@ -62,15 +62,20 @@ final class LibrarySnapshotProjectionTests: XCTestCase {
         }
     }
 
-    func testOverlappingApplicationsPublishInOrderAndDropInvalidatedWork() async throws {
+    private func makeLibraryFixture() throws -> (base: URL, root: URL, library: LibraryRecord, store: AppStore) {
         let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
         let root = base.appending(path: "Library")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: base) }
         let library = LibraryRecord(displayName: "Notes", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
         let profile = PersistenceStore(fileURL: base.appending(path: "Profile/state.json"))
         try profile.save(AppStateSnapshot(libraries: [library]))
         let store = AppStore(persistence: profile, autoLaunchRestore: false)
+        return (base, root, library, store)
+    }
+
+    func testOverlappingApplicationsPublishInOrderAndDropInvalidatedWork() async throws {
+        let (base, root, library, store) = try makeLibraryFixture()
+        defer { try? FileManager.default.removeItem(at: base) }
         defer { store.shutdownMonitoring() }
         let url = root.appending(path: "Field/Notes/Note.md")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -118,14 +123,8 @@ final class LibrarySnapshotProjectionTests: XCTestCase {
     }
 
     func testUnpinnedSnapshotCannotFollowSamePathReplacementWhileQueued() async throws {
-        let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
-        let root = base.appending(path: "Library")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let (base, root, library, store) = try makeLibraryFixture()
         defer { try? FileManager.default.removeItem(at: base) }
-        let library = LibraryRecord(displayName: "Notes", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
-        let profile = PersistenceStore(fileURL: base.appending(path: "Profile/state.json"))
-        try profile.save(AppStateSnapshot(libraries: [library]))
-        let store = AppStore(persistence: profile, autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         let first = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
         let unpinned = LibrarySnapshot(libraryID: library.id, rootPath: root.path, documents: [:])

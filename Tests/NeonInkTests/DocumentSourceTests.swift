@@ -49,8 +49,8 @@ final class DocumentSourceTests: XCTestCase {
         for source in [oversized, invalid] {
             XCTAssertTrue(source.isTruncatedExcerpt)
             XCTAssertEqual(source.sourceText.utf8.count, DocumentSource.fallbackExcerptBytes)
-            XCTAssertEqual(source.contentRevision, SearchRecord.contentRevision(for: bytes))
-            XCTAssertNotEqual(source.contentRevision, SearchRecord.contentRevision(for: source.sourceText))
+            XCTAssertEqual(source.contentRevision, DocumentRevisionHasher.sha256Hex(data: bytes))
+            XCTAssertNotEqual(source.contentRevision, DocumentRevisionHasher.sha256Hex(data: Data(source.sourceText.utf8)))
         }
     }
 

@@ -1,5 +1,3 @@
-import Foundation
-
 public struct MCPServerInfo: Codable, Equatable, Sendable {
     public static let defaultName = "neonink-mcp"
     /// Version of the tool set, independent of the Mac app and the MCP protocol revision.
