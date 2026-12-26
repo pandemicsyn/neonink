@@ -34,6 +34,12 @@ In the source build, open **Settings → Research** and save your own Exa API ke
 
 Collect offers Exa first for public links in those libraries. Choose **On My Mac** before previewing if you’d rather open the page directly. Links with a query or a fragment use your Mac. An Exa preview spends credits and sends the link to Exa. You can save a bookmark or fetch the page directly on your Mac to keep the text where permitted.
 
+### Find sources for a passage
+
+Select a sentence in Read, Live or Source and press **⌃⌘R**. Check the words in the search field before you choose **Search with Exa**. Only those words go to Exa. Compare excerpts, open a source or choose **Collect** to keep it.
+
+Choose **Cite** to add a Markdown link to your draft. Press **⌘Z** to undo. If Neon Ink can’t tell where the link belongs, use **Copy Citation** and paste it yourself. To cite a second passage, widen the window if needed, select the words and choose **Use Selection**. This reuses the same results without another search.
+
 ## Libraries and discovery
 
 - Add folders in place (`⇧⌘O`) to browse a whole repository, a project’s documentation folder or a personal notes collection. Right-click a library in the sidebar to choose **Rename…**, **Move Up**, **Move Down**, **Exclusions…**, **Reconnect Folder…** or **Remove from Neon Ink…**.

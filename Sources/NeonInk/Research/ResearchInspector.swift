@@ -161,7 +161,7 @@ struct ResearchInspector: View {
                     NSPasteboard.general.setString(link, forType: .string)
                     research.message = "Markdown citation copied."
                 }.labelStyle(.iconOnly).help("Copy Citation")
-                Button("Collect", systemImage: "bookmark") { store.presentCollect(url: source.url) }
+                Button("Collect", systemImage: "bookmark") { store.presentCollect(source: source, libraryID: research.documentID.libraryID) }
                     .accessibilityHint("Open \(title) in Collect")
             }
             .buttonStyle(.link)

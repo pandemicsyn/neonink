@@ -901,7 +901,11 @@ struct WorkspaceColumns {
 
     private var beforeResearch: NavigationSplitViewVisibility?
 
+    private var researchRequested = false
+
     mutating func reserveResearchSpace(_ reserve: Bool) {
+        researchRequested = reserve
+        guard beforeCreation == nil else { return }
         if reserve {
             if beforeResearch == nil { beforeResearch = visibility }
             visibility = .detailOnly
@@ -918,7 +922,7 @@ struct WorkspaceColumns {
             self.beforeResearch = nil
             visibility = beforeResearch
             reserveInspectorSpace(reserve, creating: creating)
-            reserveResearchSpace(true)
+            if !creating { reserveResearchSpace(true) }
             return
         }
         if creating {
@@ -929,6 +933,11 @@ struct WorkspaceColumns {
         if let beforeCreation {
             visibility = beforeCreation
             self.beforeCreation = nil
+            if researchRequested {
+                reserveInspectorSpace(reserve)
+                reserveResearchSpace(true)
+                return
+            }
         }
         if reserve {
             guard prior == nil, visibility == .automatic || visibility == .all else { return }

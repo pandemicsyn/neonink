@@ -104,6 +104,18 @@ final class ResearchInspectorTests: XCTestCase {
         XCTAssertNil(ResearchCitation.edit(in: edit.applying(to: paragraph), range: first, source: source))
     }
 
+    func testFolderCreationTemporarilyRevealsSidebarDuringResearch() {
+        var columns = WorkspaceColumns()
+        columns.visibility = .all
+        columns.reserveResearchSpace(true)
+        columns.reserveInspectorSpace(false, creating: true)
+        XCTAssertEqual(columns.visibility, .all)
+        columns.reserveInspectorSpace(false)
+        XCTAssertEqual(columns.visibility, .detailOnly)
+        columns.reserveResearchSpace(false)
+        XCTAssertEqual(columns.visibility, .all)
+    }
+
     func testResearchRestoresColumnsAcrossResizeAndManualChanges() {
         var columns = WorkspaceColumns()
         columns.visibility = .all

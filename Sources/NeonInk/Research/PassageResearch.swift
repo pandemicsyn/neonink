@@ -83,7 +83,7 @@ final class PassageResearch {
 
 extension AppStore {
     var canResearchSelection: Bool {
-        guard currentDocumentID != nil, currentDocumentID == loadedDocument?.id, noteDrafts.active == nil else { return false }
+        guard passageResearch?.searching != true, passageResearch?.pending == nil, currentDocumentID != nil, currentDocumentID == loadedDocument?.id, noteDrafts.active == nil else { return false }
         return sourceEditor.isEditing ? sourceEditor.selection.nsRange.length > 0 : passageSelection.hasActionableSelection
     }
 
