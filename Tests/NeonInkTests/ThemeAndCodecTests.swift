@@ -3,10 +3,13 @@ import NeonInkCore
 import XCTest
 
 final class ThemeAndCodecTests: XCTestCase {
-    func testLandscapeRoundTripAndLegacyExport() throws {
+    func testAutomaticAndHandpickedLandscapeRoundTrips() throws {
         var theme = try XCTUnwrap(ThemeCatalog.builtInTheme(id: "midnight"))
         let automatic = try ThemeJSONCodec.exportJSON(theme: theme)
         XCTAssertEqual(try JSONDecoder().decode(ThemeExportPayload.self, from: automatic).schemaVersion, 1)
+        let imported = try ThemeJSONCodec.validateAndPreview(data: automatic, existingCustomThemes: []).get()
+        XCTAssertNil(imported.theme.landscape)
+        XCTAssertEqual(try ThemeJSONCodec.exportJSON(theme: imported.theme), automatic)
         let original = try JSONEncoder().encode(theme)
         XCTAssertNil(try JSONDecoder().decode(ThemeDefinition.self, from: original).landscape)
         let palette = LandscapePalette.automatic(for: ThemeCatalog.resolveColors(for: theme))
@@ -18,7 +21,7 @@ final class ThemeAndCodecTests: XCTestCase {
         XCTAssertEqual(preview.theme.landscape, palette)
         let saved = try JSONEncoder().encode(preview.theme)
         XCTAssertEqual(try JSONDecoder().decode(ThemeDefinition.self, from: saved), preview.theme)
-        XCTAssertEqual(try ThemeJSONCodec.exportJSON(theme: theme, legacy: true), automatic)
+        XCTAssertEqual(try ThemeJSONCodec.exportJSON(theme: preview.theme), data)
     }
 
     func testAutomaticLandscapeProducesOpaqueHandpickedDefaults() throws {

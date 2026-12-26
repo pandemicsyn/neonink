@@ -36,6 +36,6 @@ Expand **Landscape** in the theme editor. **Automatic** picks colors from the re
 
 Choose **Export JSON…** from a theme’s menu to share it. Choose **Manage Themes → Import Theme…** to see a preview before saving. Neon Ink checks the file format and offers to rename duplicates. A theme contains color data only. It cannot run code or load external assets.
 
-Automatic themes still use version 1. Handpicked themes use version 2. To share one with someone running an older build, select **Legacy export (v1) without landscape colors** in the save panel. This leaves the original theme unchanged.
+Neon Ink exports **Automatic** landscapes in version 1 and **Handpicked** landscapes in version 2, which keeps all four colors you chose. You can import either version.
 
 See the [roadmap](../ROADMAP.md) for the first milestone and the [architecture](architecture.md) for rendering and caching.
