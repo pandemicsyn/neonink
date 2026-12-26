@@ -366,7 +366,14 @@ public final class AppStore {
     }
 
     public var isDocumentChangesPresented: Bool = false
-    public var loadedDocument: LoadedDocument?
+    public var loadedDocument: LoadedDocument? {
+        didSet {
+            if oldValue?.id != loadedDocument?.id || oldValue?.contentRevision != loadedDocument?.contentRevision {
+                clearFindMatches()
+            }
+        }
+    }
+
     public private(set) var renderedDocument: RenderedMarkdownDocument? { didSet { linkFeedback.clear() } }
     public private(set) var renderedDocumentBinding: RenderedDocumentBinding?
     public var isLoadingDocument: Bool = false
@@ -507,8 +514,14 @@ public final class AppStore {
     public var isFindPresented: Bool = false
     public var findQuery: String = ""
     public var findCaseSensitive: Bool = false
-    public var findMatches: [NSRange] = []
-    public var currentFindMatchIndex: Int = 0
+    private(set) var findTask: Task<Void, Never>?
+    var canNavigateFind: Bool { findTask != nil || !findMatches.isEmpty }
+    @ObservationIgnored private var pendingFindSteps = 0
+    @ObservationIgnored private var findScrollRevision: Int?
+    @ObservationIgnored private var findTargetRevision: Int?
+    @ObservationIgnored var runReaderFind: @Sendable (ReaderFind) async -> [NSRange] = { await $0.backgroundMatches() }
+    public private(set) var findMatches: [NSRange] = []
+    public private(set) var currentFindMatchIndex: Int = 0
 
     public var activeHeadingID: String?
     public var pendingScrollTarget: ScrollTarget?
@@ -524,10 +537,10 @@ public final class AppStore {
     /// Latest measured width of the reader text container (clamped to the active layout width).
     public var lastReaderContentWidth: CGFloat = 720
 
-    /// Monotonically increasing revision when a scroll target or find highlight updates.
     public var scrollRequestRevision: Int = 0
-    public var findRevision: Int = 0
-    // Belongs to the match set, so cycling a single result keeps its styling.
+    /// Changes only when replacing the result set. Navigation observes the index separately.
+    public private(set) var findRevision: Int = 0
+    /// Belongs to the match set, so cycling a single result keeps its styling.
     private(set) var isBacklinkHighlight = false
 
     private struct RenderLayout: Equatable {
@@ -1663,7 +1676,7 @@ public final class AppStore {
             guard let match = SearchPassage.match(destination, in: text, from: start) else { return }
             range = match
         }
-        isFindPresented = false
+        closeFind()
         findMatches = [range]
         currentFindMatchIndex = 0
         findRevision &+= 1
@@ -3273,6 +3286,9 @@ public final class AppStore {
                 )
 
                 if loaded.canRenderRichMarkdown, let ast = loaded.parsedDocument {
+                    if self.showSourceView, self.isFindPresented {
+                        self.recomputeFindMatches()
+                    }
                     self.startRender(
                         document: ast,
                         outline: loaded.outline,
@@ -3747,6 +3763,14 @@ public final class AppStore {
                 return
             }
             trace?.finish(cancelled: false)
+            // Width and theme changes can preserve every offset. A resolved embed can shift them.
+            let keepFind = !self.showSourceView
+                && (!self.findMatches.isEmpty || self.findScrollRevision != nil)
+                && self.loadedDocument.flatMap { self.currentRenderedDocument(for: $0) }?
+                .attributedString.string.utf8.elementsEqual(rendered.attributedString.string.utf8) == true
+            if !self.showSourceView, !keepFind {
+                self.clearFindMatches()
+            }
             self.renderedDocument = rendered
             self.renderedLayout = layout
             // Scroll targets persist across revisions. Validate a requested
@@ -3807,11 +3831,15 @@ public final class AppStore {
                     let resolvedOffset = rendered.resolveCharacterOffset(for: anchor)
                     self.activeHeadingID = rendered.activeHeading(atCharacterOffset: resolvedOffset)?.id
                 }
+                // Carry an outstanding Find jump across a passive reflow only if
+                // no newer scroll has already taken precedence.
+                let preserveJump = keepFind && self.findTask != nil && self.findScrollRevision == self.scrollRequestRevision
                 self.scrollRequestRevision += 1
+                if preserveJump { self.findScrollRevision = self.scrollRequestRevision }
                 self.revealSearchDestination(in: rendered)
             }
 
-            if self.isFindPresented && !self.findQuery.isEmpty {
+            if !self.showSourceView, !keepFind, self.isFindPresented, !self.findQuery.isEmpty {
                 self.recomputeFindMatches()
             }
             if let docID {
@@ -3878,7 +3906,7 @@ public final class AppStore {
     }
 
     private func remapAnchorAcrossSourceModeToggle(enteringSourceMode: Bool) {
-        if enteringSourceMode, isBacklinkHighlight { clearFindMatches() }
+        if !isFindPresented { clearFindMatches() }
         guard let loaded = loadedDocument, let rendered = renderedDocument else { return }
         let renderedSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
         let sourceSnapshot = AnchorDocumentSnapshot.source(text: loaded.sourceText, format: loaded.format)
@@ -4091,6 +4119,16 @@ public final class AppStore {
     }
 
     public func clearFindMatches() {
+        findTask?.cancel()
+        findTask = nil
+        findScrollRevision = nil
+        pendingFindSteps = 0
+        // Search results and backlinks also use range targets. Leave their jumps intact.
+        if findTargetRevision == scrollRequestRevision, case .range = pendingScrollTarget {
+            pendingScrollTarget = nil
+        }
+        findTargetRevision = nil
+        guard !findMatches.isEmpty else { return }
         isBacklinkHighlight = false
         findMatches = []
         currentFindMatchIndex = 0
@@ -4108,60 +4146,61 @@ public final class AppStore {
     }
 
     public func recomputeFindMatches() {
-        let needle = findQuery
-        guard !needle.isEmpty else {
-            clearFindMatches()
-            return
-        }
-
-        let haystack: NSString
-        if presentationMode == .richMarkdown, let rendered = renderedDocument {
-            haystack = rendered.attributedString.string as NSString
-        } else if let loaded = loadedDocument {
-            haystack = loaded.sourceText as NSString
+        clearFindMatches()
+        guard !findQuery.isEmpty, let loaded = loadedDocument else { return }
+        let text: String
+        if presentationMode == .richMarkdown {
+            guard let rendered = currentRenderedDocument(for: loaded) else { return }
+            text = rendered.attributedString.string
         } else {
-            clearFindMatches()
+            text = loaded.sourceText
+        }
+
+        let search = ReaderFind(text: text, query: findQuery, caseSensitive: findCaseSensitive)
+        // Keep this revision even for a completed scan with zero results.
+        findScrollRevision = scrollRequestRevision
+        if text.utf8.count < 65536 {
+            installFindMatches(search.matches())
             return
         }
-
-        let options: NSString.CompareOptions = findCaseSensitive ? [] : [.caseInsensitive, .diacriticInsensitive]
-        var matches: [NSRange] = []
-        var searchRange = NSRange(location: 0, length: haystack.length)
-        while searchRange.location < haystack.length {
-            let found = haystack.range(of: needle, options: options, range: searchRange)
-            if found.location == NSNotFound || found.length == 0 {
-                break
-            }
-            matches.append(found)
-            let nextLoc = found.location + found.length
-            searchRange = NSRange(location: nextLoc, length: haystack.length - nextLoc)
+        findTask = Task { [weak self, runReaderFind] in
+            let matches = await runReaderFind(search)
+            guard !Task.isCancelled, let self else { return }
+            self.findTask = nil
+            self.installFindMatches(matches)
         }
+    }
 
-        isBacklinkHighlight = false
+    private func installFindMatches(_ matches: [NSRange]) {
+        defer { pendingFindSteps = 0 }
+        guard !matches.isEmpty else { return }
         findMatches = matches
-        currentFindMatchIndex = 0
-        findRevision += 1
-
-        if let first = matches.first {
-            pendingScrollTarget = .range(first)
-            scrollRequestRevision += 1
-        }
+        findRevision &+= 1
+        navigateFind(by: pendingFindSteps, scroll: findScrollRevision == scrollRequestRevision)
     }
 
     public func nextFindMatch() {
-        guard !findMatches.isEmpty else { return }
-        currentFindMatchIndex = (currentFindMatchIndex + 1) % findMatches.count
-        findRevision += 1
-        pendingScrollTarget = .range(findMatches[currentFindMatchIndex])
-        scrollRequestRevision += 1
+        navigateFind(by: 1)
     }
 
     public func previousFindMatch() {
-        guard !findMatches.isEmpty else { return }
-        currentFindMatchIndex = (currentFindMatchIndex - 1 + findMatches.count) % findMatches.count
-        findRevision += 1
-        pendingScrollTarget = .range(findMatches[currentFindMatchIndex])
-        scrollRequestRevision += 1
+        navigateFind(by: -1)
+    }
+
+    private func navigateFind(by steps: Int, scroll: Bool = true) {
+        if findTask != nil {
+            findScrollRevision = scrollRequestRevision
+            pendingFindSteps += steps
+            return
+        }
+        let count = findMatches.count
+        guard count > 0 else { return }
+        currentFindMatchIndex = ((currentFindMatchIndex + steps) % count + count) % count
+        if scroll {
+            pendingScrollTarget = .range(findMatches[currentFindMatchIndex])
+            scrollRequestRevision &+= 1
+            findTargetRevision = scrollRequestRevision
+        }
     }
 
     // MARK: - Appearance & Theme Actions

@@ -1312,6 +1312,12 @@ final class AppEditorControllerTests: XCTestCase {
                 XCTAssertFalse(store.isBacklinkHighlight)
                 XCTAssertTrue(store.findMatches.isEmpty)
                 _ = store.setShowSourceView(false)
+            } else if index == 3 {
+                XCTAssertEqual(store.pendingScrollTarget, .range(expected))
+                store.openFind()
+                XCTAssertEqual(store.pendingScrollTarget, .range(expected))
+                store.closeFind()
+                XCTAssertEqual(store.pendingScrollTarget, .range(expected))
             } else if index == 2 {
                 store.updateFindQuery("camera")
                 XCTAssertFalse(store.isBacklinkHighlight)

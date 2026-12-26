@@ -458,6 +458,7 @@ struct SelectableReaderView: NSViewRepresentable {
         }
 
         func applyViewUpdate(_ view: SelectableReaderView) {
+            let backlinkChanged = parent.isBacklinkHighlight != view.isBacklinkHighlight
             parent = view
 
             guard let scrollView,
@@ -592,15 +593,28 @@ struct SelectableReaderView: NSViewRepresentable {
                 needsHighlightReapply = true
             }
 
-            if lastFindRevision != view.findRevision {
+            let previousIndex = currentActiveFindIndex
+            currentActiveFindIndex = view.activeFindMatchIndex
+            if lastFindRevision != view.findRevision || backlinkChanged {
                 lastFindRevision = view.findRevision
                 currentFindMatches = view.findMatches
-                currentActiveFindIndex = view.activeFindMatchIndex
                 needsHighlightReapply = true
             }
 
-            if needsHighlightReapply {
+            if needsHighlightReapply || (view.isBacklinkHighlight && previousIndex != currentActiveFindIndex) {
                 reapplyTemporaryHighlights()
+            } else if previousIndex != currentActiveFindIndex, let storage = layoutManager.textStorage {
+                // Find results never overlap. Both ranges stay above passage fills, leaving
+                // passage underlines and every other temporary attribute untouched.
+                for index in [previousIndex, currentActiveFindIndex] where currentFindMatches.indices.contains(index) {
+                    let range = currentFindMatches[index]
+                    guard NSMaxRange(range) <= storage.length else { continue }
+                    layoutManager.addTemporaryAttribute(
+                        .backgroundColor,
+                        value: findColor(active: index == currentActiveFindIndex),
+                        forCharacterRange: range
+                    )
+                }
             }
 
             if lastScrollRequestRevision != view.scrollRequestRevision,
@@ -974,6 +988,10 @@ struct SelectableReaderView: NSViewRepresentable {
             if !isApplyingTextStorageUpdate { mermaidController?.handleViewportChanged() }
         }
 
+        private func findColor(active: Bool) -> NSColor {
+            currentThemeColors.accent.nsColor.withAlphaComponent(active ? 0.55 : 0.22)
+        }
+
         func reapplyTemporaryHighlights() {
             guard let layoutManager, let storage = layoutManager.textStorage else { return }
             let fullRange = NSRange(location: 0, length: storage.length)
@@ -1023,8 +1041,8 @@ struct SelectableReaderView: NSViewRepresentable {
 
             // 2. Find highlights on top so inline search results remain immediately legible.
             let accentColor = currentThemeColors.accent.nsColor
-            let passiveColor = accentColor.withAlphaComponent(0.22)
-            let activeColor = accentColor.withAlphaComponent(0.55)
+            let passiveColor = findColor(active: false)
+            let activeColor = findColor(active: true)
             for (index, range) in currentFindMatches.enumerated() {
                 guard NSMaxRange(range) <= storage.length else { continue }
                 if parent.isBacklinkHighlight, index == currentActiveFindIndex {
