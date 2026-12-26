@@ -2710,10 +2710,10 @@ public final class AppStore {
             // heading only on the first completed render of that navigation.
             if let request = self.pendingLinkHeading, request.token == loadToken {
                 self.pendingLinkHeading = nil
-                if let offset = self.resolveLinkHeading(request.heading, in: rendered) {
-                    self.seedNavigationAnchor(at: offset, in: rendered)
-                    self.pendingScrollTarget = .characterOffset(offset)
-                    self.activeHeadingID = rendered.activeHeading(atCharacterOffset: offset)?.id
+                if let heading = self.resolveLinkHeading(request.heading, in: rendered) {
+                    self.seedNavigationAnchor(at: heading.range.location, in: rendered)
+                    self.pendingScrollTarget = .headingID(heading.id)
+                    self.activeHeadingID = heading.id
                 }
             }
             if let check = self.pendingHeadingCheck, check.loadToken == loadToken {
@@ -2782,7 +2782,15 @@ public final class AppStore {
         }
         let position = rendered.readingPosition(for: anchor, revision: loaded.contentRevision, source: loaded.sourceText)
         activeHeadingID = rendered.activeHeading(atCharacterOffset: position.offset)?.id
-        pendingScrollTarget = position.exact ? .anchor(anchor) : .characterOffset(position.offset)
+        if position.exact {
+            // An exact restore doesn't report intermediate layout positions.
+            // Keep the restored line for the next Back or Forward, even in the same note.
+            currentLiveAnchor = anchor
+            persistCurrentAnchor(for: loaded.id)
+            pendingScrollTarget = .anchor(anchor)
+        } else {
+            pendingScrollTarget = .characterOffset(position.offset)
+        }
     }
 
     /// Live and Source use UTF-16 source coordinates. Record a bounded snippet

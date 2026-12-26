@@ -1305,55 +1305,60 @@ struct ReaderContainerView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(14)
         } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(headings) { heading in
-                        let isActive = (store.activeHeadingID == heading.id)
-                        let indent = CGFloat(max(0, min(heading.level - 1, 5))) * 11
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(headings) { heading in
+                            let isActive = (store.activeHeadingID == heading.id)
+                            let indent = CGFloat(max(0, min(heading.level - 1, 5))) * 11
 
-                        Button {
-                            store.jumpToHeading(heading)
-                        } label: {
-                            HStack(spacing: 6) {
-                                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                    .fill(isActive ? colors.accent.swiftUIColor : Color.clear)
-                                    .frame(width: 3, height: 14)
-                                    .accessibilityHidden(true)
+                            Button {
+                                store.jumpToHeading(heading)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                        .fill(isActive ? colors.accent.swiftUIColor : Color.clear)
+                                        .frame(width: 3, height: 14)
+                                        .accessibilityHidden(true)
 
-                                Text(heading.title)
-                                    .font(
-                                        .system(
-                                            size: heading.level <= 2 ? 12 : 11,
-                                            weight: isActive ? .semibold : (heading.level == 1 ? .medium : .regular)
+                                    Text(heading.title)
+                                        .font(
+                                            .system(
+                                                size: heading.level <= 2 ? 12 : 11,
+                                                weight: isActive ? .semibold : (heading.level == 1 ? .medium : .regular)
+                                            )
                                         )
-                                    )
-                                    .foregroundStyle(
-                                        isActive
-                                            ? colors.text.swiftUIColor
-                                            : colors.mutedText.swiftUIColor
-                                    )
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                                    .padding(.leading, indent)
+                                        .foregroundStyle(
+                                            isActive
+                                                ? colors.text.swiftUIColor
+                                                : colors.mutedText.swiftUIColor
+                                        )
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                        .padding(.leading, indent)
 
-                                Spacer(minLength: 0)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(isActive ? colors.selection.swiftUIColor : Color.clear)
+                                )
+                                .contentShape(Rectangle())
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(isActive ? colors.selection.swiftUIColor : Color.clear)
-                            )
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Heading level \(heading.level): \(heading.title)")
+                            .accessibilityHint("Jump to section \(heading.title)")
+                            .accessibilityAddTraits(isActive ? .isSelected : [])
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Heading level \(heading.level): \(heading.title)")
-                        .accessibilityHint("Jump to section \(heading.title)")
-                        .accessibilityAddTraits(isActive ? .isSelected : [])
                     }
+                    .padding(8)
                 }
-                .padding(8)
+                .onChange(of: store.activeHeadingID, initial: true) { _, id in
+                    if let id { proxy.scrollTo(id) }
+                }
             }
         }
     }

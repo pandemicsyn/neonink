@@ -148,7 +148,7 @@ extension AppStore {
             : "We couldn’t find “\(heading)”. Try Find in Document."
     }
 
-    func resolveLinkHeading(_ target: NoteLink.Heading, in rendered: RenderedMarkdownDocument) -> Int? {
+    func resolveLinkHeading(_ target: NoteLink.Heading, in rendered: RenderedMarkdownDocument) -> RenderedHeading? {
         let matches = rendered.headings.filter { $0.outline.title == target.title }
         guard let index = target.matchIndex(in: matches.count) else {
             let hasOutline = !rendered.headings.isEmpty
@@ -158,6 +158,6 @@ extension AppStore {
             if hasOutline { selectInspector(.outline) }
             return nil
         }
-        return matches[index].range.location
+        return matches[index]
     }
 }
