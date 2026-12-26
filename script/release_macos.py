@@ -85,8 +85,6 @@ def check_sentry_cli():
 def check_source(commit, tag=None):
     if read("git", "status", "--porcelain") or read("git", "rev-parse", "HEAD") != commit:
         raise SystemExit("Developer ID builds require a clean checkout of the commit being shipped.")
-    if read("git", "rev-parse", "--is-shallow-repository") == "true":
-        raise SystemExit("A full Git history is required for Sparkle build numbers.")
     if tag is None:
         return
     run("gh", "api", "--silent", f"repos/{REPO}/commits/{commit}")
@@ -112,11 +110,6 @@ def write_dsym(output):
     dsym = output / "NeonInk.dSYM"
     run("dsymutil", binary_dir / "NeonInk", "-o", dsym)
     return dsym
-
-
-def build_number(version, count):
-    # Reserve the next number for a stable release from the same commit.
-    return str(2 * int(count) + (appcast.release_channel(version) is None))
 
 
 def base_info(version, build, commit):
@@ -240,7 +233,7 @@ def stage_app(stage, version, commit, identity, binary_dir):
             notice = checkout / notice_name
             if notice.is_file():
                 shutil.copy2(notice, licenses / f"{package}-{suffix}")
-    build = build_number(version, read("git", "rev-list", "--count", "HEAD"))
+    build = appcast.build_number(version)
     info = base_info(version, build, commit)
     info.update(sentry_settings(identity))
     if identity != "-":
@@ -395,6 +388,7 @@ def main():
     args = parser.parse_args()
     try:
         channel = appcast.release_channel(args.version)
+        build = appcast.build_number(args.version)
     except ValueError as error:
         parser.error(str(error))
     os.chdir(ROOT)
@@ -421,7 +415,6 @@ def main():
         check_source(commit, tag if args.draft else None)
         appcast.check_key()
         if args.draft:
-            build = build_number(args.version, read("git", "rev-list", "--count", "HEAD"))
             appcast.retained_items(args.version, build, platform.machine())
     for tool in ("uv", "SetFile", "GetFileInfo"):
         if not shutil.which(tool):

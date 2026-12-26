@@ -51,9 +51,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-        with:
-          # The release tooling derives build numbers from the commit count.
-          fetch-depth: 0
 
       - name: Show toolchain
         id: toolchain

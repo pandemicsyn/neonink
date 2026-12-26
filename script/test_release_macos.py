@@ -55,7 +55,7 @@ class ReleaseTests(unittest.TestCase):
         self.commands = []
         samples = root / "NeonInk-Review.zip"
         samples.write_bytes(b"review libraries")
-        self.responses = {"rev-list": "21", "rev-parse": "a" * 40, "demo/prepare-review": str(samples)}
+        self.responses = {"rev-parse": "a" * 40, "demo/prepare-review": str(samples)}
         stack.enter_context(patch.object(release, "read", lambda *args: self.responses.get(args[1], "")))
         stack.enter_context(patch.object(release, "run", self.record))
 
@@ -166,7 +166,7 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(release.appcast, "retained_items", side_effect=SystemExit("conflict")) as check:
             with self.assertRaisesRegex(SystemExit, "conflict"):
                 self.build("--draft")
-        check.assert_called_once_with("1.0.0-beta.1", "42", release.platform.machine())
+        check.assert_called_once_with("1.0.0-beta.1", "1100.0.1", release.platform.machine())
         release.build_app.assert_not_called()
 
     def test_stable_draft_and_build_order(self):
@@ -178,11 +178,12 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("--draft", upload)
         self.assertNotIn("--prerelease", upload)
         self.assertIn("Stable highlights.", upload[-1])
-        beta = int(release.build_number("1.0.0-beta.9", "711"))
-        stable = int(release.build_number("1.0.0", "711"))
-        self.assertGreater(beta, 711)
-        self.assertGreater(stable, beta)
-        self.assertGreater(int(release.build_number("1.1.0-beta.1", "712")), stable)
+        versions = ["1.0.0-beta.10", "1.0.0", "1.0.1", "1.1.0-beta.1", "1.1.0"]
+        builds = [release.appcast.build_number(version) for version in versions]
+        self.assertEqual(builds, ["1100.0.10", "1100.0.99", "1100.1.99", "1101.0.1", "1101.0.99"])
+        for invalid in ("90.0.0", "1.100.0", "1.0.100", "1.0.0-beta.99"):
+            with self.assertRaises(ValueError):
+                release.appcast.build_number(invalid)
         for invalid in ("1.0", "1.0.0-rc.1", "1.0.0-beta.0", "1.0.0-beta.1extra"):
             with self.assertRaises(ValueError):
                 release.appcast.release_channel(invalid)
@@ -417,8 +418,6 @@ class BuildAppPackagingTests(unittest.TestCase):
     def fake_read(self, *args):
         if "--show-bin-path" in args:
             return str(self.binary_dir)
-        if args[:2] == ("git", "rev-list"):
-            return "42"
         return ""
 
     def assert_markdown_open_with(self, info):
@@ -612,7 +611,7 @@ class BuildAppPackagingTests(unittest.TestCase):
     def test_build_app_embeds_mcp_and_sentry_in_signed_release(self):
         with patch.dict(os.environ, {"SENTRY_DSN": "https://key@example.invalid/1"}):
             number = release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "Developer ID Application: Test")
-        self.assertEqual(number, "84")
+        self.assertEqual(number, "1100.0.1")
         app = self.stage / "Neon Ink.app"
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         self.assert_markdown_open_with(info)

@@ -125,7 +125,7 @@ diff -u final.sha256 removed.sha256
 
 ## Notarize a test installer
 
-1. Use a clean, full Git checkout and a fresh version.
+1. Use a clean Git checkout and a fresh version.
    Run `script/verify` in that checkout. If you verified elsewhere, run
    `swift build` here first to install the pinned Sparkle tools.
 2. Confirm the Developer ID Application certificate with
@@ -222,13 +222,22 @@ checks at randomized intervals of 60–90 minutes. Sleep and time spent offline
 can delay discovery. Betas 1 and 2 retain their six-hour schedule until upgraded.
 All Developer ID builds expose
 **Neon Ink → Check for Updates…**. Installation requires confirmation. Local
-DMGs and SwiftPM launches never check. Use a full Git checkout because the
-build number is twice the commit count for betas and one more for stable.
-A final beta and stable can share a commit. Use a higher count for the next beta.
-Start with the latest deployed signed feed in the checkout. Drafting and staging
-both require a build and version higher than every offer in that architecture’s
-feed. Keep one release line. After publishing a 1.1 beta, a 1.0 patch would
-downgrade beta users. Include that fix in a newer 1.1 build instead.
+DMGs and SwiftPM launches never check.
+
+Build numbers follow release versions, independent of commit history. For
+`X.Y.Z-beta.N`, use `(1000 + 100 × X + Y).Z.N`. Stable releases use 99 for
+the last component. The packager accepts major versions through 89, minor
+and patch versions through 99 and beta numbers 1–98. Each version gets one
+public build. The new range sorts above beta 9 (build 711). Once testers
+install a signed candidate, give any rebuild a new version or ask testers to
+reinstall the final DMG manually. Sparkle treats same-version builds as equal.
+
+Start with the latest deployed signed feed in the checkout, including when
+building a maintenance branch. Each channel must advance, and a new beta
+must be newer than stable. For example, 1.0.1 (1100.1.99) can ship after
+1.1 beta 1 (1101.0.1). Sparkle offers the patch to stable users while beta
+users keep the newer build. Stable 1.1 (1101.0.99) then supersedes both,
+even if built from the same commit as its final beta.
 
 Run `swift build` first to install the pinned Sparkle tools. The draft command
 checks the public key, signs the final stapled DMG and the architecture’s
@@ -244,10 +253,10 @@ Astro site and the same local artifacts. Run on the same architecture as the bui
 
 This verifies both signatures, the channel and GitHub prerelease status, the checksum and all four
 GitHub asset URLs, lengths and SHA-256 digests. It stages the XML in the site
-directory. A stable release replaces all older offers. A later beta carries
+directory. A stable release replaces older offers and retains any newer beta. A later beta carries
 the stable item forward and leaves the three Apple silicon download routes in
 `site/public/_redirects` unchanged. Until the first stable release those routes
-follow betas. If the stable offer changes after drafting, rebuild against the
+follow betas. If the offer to retain changes after drafting, rebuild against the
 current feed with a new version. Review and commit those files together, then deploy
 the site normally.
 The assets-only Worker serves `https://neonink.app/updates/appcast-arm64.xml`

@@ -46,6 +46,15 @@ struct BetaUpdateSchedulePolicyTests {
     }
 
     @Test
+    func `Sparkle orders legacy beta, stable patches and the next beta line`() {
+        let builds = ["711", "1100.0.10", "1100.0.99", "1100.1.99", "1101.0.1", "1101.0.99"]
+        let comparator = SUStandardVersionComparator()
+        for (older, newer) in zip(builds, builds.dropFirst()) {
+            #expect(comparator.compareVersion(older, toVersion: newer) == .orderedAscending)
+        }
+    }
+
+    @Test
     func `Random intervals stay within 60-90 minutes and respect Sparkle minimum`() {
         let minVal = BetaUpdateSchedulePolicy.nextInterval(randomFraction: { -0.5 })
         let midVal = BetaUpdateSchedulePolicy.nextInterval(randomFraction: { 0.5 })
