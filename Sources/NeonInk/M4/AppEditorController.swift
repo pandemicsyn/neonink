@@ -60,6 +60,9 @@ public final class AppEditorController {
     /// Whether the Markdown source editor is actively presented for the current document.
     public private(set) var isEditing: Bool = false
 
+    /// An open is in flight and the reader is still showing in its place.
+    var isOpening: Bool { openingDocumentID != nil }
+
     var recoveryMode: MarkdownWorkspaceMode?
     private var editorMode: MarkdownWorkspaceMode = .live
 
@@ -308,7 +311,7 @@ public final class AppEditorController {
     @ObservationIgnored let readingPosition: EditorReadingPosition
 
     @ObservationIgnored private var controllerGeneration: UInt64 = 0
-    @ObservationIgnored private var openingDocumentID: DocumentID?
+    private var openingDocumentID: DocumentID?
     @ObservationIgnored private var pendingRenameTargetID: DocumentID?
     @ObservationIgnored private var pendingReaderJump: PendingReaderJump?
     @ObservationIgnored private var savedComparisonJump: PendingReaderJump?

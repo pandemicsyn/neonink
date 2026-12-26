@@ -94,7 +94,7 @@ struct ReaderTitleBar: ToolbarContent {
                 if !capabilities.isHTMLDocument {
                     ToolbarItem(placement: .primaryAction) {
                         Picker("Document mode", selection: Binding(
-                            get: { store.sourceEditor.mode },
+                            get: { store.openingMode ?? store.sourceEditor.mode },
                             set: { store.sourceEditor.selectMode($0) }
                         )) {
                             Text("Read").tag(MarkdownWorkspaceMode.read)
@@ -104,7 +104,7 @@ struct ReaderTitleBar: ToolbarContent {
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden().fixedSize()
-                        .disabled(capabilities.shouldDisplayEditorPane ? !capabilities.canReturnToReader : !capabilities.canStartEditing)
+                        .disabled(store.openingMode != nil || (capabilities.shouldDisplayEditorPane ? !capabilities.canReturnToReader : !capabilities.canStartEditing))
                         .help(ReaderWorkspaceCopy.documentModeHelp(capabilities: capabilities))
                         .accessibilityIdentifier("reader.toolbar.editButton")
                     }

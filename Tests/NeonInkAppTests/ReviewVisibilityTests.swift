@@ -441,6 +441,9 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
         let window = fixture.window
         let store = fixture.store
         let coordinator = fixture.rootView.coordinator
+        // Nothing stands in for the note while its editor opens.
+        let opened = await fixture.waitUntil { store.sourceEditor.mode == .live && fixture.findFirstTextView(in: fixture.hostingView) != nil }
+        XCTAssertTrue(opened)
         let reader = try XCTUnwrap(fixture.findFirstTextView(in: fixture.hostingView))
         XCTAssertTrue(window.makeFirstResponder(reader))
         coordinator.showPane(.recentlyChanged, in: store)
