@@ -340,6 +340,43 @@ final class ReviewVisibilityTests: XCTestCase {
 
     // MARK: - 1. Centralized Visible Review Transition Refresh
 
+    func testRoutineRefreshCannotSkipVerificationWhenInspectorReopens() async throws {
+        let root = try makeTempDirectory(prefix: "ReviewReopen")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let docs = root.appendingPathComponent("Docs")
+        try writeUTF8("# Original", to: "Plan.md", in: docs)
+        let library = LibraryRecord(displayName: "Docs", rootPath: docs.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "Plan.md")
+        let (store, _) = try makeStore(appSupportDir: root.appendingPathComponent("Support"), libraries: [library])
+        defer { store.shutdownMonitoring() }
+        _ = try await reconcileLibrary(library, into: store)
+        store.openDocument(id, userInitiated: false)
+        await flushDocumentWork(store)
+        let controller = store.documentReview
+        store.selectedInspectorTab = .review
+        store.showOutline = true
+        await controller.waitForPendingTasks()
+        await controller.reviewDidBecomeVisible()
+        XCTAssertEqual(controller.state.document?.availability.isAvailable, true)
+
+        XCTAssertFalse(controller.state.isLoading)
+        let cancelled = Task.immediate { await controller.refresh() }
+        cancelled.cancel()
+        await cancelled.value
+        XCTAssertFalse(controller.state.isLoading, "An abandoned refresh must not leave the inspector loading.")
+
+        store.showOutline = false
+        try writeUTF8("# Edited outside Neon Ink", to: "Plan.md", in: docs)
+        store.showOutline = true
+        // Start a routine refresh while the visibility refresh is awaiting the Inbox.
+        let reopening = Task.immediate { await controller.reviewDidBecomeVisible() }
+        await controller.refresh()
+        await reopening.value
+        guard case .staleOnDisk = controller.state.document?.availability else {
+            return XCTFail("The routine refresh reused verification from before the inspector reopened.")
+        }
+    }
+
     func testPassiveReadThenAnnotateButtonVerifiesDiskAndPinsCurrentBaseline() async throws {
         let fixture = try await makeHostedReaderFixture(
             selectedTab: .outline,

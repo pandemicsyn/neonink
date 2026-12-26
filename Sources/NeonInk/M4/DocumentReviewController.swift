@@ -48,6 +48,7 @@ public final class DocumentReviewController {
     @ObservationIgnored private var activeRevisionToken: ReviewRevisionToken?
     @ObservationIgnored private var lastVerifiedDiskRevision: VerifiedDiskRevision?
     @ObservationIgnored private var wasReviewVisible = false
+    @ObservationIgnored private var publishedSurfacePending = false
     @ObservationIgnored private var awaitingRenderedMarkdownRefresh = false
 
     @ObservationIgnored var agentFeedbackDebounceDuration: Duration = .milliseconds(50)
@@ -391,6 +392,7 @@ public final class DocumentReviewController {
             awaitingRenderedMarkdownRefresh = false
             clearTrackedSelections()
             selectedAnnotation = nil
+            publishedSurfacePending = false
             publish { $0 = ReviewInspectorState(isLoading: store.isLoadingDocument) }
             return
         }
@@ -423,6 +425,17 @@ public final class DocumentReviewController {
             state.document?.documentID == docKey
                 && activeRevisionToken?.revision == loadedRevision
                 && state.document?.availability.isAvailable == false
+
+        // Invalidate before the first suspension. A newer refresh may take over
+        // while we wait for the Inbox, and must not reuse the previous check.
+        if forceLiveDiskVerification { lastVerifiedDiskRevision = nil }
+        defer {
+            // Only the newest refresh owns the spinner. A published document
+            // can still be waiting for its text surface after refresh ends.
+            if Task.isCancelled, sessionGeneration == expectedSession, refreshGeneration == expectedRefresh {
+                publish { $0.isLoading = publishedSurfacePending }
+            }
+        }
 
         // Show loading indicator without erasing an already displayed context for the same document.
         publish {
@@ -711,6 +724,7 @@ public final class DocumentReviewController {
             anchorSurface: anchorSurface
         )
 
+        publishedSurfacePending = isSurfacePending
         publish {
             $0.document = documentContext
             $0.currentSelection = syncedSelection
@@ -737,6 +751,7 @@ public final class DocumentReviewController {
 
         commentBaselineWarning = nil
         wasReviewVisible = false
+        publishedSurfacePending = false
         activeDocumentID = nil
         activeDocumentKey = nil
         activeRevisionToken = nil
