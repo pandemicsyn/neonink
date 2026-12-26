@@ -1412,7 +1412,7 @@ final class ReviewInboxStoreTests: XCTestCase {
         try Data("{\"schemaVersion\": 999, \"libraries\": {}, \"history\": []}".utf8)
             .write(to: futureSchemaDir.appendingPathComponent("state.json"))
         XCTAssertThrowsError(try ReviewInboxStore(storageDirectoryURL: futureSchemaDir)) { error in
-            XCTAssertEqual(error as? ReviewStoreError, .unsupportedSchemaVersion(found: 999, supported: 1))
+            XCTAssertEqual(error as? ReviewStoreError, .unsupportedSchemaVersion(found: 999, supported: 2))
         }
     }
 
@@ -2226,179 +2226,6 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertFalse(unrelatedAState.isModifiedSinceSubmission)
     }
 
-    func testUpgradeMigrationFromLegacyStatePreservesExplicitRequestsAndDropsFilesystemBacklog() async throws {
-        let storageDir = try makeTempDirectory(prefix: "ReviewLegacyMigration")
-        defer { try? FileManager.default.removeItem(at: storageDir) }
-
-        let libID = UUID()
-        let t0: TimeInterval = 1_760_005_000
-        let snapshotFileName = "legacy-read-snap.utf8"
-        let snapshotsDir = storageDir.appendingPathComponent("snapshots", isDirectory: true)
-        try FileManager.default.createDirectory(at: snapshotsDir, withIntermediateDirectories: true)
-        try Data("# Legacy Read Text\n".utf8).write(
-            to: snapshotsDir.appendingPathComponent(snapshotFileName),
-            options: .atomic
-        )
-
-        // Construct a legacy pre-PR-#9 `state.json` containing:
-        // 1. Generic filesystem backlog doc (`hasPostBaselineActivity: true`, no explicit request, has read snapshot)
-        // 2. Pending explicit `request_review` doc
-        // 3. Reviewed explicit `request_review` doc later modified externally
-        // 4. Recreated doc carrying a stale pre-deletion `lastReviewRequestedRevision`
-        let legacyJSON = """
-        {
-          "history": [],
-          "libraries": {
-            "\(libID.uuidString)": {
-              "baselineEstablishedAt": \(t0),
-              "connectionState": { "connected": {} },
-              "documents": {
-                "backlog.md": {
-                  "baselineRevision": "b-1",
-                  "currentRevision": "b-2",
-                  "fileSize": 100,
-                  "firstSeenAt": \(t0),
-                  "format": "markdown",
-                  "hasPostBaselineActivity": true,
-                  "id": { "libraryID": "\(libID.uuidString)", "relativePath": "backlog.md" },
-                  "inboxReason": "changed",
-                  "lastChangedAt": \(t0 + 10),
-                  "lastReadAt": \(t0 + 5),
-                  "lastReadGeneration": 0,
-                  "lastReadRevision": "b-1",
-                  "lastSeenAt": \(t0 + 10),
-                  "origin": "baseline",
-                  "presence": "present",
-                  "previousRevision": "b-1",
-                  "retainedSource": {
-                    "byteCount": 19,
-                    "capturedAt": \(t0 + 5),
-                    "fileName": "\(snapshotFileName)",
-                    "revision": "b-1"
-                  },
-                  "revisionGeneration": 1,
-                  "title": "Backlog"
-                },
-                "explicit-pending.md": {
-                  "baselineRevision": "ep-1",
-                  "currentRevision": "ep-1",
-                  "fileSize": 80,
-                  "firstSeenAt": \(t0),
-                  "format": "markdown",
-                  "hasPostBaselineActivity": true,
-                  "id": { "libraryID": "\(libID.uuidString)", "relativePath": "explicit-pending.md" },
-                  "inboxReason": "reviewRequested",
-                  "lastChangedAt": \(t0 + 12),
-                  "lastReviewRequestedAt": \(t0 + 12),
-                  "lastReviewRequestedGeneration": 0,
-                  "lastReviewRequestedRevision": "ep-1",
-                  "lastSeenAt": \(t0 + 12),
-                  "origin": "baseline",
-                  "presence": "present",
-                  "revisionGeneration": 0,
-                  "title": "Explicit Pending"
-                },
-                "explicit-reviewed-edited.md": {
-                  "baselineRevision": "er-1",
-                  "currentRevision": "er-2",
-                  "fileSize": 90,
-                  "firstSeenAt": \(t0),
-                  "format": "markdown",
-                  "hasPostBaselineActivity": true,
-                  "id": { "libraryID": "\(libID.uuidString)", "relativePath": "explicit-reviewed-edited.md" },
-                  "inboxReason": "changed",
-                  "lastChangedAt": \(t0 + 30),
-                  "lastReviewRequestedAt": \(t0 + 15),
-                  "lastReviewRequestedGeneration": 0,
-                  "lastReviewRequestedRevision": "er-1",
-                  "lastReviewedAt": \(t0 + 20),
-                  "lastReviewedGeneration": 0,
-                  "lastReviewedRevision": "er-1",
-                  "lastSeenAt": \(t0 + 30),
-                  "origin": "baseline",
-                  "presence": "present",
-                  "previousRevision": "er-1",
-                  "revisionGeneration": 1,
-                  "title": "Explicit Reviewed Edited"
-                },
-                "recreated-stale.md": {
-                  "currentRevision": "rs-2",
-                  "fileSize": 50,
-                  "firstSeenAt": \(t0),
-                  "format": "markdown",
-                  "hasPostBaselineActivity": true,
-                  "id": { "libraryID": "\(libID.uuidString)", "relativePath": "recreated-stale.md" },
-                  "inboxReason": "recreated",
-                  "lastChangedAt": \(t0 + 40),
-                  "lastReviewRequestedAt": \(t0 + 10),
-                  "lastReviewRequestedGeneration": 0,
-                  "lastReviewRequestedRevision": "rs-1",
-                  "lastSeenAt": \(t0 + 40),
-                  "origin": "addedAfterBaseline",
-                  "presence": "present",
-                  "previousRevision": "rs-1",
-                  "revisionGeneration": 1,
-                  "title": "Recreated Stale"
-                }
-              },
-              "isBaselined": true,
-              "lastReconciledAt": \(t0 + 40),
-              "libraryID": "\(libID.uuidString)"
-            }
-          },
-          "schemaVersion": 1
-        }
-        """
-        try Data(legacyJSON.utf8).write(
-            to: storageDir.appendingPathComponent("state.json"),
-            options: .atomic
-        )
-
-        let store = try ReviewInboxStore(storageDirectoryURL: storageDir)
-
-        // 1. Legacy generic filesystem backlog stops counting, while reader history & retained snapshot survive!
-        let backlogID = DocumentID(libraryID: libID, relativePath: "backlog.md")
-        let backlogState = try await XCTUnwrapAsync(store.documentState(for: backlogID))
-        XCTAssertEqual(backlogState.status, .baseline)
-        XCTAssertFalse(backlogState.isPendingInInbox)
-        XCTAssertNil(backlogState.inboxReason)
-        XCTAssertEqual(backlogState.lastReadRevision, "b-1")
-        XCTAssertTrue(backlogState.canDiffSinceLastRead)
-        let backlogSnapshot = await store.retainedLastReadSource(for: backlogID)
-        XCTAssertEqual(backlogSnapshot?.text, "# Legacy Read Text\n")
-
-        // 2. Existing pending explicit request is preserved!
-        let explicitPendingID = DocumentID(libraryID: libID, relativePath: "explicit-pending.md")
-        let explicitPendingState = try await XCTUnwrapAsync(store.documentState(for: explicitPendingID))
-        XCTAssertEqual(explicitPendingState.status, .unread)
-        XCTAssertTrue(explicitPendingState.isPendingInInbox)
-        XCTAssertTrue(explicitPendingState.isCurrentRevisionReviewRequested)
-        XCTAssertFalse(explicitPendingState.isAutomaticSubmission)
-        XCTAssertFalse(explicitPendingState.isModifiedSinceSubmission)
-
-        // 3. Previously reviewed explicit request that had an external edit stays reviewed (not reopened)!
-        let reviewedEditedID = DocumentID(libraryID: libID, relativePath: "explicit-reviewed-edited.md")
-        let reviewedEditedState = try await XCTUnwrapAsync(store.documentState(for: reviewedEditedID))
-        XCTAssertEqual(reviewedEditedState.status, .reviewed)
-        XCTAssertFalse(reviewedEditedState.isPendingInInbox)
-        XCTAssertTrue(reviewedEditedState.isModifiedSinceSubmission)
-        XCTAssertFalse(reviewedEditedState.isCurrentRevisionReviewed)
-
-        // 4. Stale pre-deletion explicit request on a recreated file is dropped cleanly!
-        let recreatedStaleID = DocumentID(libraryID: libID, relativePath: "recreated-stale.md")
-        let recreatedStaleState = try await XCTUnwrapAsync(store.documentState(for: recreatedStaleID))
-        XCTAssertEqual(recreatedStaleState.status, .baseline)
-        XCTAssertFalse(recreatedStaleState.isPendingInInbox)
-        XCTAssertNil(recreatedStaleState.lastReviewRequestedRevision)
-
-        // Counts reflect ONLY the single preserved explicit pending request and the single reviewed submission.
-        let counts = await store.counts(in: libID)
-        XCTAssertEqual(counts.pending, 1)
-        XCTAssertEqual(counts.unread, 1)
-        XCTAssertEqual(counts.reviewed, 1)
-        XCTAssertEqual(counts.totalPresent, 4)
-    }
-
     func testSubmissionMetadataAndModifiedStatePersistAcrossRestart() async throws {
         let storageDir = try makeTempDirectory(prefix: "ReviewPersistMetadata")
         defer { try? FileManager.default.removeItem(at: storageDir) }
@@ -2440,7 +2267,7 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(state.lastReviewRequestedRevision, "arch-1")
     }
 
-    func testLegacyMigrationPreservesLaterReviewWithoutManufacturingSubmissionOrRewindingReceipt() async throws {
+    func testFlatSubmissionMigrationPreservesLaterReviewWithoutManufacturingSubmissionOrRewindingReceipt() async throws {
         let storageDir = try makeTempDirectory(prefix: "ReviewLegacyLaterReview")
         defer { try? FileManager.default.removeItem(at: storageDir) }
 
@@ -2450,10 +2277,10 @@ final class ReviewInboxStoreTests: XCTestCase {
         let t0 = baseDate.timeIntervalSinceReferenceDate
         let reviewedAt = baseDate.addingTimeInterval(30)
 
-        // Realistic 899e1aa state covering:
+        // Version 1 records with existing submissions and review receipts:
         // 1. Explicit request at rev1 (gen 0), then personal edit and review of rev2 (gen 1)
         // 2. Explicit request at r1 (gen 0), edit & review of r2 (gen 1), then personal edit to r3 (gen 2)
-        // 3. Explicit request at u1 (gen 0), then personal edit to u2 (gen 1) with no review
+        // 3. Automatic submission at u1 (gen 0), then personal edit to u2 (gen 1) with no review
         // 4. Reviewed g1 (gen 0), edited to g2 (gen 1), reverted to g1 (gen 2), explicitly requested at g1 (gen 2)
         let legacyJSON = """
         {
@@ -2469,16 +2296,16 @@ final class ReviewInboxStoreTests: XCTestCase {
                   "fileSize": 120,
                   "firstSeenAt": \(t0),
                   "format": "markdown",
-                  "hasPostBaselineActivity": true,
                   "id": { "libraryID": "\(libID.uuidString)", "relativePath": "requested-edited-reviewed.md" },
-                  "inboxReason": "changed",
+                  "inboxReason": "reviewRequested",
                   "lastChangedAt": \(t0 + 20),
                   "lastReadAt": \(t0 + 25),
                   "lastReadGeneration": 1,
                   "lastReadRevision": "rev2",
-                  "lastReviewRequestedAt": \(t0 + 10),
-                  "lastReviewRequestedGeneration": 0,
-                  "lastReviewRequestedRevision": "rev1",
+                  "submittedAt": \(t0 + 10),
+                  "submittedGeneration": 0,
+                  "submittedRevision": "rev1",
+                  "isAutomaticSubmission": false,
                   "lastReviewedAt": \(t0 + 30),
                   "lastReviewedGeneration": 1,
                   "lastReviewedRevision": "rev2",
@@ -2495,13 +2322,13 @@ final class ReviewInboxStoreTests: XCTestCase {
                   "fileSize": 140,
                   "firstSeenAt": \(t0),
                   "format": "markdown",
-                  "hasPostBaselineActivity": true,
                   "id": { "libraryID": "\(libID.uuidString)", "relativePath": "requested-edited-reviewed-then-edited.md" },
-                  "inboxReason": "changed",
+                  "inboxReason": "reviewRequested",
                   "lastChangedAt": \(t0 + 40),
-                  "lastReviewRequestedAt": \(t0 + 10),
-                  "lastReviewRequestedGeneration": 0,
-                  "lastReviewRequestedRevision": "r1",
+                  "submittedAt": \(t0 + 10),
+                  "submittedGeneration": 0,
+                  "submittedRevision": "r1",
+                  "isAutomaticSubmission": false,
                   "lastReviewedAt": \(t0 + 30),
                   "lastReviewedGeneration": 1,
                   "lastReviewedRevision": "r2",
@@ -2518,13 +2345,17 @@ final class ReviewInboxStoreTests: XCTestCase {
                   "fileSize": 110,
                   "firstSeenAt": \(t0),
                   "format": "markdown",
-                  "hasPostBaselineActivity": true,
                   "id": { "libraryID": "\(libID.uuidString)", "relativePath": "requested-edited-unreviewed.md" },
                   "inboxReason": "changed",
                   "lastChangedAt": \(t0 + 20),
-                  "lastReviewRequestedAt": \(t0 + 10),
-                  "lastReviewRequestedGeneration": 0,
+                  "submittedAt": \(t0 + 10),
+                  "submittedGeneration": 0,
+                  "submittedRevision": "u1",
+                  "isAutomaticSubmission": true,
+                  "submissionMetadata": { "title": "Updated plan" },
                   "lastReviewRequestedRevision": "u1",
+                  "lastReviewRequestedGeneration": 0,
+                  "lastReviewRequestedAt": \(t0 + 10),
                   "lastSeenAt": \(t0 + 20),
                   "origin": "baseline",
                   "presence": "present",
@@ -2538,13 +2369,13 @@ final class ReviewInboxStoreTests: XCTestCase {
                   "fileSize": 95,
                   "firstSeenAt": \(t0),
                   "format": "markdown",
-                  "hasPostBaselineActivity": true,
                   "id": { "libraryID": "\(libID.uuidString)", "relativePath": "reviewed-reverted-rerequested.md" },
                   "inboxReason": "reviewRequested",
                   "lastChangedAt": \(t0 + 50),
-                  "lastReviewRequestedAt": \(t0 + 50),
-                  "lastReviewRequestedGeneration": 2,
-                  "lastReviewRequestedRevision": "g1",
+                  "submittedAt": \(t0 + 50),
+                  "submittedGeneration": 2,
+                  "submittedRevision": "g1",
+                  "isAutomaticSubmission": false,
                   "lastReviewedAt": \(t0 + 15),
                   "lastReviewedGeneration": 0,
                   "lastReviewedRevision": "g1",
@@ -2635,9 +2466,12 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(doc2Mark.documentState?.lastReviewedRevision, "r2")
         XCTAssertEqual(doc2Mark.documentState?.status, .reviewed)
 
-        // 3. Doc 3 keeps genuinely unreviewed explicit request pending.
+        // 3. Doc 3 keeps the automatic submission pending after a personal edit.
         let doc3State = try await XCTUnwrapAsync(store.documentState(for: doc3.id))
         XCTAssertEqual(doc3State.status, .unread)
+        XCTAssertTrue(doc3State.isAutomaticSubmission)
+        XCTAssertEqual(doc3State.inboxReason, .changed)
+        XCTAssertEqual(doc3State.submissionMetadata, ReviewSubmissionMetadata(title: "Updated plan"))
         XCTAssertTrue(doc3State.isPendingInInbox)
         XCTAssertFalse(doc3State.isCurrentRevisionReviewed)
         XCTAssertTrue(doc3State.isModifiedSinceSubmission)
@@ -2665,6 +2499,10 @@ final class ReviewInboxStoreTests: XCTestCase {
             )
         )
 
+        let saved = try String(contentsOf: storageDir.appendingPathComponent("state.json"), encoding: .utf8)
+        XCTAssertFalse(saved.contains("lastReviewRequested"))
+        XCTAssertFalse(saved.contains("submittedRevision"))
+        XCTAssertFalse(saved.contains("isAutomaticSubmission"))
         let reopenedStore = try ReviewInboxStore(storageDirectoryURL: storageDir)
         let reopenedDoc1 = try await XCTUnwrapAsync(reopenedStore.documentState(for: doc1.id))
         XCTAssertEqual(reopenedDoc1.status, .reviewed)
@@ -2676,7 +2514,12 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(reopenedDoc1.lastReviewRequestedRevision, "rev1")
 
         let reopenedDoc3 = try await XCTUnwrapAsync(reopenedStore.documentState(for: doc3.id))
+        XCTAssertEqual(reopenedDoc3.inboxTarget, doc3State.inboxTarget)
+        XCTAssertEqual(reopenedDoc3.lastReviewRequestedAt, baseDate.addingTimeInterval(10))
         XCTAssertEqual(reopenedDoc3.status, .unread)
+        XCTAssertTrue(reopenedDoc3.isAutomaticSubmission)
+        XCTAssertEqual(reopenedDoc3.inboxReason, .changed)
+        XCTAssertEqual(reopenedDoc3.submissionMetadata, ReviewSubmissionMetadata(title: "Updated plan"))
         XCTAssertTrue(reopenedDoc3.isPendingInInbox)
 
         let reopenedDoc4 = try await XCTUnwrapAsync(reopenedStore.documentState(for: doc4.id))

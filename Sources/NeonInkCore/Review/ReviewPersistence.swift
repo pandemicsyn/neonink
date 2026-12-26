@@ -27,6 +27,16 @@ struct PersistedRetainedSource: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+struct PersistedSubmission: Codable, Equatable, Sendable {
+    let revision: String
+    let generation: UInt64
+    var date: Date
+    var reason: ReviewInboxReason
+    var metadata: ReviewSubmissionMetadata?
+
+    var isAutomatic: Bool { reason == .newDocument || reason == .changed }
+}
+
 struct PersistedDocumentRecord: Codable, Equatable, Sendable {
     var id: DocumentID
     var title: String
@@ -36,7 +46,6 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
     var filesystemIdentity: PersistedFilesystemIdentity?
     var presence: ReviewDocumentPresence
     var origin: ReviewDocumentOrigin
-    var inboxReason: ReviewInboxReason?
 
     var currentRevision: String
     var previousRevision: String?
@@ -49,15 +58,8 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
     var lastReviewedRevision: String?
     var lastReviewedGeneration: UInt64?
     var lastReviewedAt: Date?
-    var lastReviewRequestedRevision: String?
-    var lastReviewRequestedGeneration: UInt64?
-    var lastReviewRequestedAt: Date?
 
-    var submittedRevision: String?
-    var submittedGeneration: UInt64?
-    var submittedAt: Date?
-    var submissionMetadata: ReviewSubmissionMetadata?
-    var isAutomaticSubmission: Bool
+    var submission: PersistedSubmission?
 
     var firstSeenAt: Date
     var lastSeenAt: Date
@@ -82,7 +84,6 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
         self.currentRevision = document.contentRevision
         self.baselineRevision = origin == .baseline ? document.contentRevision : nil
         self.revisionGeneration = 0
-        self.isAutomaticSubmission = false
         self.firstSeenAt = timestamp
         self.lastSeenAt = timestamp
         self.lastChangedAt = origin == .baseline ? nil : timestamp
@@ -101,7 +102,6 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
         )
         self.presence = try container.decode(ReviewDocumentPresence.self, forKey: .presence)
         self.origin = try container.decode(ReviewDocumentOrigin.self, forKey: .origin)
-        self.inboxReason = try container.decodeIfPresent(ReviewInboxReason.self, forKey: .inboxReason)
 
         self.currentRevision = try container.decode(String.self, forKey: .currentRevision)
         self.previousRevision = try container.decodeIfPresent(String.self, forKey: .previousRevision)
@@ -114,23 +114,9 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
         self.lastReviewedRevision = try container.decodeIfPresent(String.self, forKey: .lastReviewedRevision)
         self.lastReviewedGeneration = try container.decodeIfPresent(UInt64.self, forKey: .lastReviewedGeneration)
         self.lastReviewedAt = try container.decodeIfPresent(Date.self, forKey: .lastReviewedAt)
-        self.lastReviewRequestedRevision = try container.decodeIfPresent(
-            String.self,
-            forKey: .lastReviewRequestedRevision
-        )
-        self.lastReviewRequestedGeneration = try container.decodeIfPresent(
-            UInt64.self,
-            forKey: .lastReviewRequestedGeneration
-        )
-        self.lastReviewRequestedAt = try container.decodeIfPresent(Date.self, forKey: .lastReviewRequestedAt)
 
-        self.submittedRevision = try container.decodeIfPresent(String.self, forKey: .submittedRevision)
-        self.submittedGeneration = try container.decodeIfPresent(UInt64.self, forKey: .submittedGeneration)
-        self.submittedAt = try container.decodeIfPresent(Date.self, forKey: .submittedAt)
-        self.submissionMetadata = try container
-            .decodeIfPresent(ReviewSubmissionMetadata.self, forKey: .submissionMetadata)
-            .flatMap { $0.isEmpty ? nil : $0 }
-        self.isAutomaticSubmission = try container.decodeIfPresent(Bool.self, forKey: .isAutomaticSubmission) ?? false
+        self.submission = try container.decodeIfPresent(PersistedSubmission.self, forKey: .submission)
+            ?? Self.decodeFlatSubmission(from: decoder)
 
         self.firstSeenAt = try container.decode(Date.self, forKey: .firstSeenAt)
         self.lastSeenAt = try container.decode(Date.self, forKey: .lastSeenAt)
@@ -145,47 +131,27 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
             RetainedSourceUnavailableReason.self,
             forKey: .retainedSourceUnavailableReason
         )
-
-        // Upgrade legacy records persisted before agent-submission-only Inbox membership:
-        // - Preserve existing explicit `request_review` submissions (except stale requests on
-        //   already-deleted or recreated files).
-        // - Drop legacy generic filesystem backlog (`hasPostBaselineActivity` without an explicit
-        //   request) back to `.baseline` while preserving reader history, retained snapshots,
-        //   and prior review receipts.
-        if self.submittedRevision == nil {
-            if let legacyRequestedRevision = self.lastReviewRequestedRevision {
-                let matchesCurrentRequest = legacyRequestedRevision == self.currentRevision
-                    && self.lastReviewRequestedGeneration == self.revisionGeneration
-                if self.presence == .deleted || (self.inboxReason == .recreated && !matchesCurrentRequest) {
-                    self.clearSubmission()
-                } else {
-                    let resolvedGeneration = self.lastReviewRequestedGeneration
-                        ?? (legacyRequestedRevision == self.currentRevision ? self.revisionGeneration : 0)
-                    self.submittedRevision = legacyRequestedRevision
-                    self.submittedGeneration = resolvedGeneration
-                    self.submittedAt = self.lastReviewRequestedAt
-                    self.lastReviewRequestedGeneration = resolvedGeneration
-                    self.isAutomaticSubmission = false
-                    self.inboxReason = .reviewRequested
-                }
-            } else {
-                self.clearSubmission()
-            }
-        } else {
-            let resolvedGeneration = self.submittedGeneration
-                ?? (self.submittedRevision == self.currentRevision ? self.revisionGeneration : 0)
-            self.submittedGeneration = resolvedGeneration
-            if self.lastReviewRequestedRevision == nil {
-                self.lastReviewRequestedRevision = self.submittedRevision
-                self.lastReviewRequestedGeneration = resolvedGeneration
-                self.lastReviewRequestedAt = self.submittedAt
-            }
-        }
     }
 
-    var hasSubmission: Bool {
-        submittedRevision != nil && submittedGeneration != nil
+    /// Version 1 stored the submission directly on the document. Ignore older request-only history.
+    private enum FlatKeys: CodingKey {
+        case submittedRevision, submittedGeneration, submittedAt, inboxReason, submissionMetadata
     }
+
+    private static func decodeFlatSubmission(from decoder: any Decoder) throws -> PersistedSubmission? {
+        let fields = try decoder.container(keyedBy: FlatKeys.self)
+        guard let revision = try fields.decodeIfPresent(String.self, forKey: .submittedRevision) else { return nil }
+        return try PersistedSubmission(
+            revision: revision,
+            generation: fields.decode(UInt64.self, forKey: .submittedGeneration),
+            date: fields.decode(Date.self, forKey: .submittedAt),
+            reason: fields.decode(ReviewInboxReason.self, forKey: .inboxReason),
+            metadata: fields.decodeIfPresent(ReviewSubmissionMetadata.self, forKey: .submissionMetadata)
+                .flatMap { $0.isEmpty ? nil : $0 }
+        )
+    }
+
+    var hasSubmission: Bool { submission != nil }
 
     var isCurrentRevisionRead: Bool {
         lastReadRevision == currentRevision && lastReadGeneration == revisionGeneration
@@ -196,13 +162,11 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
     }
 
     var isCurrentRevisionSubmitted: Bool {
-        guard let submittedRevision, let submittedGeneration else { return false }
-        return submittedRevision == currentRevision && submittedGeneration == revisionGeneration
+        submission?.revision == currentRevision && submission?.generation == revisionGeneration
     }
 
     var isCurrentRevisionReviewRequested: Bool {
-        guard hasSubmission, !isAutomaticSubmission else { return false }
-        return isCurrentRevisionSubmitted
+        submission?.reason == .reviewRequested && isCurrentRevisionSubmitted
     }
 
     var isModifiedSinceSubmission: Bool {
@@ -215,14 +179,9 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
     /// at gen 1). An older review (`lastReviewedGeneration < submittedGeneration`) never satisfies
     /// a newer submission, even when content reverts to the same revision hash.
     var isSubmissionReviewed: Bool {
-        guard let submittedRevision, let submittedGeneration,
-              let lastReviewedRevision, let lastReviewedGeneration else {
-            return false
-        }
-        if lastReviewedGeneration > submittedGeneration {
-            return true
-        }
-        return lastReviewedRevision == submittedRevision && lastReviewedGeneration == submittedGeneration
+        guard let submission, let lastReviewedRevision, let lastReviewedGeneration else { return false }
+        return lastReviewedGeneration > submission.generation
+            || (lastReviewedRevision == submission.revision && lastReviewedGeneration == submission.generation)
     }
 
     var status: ReviewRevisionStatus {
@@ -242,18 +201,6 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
         presence == .present && (status == .unread || status == .readPendingReview)
     }
 
-    mutating func clearSubmission() {
-        submittedRevision = nil
-        submittedGeneration = nil
-        submittedAt = nil
-        submissionMetadata = nil
-        isAutomaticSubmission = false
-        lastReviewRequestedRevision = nil
-        lastReviewRequestedGeneration = nil
-        lastReviewRequestedAt = nil
-        inboxReason = nil
-    }
-
     func toPublicState() -> ReviewDocumentState {
         ReviewDocumentState(
             id: id,
@@ -264,7 +211,7 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
             filesystemIdentity: filesystemIdentity?.filesystemIdentity,
             presence: presence,
             origin: origin,
-            inboxReason: hasSubmission ? inboxReason : nil,
+            inboxReason: submission?.reason,
             currentRevision: currentRevision,
             previousRevision: previousRevision,
             baselineRevision: baselineRevision,
@@ -273,9 +220,9 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
             lastReadAt: lastReadAt,
             lastReviewedRevision: lastReviewedRevision,
             lastReviewedAt: lastReviewedAt,
-            lastReviewRequestedRevision: hasSubmission ? (submittedRevision ?? lastReviewRequestedRevision) : nil,
-            lastReviewRequestedAt: hasSubmission ? (submittedAt ?? lastReviewRequestedAt) : nil,
-            submittedGeneration: submittedGeneration,
+            lastReviewRequestedRevision: submission?.revision,
+            lastReviewRequestedAt: submission?.date,
+            submittedGeneration: submission?.generation,
             firstSeenAt: firstSeenAt,
             lastSeenAt: lastSeenAt,
             lastChangedAt: lastChangedAt,
@@ -289,9 +236,9 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
             isCurrentRevisionReviewed: isCurrentRevisionReviewed,
             isCurrentRevisionReviewRequested: isCurrentRevisionReviewRequested,
             status: status,
-            submissionMetadata: hasSubmission ? submissionMetadata : nil,
+            submissionMetadata: submission?.metadata,
             isModifiedSinceSubmission: isModifiedSinceSubmission,
-            isAutomaticSubmission: hasSubmission ? isAutomaticSubmission : false
+            isAutomaticSubmission: submission?.isAutomatic ?? false
         )
     }
 }
@@ -322,7 +269,7 @@ struct PersistedLibraryRecord: Codable, Equatable, Sendable {
 }
 
 struct PersistedReviewStore: Codable, Equatable, Sendable {
-    static let currentSchemaVersion = 1
+    static let currentSchemaVersion = 2
 
     var schemaVersion: Int
     var libraries: [String: PersistedLibraryRecord]
@@ -400,7 +347,8 @@ struct ReviewStorageEngine: Sendable {
 
         // Verify referenced snapshots exist on disk and prune orphaned snapshot files.
         var referencedFiles = Set<String>()
-        var repaired = false
+        var repaired = decoded.schemaVersion != PersistedReviewStore.currentSchemaVersion
+        decoded.schemaVersion = PersistedReviewStore.currentSchemaVersion
         for (libKey, var library) in decoded.libraries {
             var changed = false
             for (relPath, var doc) in library.documents {

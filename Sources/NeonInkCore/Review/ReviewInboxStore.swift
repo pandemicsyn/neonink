@@ -208,7 +208,7 @@ public actor ReviewInboxStore {
             if oldPresence == .deleted {
                 record.renamedFrom = nil
                 record.lastRenamedAt = nil
-                record.clearSubmission()
+                record.submission = nil
                 record.lastReadRevision = nil
                 record.lastReadGeneration = nil
                 record.lastReadAt = nil
@@ -326,7 +326,7 @@ public actor ReviewInboxStore {
                     let lastRevision = oldRecord.currentRevision
                     oldRecord.presence = .deleted
                     oldRecord.deletedAt = timestamp
-                    oldRecord.clearSubmission()
+                    oldRecord.submission = nil
                     if let retained = oldRecord.retainedSource {
                         filesToDeleteAfterCommit.append(retained.fileName)
                         oldRecord.retainedSource = nil
@@ -585,7 +585,7 @@ public actor ReviewInboxStore {
         let target = revisionTarget(id, expectedRevision: expected.revision)
         guard case .present(let record) = target else { return target }
         guard record.revisionGeneration == expected.revisionGeneration,
-              record.submittedGeneration == expected.submittedGeneration else {
+              record.submission?.generation == expected.submittedGeneration else {
             return .rejected(.staleRevision(documentID: id, expectedRevision: expected.revision, currentRevision: record.currentRevision))
         }
         return target
@@ -617,16 +617,12 @@ public actor ReviewInboxStore {
         let didRecordNewReview: Bool
         let recordedRevision: String
 
-        if record.hasSubmission && record.isModifiedSinceSubmission,
-           let submittedRevision = record.submittedRevision,
-           let submittedGeneration = record.submittedGeneration {
-            let hasNewerReview = record.lastReviewedRevision != nil
-                && (record.lastReviewedGeneration.map { $0 > submittedGeneration } ?? false)
-            didRecordNewReview = !record.isSubmissionReviewed && !hasNewerReview
-            recordedRevision = submittedRevision
+        if let submission = record.submission, record.isModifiedSinceSubmission {
+            didRecordNewReview = !record.isSubmissionReviewed
+            recordedRevision = submission.revision
             if didRecordNewReview {
-                record.lastReviewedRevision = submittedRevision
-                record.lastReviewedGeneration = submittedGeneration
+                record.lastReviewedRevision = submission.revision
+                record.lastReviewedGeneration = submission.generation
                 record.lastReviewedAt = date
             }
         } else {
@@ -679,7 +675,7 @@ public actor ReviewInboxStore {
         let wasReviewed = record.isCurrentRevisionReviewed || record.isSubmissionReviewed
         let unreviewedRevision = record.isCurrentRevisionReviewed
             ? expected.revision
-            : (record.submittedRevision ?? expected.revision)
+            : (record.submission?.revision ?? expected.revision)
         if wasReviewed {
             record.lastReviewedRevision = nil
             record.lastReviewedGeneration = nil
@@ -740,34 +736,26 @@ public actor ReviewInboxStore {
 
         let normalizedIncoming = metadata.flatMap { $0.isEmpty ? nil : $0 }
 
-        if record.isCurrentRevisionSubmitted {
-            let promotedToExplicit = record.isAutomaticSubmission && !isAutomatic
-            let preserveExistingExplicit = isAutomatic && !record.isAutomaticSubmission
+        if var submission = record.submission, record.isCurrentRevisionSubmitted {
+            let promotedToExplicit = submission.isAutomatic && !isAutomatic
+            let preserveExistingExplicit = isAutomatic && !submission.isAutomatic
             let mergedMetadata = ReviewSubmissionMetadata.merge(
-                existing: record.submissionMetadata,
+                existing: submission.metadata,
                 incoming: normalizedIncoming,
                 preserveExisting: preserveExistingExplicit
             )
 
-            let metadataChanged = mergedMetadata != record.submissionMetadata
+            let metadataChanged = mergedMetadata != submission.metadata
             guard promotedToExplicit || metadataChanged else {
                 return .alreadyRequested(record.toPublicState())
             }
 
-            record.submissionMetadata = mergedMetadata
+            submission.metadata = mergedMetadata
             if promotedToExplicit {
-                record.isAutomaticSubmission = false
-                record.inboxReason = .reviewRequested
+                submission.reason = .reviewRequested
             }
-            if let existingSubmittedAt = record.submittedAt {
-                if date > existingSubmittedAt {
-                    record.submittedAt = date
-                    record.lastReviewRequestedAt = date
-                }
-            } else {
-                record.submittedAt = date
-                record.lastReviewRequestedAt = date
-            }
+            submission.date = max(submission.date, date)
+            record.submission = submission
             if let existingChangedAt = record.lastChangedAt {
                 if date > existingChangedAt {
                     record.lastChangedAt = date
@@ -796,22 +784,14 @@ public actor ReviewInboxStore {
         }
 
         // New submission for this revision/generation: latest submission wins.
-        record.submittedRevision = expectedRevision
-        record.submittedGeneration = record.revisionGeneration
-        record.submittedAt = date
-        record.submissionMetadata = normalizedIncoming
-        record.isAutomaticSubmission = isAutomatic
-        record.lastReviewRequestedRevision = expectedRevision
-        record.lastReviewRequestedGeneration = record.revisionGeneration
-        record.lastReviewRequestedAt = date
-
-        if isAutomatic {
-            record.inboxReason = (record.origin == .addedAfterBaseline && record.previousRevision == nil)
-                ? .newDocument
-                : .changed
-        } else {
-            record.inboxReason = .reviewRequested
-        }
+        let isNewDocument = record.origin == .addedAfterBaseline && record.previousRevision == nil
+        record.submission = PersistedSubmission(
+            revision: expectedRevision,
+            generation: record.revisionGeneration,
+            date: date,
+            reason: isAutomatic ? (isNewDocument ? .newDocument : .changed) : .reviewRequested,
+            metadata: normalizedIncoming
+        )
 
         if let existingChangedAt = record.lastChangedAt {
             if date > existingChangedAt {
