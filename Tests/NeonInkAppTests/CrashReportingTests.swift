@@ -1,9 +1,25 @@
 import Foundation
 @testable import NeonInk
+import SentrySwift
 import XCTest
 
 final class CrashReportingTests: XCTestCase {
     private let dsn = "https://key@example.invalid/1"
+
+    func testDiagnosticsExcludeNetworkActivity() throws {
+        let options = Options()
+        CrashReporting.configurePrivacy(options)
+        XCTAssertFalse(options.sendDefaultPii)
+        XCTAssertFalse(options.enableNetworkTracking)
+        XCTAssertFalse(options.enableNetworkBreadcrumbs)
+        XCTAssertFalse(options.enableCaptureFailedRequests)
+        XCTAssertTrue(options.tracePropagationTargets.isEmpty)
+
+        let event = Event(level: .error)
+        event.request = SentryRequest()
+        let scrubbed = try XCTUnwrap(options.beforeSend?(event))
+        XCTAssertNil(scrubbed.request)
+    }
 
     func testNoDSNLeavesReportingOff() {
         XCTAssertNil(CrashReporting.configuration(info: [:], environment: [:]))

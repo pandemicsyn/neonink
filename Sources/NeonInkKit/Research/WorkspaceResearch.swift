@@ -30,11 +30,12 @@ public protocol ArticleExtracting: Sendable {
 
 public enum ResearchRequester: Sendable {
     case reader
-    case agent
+    case agent(objective: String)
 }
 
 /// The service rechecks the caller's library grant and budget on every paid request.
 public protocol WorkspaceResearch: Sendable {
     func search(query: String, libraryID: UUID, requester: ResearchRequester) async throws -> [ResearchSource]
+    /// Reader-only URL preview. MCP receives an agent search closure, never this service.
     func preview(url: URL, libraryID: UUID) async throws -> ResearchSource
 }
