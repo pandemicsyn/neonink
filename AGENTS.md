@@ -18,6 +18,8 @@ Every delivered PR and milestone handoff must include a short **Tweet This Progr
 
 Use the Astro landing page and Starlight docs at [neonink.app](https://neonink.app/) for readers. For release work, follow [RELEASING.md](RELEASING.md) and publish to GitHub Releases as a `1.0.0-beta.N` prerelease until the owner changes the release line.
 
+Before interactive UI testing or screenshots, run `caffeinate -diu -t 1800 &` to keep the display awake for 30 minutes. Renew only while actively testing. Never change system sleep settings or start an unbounded keep-awake process.
+
 Use `cap targets windows --json` to find the window, then `cap screenshot --window <WINDOW_ID> --no-automations --path /tmp/neonink-demo.png --json`. For an attached sheet, use `--screen <ID> --area X,Y,W,H` instead of `--window`.
 
 Host screenshots on the `pr-assets` branch. Keep screenshots, recordings and synthetic benchmark fixtures out of feature branches and `main`.
