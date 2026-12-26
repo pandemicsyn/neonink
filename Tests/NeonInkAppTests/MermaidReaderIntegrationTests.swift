@@ -101,6 +101,7 @@ final class MermaidReaderIntegrationTests: XCTestCase {
         findMatches: [NSRange] = [],
         findRevision: Int = 0,
         passage: PassageSelectionController? = nil,
+        onPosition: @escaping (Int, Double) -> Void = { _, _ in },
         service: MermaidSnapshotService
     ) -> SelectableReaderView {
         SelectableReaderView(
@@ -120,7 +121,7 @@ final class MermaidReaderIntegrationTests: XCTestCase {
             passageSelectionController: passage,
             mermaidSnapshotService: service,
             onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
+            onReadingPositionChange: onPosition,
             onLinkTap: { _ in }
         )
     }
@@ -131,13 +132,14 @@ final class MermaidReaderIntegrationTests: XCTestCase {
         width: CGFloat = 680,
         frame: NSRect = NSRect(x: 0, y: 0, width: 760, height: 480),
         passage: PassageSelectionController? = nil,
+        onPosition: @escaping (Int, Double) -> Void = { _, _ in },
         service: MermaidSnapshotService
     ) async throws -> (URL, LoadedDocument, RenderedMarkdownDocument, SelectableReaderView.Coordinator, NSScrollView) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("MermaidTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let (loaded, rendered) = try await renderMarkdown(markdown, in: root, theme: theme, width: width)
-        let view = makeView(loaded: loaded, rendered: rendered, theme: theme, passage: passage, service: service)
+        let view = makeView(loaded: loaded, rendered: rendered, theme: theme, passage: passage, onPosition: onPosition, service: service)
         let coordinator = view.makeCoordinator()
         let scrollView = coordinator.makeScrollView()
         scrollView.frame = frame
@@ -486,6 +488,65 @@ final class MermaidReaderIntegrationTests: XCTestCase {
         XCTAssertTrue(controller.slots.isEmpty)
         XCTAssertNil(coordinator.mermaidController)
         XCTAssertGreaterThan(controller.generation, genBefore)
+    }
+
+    func testEditedNoteRejectsOldViewportEvenWhenLengthMatches() async throws {
+        let prose = String(repeating: "Along the shore.\n\n", count: 35)
+        let (_, _, rendered, coordinator, scroll) = try await openReader(
+            markdown: "# Start\n\n\(prose)## Finish\n\nEnd", service: makeService(renderer: FakeRenderer())
+        )
+        var anchor = rendered.makeReadingAnchor(atCharacterOffset: 0, scrollFraction: 1)
+        // A same-length edit moved Start from the bottom to the top.
+        anchor.characterOffset = rendered.attributedString.length - 1
+        anchor.viewport = .init(revision: "before-edit", length: rendered.attributedString.length, lineY: 10)
+        coordinator.applyScrollTarget(.characterOffset(anchor.characterOffset))
+        let atEnd = await waitUntil { scroll.contentView.bounds.minY > 0 }
+        XCTAssertTrue(atEnd)
+        coordinator.applyScrollTarget(.anchor(anchor))
+        let remapped = await waitUntil { scroll.contentView.bounds.minY == 0 }
+        XCTAssertTrue(remapped)
+    }
+
+    func testRestoredViewportSurvivesLateDiagramAndYieldsToNewNavigation() async throws {
+        let renderer = FakeRenderer()
+        var reports: [Double] = []
+        let prose = String(repeating: "The shore was quiet.\n\n", count: 8)
+        let (_, loaded, rendered, coordinator, scroll) = try await openReader(
+            markdown: "# Top\n\n\(prose)## Exposure\n\n```mermaid\nflowchart LR\n    A --> B\n```\n\nEnd",
+            frame: NSRect(x: 0, y: 0, width: 760, height: 460), onPosition: { _, fraction in reports.append(fraction) }, service: makeService(renderer: renderer)
+        )
+        let started = await waitUntil { await renderer.requests.count == 1 }
+        XCTAssertTrue(started)
+        let request = await renderer.requests.first
+        let heading = try XCTUnwrap(rendered.headings.last)
+        var anchor = rendered.makeReadingAnchor(atCharacterOffset: heading.range.location, scrollFraction: 0.5)
+        anchor.viewport = .init(revision: loaded.contentRevision, length: rendered.attributedString.length, lineY: 36)
+        coordinator.applyScrollTarget(.anchor(anchor))
+        let applied = await waitUntil { !coordinator.isApplyingProgrammaticUpdate }
+        XCTAssertTrue(applied)
+        let initial = scroll.contentView.bounds.minY
+        coordinator.flushReadingPosition()
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertTrue(reports.isEmpty, "Never save the temporary position of the placeholder")
+        await renderer.complete(try XCTUnwrap(request).id, with: .success(try makeSnapshot(width: 440, height: 600)))
+        let expanded = await waitUntil { coordinator.mermaidController?.slot(for: "mermaid-0")?.isShowingDiagram == true }
+        XCTAssertTrue(expanded)
+        let view = try XCTUnwrap(coordinator.textView)
+        let layout = try XCTUnwrap(coordinator.layoutManager)
+        let line = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: heading.range.location), effectiveRange: nil)
+        XCTAssertGreaterThan(scroll.contentView.bounds.minY, initial + 20)
+        XCTAssertEqual(line.minY + view.textContainerOrigin.y - scroll.contentView.bounds.minY, 36, accuracy: 1)
+        anchor.scrollFraction = 1
+        coordinator.applyScrollTarget(.anchor(anchor))
+        let atEnd = await waitUntil { abs(scroll.contentView.bounds.maxY - view.frame.height) < 1 }
+        XCTAssertTrue(atEnd)
+        coordinator.mermaidController?.toggleSourceVisibility(for: "mermaid-0")
+        coordinator.mermaidController?.toggleSourceVisibility(for: "mermaid-0")
+        XCTAssertEqual(scroll.contentView.bounds.maxY, view.frame.height, accuracy: 1)
+        coordinator.applyScrollTarget(.anchor(anchor))
+        coordinator.applyScrollTarget(.characterOffset(0))
+        let returned = await waitUntil { scroll.contentView.bounds.minY == 0 }
+        XCTAssertTrue(returned)
     }
 
     func testScrollAnchorPreservedAndZoomWindowSafety() async throws {

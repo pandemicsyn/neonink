@@ -10,6 +10,7 @@ final class EditorReadingPosition {
     private(set) weak var view: MarkdownSourceTextView?
     private var observer: NSObjectProtocol?
     private var pending: Task<Void, Never>?
+    private var parked: (entry: NavigationEntry, text: String)?
     private var lastY: CGFloat = 0
     private weak var store: AppStore?
 
@@ -22,6 +23,15 @@ final class EditorReadingPosition {
         if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 
+    func parkForWhatsNew(_ entry: NavigationEntry) {
+        guard let store, entry.editorViewport != nil else { return }
+        parked = (entry, store.sourceEditor.text)
+    }
+
+    func cancelParkedPosition() {
+        parked = nil
+    }
+
     func attach(_ view: MarkdownSourceTextView?) {
         guard self.view !== view else { return }
         pending?.cancel()
@@ -30,9 +40,14 @@ final class EditorReadingPosition {
         self.view = view
         guard let clip = view?.enclosingScrollView?.contentView else { return }
         lastY = clip.bounds.minY
+        let returning = parked
+        parked = nil
         if let entry = store?.navigationDestination, entry.mode != .read {
             store?.navigationDestination = nil
             restore(entry)
+        } else if let returning, let store, returning.entry.mode == store.sourceEditor.mode,
+                  returning.text == store.sourceEditor.text, returning.entry.selection == store.sourceEditor.selection.nsRange {
+            restore(returning.entry)
         }
         clip.postsBoundsChangedNotifications = true
         observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
@@ -42,9 +57,12 @@ final class EditorReadingPosition {
 
     func restore(_ entry: NavigationEntry) {
         guard let viewport = entry.viewport, let view else { return }
+        let selection = store?.sourceEditor.selection
+        let text = store?.sourceEditor.text
         DispatchQueue.main.async { [weak self, weak view] in
             guard let self, let view, self.view === view, let store,
-                  entry.documentID == store.currentDocumentID, entry.revision == store.currentDocumentRevision else { return }
+                  entry.documentID == store.currentDocumentID, entry.revision == store.currentDocumentRevision,
+                  selection == store.sourceEditor.selection, text == store.sourceEditor.text else { return }
             if let position = entry.editorViewport {
                 position.restore(in: view)
             } else if viewport.width == view.visibleRect.width {

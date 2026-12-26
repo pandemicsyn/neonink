@@ -541,6 +541,60 @@ final class AppEditorControllerTests: XCTestCase {
         }
     }
 
+    func testWhatsNewReturnsToScrolledProseInEachMode() async throws {
+        let body = (1...100).map { "Paragraph \($0) by the lagoon.\n\n" }.joined()
+        try await withLiveWorkspace(body) { store, _, panel, _ in
+            let host = try XCTUnwrap(panel.contentView)
+            for mode in [MarkdownWorkspaceMode.live, .source, .read] {
+                store.sourceEditor.selectMode(mode)
+                let ready = await waitUntil {
+                    host.layoutSubtreeIfNeeded()
+                    return store.sourceEditor.mode == mode && (mode == .read
+                        ? store.passageSelection.linkView != nil : sourceView(host).map { ($0.livePreview != nil) == (mode == .live) } == true)
+                }
+                XCTAssertTrue(ready)
+                var label = "Paragraph 50 "
+                if mode == .read {
+                    let view = try XCTUnwrap(store.passageSelection.linkView)
+                    try await Task.sleep(for: .milliseconds(250))
+                    view.scroll(NSPoint(x: 0, y: 870))
+                } else {
+                    let view = try XCTUnwrap(sourceView(host))
+                    if mode == .live {
+                        try await scrollToParagraph(label, in: view)
+                    } else {
+                        view.scroll(NSPoint(x: 0, y: 1100))
+                        label = try XCTUnwrap(topParagraph(view))
+                        XCTAssertFalse(label.hasPrefix("Paragraph 1 "))
+                    }
+                }
+                store.openWhatsNew()
+                let saved = store.currentLiveAnchor
+                let detached = await waitUntil {
+                    host.layoutSubtreeIfNeeded()
+                    return sourceView(host) == nil && store.sourceEditor.readingPosition.view == nil && store.passageSelection.activeSurface == nil
+                }
+                XCTAssertTrue(detached)
+                await store.whatsNewRenderTask?.value
+                store.closeWhatsNew()
+                let restored = await waitUntil {
+                    host.layoutSubtreeIfNeeded()
+                    if mode == .read {
+                        return abs((store.passageSelection.linkView?.visibleRect.minY ?? 0) - 870) < 1
+                    }
+                    guard let view = sourceView(host) else { return false }
+                    return topParagraph(view)?.hasPrefix(label) == true
+                }
+                XCTAssertTrue(restored, "Failed to restore \(mode)")
+                XCTAssertEqual(store.sourceEditor.mode, mode)
+                if mode == .read {
+                    XCTAssertNotNil(saved.viewport)
+                    XCTAssertEqual(saved, store.currentLiveAnchor)
+                }
+            }
+        }
+    }
+
     func testSourceAndLiveKeepTheScrolledParagraphAndFlushOnNavigation() async throws {
         let grid = "| Stop | ISO |\n| --- | --- |\n" + (1...40).map { "| Stop \($0) | 800 |\n" }.joined() + "\n"
         let body = (1...110).map { "Paragraph \($0) [link](https://example.com/path/\($0))\n\n" }.joined()
@@ -1166,6 +1220,111 @@ final class AppEditorControllerTests: XCTestCase {
         XCTAssertEqual(ids.map { labels.location($0) }, regions)
     }
 
+    func testLaunchResumesOnlyTheCurrentMarkdownModeAndPosition() async throws {
+        for mode in [MarkdownWorkspaceMode.read, .live, .source] {
+            let workspace = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: workspace) }
+            let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let first = DocumentID(libraryID: library.id, relativePath: "a.md")
+            let second = DocumentID(libraryID: library.id, relativePath: "b.md")
+            _ = try writeUTF8("# One\n\nFirst paragraph\n\nSecond paragraph", to: first.relativePath, in: root)
+            _ = try writeUTF8("# Two\n\nAnother document", to: second.relativePath, in: root)
+            let (store, persistence, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+            await openAndLoad(first, in: store)
+            await store.presentDefaultMarkdownMode()
+            let started = await waitUntil { store.sourceEditor.mode == .live }
+            XCTAssertTrue(started)
+            store.sourceEditor.selectMode(mode)
+            let switched = await waitUntil { store.sourceEditor.mode == mode }
+            XCTAssertTrue(switched)
+            await flushDocumentWork(store)
+            if mode == .read {
+                store.reportReadingPosition(characterOffset: 8, scrollFraction: 0.5)
+            } else {
+                store.reportEditorReadingPosition(characterOffset: 8, scrollFraction: 0.5)
+            }
+            let expected = store.currentLiveAnchor
+            store.saveImmediately()
+            store.shutdownMonitoring()
+
+            let reopened = AppStore(persistence: persistence, autoLaunchRestore: true)
+            defer { reopened.shutdownMonitoring() }
+            await reopened.restoreOnLaunchTask?.value
+            await flushDocumentWork(reopened)
+            await reopened.presentDefaultMarkdownMode()
+            let resumed = await waitUntil { reopened.sourceEditor.mode == mode }
+            XCTAssertTrue(resumed, "Expected \(mode)")
+            XCTAssertEqual(reopened.currentDocumentID, first)
+            XCTAssertEqual(reopened.currentLiveAnchor, expected)
+            if mode == .read { XCTAssertEqual(reopened.pendingScrollTarget, .anchor(expected)) }
+            await openAndLoad(second, in: reopened)
+            await reopened.presentDefaultMarkdownMode()
+            let live = await waitUntil { reopened.sourceEditor.mode == .live }
+            XCTAssertTrue(live)
+        }
+    }
+
+    func testMissingLibraryRetainsLatestModeForReconnectAndRelaunch() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "a.md")
+        _ = try writeUTF8("# One\n\nFirst paragraph", to: id.relativePath, in: root)
+        let (store, persistence, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        store.openDocument(id, targetSlug: "one")
+        await flushDocumentWork(store)
+        store.markLibraryOfflineForMissingRootSynchronously(libraryID: library.id, message: nil)
+        store.saveImmediately()
+        XCTAssertEqual(persistence.load().currentMarkdownMode, "read")
+        store.offlineLibraryIDs.remove(library.id)
+        store.openDocument(id, recordHistory: false, userInitiated: false)
+        await flushDocumentWork(store)
+        await store.presentDefaultMarkdownMode()
+        XCTAssertEqual(store.sourceEditor.mode, .read)
+        store.sourceEditor.selectMode(.source)
+        let opened = await waitUntil { store.sourceEditor.mode == .source }
+        XCTAssertTrue(opened)
+        store.markLibraryOfflineForMissingRootSynchronously(libraryID: library.id, message: nil)
+        store.saveImmediately()
+        XCTAssertEqual(persistence.load().currentMarkdownMode, "source")
+        store.shutdownMonitoring()
+
+        let reopened = AppStore(persistence: persistence, autoLaunchRestore: true)
+        defer { reopened.shutdownMonitoring() }
+        await reopened.restoreOnLaunchTask?.value
+        await flushDocumentWork(reopened)
+        await reopened.presentDefaultMarkdownMode()
+        let resumed = await waitUntil { reopened.sourceEditor.mode == .source }
+        XCTAssertTrue(resumed)
+    }
+
+    func testWhatsNewIgnoresReportsAndLateRenderRespectsNewHeading() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let note = DocumentID(libraryID: library.id, relativePath: "a.md")
+        _ = try writeUTF8("# One\n\nFirst paragraph\n\n## Two\n\nSecond paragraph", to: note.relativePath, in: root)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        store.openDocument(note, targetSlug: "one")
+        await flushDocumentWork(store)
+        store.isDistractionFree = true
+        store.reportReadingPosition(characterOffset: 8, scrollFraction: 0.5)
+        let expected = store.currentLiveAnchor
+        store.openWhatsNew()
+        store.reportReadingPosition(characterOffset: 0, scrollFraction: 0)
+        await store.whatsNewRenderTask?.value
+        store.closeWhatsNew()
+        XCTAssertEqual(store.pendingScrollTarget, .anchor(expected))
+        XCTAssertEqual(store.libraries.first?.readingPositions[note.relativePath], expected)
+        store.reRenderPreservingAnchor(contentWidth: 410)
+        store.jumpToHeading(try XCTUnwrap(store.loadedDocument?.outline.last))
+        await store.renderTask?.value
+        XCTAssertEqual(store.pendingScrollTarget, .headingSlug("two"))
+    }
+
     func testDefaultModeRespectsReaderDestinationsAndNewDocumentsResetToLive() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -1491,6 +1650,7 @@ final class AppEditorControllerTests: XCTestCase {
         XCTAssertEqual(editor.selection, NeonInkCore.EditorSelection(location: 10, length: 7))
 
         // Further edit + simulated quit flush persists cleanly.
+        editor.selectMode(.source)
         editor.text = "# Doc A\n\nUnsaved edits before quit.\n"
         XCTAssertTrue(editor.needsDraftFlush)
         let flushedQuit = await editor.flushPendingDraft()
@@ -1498,6 +1658,22 @@ final class AppEditorControllerTests: XCTestCase {
         XCTAssertFalse(editor.needsDraftFlush)
         let draftOnDisk = await store.editorDraftStore.loadDraft(for: docA)
         XCTAssertEqual(draftOnDisk?.editedText, "# Doc A\n\nUnsaved edits before quit.\n")
+        store.saveImmediately()
+        store.shutdownMonitoring()
+        let reopened = AppStore(persistence: store.persistence, autoLaunchRestore: true)
+        defer { reopened.shutdownMonitoring() }
+        await reopened.restoreOnLaunchTask?.value
+        await flushDocumentWork(reopened)
+        await reopened.presentDefaultMarkdownMode()
+        XCTAssertTrue(reopened.sourceEditor.hasRecoverableDraft)
+        XCTAssertEqual(reopened.sourceEditor.mode, .read)
+        reopened.saveImmediately()
+        XCTAssertEqual(reopened.persistence.load().currentMarkdownMode, "source")
+        reopened.sourceEditor.beginEditing()
+        let resumed = await waitUntil { reopened.sourceEditor.mode == .source }
+        XCTAssertTrue(resumed)
+        XCTAssertNotNil(reopened.sourceEditor.paneState?.draftRecovery)
+        XCTAssertEqual(try String(contentsOf: docAURL, encoding: .utf8), docAOriginal)
     }
 
     func testDiscardRecoverableDraftRemovesDraftWithoutTouchingDisk() async throws {

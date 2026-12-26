@@ -126,6 +126,7 @@ final class MermaidReaderController {
 
     private(set) var generation: UInt64 = 0
     private(set) var slots: [Slot] = []
+    var onHeightChange: (() -> Void)?
     var diagramViewer: ((DiagramWindowOrigin) -> MermaidDiagramZoomWindowController)?
     private var headings: [RenderedHeading] = []
     private(set) var zoomWindowController: MermaidDiagramZoomWindowController?
@@ -534,6 +535,7 @@ final class MermaidReaderController {
                 scrollView.reflectScrolledClipView(scrollView.contentView)
             }
         }
+        if abs(deltaY) > 0.5 { onHeightChange?() }
     }
 
     func syncOverlayFrames() {

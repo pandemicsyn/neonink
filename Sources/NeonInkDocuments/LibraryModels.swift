@@ -55,6 +55,21 @@ public struct ReadingAnchor: Codable, Equatable, Hashable, Sendable {
     /// Absent on positions saved by the original reader. Live and Source
     /// share LF-normalized Markdown offsets, independent of reader layout.
     public enum CoordinateSpace: String, Codable, Sendable { case editor }
+    /// The vertical position of the sampled line is meaningful only in the
+    /// same rendered text. Older anchors still resolve by snippet and heading.
+    package struct Viewport: Codable, Equatable, Hashable, Sendable {
+        package let revision: String
+        package let length: Int
+        package let lineY: Double
+
+        package init(revision: String, length: Int, lineY: Double) {
+            self.revision = revision
+            self.length = length
+            self.lineY = lineY
+        }
+    }
+
+    package var viewport: Viewport?
     public var coordinateSpace: CoordinateSpace?
     public var headingPath: [String]
     public var snippet: String

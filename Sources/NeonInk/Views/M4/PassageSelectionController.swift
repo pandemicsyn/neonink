@@ -84,6 +84,10 @@ public final class PassageSelectionController {
 
     // MARK: - Private Coordination State
 
+    func flushReadingPosition() {
+        (activeAdapter as? SelectableReaderView.Coordinator)?.flushReadingPosition()
+    }
+
     @ObservationIgnored private weak var activeAdapter: (any PassageSurfaceAdapter)?
     @ObservationIgnored private var eventHandlers: [UUID: @MainActor (PassageBridgeEvent) -> Void] = [:]
     @ObservationIgnored private var transientHighlightClearTask: Task<Void, Never>?

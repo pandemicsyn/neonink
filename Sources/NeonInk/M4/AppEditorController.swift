@@ -5,7 +5,7 @@ import NeonInkKit
 import NeonInkRendering
 import Observation
 
-enum MarkdownWorkspaceMode: Hashable {
+enum MarkdownWorkspaceMode: String, Hashable {
     case read, live, source
 }
 
@@ -60,7 +60,14 @@ public final class AppEditorController {
     /// Whether the Markdown source editor is actively presented for the current document.
     public private(set) var isEditing: Bool = false
 
+    var recoveryMode: MarkdownWorkspaceMode?
     private var editorMode: MarkdownWorkspaceMode = .live
+
+    /// A conflict can temporarily force Source without changing the chosen mode.
+    var resumeMode: MarkdownWorkspaceMode {
+        if isEditing || openingDocumentID != nil { return editorMode }
+        return hasRecoverableDraft ? recoveryMode ?? .read : .read
+    }
 
     var mode: MarkdownWorkspaceMode {
         guard isEditing else { return .read }
@@ -354,6 +361,8 @@ public final class AppEditorController {
     /// Flushes any dirty draft durably and exits editing without losing edits.
     public func documentWillChange() {
         readingPosition.flush()
+        readingPosition.cancelParkedPosition()
+        recoveryMode = nil
         readingPosition.attach(nil)
         draftProbeTask.cancel()
         readerRecoverableDraftDocumentID = nil
@@ -658,7 +667,8 @@ public final class AppEditorController {
             return
         }
 
-        editorMode = .live
+        editorMode = hasRecoverableDraft && recoveryMode == .source ? .source : .live
+        recoveryMode = nil
         controllerGeneration &+= 1
         let myGeneration = controllerGeneration
         openingDocumentID = target.document.id
