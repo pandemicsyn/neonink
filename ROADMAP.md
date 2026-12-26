@@ -148,13 +148,15 @@ Select a claim in a migration plan, find the original documentation and cite it 
 
 ### Research with an agent
 
-- [ ] Require separate permission for agents to spend research credits through MCP. An authorized agent can research a question on request and, with library write access, save sources or submit a cited revision to the Inbox.
+- [x] Require separate permission for agents to spend research credits through MCP. An authorized agent can research a question on request and, with library write access, save sources or submit a cited revision to the Inbox.
 
 **Native Collect in the source build** passed `script/verify`. The [article tests](Tests/NeonInkKitTests/NativeArticleTests.swift) cover static HTML and safe Markdown. The [Collect tests](Tests/NeonInkAppTests/CollectTests.swift) cover excerpts, bookmarks, retries, name conflicts and preserving an open draft.
 
 **Exa previews and spending controls in the source build** passed `script/verify`. [Provider tests](Tests/NeonInkKitTests/ExaResearchTests.swift) use sample responses and a test key store. A live paid request remains unverified.
 
 **Research Selection in the source build** passed `script/verify`. [Inspector tests](Tests/NeonInkAppTests/ResearchInspectorTests.swift) cover query edits, cancellation and placement. Use **Copy Citation** when a passage can’t be matched safely.
+
+**Agent research in the source build** passed `script/verify`. [Local HTTP tests](Tests/NeonInkAppTests/MCPHTTPEndToEndTests.swift) check independent permissions, cancellation and bounded results with synthetic sources.
 
 **Ready when** someone can save an article without an API key, then enable Exa for one library, search from a passage and cite a primary source. Collect defaults to Exa in that library and still saves a permitted article natively if the budget runs out. Saved notes reopen offline after the key is removed. An agent with only library access cannot spend research credits.
 
