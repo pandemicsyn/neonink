@@ -3,7 +3,7 @@
 [![Neon Ink — For everything you write. And everything your agents write.](https://neonink.app/neon-ink-aurora.jpg)](https://neonink.app/)
 
 <p align="center">
-  A native Markdown editor for Mac. Write in your own folders and review what your AI agents send you.
+  A native Markdown editor for Mac built for the agent era.
 </p>
 
 <p align="center">
@@ -14,25 +14,25 @@
   <sub>Apple silicon · macOS 27 or later</sub>
 </p>
 
-**[▶ Watch Second Pour · 25 seconds](https://cdn.jsdelivr.net/gh/pandemicsyn/neonink@main/demo/media/Neon-Ink-Second-Pour.mp4)** — Open a field note, rotate a 3D terrain model (STL), then return to the page and edit it.
+**[▶ See it in action · 25 seconds](https://cdn.jsdelivr.net/gh/pandemicsyn/neonink@main/demo/media/Neon-Ink-Second-Pour.mp4)** — Open a field note, rotate a 3D terrain model (STL), then return to the page and edit it.
 
 ![Chasing the aurora in the Neon theme, with an Iceland field notebook, camera settings and a heading outline](https://neonink.app/readers/neon.webp)
 
-## Write in Live Preview
+## A buttery smooth live markdown editor
 
-Click into a paragraph to see its Markdown while the rest of the page stays formatted. Check off a task, edit a table or trace a route through a Mermaid diagram. Switch to **Source** to see every marker, or **Read** to highlight a passage.
+Click into a paragraph to see its Markdown while the rest of the page stays formatted. Check off a task, edit a table or trace a route through a Mermaid diagram. Live edit markdown without having to switch between raw and preview. You still have the option to switch to **Source** to see every marker, or **Read** to highlight a passage.
 
 ![A route diagram and checklist stay visible while the camera settings table is open for editing](https://raw.githubusercontent.com/pandemicsyn/neonink/pr-assets/live-preview/live-edit.png)
 
 ## Review what your agents write
 
-Your **Inbox** collects agent submissions and leaves out your own edits. Select a line in a migration plan and ask, “How do we roll back if the migration fails?” Share the question with your agent and keep a separate highlight private.
+Neon Ink ships with a builtin MCP so your codex/claude/etc agents help you manage your library or contribute docs. Your **Inbox** collects agent submissions and changes to your notes. From there you can you review a line in a note, ask questions, and share the question with your agent or keep a separate highlight private for yourself.
 
 ![A migration plan in the Inbox with a private highlight, a shared question and the agent’s reply beside the new rollback steps](https://raw.githubusercontent.com/pandemicsyn/neonink/pr-assets/m4/m4-review-plan-dark.png)
 
-Compare the revision, check the new steps and resolve the thread. Only you can approve the revision. Any later edit clears that approval.
+Compare the revision, check the new steps and resolve the thread.
 
-[Connect an agent](https://neonink.app/mcp/) through the optional local MCP server. Access starts off. Choose **Read Only** or **Read & Write** for each library. Agents can’t read private notes or drafts through MCP. An agent with separate filesystem access can still use its own tools.
+[Connect an agent](https://neonink.app/mcp/) through the optional local MCP server. Access starts off. Choose **Read Only** or **Read & Write** for each library. Agents can’t read private notes or drafts through MCP.
 
 ## Make it yours
 
@@ -52,10 +52,6 @@ With your own Exa key, [search from a passage and cite a source](docs/features.m
 - **Using Neon Ink** · [Keyboard shortcuts and accessibility](docs/accessibility.md) · [Agent setup and MCP tools](docs/mcp.md) · [Release notes](docs/releases.md)
 - **Product** · [Vision](PRODUCT.md) · [Roadmap](ROADMAP.md) · [Feature catalog](docs/features.md)
 - **Development** · [Architecture](docs/architecture.md) · [Scripts and verification](script/README.md) · [Research notes](docs/research.md) · [Interactive study](docs/reader-study.html)
-
-## Remove Neon Ink
-
-Save your work, quit Neon Ink and move the app from **Applications** to the Trash. Your notes and folders stay where they are.
 
 ## License
 
