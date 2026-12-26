@@ -22,6 +22,31 @@ final class M2PresentationTests: XCTestCase {
 
     // MARK: - Full-Text Search Presentation
 
+    func testSearchSnippetExpandsMidCharacterFTSMatchesWithoutHighlightingTheTail() {
+        let id = DocumentID(libraryID: UUID(), relativePath: "Notes.md")
+        let item = SearchResultRowItem(
+            documentID: id, title: "Notes", libraryName: "Library",
+            snippet: "हिन्दी नोट हिन्दी अंत",
+            highlights: [.init(location: 4, length: 1), .init(location: 15, length: 1)]
+        )
+        XCTAssertEqual(item.snippetSegments(), [
+            .init(text: "हि", isHighlighted: false),
+            .init(text: "न्दी", isHighlighted: true),
+            .init(text: " नोट हि", isHighlighted: false),
+            .init(text: "न्दी", isHighlighted: true),
+            .init(text: " अंत", isHighlighted: false)
+        ])
+
+        let keycap = SearchResultRowItem(
+            documentID: id, title: "Notes", libraryName: "Library",
+            snippet: "1️⃣ step", highlights: [.init(location: 0, length: 1)]
+        )
+        XCTAssertEqual(keycap.snippetSegments(), [
+            .init(text: "1️⃣", isHighlighted: true),
+            .init(text: " step", isHighlighted: false)
+        ])
+    }
+
     func testSearchSnippetSegmentationMergesClampsAndHandlesUTF16Safely() {
         let libID = UUID()
         let docID = DocumentID(libraryID: libID, relativePath: "plans/migration.md")

@@ -991,6 +991,12 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertNil(recreatedState.submissionMetadata)
         XCTAssertFalse(recreatedState.isPendingInInbox)
         XCTAssertFalse(recreatedState.isModifiedSinceSubmission)
+        XCTAssertNil(recreatedState.lastReadRevision)
+        XCTAssertNil(recreatedState.lastReadAt)
+        XCTAssertNil(recreatedState.lastReviewedRevision)
+        XCTAssertNil(recreatedState.lastReviewedAt)
+        XCTAssertFalse(recreatedState.isCurrentRevisionRead)
+        XCTAssertFalse(recreatedState.hasChangesSinceLastRead)
         XCTAssertFalse(recreatedState.isCurrentRevisionReviewed)
 
         let unexcludedBaseline = try await XCTUnwrapAsync(store.documentState(for: archivedBase.id))

@@ -1493,10 +1493,11 @@ public enum DocumentDiffEngine {
         knownCurrentLines: Int? = nil,
         checkCancellation: () throws -> Void
     ) rethrows -> DocumentDiffResult {
-        // Compute a bounded preview diff over the first `fallbackPreviewBytes` only if the prefixes differ,
-        // otherwise report the summary cleanly without allocating full-file structures.
-        let priorPreview = utf8Prefix(prior, maxBytes: limits.fallbackPreviewBytes)
-        let currentPreview = utf8Prefix(current, maxBytes: limits.fallbackPreviewBytes)
+        // Both input guards must be satisfied before diffing the preview. Even a
+        // small byte prefix can contain tens of thousands of short lines.
+        let previewLineLimit = 2_000
+        let priorPreview = previewPrefix(prior, maxBytes: limits.fallbackPreviewBytes, maxLines: previewLineLimit)
+        let currentPreview = previewPrefix(current, maxBytes: limits.fallbackPreviewBytes, maxLines: previewLineLimit)
 
         var previewHunks: [DiffHunk] = []
         var addedPreview = 0
@@ -1505,8 +1506,8 @@ public enum DocumentDiffEngine {
 
         if priorPreview != currentPreview {
             let previewLimits = DocumentDiffLimits(
-                maxInputBytes: limits.fallbackPreviewBytes + 1_024,
-                maxLinesPerSide: 2_000,
+                maxInputBytes: limits.fallbackPreviewBytes,
+                maxLinesPerSide: previewLineLimit,
                 maxEditDistance: 256,
                 maxHunks: min(8, limits.maxHunks),
                 maxDisplayedLines: min(200, limits.maxDisplayedLines),
@@ -1554,8 +1555,8 @@ public enum DocumentDiffEngine {
         )
     }
 
-    private static func utf8Prefix(_ string: String, maxBytes: Int) -> String {
-        guard string.utf8.count > maxBytes else { return string }
+    private static func previewPrefix(_ string: String, maxBytes: Int, maxLines: Int) -> String {
+        var lines = 0
         var endIndex = string.startIndex
         var bytes = 0
         while endIndex < string.endIndex {
@@ -1565,7 +1566,13 @@ public enum DocumentDiffEngine {
                 break
             }
             bytes += stepBytes
+            // Swift treats CRLF as one Character, matching splitLines.
+            switch string[endIndex] {
+            case "\n", "\r", "\r\n": lines += 1
+            default: break
+            }
             endIndex = next
+            if lines == maxLines { break }
         }
         return String(string[..<endIndex])
     }
