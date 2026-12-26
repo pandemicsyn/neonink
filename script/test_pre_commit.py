@@ -304,6 +304,51 @@ class PreCommitRunnerTests(unittest.TestCase):
 
 
 class PreCommitGitIntegrationTests(unittest.TestCase):
+    def test_verify_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            env = {k: v for k, v in os.environ.items() if k not in pre_commit.GIT_HOOK_ENV_VARS}
+            env["NEONINK_VERIFY_COMMIT"] = "1"
+
+            def git(*args):
+                subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+
+            def hook():
+                return subprocess.run([repo / "script/pre-commit"], cwd=repo, env=env, capture_output=True, text=True)
+
+            git("init")
+            (repo / "script").mkdir()
+            shutil.copy2(SCRIPT, repo / "script/pre-commit")
+            verify = repo / "script/verify"
+            log = repo / ".git/runs"
+            verify.write_text('#!/bin/sh\ntest -z "$NEONINK_VERIFY_COMMIT" || exit 9\necho run >> .git/runs\n')
+            verify.chmod(0o755)
+            git("add", "script")
+            git("-c", "core.hooksPath=script", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                "commit", "--no-gpg-sign", "-m", "verify staged tree")
+            self.assertEqual(log.read_text(), "run\n")
+            extra = repo / "New.swift"
+            extra.write_text("new")
+            self.assertNotEqual(hook().returncode, 0)
+            git("add", "New.swift")
+            extra.write_text("unstaged")
+            self.assertNotEqual(hook().returncode, 0)
+            self.assertEqual(log.read_text(), "run\n")
+            verify.write_text("#!/bin/sh\nexit 7\n")
+            git("add", ".")
+            for value in ("1", " true ", "YES"):
+                env["NEONINK_VERIFY_COMMIT"] = value
+                self.assertEqual(hook().returncode, 7)
+            verify.write_text("#!/bin/sh\necho changed > New.swift\n")
+            git("add", ".")
+            self.assertNotEqual(hook().returncode, 0)
+
+            verify.write_text("#!/bin/sh\necho restaged > New.swift\ngit add New.swift\n")
+            git("add", ".")
+            changed = hook()
+            self.assertNotEqual(changed.returncode, 0)
+            self.assertIn("the index changed", changed.stderr)
+
     def test_real_git_hook_flow_with_partial_and_unstaged_edits(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -322,6 +367,13 @@ class PreCommitGitIntegrationTests(unittest.TestCase):
             fmt.write_text(
                 '#!/bin/sh\n'
                 f'printf "fmt:%s\\n" "$*" >> "{log}"\n'
+                'if [ "$1" = "--files" ]; then\n'
+                '  shift\n'
+                '  while [ "$1" != "--lint" ]; do\n'
+                '    if grep -q BAD_FORMAT "$1"; then echo "bad batch" >&2; exit 1; fi\n'
+                '    shift\n'
+                '  done\n'
+                'fi\n'
                 'if [ "$1" = "stdin" ]; then\n'
                 '  if grep -q "BAD_FORMAT"; then\n'
                 '    echo "mock format error" >&2\n'
@@ -406,6 +458,29 @@ class PreCommitGitIntegrationTests(unittest.TestCase):
             lines = log.read_text(encoding="utf-8").splitlines()
             self.assertTrue(any(l.startswith("fmt:stdin") for l in lines), lines)
             self.assertIn("test:", lines)
+
+            # Batch lint must still reject bad staged bytes even after a local fix.
+            extra = repo / "Sources/NeonInk/With space.swift"
+            extra.write_text("let x = 1\n")
+            git("add", str(extra), str(b_swift))
+            b_swift.write_text("let fixed = 2\n")
+            failed = git("commit", "-m", "bad batch", check=False)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("bad batch", failed.stderr)
+            self.assertIn("formatting check failed", failed.stderr)
+            git("add", str(b_swift))
+            extra.write_text("let BAD_FORMAT = 3\n")
+            git("commit", "-m", "good batch")
+            self.assertEqual(log.read_text().count("fmt:--files"), 2)
+
+            comma = repo / "Sources/NeonInk/One,two.swift"
+            comma.write_text("let x = 1\n")
+            git("add", str(comma), str(extra))
+            log.unlink()
+            failed = git("commit", "-m", "comma fallback", check=False)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("mock format error", failed.stderr)
+            self.assertEqual(log.read_text().count("fmt:stdin"), 2)
 
 
 if __name__ == "__main__":

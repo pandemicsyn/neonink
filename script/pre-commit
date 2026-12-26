@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import shlex
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,7 +26,7 @@ PORTABLE_PREFIXES = (
 SCRIPT_TEST_PREFIXES = ("script/", ".githooks/", "installer/")
 SCRIPT_TEST_CMD = ("python3", "-B", "-m", "unittest", "discover", "-s", "script")
 PORTABILITY_TEST_CMD = ("python3", "-B", "-m", "unittest", "script/test_portability.py")
-SKIP_VALUES = frozenset({"1", "true", "yes"})
+TRUE_VALUES = frozenset({"1", "true", "yes"})
 # Git sets these inside hooks; strip them for child build/test subprocesses so
 # tests that run `git` in temporary repositories stay isolated from this commit.
 GIT_HOOK_ENV_VARS = frozenset(
@@ -83,7 +85,7 @@ def parse_git_diff_raw_z(raw: str) -> list[StagedEntry]:
             continue
         new_mode = fields[1]
         status = fields[4][:1]
-        entries.append(StagedEntry(status=status, new_mode=new_mode, path=path.replace("\\", "/")))
+        entries.append(StagedEntry(status=status, new_mode=new_mode, path=path))
     return entries
 
 
@@ -157,7 +159,7 @@ def plan_for_entries(entries: list[StagedEntry]) -> HookPlan:
 
 
 def clean_child_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k not in GIT_HOOK_ENV_VARS}
+    return {k: v for k, v in os.environ.items() if k not in GIT_HOOK_ENV_VARS and k != "NEONINK_VERIFY_COMMIT"}
 
 
 def run_command(cmd: tuple[str, ...], root: Path, reason: str) -> int:
@@ -171,10 +173,51 @@ def run_command(cmd: tuple[str, ...], root: Path, reason: str) -> int:
         return 127 if isinstance(exc, FileNotFoundError) else 126
 
 
+def lint_batch(root: Path, files: tuple[str, ...]) -> int:
+    # Read raw index blobs, including partial stages, without checkout filters.
+    result = subprocess.run(
+        ["git", "cat-file", "--batch"], cwd=root, stdout=subprocess.PIPE,
+        input=b"".join(b":" + os.fsencode(path) + b"\n" for path in files),
+    )
+    if result.returncode:
+        return result.returncode
+    stream = io.BytesIO(result.stdout)
+    with tempfile.TemporaryDirectory(prefix="neonink-lint-") as directory:
+        paths = []
+        for name in files:
+            header = stream.readline().split()
+            if len(header) != 3 or header[1] != b"blob" or not header[2].isdigit():
+                print(f"error: could not read staged blob for {name}", file=sys.stderr)
+                return 1
+            data = stream.read(int(header[2]))
+            if stream.read(1) != b"\n":
+                print(f"error: incomplete staged blob for {name}", file=sys.stderr)
+                return 1
+            if Path(name).is_absolute() or ".." in Path(name).parts:
+                print(f"error: invalid staged path {name}", file=sys.stderr)
+                return 1
+            path = Path(directory) / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as staged:
+                staged.write(data)
+            paths.append(str(path))
+        lint = subprocess.run(
+            [str(root / "script/format.sh"), "--files", *paths, "--lint", "--cache", "ignore"],
+            cwd=root, capture_output=True, text=True,
+        )
+        if lint.returncode:
+            for output in (lint.stdout, lint.stderr):
+                sys.stderr.write(output.replace(directory + "/", ""))
+            print("pre-commit: formatting check failed. Run 'script/format.sh', stage the changes, and commit again.", file=sys.stderr)
+        return lint.returncode
+
+
 def lint_staged_swift_files(root: Path, files: tuple[str, ...]) -> int:
     count = len(files)
     noun = "file" if count == 1 else "files"
     print(f"==> Checking formatting of {count} staged Swift {noun}", flush=True)
+    if count > 1 and not any(char in name for name in files for char in ",\r\n"):
+        return lint_batch(root, files)
     format_sh = str(root / "script" / "format.sh")
     failures: list[str] = []
     for rel_path in files:
@@ -221,6 +264,30 @@ def has_relevant_unstaged_edits(unstaged: list[str], plan: HookPlan) -> bool:
     return False
 
 
+def staged_tree(root: Path) -> bytes:
+    # Use Git's active index here, including temporary indexes for partial commits.
+    subprocess.run(["git", "diff", "--quiet", "--"], cwd=root, check=True)
+    if subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=root):
+        raise ValueError("untracked files")
+    return subprocess.check_output(["git", "write-tree"], cwd=root)
+
+
+def verify_commit(root: Path) -> int:
+    try:
+        before = staged_tree(root)
+        rc = run_command((str(root / "script/verify"),), root, "Verifying the full PR before commit")
+        if rc:
+            return rc
+        if staged_tree(root) != before:
+            print("pre-commit: the index changed during verification. Check git status and retry.", file=sys.stderr)
+            return 1
+    except (subprocess.CalledProcessError, ValueError, OSError):
+        print("pre-commit: full verification needs a fully staged tree. Check git status and retry.", file=sys.stderr)
+        return 1
+    print("pre-commit: script/verify passed for the staged tree.", flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None, root: Path = ROOT, platform: str | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="script/pre-commit",
@@ -234,7 +301,13 @@ def main(argv: list[str] | None = None, root: Path = ROOT, platform: str | None 
     args = parser.parse_args(argv)
     plat = sys.platform if platform is None else platform
 
-    if os.environ.get("NEONINK_SKIP_PRE_COMMIT", "").strip().lower() in SKIP_VALUES:
+    if os.environ.get("NEONINK_VERIFY_COMMIT", "").strip().lower() in TRUE_VALUES:
+        if args.dry_run:
+            print("plan: run script/verify once with a fully staged tree")
+            return 0
+        return verify_commit(root)
+
+    if os.environ.get("NEONINK_SKIP_PRE_COMMIT", "").strip().lower() in TRUE_VALUES:
         print("pre-commit: skipped (NEONINK_SKIP_PRE_COMMIT is set)", flush=True)
         return 0
 

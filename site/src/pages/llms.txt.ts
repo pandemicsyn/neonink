@@ -47,7 +47,7 @@ export const GET: APIRoute = () => {
 		`- [Sample review libraries](${new URL('/download/samples', site).href}): Sample Markdown and HTML documents for trying a review`,
 		`- [Sitemap](${new URL('/sitemap-index.xml', site).href}): XML sitemap index for neonink.app`,
 		`- [GitHub repository](${REPO_URL}): Swift source code, issues and releases`,
-		`- [License](${REPO_URL}/blob/main/LICENSE): Neon Ink License with automatic Apache 2.0 grant one year after first availability`,
+		`- [License](${REPO_URL}/blob/main/LICENSE): Neon Ink License, a variant of Sentry's Functional Source License (FSL) converting each release to Apache 2.0 in one year instead of two`,
 		'',
 	];
 
