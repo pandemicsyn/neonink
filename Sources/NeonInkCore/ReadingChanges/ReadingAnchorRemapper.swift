@@ -10,7 +10,7 @@ public struct ReadingAnchorContext: Equatable, Hashable, Sendable {
     public let beforeContext: String
     public let afterContext: String
     public let paragraphText: String
-    public let headingOccurrenceIndex: Int
+    public let headingOccurrenceIndex: Int?
     public let snippetOccurrenceInSection: Int?
     public let snippetOccurrenceInDocument: Int?
     public let sourceLineIndex: Int?
@@ -21,7 +21,7 @@ public struct ReadingAnchorContext: Equatable, Hashable, Sendable {
         beforeContext: String = "",
         afterContext: String = "",
         paragraphText: String = "",
-        headingOccurrenceIndex: Int = 0,
+        headingOccurrenceIndex: Int? = nil,
         snippetOccurrenceInSection: Int? = nil,
         snippetOccurrenceInDocument: Int? = nil,
         sourceLineIndex: Int? = nil,
@@ -31,7 +31,7 @@ public struct ReadingAnchorContext: Equatable, Hashable, Sendable {
         self.beforeContext = beforeContext
         self.afterContext = afterContext
         self.paragraphText = paragraphText
-        self.headingOccurrenceIndex = max(0, headingOccurrenceIndex)
+        self.headingOccurrenceIndex = headingOccurrenceIndex.map { max(0, $0) }
         self.snippetOccurrenceInSection = snippetOccurrenceInSection
         self.snippetOccurrenceInDocument = snippetOccurrenceInDocument
         self.sourceLineIndex = sourceLineIndex
@@ -171,7 +171,7 @@ public enum ReadingAnchorRemapper {
 
         let paragraphText = extractParagraphText(at: snippetRange.location, in: snapshot, nsString: nsString)
 
-        let headingOccurrenceIndex = activeHeading?.pathOccurrenceIndex ?? 0
+        let headingOccurrenceIndex = activeHeading?.pathOccurrenceIndex
 
         var snippetOccurrenceInSection: Int?
         var snippetOccurrenceInDocument: Int?
@@ -292,10 +292,11 @@ public enum ReadingAnchorRemapper {
 
         // 3. Collect and score candidate matches for `trimmedSnippet`
         if !trimmedSnippet.isEmpty {
+            let hint = projection?.projectedUTF16Offset ?? anchor.characterOffset
             let exactCandidates = collectExactCandidates(
                 snippet: trimmedSnippet,
                 in: currentNS,
-                options: []
+                near: hint, options: []
             )
 
             let candidates: [(range: NSRange, matchTier: MatchTier)]
@@ -305,7 +306,7 @@ public enum ReadingAnchorRemapper {
                 let ciCandidates = collectExactCandidates(
                     snippet: trimmedSnippet,
                     in: currentNS,
-                    options: [.caseInsensitive, .diacriticInsensitive]
+                    near: hint, options: [.caseInsensitive, .diacriticInsensitive]
                 )
                 if !ciCandidates.isEmpty {
                     candidates = ciCandidates.map { ($0, .caseInsensitive) }
@@ -362,12 +363,14 @@ public enum ReadingAnchorRemapper {
         case exact
         case caseInsensitive
         case normalized
+        case partial
 
         var baseScore: Double {
             switch self {
             case .exact: return 1.00
             case .caseInsensitive: return 0.94
             case .normalized: return 0.88
+            case .partial: return 0.78
             }
         }
     }
@@ -499,7 +502,7 @@ public enum ReadingAnchorRemapper {
     private static func collectExactCandidates(
         snippet: String,
         in nsString: NSString,
-        options: NSString.CompareOptions
+        near hint: Int, options: NSString.CompareOptions
     ) -> [NSRange] {
         guard !snippet.isEmpty, nsString.length > 0 else { return [] }
         var results: [NSRange] = []
@@ -512,6 +515,15 @@ public enum ReadingAnchorRemapper {
             }
             results.append(found)
             cursor = found.location + max(1, found.length)
+        }
+        // Keep the candidate cap without losing the saved passage late in a repetitive note.
+        if results.count == maxCandidateMatches, hint >= cursor, hint < nsString.length {
+            let before = nsString.range(of: snippet, options: options.union(.backwards),
+                                        range: NSRange(location: cursor, length: hint - cursor))
+            let after = nsString.range(of: snippet, options: options,
+                                       range: NSRange(location: hint, length: nsString.length - hint))
+            if before.location != NSNotFound { results.append(before) }
+            if after.location != NSNotFound { results.append(after) }
         }
         return results
     }
@@ -758,7 +770,11 @@ public enum ReadingAnchorRemapper {
                 let candidateFraction = current.utf16Length > 1
                     ? Double(range.location) / Double(current.utf16Length - 1)
                     : 0.0
-                let proximity = 1.0 - min(1.0, abs(candidateFraction - context.anchor.scrollFraction))
+                let hint = context.anchor.characterOffset
+                let fraction = (1..<current.utf16Length).contains(hint)
+                    ? Double(hint) / Double(current.utf16Length - 1)
+                    : context.anchor.scrollFraction
+                let proximity = 1.0 - min(1.0, abs(candidateFraction - fraction))
                 score += 0.04 * proximity
             }
 
@@ -787,7 +803,9 @@ public enum ReadingAnchorRemapper {
         let safeRange = UTF16TextUtilities.safeRange(best.range, in: currentNS)
 
         let strategy: AnchorRemapStrategy
-        if best.matchTier == .normalized {
+        if best.matchTier == .partial {
+            strategy = .fuzzyParagraphMatch
+        } else if best.matchTier == .normalized {
             strategy = .normalizedMatch
         } else if best.matchedContext && projection != nil {
             strategy = .exactWithContext
@@ -805,6 +823,8 @@ public enum ReadingAnchorRemapper {
             confidence = isAmbiguous ? 0.78 : 0.98
         case .exactInDocument:
             confidence = isAmbiguous ? 0.72 : 0.92
+        case .fuzzyParagraphMatch:
+            confidence = isAmbiguous ? 0.60 : 0.78
         case .normalizedMatch:
             confidence = isAmbiguous ? 0.70 : 0.88
         default:
@@ -839,34 +859,16 @@ public enum ReadingAnchorRemapper {
             let prefixProbe = String(trimmedSnippet.prefix(halfLen)).trimmingCharacters(in: .whitespacesAndNewlines)
             let suffixProbe = String(trimmedSnippet.suffix(halfLen)).trimmingCharacters(in: .whitespacesAndNewlines)
 
-            let searchRanges: [NSRange]
-            if !headingMatch.indices.isEmpty {
-                searchRanges = headingMatch.indices.map { current.subtreeSectionRange(forHeadingAt: $0) }
-            } else if let projection {
-                let start = max(0, projection.projectedUTF16Offset - 4_000)
-                let end = min(current.utf16Length, projection.projectedUTF16Offset + 4_000)
-                searchRanges = [NSRange(location: start, length: end - start)]
-            } else {
-                searchRanges = []
-            }
-
             for probe in [prefixProbe, suffixProbe] where probe.count >= 16 {
-                for window in searchRanges {
-                    let found = currentNS.range(of: probe, options: [.caseInsensitive, .diacriticInsensitive], range: window)
-                    if found.location != NSNotFound {
-                        let safeOffset = UTF16TextUtilities.snapToCharacterBoundary(found.location, in: currentNS)
-                        let safeRange = UTF16TextUtilities.safeRange(found, in: currentNS)
-                        let updatedAnchor = makeUpdatedAnchor(at: safeOffset, in: current)
-                        return AnchorRemapResult(
-                            anchor: updatedAnchor,
-                            utf16Offset: safeOffset,
-                            matchedRange: safeRange,
-                            strategy: .fuzzyParagraphMatch,
-                            confidence: 0.78,
-                            wasPassageRemoved: false,
-                            wasAmbiguous: false
-                        )
-                    }
+                let matches = collectExactCandidates(
+                    snippet: probe, in: currentNS, near: projection?.projectedUTF16Offset ?? context.anchor.characterOffset,
+                    options: [.caseInsensitive, .diacriticInsensitive]
+                )
+                if !matches.isEmpty {
+                    return selectBestCandidate(
+                        candidates: matches.map { ($0, .partial) }, context: context, current: current,
+                        currentNS: currentNS, headingMatch: headingMatch, projection: projection
+                    )
                 }
             }
         }
@@ -903,7 +905,8 @@ public enum ReadingAnchorRemapper {
             if abs(lhs.score - rhs.score) > 1e-6 {
                 return lhs.score > rhs.score
             }
-            return lhs.range.location < rhs.range.location
+            let hint = projection?.projectedUTF16Offset ?? context.anchor.characterOffset
+            return abs(lhs.range.location - hint) < abs(rhs.range.location - hint)
         }
 
         let best = scoredBlocks[0]
@@ -1041,14 +1044,14 @@ public enum ReadingAnchorRemapper {
 
         // 5c. Matched heading (or surviving ancestor heading) fallback
         if !headingMatch.indices.isEmpty {
-            let chosenHeadingIndex: Int
-            if let matchingOccurrence = headingMatch.indices.first(where: {
+            // A saved anchor has no occurrence ordinal. Prefer the section
+            // containing its old offset, then the closest preceding heading.
+            let hint = context.anchor.characterOffset
+            let chosenHeadingIndex = headingMatch.indices.first {
                 current.headings[$0].pathOccurrenceIndex == context.headingOccurrenceIndex
-            }) {
-                chosenHeadingIndex = matchingOccurrence
-            } else {
-                chosenHeadingIndex = headingMatch.indices[0]
-            }
+            } ?? headingMatch.indices.last {
+                current.headings[$0].utf16Range.location <= hint
+            } ?? headingMatch.indices[0]
             let heading = current.headings[chosenHeadingIndex]
             let safeOffset = UTF16TextUtilities.snapToCharacterBoundary(heading.utf16Range.location, in: currentNS)
             let updatedAnchor = makeUpdatedAnchor(at: safeOffset, in: current)

@@ -567,6 +567,38 @@ final class ReadingAnchorRemapperTests: XCTestCase {
         assertValidUTF16Boundary(scrollFallback.utf16Offset, in: targetSnapshot.text)
     }
 
+    func testSavedAnchorDoesNotAssumeFirstHeadingOccurrence() {
+        let text = "## Survey\n\n🪸 Low tide\n\n## Survey\n\n🪸 Low tide"
+        let snapshot = AnchorDocumentSnapshot.markdownSource(text)
+        let offset = (text as NSString).range(of: "🪸", options: .backwards).location
+        var anchor = snapshot.makeReadingAnchor(atUTF16Offset: offset, scrollFraction: 0)
+        XCTAssertEqual(ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot).utf16Offset, offset)
+        anchor.snippet = ""
+        XCTAssertEqual(ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot).utf16Offset, snapshot.headings[1].utf16Range.location)
+    }
+
+    func testSavedAnchorRecoversEditedLineInRepeatedOrRenamedSection() {
+        let prefix = "The tide has turned and the wind is blowing "
+        let section = "## Survey\n\n" + prefix + "west.\n\n"
+        for heading in ["## Survey", "## Morning", ""] {
+            let text = (section + section).replacingOccurrences(of: "## Survey", with: heading)
+            let snapshot = AnchorDocumentSnapshot.markdownSource(text)
+            let offset = (text as NSString).range(of: prefix, options: .backwards).location
+            let anchor = ReadingAnchor(headingPath: ["Survey"], snippet: prefix + "east.", characterOffset: offset - 2)
+            let result = ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot)
+            XCTAssertEqual(result.utf16Offset, offset)
+            XCTAssertEqual(result.strategy, .fuzzyParagraphMatch)
+        }
+    }
+
+    func testSavedAnchorBeyondCandidateLimit() {
+        let text = String(repeating: "Low tide\n\n", count: 900)
+        let snapshot = AnchorDocumentSnapshot.markdownSource(text)
+        let offset = (text as NSString).range(of: "Low tide", options: .backwards).location
+        let anchor = snapshot.makeReadingAnchor(atUTF16Offset: offset, scrollFraction: 0.99)
+        XCTAssertEqual(ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot).utf16Offset, offset)
+    }
+
     func testLargeDocumentAnchorRelocationRemainsFastAndAccurate() {
         var sections: [String] = ["# Synthetic Large Manual\n"]
         sections.reserveCapacity(1_500)
