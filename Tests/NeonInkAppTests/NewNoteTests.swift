@@ -174,7 +174,6 @@ final class NewNoteTests: XCTestCase {
         defer { store.shutdownMonitoring() }
         try await prepare(store)
         store.selectSidebar(.folder(libraryID: library.id, relativePath: "Journal"))
-        store.sourceEditor.session.startAutosaving()
         let host = NSHostingView(rootView: MainContentView(
             store: store, coordinator: AppSceneCoordinator(), initialSettingsTab: nil,
             reviewDraftSession: ReviewInspectorDraftSession(), onEnsureDelegateConfigured: {}

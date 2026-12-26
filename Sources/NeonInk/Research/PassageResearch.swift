@@ -45,9 +45,9 @@ final class PassageResearch {
         }
     }
 
-    @ObservationIgnored private var copyTimer: Task<Void, Never>?
+    @ObservationIgnored private(set) var copyTimer: Task<Void, Never>?
 
-    func copyCitation(_ source: ResearchSource, at index: Int, write: (String) -> Bool = { link in
+    func copyCitation(_ source: ResearchSource, at index: Int, confirmationDuration: Duration = .seconds(2), write: (String) -> Bool = { link in
         NSPasteboard.general.clearContents()
         return NSPasteboard.general.setString(link, forType: .string)
     }) {
@@ -60,7 +60,7 @@ final class PassageResearch {
         }
         citationResult = .copied
         copyTimer = Task { [weak self, feedbackID] in
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: confirmationDuration)
             guard !Task.isCancelled, let self, self.feedbackID == feedbackID else { return }
             citationResult = nil
         }

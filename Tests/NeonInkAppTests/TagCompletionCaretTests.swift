@@ -51,21 +51,29 @@ final class TagCompletionCaretTests: XCTestCase {
                                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                            context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: repeating, keyCode: code))
         }
-        // Allow the field editor to process an event and wait for asynchronous
-        // focus, inventory or result changes when the next key depends on them.
+        // Give the field editor a turn on the main queue. Only poll when the
+        // next key depends on a pending focus, inventory or result change.
         func settle(line: UInt = #line, until ready: () -> Bool = { true }) async throws {
             let deadline = ContinuousClock.now + .seconds(3)
+            host.layoutSubtreeIfNeeded()
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
             repeat {
                 host.layoutSubtreeIfNeeded()
-                try await Task.sleep(for: .milliseconds(30))
                 if ready() { return }
+                try await Task.sleep(for: .milliseconds(30))
             } while ContinuousClock.now < deadline
             XCTFail("Search field did not settle for \(store.searchQuery)", line: line)
         }
 
         func complete(_ before: String, suffix: String = "", event: NSEvent? = nil, hold: Bool = false) async throws {
             window.sendEvent(try event ?? key(36, "\r"))
-            try await settle { store.searchQuery == before + suffix }
+            try await settle {
+                guard let editor = window.firstResponder as? NSTextView else { return false }
+                return store.searchQuery == before + suffix && editor.string == before + suffix
+                    && editor.selectedRange() == NSRange(location: before.utf16.count, length: 0)
+            }
             if hold {
                 try await settle { !store.searchState.results.isEmpty }
                 window.sendEvent(try key(36, "\r", repeating: true))
@@ -76,7 +84,7 @@ final class TagCompletionCaretTests: XCTestCase {
             XCTAssertEqual(editor.string, before + suffix)
             XCTAssertEqual(editor.selectedRange(), NSRange(location: before.utf16.count, length: 0))
             window.sendEvent(try key(49, " "))
-            try await settle()
+            try await settle { store.searchQuery == before + " " + suffix }
             XCTAssertEqual(store.searchQuery, before + " " + suffix)
         }
 
@@ -162,11 +170,11 @@ final class TagCompletionCaretTests: XCTestCase {
         try await complete("tag:travel")
         for event in [try key(36, "\r", .capsLock), try key(76, "\u{3}", .numericPad)] {
             store.replaceSearchQuery("tag:trav", scope: .allLibraries)
-            try await settle()
+            try await settle { editor.string == "tag:trav" }
             try await complete("tag:travel", event: event)
         }
         store.replaceSearchQuery("tag:travel -tag:ar tag:film", scope: .allLibraries)
-        try await settle()
+        try await settle { editor.string == "tag:travel -tag:ar tag:film" }
         editor.setSelectedRange(NSRange(location: "tag:travel -tag:ar".utf16.count, length: 0))
         try await settle()
         try await complete("tag:travel -tag:archived", suffix: " tag:film")
@@ -179,7 +187,7 @@ final class TagCompletionCaretTests: XCTestCase {
         XCTAssertEqual(editor.selectedRange(), NSRange(location: 6, length: 0))
 
         store.replaceSearchQuery("tag:trav", scope: .allLibraries)
-        try await settle()
+        try await settle { editor.string == "tag:trav" }
         window.sendEvent(try key(36, "\r", .shift))
         try await settle()
         XCTAssertEqual(store.searchQuery, "tag:trav")
@@ -196,7 +204,7 @@ final class TagCompletionCaretTests: XCTestCase {
         store.replaceSearchQuery("tag:travel", scope: .allLibraries)
         try await settle { store.searchState.results.first?.relativePath == "Trip.md" && editor.string == "tag:travel" }
         window.sendEvent(try key(36, "\r"))
-        try await settle()
+        try await settle { !opened.isEmpty }
         XCTAssertEqual(opened, ["Trip.md"])
 
         let plain = root.appendingPathComponent("Plain")
