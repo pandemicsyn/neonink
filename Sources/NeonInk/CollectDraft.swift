@@ -220,7 +220,11 @@ final class CollectDraft: Identifiable {
         return text
     }
 
-    var previewText: String { article ?? source?.excerpts.joined(separator: "\n\n") ?? "" }
+    var previewText: String {
+        if let text = source?.excerpts.first, provider == .native, !text.isEmpty { return text }
+        return article ?? source?.excerpts.joined(separator: "\n\n") ?? ""
+    }
+
     var filename: String { NoteBuffer.filename(NoteBuffer.suggestion(title)) }
     var canSave: Bool {
         source != nil && (provider == .native || kind == .bookmark) && parent != nil && !saving && title.contains(where: { !$0.isWhitespace }) &&

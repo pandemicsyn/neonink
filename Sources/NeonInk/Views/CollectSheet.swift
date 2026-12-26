@@ -45,8 +45,10 @@ struct CollectSheet: View {
                     }
                 }
             }
-            Text(disclosure).font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if draft.source == nil || draft.provider == .exa || draft.previewText.isEmpty {
+                Text(disclosure).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let source = draft.source {
                 preview(source)
                 HStack {
@@ -121,10 +123,10 @@ struct CollectSheet: View {
                 if draft.url != source.url {
                     Label("This page redirected. The note will use this address.", systemImage: "arrow.turn.down.right")
                         .font(.callout)
+                    ScrollView(.horizontal) {
+                        Text(verbatim: source.url.absoluteString).font(.callout).fixedSize().textSelection(.enabled)
+                    }.fixedSize(horizontal: false, vertical: true)
                 }
-                ScrollView(.horizontal) {
-                    Text(verbatim: source.url.absoluteString).font(.callout).fixedSize().textSelection(.enabled)
-                }.fixedSize(horizontal: false, vertical: true)
                 TextField("Note title", text: $draft.title).font(.title3.bold()).accessibilityLabel("Note title")
                 Text("Saves as \(draft.filename)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 if draft.kind == .excerpt {

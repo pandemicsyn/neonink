@@ -10,6 +10,16 @@ final class NativeArticleTests: XCTestCase {
         try NativeArticleExtractor.parse(Data(html.utf8), url: url)
     }
 
+    func testExcerptUsesOriginalProseAndNestedItemsSurvive() throws {
+        let page = try parse("<article><p>AT&amp;T $5 [1]</p><ul><li>A</li><ul><li>B</li></ul></ul><table><tr><td>Row</td><td>Value</td></tr></table></article>")
+        let prose = try XCTUnwrap(page.excerpts.first)
+        XCTAssertTrue(prose.hasPrefix("AT&T $5 [1]"))
+        XCTAssertTrue(CollectedMarkdown.quotedExcerpt(prose).hasPrefix(#"> AT&amp;T \$5 \[1\]"#))
+        let markdown = try XCTUnwrap(page.markdown)
+        XCTAssertTrue(markdown.contains("  - B"))
+        XCTAssertTrue(markdown.contains("Row Value"))
+    }
+
     func testStaticArticleWithRelativeLinksMetadataAndCode() throws {
         let page = try parse("""
         <title>Site</title><meta name=author content="Zoë &amp; Sam">

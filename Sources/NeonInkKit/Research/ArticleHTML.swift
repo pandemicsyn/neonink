@@ -17,10 +17,12 @@ extension NativeArticleExtractor {
         guard let root = xmlDocGetRootElement(document) else { throw URLError(.cannotParseResponse) }
         var article = ArticleHTML(url: url)
         try article.scan(root)
+        var selectionText = ""
         for content in [article.article, article.main, article.body ?? root].compactMap({ $0 }) {
             var candidate = article
             try candidate.write(content)
             if !candidate.output.isEmpty {
+                selectionText = candidate.selectionText(content)
                 article = candidate
                 break
             }
@@ -32,6 +34,7 @@ extension NativeArticleExtractor {
             publisher: article.meta["og:site_name"] ?? url.host(),
             author: article.meta["author"] ?? article.meta["article:author"],
             publishedDate: article.meta["article:published_time"] ?? article.meta["datepublished"] ?? article.meta["date"] ?? article.date,
+            excerpts: selectionText.isEmpty ? [] : [selectionText],
             markdown: markdown.isEmpty ? nil : markdown
         )
     }
@@ -105,6 +108,23 @@ private struct ArticleHTML {
         return node.children.map { plain($0) }.joined()
     }
 
+    /// Selections need the original prose, without Markdown escapes or link destinations.
+    func selectionText(_ root: xmlNodePtr) -> String {
+        var text = ""
+        func visit(_ node: xmlNodePtr) {
+            if let value = node.text { text += value; return }
+            guard node.pointee.type == XML_ELEMENT_NODE, !ignored(node), node.tag != "head" else { return }
+            let block = ["br", "li", "p", "div", "pre", "tr", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"].contains(node.tag)
+            if block { text += "\n" }
+            for child in node.children { visit(child) }
+            if block { text += "\n" }
+            if node.tag == "td" || node.tag == "th" { text += " " }
+        }
+        visit(root)
+        return text.split(whereSeparator: \.isNewline).map { CollectedMarkdown.singleLine(String($0)) }
+            .filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
     mutating func line(_ paragraph: Bool = true) {
         while output.last == " " { output.removeLast() }
         guard !output.isEmpty else { return }
@@ -173,16 +193,27 @@ private struct ArticleHTML {
             line()
             var number = Int(node.attribute("start") ?? "") ?? 1
             if !(0...999999999).contains(number) { number = 1 }
-            for item in node.children where item.pointee.type == XML_ELEMENT_NODE && item.tag == "li" && !ignored(item) {
+            var indent = ""
+            for item in node.children {
+                guard item.pointee.type == XML_ELEMENT_NODE, !ignored(item) else { continue }
+                guard item.tag == "li" else {
+                    try prefixedBlock(item, first: indent, continuation: indent, includeRoot: true)
+                    line(false)
+                    continue
+                }
                 let marker = tag == "ol" ? "\(number). " : "- "
-                try prefixedBlock(item, first: marker, continuation: String(repeating: " ", count: marker.count))
+                indent = String(repeating: " ", count: marker.count)
+                try prefixedBlock(item, first: marker, continuation: indent)
                 line(false)
                 number += 1
             }
             line()
             return
         case "p", "div", "section", "article", "tr", "figure": line()
-        case "td", "th": space()
+        case "td", "th":
+            space()
+            for child in node.children { try write(child) }
+            return
         default:
             for child in node.children { try write(child) }
             return
@@ -202,10 +233,10 @@ private struct ArticleHTML {
         }
     }
 
-    mutating func prefixedBlock(_ node: xmlNodePtr, first: String, continuation: String) throws {
+    mutating func prefixedBlock(_ node: xmlNodePtr, first: String, continuation: String, includeRoot: Bool = false) throws {
         var outer = ""
         swap(&outer, &output)
-        for child in node.children { try write(child) }
+        if includeRoot { try write(node) } else { for child in node.children { try write(child) } }
         while output.last == "\n" { output.removeLast() }
         swap(&outer, &output)
         if !outer.isEmpty {

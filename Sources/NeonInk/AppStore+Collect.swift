@@ -1,3 +1,4 @@
+import Accessibility
 import AppKit
 import NeonInkCore
 import NeonInkKit
@@ -81,6 +82,8 @@ extension AppStore {
         let shouldScan = !permit.isRevoked
         if collectDraft === draft { collectDraft = nil }
         if shouldScan { scanLibrary(id: location.library.id, forceFullHash: false) }
-        showBanner("Saved \(filename) in \(notePath(location)).")
+        let message = "Saved \(filename) in \(notePath(location))."
+        showBanner(message)
+        AccessibilityNotification.Announcement(message).post()
     }
 }
