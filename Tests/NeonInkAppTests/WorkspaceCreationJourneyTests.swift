@@ -315,6 +315,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         XCTAssertEqual(store.searchLibraryOptions.map(\.displayName), ["x/Work", "y/Notes", "Work"])
         let receipt = ReviewInboxRowItem(
             documentID: DocumentID(libraryID: alias.id, relativePath: "Route.md"), title: "Route", libraryName: alias.displayName,
+            target: .init(revision: "current", revisionGeneration: 1, submittedGeneration: 1),
             readState: .unread, reviewState: .reviewed, isReviewRequested: true
         )
         XCTAssertEqual(receipt.qualifiedPath(in: store), "x/Work › Route.md")

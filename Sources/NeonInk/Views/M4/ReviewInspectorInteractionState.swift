@@ -1165,7 +1165,8 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
             .markInboxReviewed(
                 operationID: opID,
                 documentID: document.documentID,
-                revision: document.version.currentRevision
+                revision: document.version.currentRevision,
+                submittedGeneration: document.version.submittedGeneration
             )
         }
     }
@@ -1183,7 +1184,8 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
             .reopenInboxReview(
                 operationID: opID,
                 documentID: document.documentID,
-                revision: document.version.currentRevision
+                revision: document.version.currentRevision,
+                submittedGeneration: document.version.submittedGeneration
             )
         }
     }

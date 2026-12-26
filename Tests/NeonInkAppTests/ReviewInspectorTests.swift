@@ -645,7 +645,7 @@ final class ReviewInspectorTests: XCTestCase {
         let reviewedOp = UUID()
         XCTAssertEqual(
             store.prepareMarkInboxReviewedAction(state: state, operationID: reviewedOp),
-            .markInboxReviewed(operationID: reviewedOp, documentID: doc.documentID, revision: Self.rev2)
+            .markInboxReviewed(operationID: reviewedOp, documentID: doc.documentID, revision: Self.rev2, submittedGeneration: nil)
         )
 
         // Explicit approval binds to exact current revision token.
@@ -769,7 +769,7 @@ final class ReviewInspectorTests: XCTestCase {
         let reopenOp = UUID()
         XCTAssertEqual(
             store.prepareReopenInboxReviewAction(state: approvedState, operationID: reopenOp),
-            .reopenInboxReview(operationID: reopenOp, documentID: approvedDoc.documentID, revision: Self.rev2)
+            .reopenInboxReview(operationID: reopenOp, documentID: approvedDoc.documentID, revision: Self.rev2, submittedGeneration: nil)
         )
 
         // Unavailable document blocks every version action.

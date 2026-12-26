@@ -126,6 +126,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         store.reviewStoreErrorMessage = nil
         store.reviewInboxEntries = [
             ReviewInboxRowItem(documentID: file("Trip.md").id, title: "Trip", libraryName: field.displayName,
+                               target: .init(revision: "current", revisionGeneration: 1, submittedGeneration: 1),
                                readState: .read, reviewState: .needsReview, isReviewRequested: true)
         ]
         store.reviewInboxFilter = .unread
@@ -493,10 +494,12 @@ final class WorkspaceNavigationTests: XCTestCase {
         let store = try makeStore()
         let reviewed = ReviewInboxRowItem(
             documentID: file("Prints.md").id, title: "Print selection", libraryName: field.displayName,
+            target: .init(revision: "current", revisionGeneration: 1, submittedGeneration: 1),
             readState: .unread, reviewState: .reviewed, isReviewRequested: true
         )
         let pending = ["Exposure.html", "Aurora.md"].map { name in
             ReviewInboxRowItem(documentID: file(name).id, title: name, libraryName: field.displayName,
+                               target: .init(revision: "current", revisionGeneration: 1, submittedGeneration: 1),
                                readState: .unread, reviewState: .needsReview, isReviewRequested: true)
         }
         store.reviewInboxEntries = [reviewed] + pending
@@ -525,6 +528,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         let store = try makeStore()
         let rows = ["Prints.md", "Exposure.html", "Aurora.md"].map { path in
             ReviewInboxRowItem(documentID: file(path).id, title: path, libraryName: field.displayName,
+                               target: .init(revision: "current", revisionGeneration: 1, submittedGeneration: 1),
                                readState: .read, reviewState: .needsReview, isReviewRequested: true)
         }
         store.currentDocumentID = rows[0].documentID

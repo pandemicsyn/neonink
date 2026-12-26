@@ -231,17 +231,17 @@ public final class DocumentReviewController {
                                              expectedRevision: revision)
             }
 
-        case .markInboxReviewed(let operationID, let documentID, let revision):
+        case .markInboxReviewed(let operationID, let documentID, let revision, let submittedGeneration):
             launchOperation(operationID) { [weak self] in
-                await self?.runVersionAction(.review,
+                await self?.runVersionAction(.review(submittedGeneration),
                                              operationID: operationID,
                                              documentKey: documentID,
                                              expectedRevision: revision)
             }
 
-        case .reopenInboxReview(let operationID, let documentID, let revision):
+        case .reopenInboxReview(let operationID, let documentID, let revision, let submittedGeneration):
             launchOperation(operationID) { [weak self] in
-                await self?.runVersionAction(.reopen,
+                await self?.runVersionAction(.reopen(submittedGeneration),
                                              operationID: operationID,
                                              documentKey: documentID,
                                              expectedRevision: revision)
@@ -1203,7 +1203,7 @@ public final class DocumentReviewController {
 
     private enum VersionAction: Equatable {
         case revision(HumanRevisionDecision)
-        case read, review, reopen
+        case read, review(UInt64?), reopen(UInt64?)
 
         var description: String {
             switch self {
@@ -1266,12 +1266,19 @@ public final class DocumentReviewController {
                     return
                 }
                 let result: ReviewActionResult
-                if action == .read {
+                switch action {
+                case .read:
                     result = try await inbox.markRead(documentID: context.documentID, expectedRevision: context.liveRevision, sourceText: source)
-                } else if action == .review {
-                    result = try await inbox.markReviewed(documentID: context.documentID, expectedRevision: context.liveRevision)
-                } else {
-                    result = try await inbox.markUnreviewed(documentID: context.documentID, expectedRevision: context.liveRevision)
+                case .review(let generation), .reopen(let generation):
+                    let target = ReviewInboxTarget(revision: expectedRevision.revision,
+                                                   revisionGeneration: expectedRevision.revisionGeneration,
+                                                   submittedGeneration: generation)
+                    if case .review = action {
+                        result = try await inbox.markReviewed(documentID: context.documentID, expected: target)
+                    } else {
+                        result = try await inbox.markUnreviewed(documentID: context.documentID, expected: target)
+                    }
+                case .revision: return
                 }
                 await handleInboxActionResult(result, operationID: operationID, documentID: context.documentID, documentKey: documentKey, expectedSession: session)
                 if action != .read && session == sessionGeneration { store.recordInboxDecision(result) }

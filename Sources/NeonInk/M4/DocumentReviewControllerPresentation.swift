@@ -358,6 +358,7 @@ enum ReviewPresentationMapper {
             canApproveCurrentRevision: canApprove,
             readingStatus: readingStatus,
             inboxReviewStatus: inboxStatus,
+            submittedGeneration: reviewState?.submittedGeneration,
             canMarkRead: canMarkRead,
             canMarkInboxReviewed: canMarkInboxReviewed,
             canReopenInboxReview: canReopenInboxReview

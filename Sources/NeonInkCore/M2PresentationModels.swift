@@ -628,91 +628,6 @@ public enum ReviewInboxReviewState: String, Codable, Hashable, Sendable {
     case reviewed
 }
 
-/// Independent per-revision reading and inbox-review state.
-///
-/// Opening a document marks the current revision read without marking it reviewed.
-/// Explicitly marking a revision reviewed clears it from Needs Review without implying
-/// formal human approval and without altering reading history. Reopening review keeps
-/// reading history intact. A later revision becomes both unread and needs review while
-/// preserving prior revision history.
-public struct ReviewInboxRevisionState: Codable, Equatable, Hashable, Sendable {
-    public let currentRevisionID: String
-    public let lastReadRevisionID: String?
-    public let lastReviewedRevisionID: String?
-    public let lastReadAt: Date?
-    public let lastReviewedAt: Date?
-
-    public init(
-        currentRevisionID: String,
-        lastReadRevisionID: String? = nil,
-        lastReviewedRevisionID: String? = nil,
-        lastReadAt: Date? = nil,
-        lastReviewedAt: Date? = nil
-    ) {
-        self.currentRevisionID = currentRevisionID
-        self.lastReadRevisionID = lastReadRevisionID
-        self.lastReviewedRevisionID = lastReviewedRevisionID
-        self.lastReadAt = lastReadAt
-        self.lastReviewedAt = lastReviewedAt
-    }
-
-    public init(
-        currentRevisionID: String,
-        readState: ReviewInboxReadState,
-        reviewState: ReviewInboxReviewState,
-        lastReadAt: Date? = nil,
-        lastReviewedAt: Date? = nil
-    ) {
-        self.init(
-            currentRevisionID: currentRevisionID,
-            lastReadRevisionID: readState == .read ? currentRevisionID : nil,
-            lastReviewedRevisionID: reviewState == .reviewed ? currentRevisionID : nil,
-            lastReadAt: lastReadAt,
-            lastReviewedAt: lastReviewedAt
-        )
-    }
-
-    public var readState: ReviewInboxReadState {
-        lastReadRevisionID == currentRevisionID ? .read : .unread
-    }
-
-    public var reviewState: ReviewInboxReviewState {
-        lastReviewedRevisionID == currentRevisionID ? .reviewed : .needsReview
-    }
-
-    public var isUnread: Bool {
-        readState == .unread
-    }
-
-    public var isRead: Bool {
-        readState == .read
-    }
-
-    public var needsReview: Bool {
-        reviewState == .needsReview
-    }
-
-    public var isReviewed: Bool {
-        reviewState == .reviewed
-    }
-
-    /// True when the user opened/read this revision, and it still awaits an explicit review action.
-    public var isReadPendingReview: Bool {
-        readState == .read && reviewState == .needsReview
-    }
-
-    /// True when this revision has never been opened and still awaits an explicit review action.
-    public var isUnreadPendingReview: Bool {
-        readState == .unread && reviewState == .needsReview
-    }
-
-    /// True when an earlier revision was read and a newer revision has arrived since.
-    public var hasUpdatedSinceLastRead: Bool {
-        guard let lastReadRevisionID else { return false }
-        return lastReadRevisionID != currentRevisionID
-    }
-}
-
 // MARK: - Inbox Conversation Actions
 
 /// Safe, explicit user-triggered conversation action derived exclusively from a
@@ -928,7 +843,11 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
     public let relativePath: String
     public let libraryName: String
     public let format: DocumentFormat
-    public let revisionState: ReviewInboxRevisionState
+    public let target: ReviewInboxTarget
+    public let readState: ReviewInboxReadState
+    public let reviewState: ReviewInboxReviewState
+    public let hasChangesSinceLastRead: Bool
+
     public let changeKind: ReviewInboxChangeKind
     public let revisionLabel: String?
     public let changeSummary: String?
@@ -941,14 +860,16 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
     public let isModifiedSinceSubmission: Bool
 
     public init(
-        id: String? = nil,
         documentID: DocumentID,
         title: String,
         fileName: String? = nil,
         relativePath: String? = nil,
         libraryName: String,
         format: DocumentFormat? = nil,
-        revisionState: ReviewInboxRevisionState,
+        target: ReviewInboxTarget,
+        readState: ReviewInboxReadState,
+        reviewState: ReviewInboxReviewState,
+        hasChangesSinceLastRead: Bool = false,
         changeKind: ReviewInboxChangeKind = .modified,
         revisionLabel: String? = nil,
         changeSummary: String? = nil,
@@ -990,7 +911,8 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
             )
             ?? cleanDocTitle
 
-        self.id = id ?? "\(documentID.libraryID.uuidString)::\(resolvedRelativePath)::\(revisionState.currentRevisionID)"
+        let submission = target.submittedGeneration.map(String.init) ?? "none"
+        self.id = "\(documentID.libraryID.uuidString)::\(resolvedRelativePath)::\(target.revision)::\(target.revisionGeneration)::\(submission)"
         self.documentID = documentID
         self.title = cleanDisplayTitle
         self.documentTitle = cleanDocTitle
@@ -1002,7 +924,10 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
         self.relativePath = resolvedRelativePath
         self.libraryName = libraryName
         self.format = resolvedFormat
-        self.revisionState = revisionState
+        self.target = target
+        self.readState = readState
+        self.reviewState = reviewState
+        self.hasChangesSinceLastRead = hasChangesSinceLastRead
         self.changeKind = changeKind
         self.revisionLabel = revisionLabel
         self.changeSummary = changeSummary
@@ -1015,78 +940,12 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
         self.isModifiedSinceSubmission = isModifiedSinceSubmission
     }
 
-    public init(
-        id: String? = nil,
-        documentID: DocumentID,
-        title: String,
-        fileName: String? = nil,
-        relativePath: String? = nil,
-        libraryName: String,
-        format: DocumentFormat? = nil,
-        revisionID: String = "current",
-        readState: ReviewInboxReadState,
-        reviewState: ReviewInboxReviewState,
-        changeKind: ReviewInboxChangeKind = .modified,
-        revisionLabel: String? = nil,
-        changeSummary: String? = nil,
-        detectedAt: Date? = nil,
-        readAt: Date? = nil,
-        reviewedAt: Date? = nil,
-        isDuplicateFileName: Bool = false,
-        isReviewRequested: Bool = false,
-        documentTitle: String? = nil,
-        submittedTitle: String? = nil,
-        submissionMessage: String? = nil,
-        agentName: String? = nil,
-        session: ReviewSessionReference? = nil,
-        conversationAction: ReviewInboxConversationAction? = nil,
-        isAutomaticSubmission: Bool = false,
-        isModifiedSinceSubmission: Bool = false,
-        submittedAt: Date? = nil,
-        submittedRevision: String? = nil
-    ) {
-        self.init(
-            id: id,
-            documentID: documentID,
-            title: title,
-            fileName: fileName,
-            relativePath: relativePath,
-            libraryName: libraryName,
-            format: format,
-            revisionState: ReviewInboxRevisionState(
-                currentRevisionID: revisionID,
-                readState: readState,
-                reviewState: reviewState,
-                lastReadAt: readAt,
-                lastReviewedAt: reviewedAt
-            ),
-            changeKind: changeKind,
-            revisionLabel: revisionLabel,
-            changeSummary: changeSummary,
-            detectedAt: detectedAt,
-            isDuplicateFileName: isDuplicateFileName,
-            isReviewRequested: isReviewRequested,
-            documentTitle: documentTitle,
-            submittedTitle: submittedTitle,
-            submissionMessage: submissionMessage,
-            agentName: agentName,
-            session: session,
-            conversationAction: conversationAction,
-            isAutomaticSubmission: isAutomaticSubmission,
-            isModifiedSinceSubmission: isModifiedSinceSubmission,
-            submittedAt: submittedAt,
-            submittedRevision: submittedRevision
-        )
-    }
-
-    public var readState: ReviewInboxReadState { revisionState.readState }
-    public var reviewState: ReviewInboxReviewState { revisionState.reviewState }
-    public var isUnread: Bool { revisionState.isUnread }
-    public var isRead: Bool { revisionState.isRead }
-    public var needsReview: Bool { revisionState.needsReview }
-    public var isReviewed: Bool { revisionState.isReviewed }
-    public var isReadPendingReview: Bool { revisionState.isReadPendingReview }
-    public var isUnreadPendingReview: Bool { revisionState.isUnreadPendingReview }
+    public var isUnread: Bool { readState == .unread }
+    public var isRead: Bool { readState == .read }
+    public var needsReview: Bool { reviewState == .needsReview }
+    public var isReviewed: Bool { reviewState == .reviewed }
+    public var isReadPendingReview: Bool { isRead && needsReview }
+    public var isUnreadPendingReview: Bool { isUnread && needsReview }
 
     /// Preferred timestamp for displaying when this item entered Inbox (prefers `submittedAt`).
     public var activityTimestamp: Date? {
@@ -1102,7 +961,7 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
     public var statusIndicatorHelpText: String {
         switch (readState, reviewState) {
         case (.unread, .needsReview):
-            if revisionState.hasUpdatedSinceLastRead {
+            if hasChangesSinceLastRead {
                 return "Newer revision not yet opened; awaiting review"
             }
             return "Unread submission awaiting review"
@@ -1114,7 +973,7 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
             return "Read and marked reviewed in Inbox"
 
         case (.unread, .reviewed):
-            if revisionState.hasUpdatedSinceLastRead {
+            if hasChangesSinceLastRead {
                 return isModifiedSinceSubmission
                     ? "Marked reviewed in Inbox; newer edits on disk have not been opened"
                     : "Marked reviewed in Inbox; newer revision has not been opened"
@@ -1130,7 +989,7 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
     public var accessibleStatusDescription: String {
         switch (readState, reviewState) {
         case (.unread, .needsReview):
-            if revisionState.hasUpdatedSinceLastRead {
+            if hasChangesSinceLastRead {
                 return "Newer revision unread, Needs review"
             }
             return "Unread, Needs review"
@@ -1142,7 +1001,7 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
             return "Read, Reviewed in Inbox"
 
         case (.unread, .reviewed):
-            if revisionState.hasUpdatedSinceLastRead {
+            if hasChangesSinceLastRead {
                 return isModifiedSinceSubmission
                     ? "Reviewed in Inbox, previously read, newer edits unread"
                     : "Reviewed in Inbox, previously read, newer revision unread"

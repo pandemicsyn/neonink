@@ -488,7 +488,7 @@ final class M4ReviewAcceptanceTests: XCTestCase {
 
         let inboxReviewed = try await harness.reviewInboxStore.markReviewed(
             documentID: docID,
-            expectedRevision: rev2,
+            expected: stateV2AfterRead.inboxTarget,
             at: baseTime.addingTimeInterval(260)
         )
         XCTAssertTrue(inboxReviewed.isApplied, file: file, line: line)

@@ -103,13 +103,13 @@ extension AppStore {
 
     public func markInboxEntryReviewed(_ entry: ReviewInboxRowItem) {
         Task { [weak self] in
-            await self?.inboxActions?.apply(.review, id: entry.documentID, revision: entry.revisionState.currentRevisionID, title: entry.title)
+            await self?.inboxActions?.apply(.review, id: entry.documentID, target: entry.target, title: entry.title)
         }
     }
 
     public func reopenInboxEntryReview(_ entry: ReviewInboxRowItem) {
         Task { [weak self] in
-            await self?.inboxActions?.apply(.reopen, id: entry.documentID, revision: entry.revisionState.currentRevisionID, title: entry.title)
+            await self?.inboxActions?.apply(.reopen, id: entry.documentID, target: entry.target, title: entry.title)
         }
     }
 
@@ -117,10 +117,11 @@ extension AppStore {
         Task { [weak self] in await self?.inboxActions?.reviewPending(entries) }
     }
 
-    public func markCurrentDocumentReviewed() {
-        guard let id = currentDocumentID, let revision = currentDocumentRevision else { return }
+    public func markCurrentDocumentReviewed(_ displayed: ReviewDocumentState? = nil) {
+        guard let state = displayed ?? currentDocumentReviewState, let id = currentDocumentID,
+              state.id == id, state.currentRevision == currentDocumentRevision else { return }
         Task { [weak self] in
-            await self?.inboxActions?.apply(.review, id: id, revision: revision, title: id.fileName)
+            await self?.inboxActions?.apply(.review, id: id, target: state.inboxTarget, title: id.fileName)
         }
     }
 

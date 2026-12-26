@@ -38,7 +38,7 @@ final class ReviewInboxController {
 
     var readerReviewReceipt: ReviewInboxRowItem? {
         guard let receipt = reviewedReceipt, receipt.documentID == selection.documentID,
-              receipt.revisionState.currentRevisionID == selection.revision else { return nil }
+              receipt.target.revision == selection.revision else { return nil }
         return receipt
     }
 
@@ -56,7 +56,7 @@ final class ReviewInboxController {
 
     var currentSubmission: ReviewInboxRowItem? {
         guard let id = selection.documentID, selection.loadedID == id, let rev = selection.revision else { return nil }
-        return entries.first { $0.documentID == id && $0.revisionState.currentRevisionID == rev }
+        return entries.first { $0.documentID == id && $0.target.revision == rev }
     }
 
     func invalidate(libraryID: UUID) {
@@ -108,7 +108,7 @@ final class ReviewInboxController {
         guard case .applied(let state) = result else { return }
         inboxAnnouncementTask?.cancel()
         guard let entry = entries.first(where: {
-            $0.documentID == state.id && $0.revisionState.currentRevisionID == state.currentRevision
+            $0.documentID == state.id && $0.target == state.inboxTarget
         }) else { return }
         if state.status == .reviewed, entry.isReviewed {
             reviewedReceipt = entry

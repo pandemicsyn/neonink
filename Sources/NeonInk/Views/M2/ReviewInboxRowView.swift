@@ -436,7 +436,7 @@ struct ReviewInboxRowView: View {
                 .accessibilityHidden(true)
 
         case (.unread, .reviewed):
-            Image(systemName: entry.revisionState.hasUpdatedSinceLastRead ? "checkmark.circle.fill" : "checkmark.circle")
+            Image(systemName: entry.hasChangesSinceLastRead ? "checkmark.circle.fill" : "checkmark.circle")
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(colors.mutedText.swiftUIColor.opacity(0.85))
                 .help(entry.statusIndicatorHelpText)

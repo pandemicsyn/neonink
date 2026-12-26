@@ -64,39 +64,6 @@ public enum ReviewSnapshotAdapter {
 
 // MARK: - Durable ReviewDocumentState -> Presentation Row Adapter
 
-/// Projection protocol satisfied by `ReviewDocumentState`, allowing presentation adapter
-/// mapping to be exercised cleanly without coupling tests to `ReviewDocumentState.init`
-/// parameter order.
-public protocol ReviewInboxDocumentSource: Sendable {
-    var id: DocumentID { get }
-    var title: String { get }
-    var format: DocumentFormat { get }
-    var presence: ReviewDocumentPresence { get }
-    var inboxReason: ReviewInboxReason? { get }
-    var currentRevision: String { get }
-    var revisionGeneration: UInt64 { get }
-    var lastReadRevision: String? { get }
-    var lastReadAt: Date? { get }
-    var lastReviewedRevision: String? { get }
-    var lastReviewedAt: Date? { get }
-    var lastReviewRequestedRevision: String? { get }
-    var lastReviewRequestedAt: Date? { get }
-    var firstSeenAt: Date { get }
-    var lastChangedAt: Date? { get }
-    var renamedFrom: DocumentID? { get }
-    var isCurrentRevisionRead: Bool { get }
-    var isCurrentRevisionReviewed: Bool { get }
-    var isCurrentRevisionReviewRequested: Bool { get }
-    var hasChangesSinceLastRead: Bool { get }
-    var canDiffSinceLastRead: Bool { get }
-    var status: ReviewRevisionStatus { get }
-    var submissionMetadata: ReviewSubmissionMetadata? { get }
-    var isModifiedSinceSubmission: Bool { get }
-    var isAutomaticSubmission: Bool { get }
-}
-
-extension ReviewDocumentState: ReviewInboxDocumentSource {}
-
 /// Maps durable `ReviewDocumentState` records from `ReviewInboxStore` into themed
 /// `ReviewInboxRowItem` presentation models while keeping per-revision reading and
 /// Inbox review strictly independent.
@@ -107,14 +74,6 @@ public enum ReviewInboxPresentationAdapter {
     /// Rows are ordered newest-first, preferring submission timestamps (`lastReviewRequestedAt`).
     public static func makeRowItems(
         from states: [ReviewDocumentState],
-        libraryNamesByID: [UUID: String]
-    ) -> [ReviewInboxRowItem] {
-        makeRowItems(fromSources: states, libraryNamesByID: libraryNamesByID)
-    }
-
-    /// Generic source overload used by `makeRowItems(from:libraryNamesByID:)` and unit tests.
-    public static func makeRowItems(
-        fromSources states: [some ReviewInboxDocumentSource],
         libraryNamesByID: [UUID: String]
     ) -> [ReviewInboxRowItem] {
         let inboxStates = states.filter { state in
@@ -149,13 +108,12 @@ public enum ReviewInboxPresentationAdapter {
         }
     }
 
-    /// Maps a single `ReviewInboxDocumentSource` into a `ReviewInboxRowItem`.
+    /// Maps a single `ReviewDocumentState` into a `ReviewInboxRowItem`.
     public static func makeRowItem(
-        fromSource state: some ReviewInboxDocumentSource,
+        fromSource state: ReviewDocumentState,
         libraryName: String,
         isDuplicateFileName: Bool = false
     ) -> ReviewInboxRowItem {
-        let revisionState = makeRevisionState(fromSource: state)
         let changeKind = makeChangeKind(from: state)
         let metadata = state.submissionMetadata
         let submittedTitle = metadata?.title
@@ -169,14 +127,16 @@ public enum ReviewInboxPresentationAdapter {
         let effectiveTimestamp = submissionTimestamp ?? state.lastChangedAt ?? state.firstSeenAt
 
         return ReviewInboxRowItem(
-            id: "\(state.id.libraryID.uuidString)::\(state.id.relativePath)::\(state.currentRevision)::\(state.revisionGeneration)",
             documentID: state.id,
             title: displayTitle,
             fileName: state.id.fileName,
             relativePath: state.id.relativePath,
             libraryName: libraryName,
             format: state.format,
-            revisionState: revisionState,
+            target: state.inboxTarget,
+            readState: state.isCurrentRevisionRead ? .read : .unread,
+            reviewState: state.status == .reviewed ? .reviewed : .needsReview,
+            hasChangesSinceLastRead: state.hasChangesSinceLastRead,
             changeKind: changeKind,
             revisionLabel: shortRevisionLabel(state.currentRevision),
             changeSummary: makeChangeSummary(from: state),
@@ -195,43 +155,13 @@ public enum ReviewInboxPresentationAdapter {
         )
     }
 
-    public static func makeRevisionState(fromSource state: some ReviewInboxDocumentSource) -> ReviewInboxRevisionState {
-        // Guard against content-revert cases where `lastReadRevision == currentRevision`
-        // across different `revisionGeneration` values: `isCurrentRevisionRead` is authoritative
-        // for read state, while `state.status == .reviewed` is authoritative for Inbox review
-        // state so later unsent personal edits on disk never falsely reopen a reviewed submission.
-        let effectiveLastReadID: String? = {
-            if state.isCurrentRevisionRead {
-                return state.currentRevision
-            }
-            guard let prior = state.lastReadRevision else { return nil }
-            return prior == state.currentRevision ? "\(prior)#prior-read" : prior
-        }()
-
-        let effectiveLastReviewedID: String? = {
-            if state.status == .reviewed {
-                return state.currentRevision
-            }
-            guard let prior = state.lastReviewedRevision else { return nil }
-            return prior == state.currentRevision ? "\(prior)#prior-review" : prior
-        }()
-
-        return ReviewInboxRevisionState(
-            currentRevisionID: state.currentRevision,
-            lastReadRevisionID: effectiveLastReadID,
-            lastReviewedRevisionID: effectiveLastReviewedID,
-            lastReadAt: state.lastReadAt,
-            lastReviewedAt: state.lastReviewedAt
-        )
-    }
-
     public static func shortRevisionLabel(_ revision: String) -> String {
         let trimmed = revision.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count > 7 else { return trimmed }
         return String(trimmed.prefix(7))
     }
 
-    private static func makeChangeKind(from state: some ReviewInboxDocumentSource) -> ReviewInboxChangeKind {
+    private static func makeChangeKind(from state: ReviewDocumentState) -> ReviewInboxChangeKind {
         if state.presence == .deleted {
             return .deleted
         }
@@ -250,7 +180,7 @@ public enum ReviewInboxPresentationAdapter {
         }
     }
 
-    private static func makeChangeSummary(from state: some ReviewInboxDocumentSource) -> String? {
+    private static func makeChangeSummary(from state: ReviewDocumentState) -> String? {
         let baseSummary: String?
         if let renamedFrom = state.renamedFrom, renamedFrom.relativePath != state.id.relativePath {
             if state.inboxReason == .changed {

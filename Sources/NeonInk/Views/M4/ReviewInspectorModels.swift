@@ -221,6 +221,7 @@ public struct ReviewVersionSummary: Equatable, Hashable, Sendable {
     public let canApproveCurrentRevision: Bool
     public let readingStatus: ReviewReadingStatus
     public let inboxReviewStatus: ReviewInboxStatus
+    public let submittedGeneration: UInt64?
     public let canMarkRead: Bool
     public let canMarkInboxReviewed: Bool
     public let canReopenInboxReview: Bool
@@ -234,6 +235,7 @@ public struct ReviewVersionSummary: Equatable, Hashable, Sendable {
         canApproveCurrentRevision: Bool = true,
         readingStatus: ReviewReadingStatus = .untracked,
         inboxReviewStatus: ReviewInboxStatus = .untracked,
+        submittedGeneration: UInt64? = nil,
         canMarkRead: Bool = false,
         canMarkInboxReviewed: Bool = false,
         canReopenInboxReview: Bool = false
@@ -246,6 +248,7 @@ public struct ReviewVersionSummary: Equatable, Hashable, Sendable {
         self.canApproveCurrentRevision = canApproveCurrentRevision
         self.readingStatus = readingStatus
         self.inboxReviewStatus = inboxReviewStatus
+        self.submittedGeneration = submittedGeneration
         self.canMarkRead = canMarkRead
         self.canMarkInboxReviewed = canMarkInboxReviewed
         self.canReopenInboxReview = canReopenInboxReview
@@ -826,8 +829,8 @@ public enum ReviewInspectorAction: Equatable, Hashable, Sendable {
     case revokeApproval(operationID: UUID, documentID: String, revision: ReviewRevisionToken)
 
     case markRevisionRead(operationID: UUID, documentID: String, revision: ReviewRevisionToken)
-    case markInboxReviewed(operationID: UUID, documentID: String, revision: ReviewRevisionToken)
-    case reopenInboxReview(operationID: UUID, documentID: String, revision: ReviewRevisionToken)
+    case markInboxReviewed(operationID: UUID, documentID: String, revision: ReviewRevisionToken, submittedGeneration: UInt64?)
+    case reopenInboxReview(operationID: UUID, documentID: String, revision: ReviewRevisionToken, submittedGeneration: UInt64?)
 
     case createAnnotation(ReviewCreateAnnotationRequest)
     case editPrivateNote(ReviewEditPrivateNoteRequest)

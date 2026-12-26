@@ -114,7 +114,7 @@ public enum ReviewInboxReason: String, Codable, Equatable, Hashable, Sendable {
 ///   submitted revision:
 ///   - A pending submission stays `.unread` or `.readPendingReview` (based on `isCurrentRevisionRead`)
 ///     with `isModifiedSinceSubmission == true` and `isCurrentRevisionReviewRequested == false`.
-///   - Deliberately clearing it via `markReviewed(documentID:expectedRevision:)` marks the
+///   - Deliberately clearing it via `markReviewed(documentID:expected:)` marks the
 ///     *submitted* revision reviewed (`status == .reviewed`, `!isPendingInInbox`,
 ///     `lastReviewedRevision == submittedRevision`) while leaving `isCurrentRevisionReviewed == false`
 ///     so newer unreviewed bytes are never misrepresented as reviewed.
@@ -276,6 +276,20 @@ public struct RetainedReadSource: Equatable, Hashable, Sendable {
 
 // MARK: - Document State & Queries
 
+/// Identity of the file and submission displayed when an Inbox decision was made.
+/// Metadata enrichment preserves the submitted generation.
+public struct ReviewInboxTarget: Hashable, Sendable {
+    public let revision: String
+    public let revisionGeneration: UInt64
+    public let submittedGeneration: UInt64?
+
+    public init(revision: String, revisionGeneration: UInt64, submittedGeneration: UInt64?) {
+        self.revision = revision
+        self.revisionGeneration = revisionGeneration
+        self.submittedGeneration = submittedGeneration
+    }
+}
+
 public struct ReviewDocumentState: Identifiable, Equatable, Hashable, Sendable {
     public let id: DocumentID
     public let title: String
@@ -291,6 +305,11 @@ public struct ReviewDocumentState: Identifiable, Equatable, Hashable, Sendable {
     public let previousRevision: String?
     public let baselineRevision: String?
     public let revisionGeneration: UInt64
+
+    public let submittedGeneration: UInt64?
+    public var inboxTarget: ReviewInboxTarget {
+        .init(revision: currentRevision, revisionGeneration: revisionGeneration, submittedGeneration: submittedGeneration)
+    }
 
     public let lastReadRevision: String?
     public let lastReadAt: Date?
@@ -378,6 +397,7 @@ public struct ReviewDocumentState: Identifiable, Equatable, Hashable, Sendable {
         lastReviewedAt: Date?,
         lastReviewRequestedRevision: String? = nil,
         lastReviewRequestedAt: Date? = nil,
+        submittedGeneration: UInt64? = nil,
         firstSeenAt: Date,
         lastSeenAt: Date,
         lastChangedAt: Date?,
@@ -414,6 +434,7 @@ public struct ReviewDocumentState: Identifiable, Equatable, Hashable, Sendable {
         self.lastReviewedAt = lastReviewedAt
         self.lastReviewRequestedRevision = lastReviewRequestedRevision
         self.lastReviewRequestedAt = lastReviewRequestedAt
+        self.submittedGeneration = submittedGeneration
         self.firstSeenAt = firstSeenAt
         self.lastSeenAt = lastSeenAt
         self.lastChangedAt = lastChangedAt
