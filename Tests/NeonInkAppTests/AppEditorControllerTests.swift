@@ -2044,6 +2044,54 @@ final class AppEditorControllerTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), original)
     }
 
+    func testReturningToReaderUsesCurrentDraftBaseAfterConflictAndDiscard() async throws {
+        let workspace = try makeTempDirectory(prefix: "ReaderDraftBase")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let support = workspace.appendingPathComponent("Support")
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        _ = try writeUTF8("Original", to: "plan.md", in: root)
+        _ = try writeUTF8("Other", to: "other.md", in: root)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let (store, _, _) = try makeStore(appSupportDir: support, libraries: [library])
+        let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        let editor = store.sourceEditor
+        await openAndLoad(id, in: store)
+        editor.beginEditing()
+        let opened = await waitUntil { editor.isEditing }
+        XCTAssertTrue(opened)
+        editor.text = "First draft"
+        _ = try writeUTF8("External change", to: "plan.md", in: root)
+        store.reloadCurrentDocumentPreservingAnchor(for: id, expectedRevision: nil)
+        await flushDocumentWork(store)
+        let conflicted = await waitUntil { editor.paneState?.conflict != nil }
+        XCTAssertTrue(conflicted)
+        // Undo to the original text still needs recovery against the newer disk version.
+        editor.text = "Original"
+        XCTAssertFalse(editor.session.hasUnsavedChanges)
+        XCTAssertTrue(editor.session.hasActiveConflict)
+        editor.returnToReader()
+        let returned = await waitUntil { !editor.isEditing && editor.hasRecoverableDraft }
+        XCTAssertTrue(returned)
+        XCTAssertTrue(editor.draftAndDiskDiverged)
+
+        await openAndLoad(.init(libraryID: library.id, relativePath: "other.md"), in: store)
+        await openAndLoad(id, in: store)
+        await editor.waitForDraftProbe()
+        XCTAssertTrue(editor.draftAndDiskDiverged)
+        editor.beginEditing()
+        let reopened = await waitUntil { editor.isEditing && editor.paneState?.draftRecovery != nil }
+        XCTAssertTrue(reopened)
+        editor.paneActions.onDiscardDraft?()
+        let discarded = await waitUntil { editor.paneState?.draftRecovery == nil }
+        XCTAssertTrue(discarded)
+        editor.text = "Replacement draft"
+        editor.returnToReader()
+        let replaced = await waitUntil { !editor.isEditing && editor.hasRecoverableDraft }
+        XCTAssertTrue(replaced)
+        XCTAssertFalse(editor.draftAndDiskDiverged)
+    }
+
     func testRecoveryOpensDiffInOneStepAndLeavesBothVersionsIntact() async throws {
         let workspace = try makeTempDirectory(prefix: "CompareDraft")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -2082,6 +2130,14 @@ final class AppEditorControllerTests: XCTestCase {
         let closed = await waitUntil { !editor.isEditing && editor.hasRecoverableDraft }
         XCTAssertTrue(closed)
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), disk)
+
+        let renamed = DocumentID(libraryID: library.id, relativePath: "renamed.md")
+        try FileManager.default.moveItem(at: url, to: root.appendingPathComponent(renamed.relativePath))
+        store.currentDocumentID = renamed
+        store.loadedDocument = try DocumentLoader.load(documentID: renamed, in: library)
+        let relocated = await editor.reconcileExternalRenames([id: renamed], forLibraryID: library.id)
+        XCTAssertTrue(relocated)
+        XCTAssertTrue(editor.draftAndDiskDiverged)
     }
 
     func testExternalEditConflictRequiresExplicitReviewAndSupportsBothChoices() async throws {

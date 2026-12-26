@@ -152,7 +152,9 @@ public struct ReviewInspectorView: View {
             }
 
             if let failure = activeFailure,
-               shouldShowTopLevelBanner(for: failure, document: document, bucket: bucket) {
+               ReviewInspectorPresentation.shouldShowTopLevelBanner(
+                   for: failure, partition: partition, showResolvedThreads: showResolvedThreads, bucket: bucket
+               ) {
                 ReviewInlineBanner(
                     systemImage: "exclamationmark.circle.fill",
                     message: failure.message,
@@ -1044,23 +1046,6 @@ public struct ReviewInspectorView: View {
         Rectangle()
             .fill(colors.border.swiftUIColor.opacity(0.7))
             .frame(height: 1)
-    }
-
-    private func shouldShowTopLevelBanner(
-        for failure: ReviewInspectorFailure,
-        document: ReviewDocumentContext,
-        bucket: ReviewDocumentDraftBucket
-    ) -> Bool {
-        switch failure.scope {
-        case .general, .version:
-            return true
-        case .composer:
-            return !bucket.composer.isExpanded
-        case .privateNote(let noteID):
-            return !document.items.contains { $0.id == ReviewAnnotationTarget(id: noteID, kind: .privateNote) }
-        case .sharedThread(let threadID):
-            return !document.items.contains { $0.id == ReviewAnnotationTarget(id: threadID, kind: .sharedComment) }
-        }
     }
 
     private func handleEscapeKey() -> KeyPress.Result {

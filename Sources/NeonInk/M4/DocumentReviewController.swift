@@ -94,6 +94,7 @@ public final class DocumentReviewController {
     @ObservationIgnored private var lastAppliedHighlightPassageGeneration: UInt64?
 
     @ObservationIgnored private var inFlightOperationIDs: Set<UUID> = []
+    @ObservationIgnored private var pendingAnnotationWrites: Set<UUID> = []
     @ObservationIgnored private var completedOperationOrder: [UUID] = []
     @ObservationIgnored private var completedOperationIDs: Set<UUID> = []
     @ObservationIgnored private var commentBaselineWarning: String?
@@ -857,7 +858,9 @@ public final class DocumentReviewController {
         lastAppliedHighlights = []
         lastAppliedHighlightPassageGeneration = nil
 
-        inFlightOperationIDs.removeAll()
+        // An annotation write may already have committed. Keep its composer locked
+        // until the write reports success or unwinds after cancellation.
+        inFlightOperationIDs.formIntersection(pendingAnnotationWrites)
         activeFailure = nil
         clearTrackedSelections()
 
@@ -1433,6 +1436,11 @@ public final class DocumentReviewController {
             )
             await refresh(forceLiveDiskVerification: true)
             return
+        }
+        pendingAnnotationWrites.insert(request.operationID)
+        defer {
+            pendingAnnotationWrites.remove(request.operationID)
+            if inFlightOperationIDs.remove(request.operationID) != nil { publish() }
         }
         do {
             let createdTarget = try await store.annotations.create(

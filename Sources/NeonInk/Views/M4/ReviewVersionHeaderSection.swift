@@ -57,7 +57,9 @@ struct ReviewVersionHeaderSection: View {
     }
 
     private var hasBaselineMenuChoices: Bool {
-        !document.version.baselineOptions.isEmpty || canAdvanceBaseline
+        ReviewInspectorPresentation.hasBaselineMenuChoices(
+            document: document, canAdvanceBaseline: canAdvanceBaseline, canCompareLastRead: compareLastRead != nil
+        )
     }
 
     var body: some View {

@@ -201,6 +201,43 @@ final class ReviewInspectorTests: XCTestCase {
 
     // MARK: - Draft Preservation Across Failure & Completion
 
+    func testDocumentSwitchReleasesCancelledSubmissionAndPreservesComposer() {
+        let doc = makeDocument()
+        let selection = makeSelection()
+        let state = ReviewInspectorState(document: doc, currentSelection: selection)
+        var store = ReviewInspectorDraftStore()
+        store.openComposer(for: doc.documentID, selection: selection, audience: .sharedComment)
+        store.updateComposerBody("Keep this question", for: doc.documentID)
+        let id = UUID()
+        XCTAssertNotNil(store.prepareCreateAnnotationAction(state: state, operationID: id))
+        store.reconcile(with: ReviewInspectorState(document: doc, operations: .init(inFlightOperationIDs: [id])))
+        XCTAssertEqual(store.bucket(for: doc.documentID).composer.pendingOperationID, id)
+
+        store.handleDocumentChange(from: doc.documentID, to: "doc-b")
+        store.reconcile(with: ReviewInspectorState(document: makeDocument(id: "doc-b")))
+        store.reconcile(with: state)
+        let draft = store.bucket(for: doc.documentID).composer
+        XCTAssertNil(draft.pendingOperationID)
+        XCTAssertEqual(draft.body, "Keep this question")
+        XCTAssertEqual(draft.audience, .sharedComment)
+        XCTAssertEqual(draft.capturedSelection, selection)
+        store.cancelComposer(for: doc.documentID)
+        store.resumeComposer(for: doc.documentID)
+        XCTAssertTrue(store.canSubmitComposer(state: state))
+        store.discardComposer(for: doc.documentID)
+        XCTAssertFalse(store.bucket(for: doc.documentID).composer.hasUnsentText)
+    }
+
+    func testLastReadAloneProvidesComparisonMenu() {
+        let doc = makeDocument()
+        XCTAssertFalse(ReviewInspectorPresentation.hasBaselineMenuChoices(
+            document: doc, canAdvanceBaseline: false, canCompareLastRead: false
+        ))
+        XCTAssertTrue(ReviewInspectorPresentation.hasBaselineMenuChoices(
+            document: doc, canAdvanceBaseline: false, canCompareLastRead: true
+        ))
+    }
+
     func testFailedComposerSubmissionPreservesDraftAndAudienceUntilSuccess() {
         let doc = makeDocument()
         let selection = makeSelection()
@@ -796,6 +833,19 @@ final class ReviewInspectorTests: XCTestCase {
         let attentionPartition = ReviewInspectorPresentation.partition(document: doc, filter: .needsAttention)
         XCTAssertEqual(attentionPartition.activeItems.map(\.id), [privateNote.target, resolvedThread.target])
         XCTAssertTrue(attentionPartition.resolvedThreads.isEmpty)
+
+        func showsBanner(_ scope: ReviewInspectorErrorScope, in partition: ReviewInspectorPartition, expanded: Bool = false) -> Bool {
+            ReviewInspectorPresentation.shouldShowTopLevelBanner(
+                for: ReviewInspectorFailure(scope: scope, message: "Failed"),
+                partition: partition, showResolvedThreads: expanded, bucket: ReviewDocumentDraftBucket()
+            )
+        }
+        XCTAssertTrue(showsBanner(.privateNote(privateNote.id), in: sharedPartition))
+        XCTAssertFalse(showsBanner(.privateNote(privateNote.id), in: allPartition))
+        XCTAssertTrue(showsBanner(.sharedThread(openThread.id), in: privatePartition))
+        XCTAssertTrue(showsBanner(.sharedThread(resolvedThread.id), in: sharedPartition))
+        XCTAssertFalse(showsBanner(.sharedThread(resolvedThread.id), in: sharedPartition, expanded: true))
+        XCTAssertFalse(showsBanner(.sharedThread(resolvedThread.id), in: attentionPartition))
 
         // When no anchors need attention, attention filter falls back cleanly to `.all`.
         let cleanDoc = makeDocument(items: [.sharedThread(openThread)])

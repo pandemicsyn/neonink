@@ -86,6 +86,11 @@ public final class MarkdownEditorSession {
         draftRecovery != nil
     }
 
+    package var recoverableDraftBaseRevision: String? {
+        guard case .valid(let draft, _, _, _) = pendingRecoverableDraft else { return nil }
+        return draft.baseRevision
+    }
+
     public var hasActiveConflict: Bool {
         conflict != nil
     }
@@ -2917,8 +2922,7 @@ public final class MarkdownEditorSession {
     }
 
     private static func clampSelection(_ selection: EditorSelection, in text: String) -> EditorSelection {
-        let safe = UTF16TextUtilities.safeRange(selection.nsRange, in: text as NSString)
-        return EditorSelection(location: safe.location, length: safe.length)
+        selection.clamped(to: text)
     }
 
     // MARK: - Draft persistence

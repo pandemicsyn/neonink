@@ -44,6 +44,30 @@ public struct ReviewInspectorPartition: Equatable, Sendable {
 
 /// Pure presentation helpers for filtering, quote truncation, and version-header capabilities.
 public enum ReviewInspectorPresentation {
+    static func shouldShowTopLevelBanner(
+        for failure: ReviewInspectorFailure,
+        partition: ReviewInspectorPartition,
+        showResolvedThreads: Bool,
+        bucket: ReviewDocumentDraftBucket
+    ) -> Bool {
+        switch failure.scope {
+        case .general, .version:
+            return true
+        case .composer:
+            return !bucket.composer.isExpanded
+        case .privateNote(let noteID):
+            return !partition.activeItems.contains { $0.id == ReviewAnnotationTarget(id: noteID, kind: .privateNote) }
+        case .sharedThread(let threadID):
+            let target = ReviewAnnotationTarget(id: threadID, kind: .sharedComment)
+            return !partition.activeItems.contains { $0.id == target }
+                && !(showResolvedThreads && partition.resolvedThreads.contains { $0.target == target })
+        }
+    }
+
+    static func hasBaselineMenuChoices(document: ReviewDocumentContext, canAdvanceBaseline: Bool, canCompareLastRead: Bool) -> Bool {
+        canCompareLastRead || !document.version.baselineOptions.isEmpty || canAdvanceBaseline
+    }
+
     public static func effectiveFilter(
         _ requested: ReviewInspectorFilter,
         for document: ReviewDocumentContext
@@ -1186,7 +1210,8 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
             if let opID = current.composer.pendingOperationID {
                 if completed.contains(opID) {
                     current.composer = ReviewComposerDraft()
-                } else if failedOpID == opID {
+                } else if !state.operations.isInFlight(opID) {
+                    // Switching documents can cancel a submission without publishing a failure.
                     current.composer.pendingOperationID = nil
                 }
             }

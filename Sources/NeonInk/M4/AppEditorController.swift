@@ -149,7 +149,7 @@ public final class AppEditorController {
             }
             return (session.draftRecovery?.canRecover == true) || activeUnpersistedDocumentID == currentDocID
         }
-        return readerRecoverableDraftDocumentID == currentDocID
+        return readerDraft?.id == currentDocID
     }
 
     /// LF-normalized Markdown source text bound directly to `EditorPane`.
@@ -286,13 +286,15 @@ public final class AppEditorController {
         case identityRefresh
     }
 
-    private var readerRecoverableDraftDocumentID: DocumentID?
-    private var probedDraftBase: (id: DocumentID, revision: String)?
+    private var readerDraft: (id: DocumentID, revision: String)?
 
     var draftAndDiskDiverged: Bool {
         guard hasRecoverableDraft, let current = store?.loadedDocument else { return false }
-        if session.isOpen, session.documentID == current.id, session.hasActiveConflict { return true }
-        return probedDraftBase?.id == current.id && probedDraftBase?.revision != current.contentRevision
+        if session.isOpen, session.documentID == current.id {
+            if session.hasActiveConflict { return true }
+            if let base = session.recoverableDraftBaseRevision { return base != current.contentRevision }
+        }
+        return readerDraft?.id == current.id && readerDraft?.revision != current.contentRevision
     }
 
     private var pendingCloseCount: Int = 0
@@ -366,7 +368,7 @@ public final class AppEditorController {
         recoveryMode = nil
         readingPosition.attach(nil)
         draftProbeTask.cancel()
-        readerRecoverableDraftDocumentID = nil
+        readerDraft = nil
         if pendingReaderJump != nil {
             pendingReaderJump = nil
             store?.passageSelection.cancelPendingParagraphJump()
@@ -409,7 +411,7 @@ public final class AppEditorController {
               let loaded = store.loadedDocument,
               loaded.id == currentDocID else {
             draftProbeTask.cancel()
-            readerRecoverableDraftDocumentID = nil
+            readerDraft = nil
             if !isPreservingFailedOrPendingClose,
                isEditing || session.isOpen || openingDocumentID != nil {
                 closeEditorPreservingDraft(cancelReturnTask: true)
@@ -460,8 +462,8 @@ public final class AppEditorController {
             let retainingUnpersisted = !isEditing && activeUnpersistedDocumentID == activeEditingID
 
             guard let liveLibrary = store.library(for: libraryID) else {
-                if readerRecoverableDraftDocumentID?.libraryID == libraryID {
-                    readerRecoverableDraftDocumentID = nil
+                if readerDraft?.id.libraryID == libraryID {
+                    readerDraft = nil
                 }
                 if !retainingUnpersisted {
                     closeEditorPreservingDraft(cancelReturnTask: true)
@@ -470,8 +472,8 @@ public final class AppEditorController {
             }
 
             if store.offlineLibraryIDs.contains(libraryID) {
-                if readerRecoverableDraftDocumentID?.libraryID == libraryID {
-                    readerRecoverableDraftDocumentID = nil
+                if readerDraft?.id.libraryID == libraryID {
+                    readerDraft = nil
                 }
                 if isEditing, session.documentID == activeEditingID {
                     scheduleOfflineFlushAndRefresh(for: activeEditingID)
@@ -487,8 +489,8 @@ public final class AppEditorController {
                 isDirectory: false
             ) {
                 let hadUnsaved = session.hasUnsavedChanges
-                if readerRecoverableDraftDocumentID == activeEditingID {
-                    readerRecoverableDraftDocumentID = nil
+                if readerDraft?.id == activeEditingID {
+                    readerDraft = nil
                 }
                 if !retainingUnpersisted {
                     let closedBanner = hadUnsaved
@@ -538,10 +540,10 @@ public final class AppEditorController {
                 probeRecoverableDraftForReader(document: loaded)
             } else {
                 draftProbeTask.cancel()
-                readerRecoverableDraftDocumentID = nil
+                readerDraft = nil
             }
-        } else if readerRecoverableDraftDocumentID?.libraryID == libraryID {
-            readerRecoverableDraftDocumentID = nil
+        } else if readerDraft?.id.libraryID == libraryID {
+            readerDraft = nil
         }
     }
 
@@ -809,7 +811,7 @@ public final class AppEditorController {
                 controller.activeLibraryRootPath = library.rootPath
                 controller.activeDocumentFilesystemIdentity = openedIdentity
                 controller.suppressedFallbackRename = nil
-                controller.readerRecoverableDraftDocumentID = nil
+                controller.readerDraft = nil
                 controller.isEditing = true
                 if liveStore.find.isPresented { liveStore.find.close() }
                 if recoverForComparison {
@@ -888,8 +890,8 @@ public final class AppEditorController {
             title.revision = completion.writeResult.revision
         }
         if !completion.hasRemainingUnsavedChanges {
-            if readerRecoverableDraftDocumentID == completion.documentID {
-                readerRecoverableDraftDocumentID = nil
+            if readerDraft?.id == completion.documentID {
+                readerDraft = nil
             }
             if unpersistedBufferDocumentID == completion.documentID {
                 clearUnpersistedBufferTracking()
@@ -919,7 +921,8 @@ public final class AppEditorController {
 
     private func handleReturnToReaderRequest(_ request: MarkdownEditorReturnToReaderRequest) {
         // Keep the editor open with the writer's text intact if durable draft persistence failed.
-        if request.hasUnsavedChanges && !request.draftFlushed {
+        let hasActiveDraft = request.hasUnsavedChanges || session.hasActiveConflict
+        if hasActiveDraft && !request.draftFlushed {
             return
         }
 
@@ -946,11 +949,9 @@ public final class AppEditorController {
         let expectedDocumentURL = (store.loadedDocument?.id == request.documentID)
             ? store.loadedDocument?.fileURL
             : nil
-        let keepRecoverableIndicator = request.hasUnsavedChanges
-            || (session.draftRecovery?.canRecover == true)
-
+        let draftBase = hasActiveDraft ? session.baseRevision : session.recoverableDraftBaseRevision
+        readerDraft = draftBase.map { (request.documentID, $0) }
         closeEditorPreservingDraft(cancelReturnTask: false)
-        readerRecoverableDraftDocumentID = keepRecoverableIndicator ? request.documentID : nil
 
         if store.showSourceView, store.loadedDocument?.canRenderRichMarkdown == true {
             _ = store.setShowSourceView(false)
@@ -1093,7 +1094,7 @@ public final class AppEditorController {
         startDraftAction(requiresIdleSave: true) { controller, myGeneration in
             let applied = await controller.session.useDiskVersion()
             if applied, controller.controllerGeneration == myGeneration {
-                controller.readerRecoverableDraftDocumentID = nil
+                controller.readerDraft = nil
                 if controller.unpersistedBufferDocumentID == controller.session.documentID {
                     controller.clearUnpersistedBufferTracking()
                 }
@@ -1129,7 +1130,7 @@ public final class AppEditorController {
         startDraftAction(requiresIdleSave: false) { controller, myGeneration in
             let outcome = await controller.session.discardDraft()
             if case .discarded = outcome, controller.controllerGeneration == myGeneration {
-                controller.readerRecoverableDraftDocumentID = nil
+                controller.readerDraft = nil
             }
         }
     }
@@ -1189,7 +1190,7 @@ public final class AppEditorController {
             activeDocumentFilesystemIdentity = nil
         }
         suppressedFallbackRename = nil
-        readerRecoverableDraftDocumentID = nil
+        readerDraft = nil
         isEditing = true
         if notifyBanner {
             let detail = unpersistedBufferErrorMessage ?? failureDetail(for: documentID)
@@ -1596,22 +1597,22 @@ public final class AppEditorController {
         outcomes: [DocumentID: EditorDraftRelocateOutcome]?,
         in store: AppStore
     ) {
-        guard let currentIndicator = readerRecoverableDraftDocumentID else { return }
+        guard let currentIndicator = readerDraft?.id else { return }
         if let newID = renames[currentIndicator] {
             if let outcomes {
                 if case .relocated = outcomes[currentIndicator],
                    store.currentDocumentID == newID {
-                    readerRecoverableDraftDocumentID = newID
+                    readerDraft?.id = newID
                 } else {
-                    readerRecoverableDraftDocumentID = nil
+                    readerDraft = nil
                 }
             } else if store.currentDocumentID == newID {
-                readerRecoverableDraftDocumentID = newID
+                readerDraft?.id = newID
             } else {
-                readerRecoverableDraftDocumentID = nil
+                readerDraft = nil
             }
         } else if store.currentDocumentID != currentIndicator {
-            readerRecoverableDraftDocumentID = nil
+            readerDraft = nil
         }
     }
 
@@ -1748,7 +1749,7 @@ public final class AppEditorController {
         guard let store,
               eligibleEditingTarget(in: store)?.document.id == document.id else {
             draftProbeTask.cancel()
-            readerRecoverableDraftDocumentID = nil
+            readerDraft = nil
             return
         }
 
@@ -1794,29 +1795,13 @@ public final class AppEditorController {
                 return
             }
 
-            controller.probedDraftBase = nil
             switch outcome {
-            case .found(let draft, _):
-                if draft.documentID == targetDocID {
-                    controller.readerRecoverableDraftDocumentID = targetDocID
-                    controller.probedDraftBase = (targetDocID, draft.baseRevision)
-                } else if controller.readerRecoverableDraftDocumentID == targetDocID {
-                    controller.readerRecoverableDraftDocumentID = nil
-                }
-            case .foundRenamed(let draft, _, _):
-                if draft.documentID.libraryID == targetDocID.libraryID {
-                    controller.readerRecoverableDraftDocumentID = targetDocID
-                    controller.probedDraftBase = (targetDocID, draft.baseRevision)
-                } else if controller.readerRecoverableDraftDocumentID == targetDocID {
-                    controller.readerRecoverableDraftDocumentID = nil
-                }
-            case .none, .invalidRecord:
-                // Fail closed in reader mode: storage errors and unreadable/corrupt records must
-                // not advertise a recoverable draft. Genuinely corrupt individual records remain
-                // visible and discardable when opening the document in the editor.
-                if controller.readerRecoverableDraftDocumentID == targetDocID {
-                    controller.readerRecoverableDraftDocumentID = nil
-                }
+            case .found(let draft, _) where draft.documentID == targetDocID,
+                 .foundRenamed(let draft, _, _) where draft.documentID.libraryID == targetDocID.libraryID:
+                controller.readerDraft = (targetDocID, draft.baseRevision)
+            default:
+                // Only advertise drafts that can be recovered for this document.
+                controller.readerDraft = nil
             }
         }
     }

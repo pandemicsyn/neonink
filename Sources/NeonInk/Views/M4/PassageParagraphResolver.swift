@@ -1,4 +1,5 @@
 import Foundation
+import MarkdownKit
 import NeonInkCore
 import NeonInkRendering
 
@@ -402,12 +403,32 @@ public enum PassageParagraphResolver {
     /// Strips common Markdown block and inline syntax markers so edited Markdown source text
     /// matches the visible plain text produced by `MarkdownDocumentRenderer`.
     public static func stripMarkdownSyntax(_ raw: String) -> String {
+        stripMarkdownSyntax(raw, tableLines: tableLineIndices(in: raw))
+    }
+
+    /// Use the same GFM block parser as the reader. A bare pipe in prose is literal.
+    private static func tableLineIndices(in source: String) -> IndexSet {
+        guard source.contains("|"), source.contains("-"), source.contains(where: \.isNewline),
+              case .parsed(let document, _) = MarkdownParser().parseOutcome(source) else { return [] }
+        var result = IndexSet()
+        func visit(_ node: MarkdownNode) {
+            if node is TableNode, let range = node.range {
+                result.insert(integersIn: (range.lowerBound.line - 1)..<range.upperBound.line)
+            } else {
+                for child in node.children { visit(child) }
+            }
+        }
+        visit(document)
+        return result
+    }
+
+    private static func stripMarkdownSyntax(_ raw: String, tableLines: IndexSet) -> String {
         guard !raw.isEmpty else { return "" }
         let lines = raw.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         var cleanedLines: [String] = []
         cleanedLines.reserveCapacity(lines.count)
 
-        for rawLine in lines {
+        for (lineIndex, rawLine) in lines.enumerated() {
             var line = String(rawLine)
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
@@ -430,7 +451,8 @@ public enum PassageParagraphResolver {
             }
 
             // Convert Markdown table pipes into spaces, skipping separator rows (| --- | --- |).
-            if trimmed.contains("|") {
+            let tableRow = tableLines.contains(lineIndex)
+            if tableRow, trimmed.contains("|") {
                 let withoutPipesAndDashes = trimmed
                     .replacingOccurrences(of: "|", with: "")
                     .replacingOccurrences(of: "-", with: "")
@@ -439,12 +461,20 @@ public enum PassageParagraphResolver {
                 if withoutPipesAndDashes.isEmpty {
                     continue
                 }
-                line = line.replacingOccurrences(of: "|", with: " ")
             }
 
             // Protect inline code spans before stripping links and emphasis so identifiers/operators survive intact.
             let (maskedLine, codeSpans, openSentinel, closeSentinel) = maskInlineCodeSpans(in: line)
-            line = replaceRegex(markdownImageRegex, in: maskedLine, template: "$1")
+            // GFM tables unescape pipes before parsing inline code. Prose code spans
+            // preserve their literal backslashes.
+            if tableRow {
+                line = maskedLine.components(separatedBy: "\\|")
+                    .map { $0.replacingOccurrences(of: "|", with: " ") }
+                    .joined(separator: "|")
+            } else {
+                line = maskedLine.replacingOccurrences(of: "\\|", with: "|")
+            }
+            line = replaceRegex(markdownImageRegex, in: line, template: "$1")
             line = replaceRegex(markdownLinkRegex, in: line, template: "$1")
             for regex in markdownInlineEmphasisRegexes {
                 line = replaceRegex(regex, in: line, template: "$1")
@@ -453,7 +483,7 @@ public enum PassageParagraphResolver {
                 for (index, span) in codeSpans.enumerated() {
                     line = line.replacingOccurrences(
                         of: "\(openSentinel)\(index)\(closeSentinel)",
-                        with: span
+                        with: tableRow ? span.replacingOccurrences(of: "\\|", with: "|") : span
                     )
                 }
             }
@@ -576,6 +606,7 @@ public enum PassageParagraphResolver {
             var isHeadingLine = false
             var lineText = ""
             var paragraphText = ""
+            var anchorLineIndex = 0
             var anchorLine: SourceLineSlice?
 
             if let initialLine = lineSlice(atUTF16Offset: safeOffset, in: nsSource) {
@@ -621,6 +652,7 @@ public enum PassageParagraphResolver {
                 var paragraphLines: [String] = []
                 paragraphLines.reserveCapacity(precedingLines.count + 1 + followingLines.count)
                 paragraphLines.append(contentsOf: precedingLines.reversed())
+                anchorLineIndex = precedingLines.count
                 paragraphLines.append(resolvedLine.text)
                 paragraphLines.append(contentsOf: followingLines)
                 paragraphText = paragraphLines.joined(separator: "\n")
@@ -653,16 +685,20 @@ public enum PassageParagraphResolver {
             }
 
             // If caller passed a non-empty selection range inside sourceText, prefer that exact text as primary query.
+            let tableLines = tableLineIndices(in: paragraphText)
+            let anchorTableLines: IndexSet = tableLines.contains(anchorLineIndex) ? [0] : []
             let selectedSnippet: String
             if rawRange.length > 0 {
                 let rawSelected = UTF16TextUtilities.safeSubstring(in: nsSource, range: rawRange)
-                selectedSnippet = stripMarkdownSyntax(rawSelected)
+                selectedSnippet = rawSelected.contains(where: \.isNewline)
+                    ? stripMarkdownSyntax(rawSelected)
+                    : stripMarkdownSyntax(rawSelected, tableLines: anchorTableLines)
             } else {
                 selectedSnippet = ""
             }
 
-            let cleanedLine = selectedSnippet.isEmpty ? stripMarkdownSyntax(lineText) : selectedSnippet
-            let cleanedParagraph = stripMarkdownSyntax(paragraphText)
+            let cleanedLine = selectedSnippet.isEmpty ? stripMarkdownSyntax(lineText, tableLines: anchorTableLines) : selectedSnippet
+            let cleanedParagraph = stripMarkdownSyntax(paragraphText, tableLines: tableLines)
             let fallbackFraction = target.fallbackScrollFraction ?? (
                 totalLength > 0 ? min(max(0, Double(safeOffset) / Double(totalLength)), 1) : 0
             )

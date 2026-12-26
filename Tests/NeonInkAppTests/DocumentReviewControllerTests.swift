@@ -1325,8 +1325,11 @@ final class DocumentReviewControllerTests: XCTestCase {
         // Deterministically switch to Doc B (which calls controller.reset()) right after startThread commits.
         let createOp = UUID()
         controller.afterCommitBeforeSessionCheckForTesting = { [weak store] opID in
-            guard opID == createOp else { return }
-            store?.openDocument(docB, recordHistory: false, userInitiated: true)
+            guard opID == createOp, let store else { return }
+            store.documentReview.reset()
+            draftStore.reconcile(with: store.documentReview.state)
+            XCTAssertEqual(draftStore.bucket(for: docAContext.documentID).composer.pendingOperationID, createOp)
+            store.openDocument(docB, recordHistory: false, userInitiated: true)
         }
 
         let createAction = try XCTUnwrap(

@@ -428,6 +428,8 @@ struct ReaderContainerView: View {
         }
         .onChange(of: store.documentReview.state.document?.documentID) { oldID, newID in
             reviewDraftSession.handleDocumentChange(from: oldID, to: newID)
+            // SwiftUI can coalesce submission and reset into a single idle operations snapshot.
+            reviewDraftSession.reconcile(with: store.documentReview.state)
         }
         .onChange(of: store.documentReview.state.operations) { _, _ in
             reviewDraftSession.reconcile(with: store.documentReview.state)
