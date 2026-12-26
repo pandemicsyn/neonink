@@ -391,11 +391,6 @@ struct ReaderContainerView: View {
                 isolatedHTMLState = .idle
             }
         }
-        .onChange(of: store.showSourceView) { _, _ in
-            if store.isFindPresented {
-                store.recomputeFindMatches()
-            }
-        }
         .task(id: isReviewPanelVisible) {
             guard isReviewPanelVisible,
                   store.loadedDocument?.id == store.currentDocumentID else {

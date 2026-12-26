@@ -155,6 +155,8 @@ final class ReaderRenderFreshnessTests: XCTestCase {
         XCTAssertTrue(obsolete.isCancelled)
         XCTAssertTrue(store.findMatches.isEmpty)
         XCTAssertTrue(store.canNavigateFind)
+        store.pendingScrollTarget = .characterOffset(24)
+        store.scrollRequestRevision += 1
         store.previousFindMatch()
         await store.findTask?.value
         await obsolete.value
@@ -202,6 +204,58 @@ final class ReaderRenderFreshnessTests: XCTestCase {
         await replaced.value
         XCTAssertTrue(replaced.isCancelled)
         XCTAssertFalse(store.canNavigateFind)
+    }
+
+    func testPendingFindAcrossPassiveReflowRespectsLatestNavigation() async throws {
+        let root = try makeTempDirectory(prefix: "ReaderFindReflow")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let docs = root.appendingPathComponent("Docs")
+        let markdown = "start needle " + String(repeating: "ordinary text ", count: 5000) + "needle"
+        try writeUTF8(markdown, to: "find.md", in: docs)
+        let library = LibraryRecord(displayName: "Docs", rootPath: docs.path)
+        let (store, _) = try makeStore(appSupportDir: root, libraries: [library])
+        _ = try await reconcileLibrary(library, into: store)
+        store.openDocument(DocumentID(libraryID: library.id, relativePath: "find.md"), recordHistory: false, userInitiated: false)
+        await flushDocumentWork(store)
+        store.openFind()
+
+        for superseded in [false, true] {
+            let gate = AsyncStream<Void>.makeStream()
+            store.runReaderFind = { search in
+                for await _ in gate.stream {}
+                return await search.backgroundMatches()
+            }
+            store.updateFindQuery("needle")
+            let pending = try XCTUnwrap(store.findTask)
+            store.pendingScrollTarget = .characterOffset(42)
+            store.scrollRequestRevision += 1
+            store.nextFindMatch()
+            store.reRenderPreservingAnchor(contentWidth: superseded ? 560 : 460)
+            if superseded {
+                store.pendingScrollTarget = .characterOffset(73)
+                store.scrollRequestRevision += 1
+            }
+            let revision = store.scrollRequestRevision
+            await store.renderTask?.value
+            XCTAssertGreaterThan(store.scrollRequestRevision, revision)
+            XCTAssertFalse(pending.isCancelled)
+            gate.continuation.finish()
+            await pending.value
+            XCTAssertEqual(store.currentFindMatchIndex, 1)
+            let last = try XCTUnwrap(store.findMatches.last)
+            XCTAssertEqual(store.pendingScrollTarget, superseded ? .characterOffset(73) : .range(last))
+        }
+
+        store.updateFindQuery("missing")
+        await store.findTask?.value
+        XCTAssertTrue(store.findMatches.isEmpty)
+        store.runReaderFind = { _ in
+            XCTFail("A passive reflow must reuse an empty result set")
+            return []
+        }
+        store.reRenderPreservingAnchor(contentWidth: 490)
+        await store.renderTask?.value
+        await store.findTask?.value
     }
 
     func testFindUsesUTF16AndNonOverlappingRanges() {

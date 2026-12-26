@@ -515,6 +515,8 @@ public final class AppStore {
     private(set) var findTask: Task<Void, Never>?
     var canNavigateFind: Bool { findTask != nil || !findMatches.isEmpty }
     @ObservationIgnored private var pendingFindSteps = 0
+    @ObservationIgnored private var findScrollRevision: Int?
+    @ObservationIgnored var runReaderFind: @Sendable (ReaderFind) async -> [NSRange] = { await $0.backgroundMatches() }
     public private(set) var findMatches: [NSRange] = []
     public private(set) var currentFindMatchIndex: Int = 0
 
@@ -3728,7 +3730,8 @@ public final class AppStore {
             }
             trace?.finish(cancelled: false)
             // Width and theme changes can preserve every offset. A resolved embed can shift them.
-            let keepFind = (!self.findMatches.isEmpty || self.findTask != nil)
+            let keepFind = !self.showSourceView
+                && (!self.findMatches.isEmpty || self.findScrollRevision != nil)
                 && self.loadedDocument.flatMap { self.currentRenderedDocument(for: $0) }?
                 .attributedString.string.utf8.elementsEqual(rendered.attributedString.string.utf8) == true
             if !self.showSourceView, !keepFind {
@@ -3794,7 +3797,11 @@ public final class AppStore {
                     let resolvedOffset = rendered.resolveCharacterOffset(for: anchor)
                     self.activeHeadingID = rendered.activeHeading(atCharacterOffset: resolvedOffset)?.id
                 }
+                // Carry an outstanding Find jump across a passive reflow only if
+                // no newer scroll has already taken precedence.
+                let preserveJump = keepFind && self.findTask != nil && self.findScrollRevision == self.scrollRequestRevision
                 self.scrollRequestRevision += 1
+                if preserveJump { self.findScrollRevision = self.scrollRequestRevision }
                 self.revealSearchDestination(in: rendered)
             }
 
@@ -4080,6 +4087,7 @@ public final class AppStore {
     public func clearFindMatches() {
         findTask?.cancel()
         findTask = nil
+        findScrollRevision = nil
         pendingFindSteps = 0
         if case .range = pendingScrollTarget { pendingScrollTarget = nil }
         guard !findMatches.isEmpty else { return }
@@ -4111,25 +4119,26 @@ public final class AppStore {
         }
 
         let search = ReaderFind(text: text, query: findQuery, caseSensitive: findCaseSensitive)
-        let scrollRevision = scrollRequestRevision
+        // Keep this revision even for a completed scan with zero results.
+        findScrollRevision = scrollRequestRevision
         if text.utf8.count < 65536 {
-            installFindMatches(search.matches(), scrollRevision: scrollRevision)
+            installFindMatches(search.matches())
             return
         }
-        findTask = Task { [weak self] in
-            let matches = await search.backgroundMatches()
+        findTask = Task { [weak self, runReaderFind] in
+            let matches = await runReaderFind(search)
             guard !Task.isCancelled, let self else { return }
             self.findTask = nil
-            self.installFindMatches(matches, scrollRevision: scrollRevision)
+            self.installFindMatches(matches)
         }
     }
 
-    private func installFindMatches(_ matches: [NSRange], scrollRevision: Int) {
+    private func installFindMatches(_ matches: [NSRange]) {
         defer { pendingFindSteps = 0 }
         guard !matches.isEmpty else { return }
         findMatches = matches
         findRevision &+= 1
-        navigateFind(by: pendingFindSteps, scroll: scrollRevision == scrollRequestRevision)
+        navigateFind(by: pendingFindSteps, scroll: findScrollRevision == scrollRequestRevision)
     }
 
     public func nextFindMatch() {
@@ -4142,6 +4151,7 @@ public final class AppStore {
 
     private func navigateFind(by steps: Int, scroll: Bool = true) {
         if findTask != nil {
+            findScrollRevision = scrollRequestRevision
             pendingFindSteps += steps
             return
         }
