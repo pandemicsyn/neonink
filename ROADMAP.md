@@ -4,6 +4,8 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 
 **The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. [1.0 beta 2](docs/releases.md) added side-by-side HTML comparison and improved reading, navigation and review. [1.0 beta 3](docs/releases.md) added [Live Preview](docs/features.md#writing), guided setup, [themed landscapes](docs/themes.md#empty-reader) and in-app release notes. [1.0 beta 4](docs/releases.md) sped up revision comparisons and tightened checks on agent access. [1.0 beta 5](docs/releases.md) brings file and folder management, Obsidian and Bear imports, nested tags, wiki links, Finder and command-line opening. [1.0 beta 6](docs/releases.md) added on-demand downloads from iCloud Drive and clearer previews for moves and renames. [1.0 beta 7](docs/releases.md) brings Favorites, faster link previews and two new read-only [agent tools](docs/mcp.md#tools).
 
+**Milestone 8 is complete in the [source build](README.md#run-from-source).** [Collect and Research](#8-research-and-save-sources) are on `main` and aren’t included in beta 7.
+
 ## 1. Read across existing libraries
 
 - [x] Build a SwiftUI Mac app with a folder sidebar, document list and selectable Markdown reader.
@@ -136,7 +138,7 @@ Select a claim in a migration plan, find the original documentation and cite it 
 ### Collect a web page as Markdown
 
 - [x] Paste a URL into Collect and extract the article directly from the original page on your Mac. Native extraction works without an account or API key.
-- [x] When [Exa](https://exa.ai/) is enabled for the destination library, use it by default for eligible public URLs. Show which service will receive the URL and let the reader choose native extraction before sending it. Fall back to native extraction if Exa is unavailable, the budget is exhausted or the content cannot be saved under Exa’s terms.
+- [x] When [Exa](https://exa.ai/) is enabled for the destination library, use it by default for eligible public URLs. Show which service will receive the URL and let the reader choose native extraction before sending it. Use **On My Mac** when Exa is unavailable or the budget runs out. Saving article text requires a separate preview directly from the site.
 - [x] Preview the result, choose a folder and tags, then save a bookmark, selected excerpts or a full article where permitted. Preserve the source URL, available author and publication date, headings, links and code blocks in ordinary Markdown.
 
 ### Find evidence for a passage
@@ -155,6 +157,8 @@ Select a claim in a migration plan, find the original documentation and cite it 
 **Exa previews and spending controls in the source build** passed `script/verify`. [Provider tests](Tests/NeonInkKitTests/ExaResearchTests.swift) use sample responses and a test key store. In a separate live check, the Swift client returned ten sources with excerpts for an aurora search and previewed a NASA page. Exa reported $0.007 for the search and $0.001 for the preview.
 
 **Research Selection in the source build** passed `script/verify`. [Inspector tests](Tests/NeonInkAppTests/ResearchInspectorTests.swift) cover query edits, cancellation and placement. Use **Copy Citation** when a passage can’t be matched safely.
+
+**Mac walkthrough.** We saved a tagged article without a key, searched from a sample note, cited NASA and undid the edit. Removing the key switched Collect back to **On My Mac**. After [the display fixes](https://github.com/pandemicsyn/neonink/pull/130), we checked the bookmark button in the app and verified dates and excerpts in both views with sample results. [Presentation tests](Tests/NeonInkAppTests/ResearchPresentationTests.swift) and [excerpt tests](Tests/NeonInkAppTests/ResearchExcerptTests.swift) passed in `script/verify`. VoiceOver navigation still needs a manual check.
 
 **Agent research in the source build** passed `script/verify`. [Local HTTP tests](Tests/NeonInkAppTests/MCPHTTPEndToEndTests.swift) check independent permissions, cancellation and bounded results with synthetic sources.
 

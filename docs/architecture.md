@@ -67,6 +67,14 @@ Neon Ink keeps all app state, indexes, review data, annotations, baselines and d
 
 The MCP bearer token lives in the macOS Keychain. Mac app access stays independent of MCP grants. Local reading, annotation, baseline comparison, human approval and Markdown editing operate on private libraries with no MCP grant. Removing a library leaves the source folder intact, revokes any MCP grant and permanently clears its local records, drafts, private notes, shared comments, baselines, revision approvals, queued submissions and index rows.
 
+## Collect and web research
+
+In the source build, NeonInkKit handles [native article extraction](native-collection.md) and Exa requests. **On My Mac** fetches a public page directly. An Exa preview stays in memory. To save article text or an excerpt, Collect fetches the original page on your Mac after you choose a native preview.
+
+The app stores the Exa key in Keychain separately from the MCP token. Library permissions and estimated spending live outside the library folders. Reader and agent requests share a monthly limit. The service reserves the estimated cost before dispatch. A failed request can still count toward the limit.
+
+[Agent searches](mcp.md#on-demand-web-research) require both library access and a separate spending grant. The agent chooses the query and objective. Research returns untrusted sources and makes no edits. Saving a cited revision requires a separate write.
+
 ## Server lifecycle
 
 The app owns one MCP server across all reader windows. The server is off by default. When enabled, it stays available in the menu bar after the last window closes. Pause, token changes and Quit close open HTTP and subscription streams. Launch at login is a separate choice for an installed app.

@@ -144,7 +144,9 @@ Metadata uses the same 2 MiB input limit as a document read. A title can take up
 
 ### On-demand web research
 
-If `tools/list` includes `research_web`, you can ask an agent to look up a public question. Enable Exa and separately allow agents to spend credits for that library. The agent also needs **Read Only** or **Read & Write**. Neither library grant alone permits spending. Every client with the token shares these permissions.
+The [source build](../README.md#run-from-source) adds `research_web` after beta 7. To let an agent search, grant **Read Only** or **Read & Write**, then open **Settings → Research**. [Set up Exa](features.md#use-exa-for-previews) for that library and turn on **Let agents spend my Exa credits**.
+
+Every client with the token shares this permission. Agents can include note text in searches without asking each time. To stop paid searches while keeping library access, turn off the spending switch.
 
 Pass the shared `library_id`, a `query` of up to 512 UTF-8 bytes and an `objective` of up to 4,096 UTF-8 bytes. For example, ask “Which PostgreSQL commands can run outside a transaction?” Use the objective to specify which sources to prioritize or exclude and which facts to check. Exa receives both fields unchanged. Neon Ink adds no document text, paths or annotations. Keep private material out of both fields. Each call can cost credits. Avoid automatic retries. If you get `service_unavailable`, check the agent spending permission, Exa settings and budget. Revoking access cannot recall a query already sent.
 

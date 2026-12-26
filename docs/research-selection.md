@@ -6,7 +6,7 @@ Edit the question before searching. For example, replace a private project name 
 
 - **Read** expands the excerpts. Follow the site link to check the original page.
 - **Collect** opens the link so you can choose what to keep. Opening Collect doesn’t save the page.
-- **Cite** adds a Markdown link after the selected words in your draft. From Read, it opens Source. Press **⌘Z** to undo or **⌘S** to save. A citation doesn’t share or approve the note.
+- **Cite** adds a Markdown link after the selected words in your draft. From Read, it opens Source. If Research covers the note, press **Escape** first. In the draft, press **⌘Z** to undo or **⌘S** to save. A citation doesn’t share or approve the note.
 
 Research stays open after you cite a source. Choose **Cite** on another result to add a second link. To cite a different passage, select plain text in your draft and choose **Use Selection**. You can switch modes and reuse the same results without paying for another search.
 

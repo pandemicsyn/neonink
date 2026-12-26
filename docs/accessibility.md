@@ -1,6 +1,6 @@
 # Keyboard navigation and accessibility
 
-These shortcuts apply to [Neon Ink 1.0 beta 7](releases.md).
+These shortcuts apply to [Neon Ink 1.0 beta 7](releases.md) unless marked as source build only.
 
 **Favorites.** Press **⌘D** or choose **Library → Add to Favorites** for the open document. Press it again to remove the star without leaving the page. The star beside the title fills in, and VoiceOver identifies starred rows as “Favorite”. To star a different document without opening it, use its context menu in Documents. Choose **Favorites** in the sidebar, then press **⇧⌘L** to focus the filter.
 
@@ -15,6 +15,18 @@ In Quick Open, if only partial matches appear in your library, an exact filename
 Press **⌥⌘F** to search the selected library or **All Libraries**. From a folder, search covers its library. Change the scope beside the result count without retyping. Use ↑ and ↓ to move the outline, then Return to open the match. **Open** stays on the document in the reader.
 
 Choose **File → Browse Tags…**. Use ↑ and ↓ to move through tags and → or ← to expand or collapse a branch. Press Return to move to the matching notes, then Return again to open one.
+
+## Collect and Research (source build only)
+
+| To do this | Press |
+| --- | --- |
+| Open [Collect](features.md#collect-a-web-page) with the link field focused | ⌥⌘L |
+| Review a [search from selected text](features.md#find-sources-for-a-passage) in Read, Live or Source | ⌃⌘R |
+| Send the search to Exa with the search field focused | ⌘Return |
+| Return to the note from Research | Escape |
+| Undo a citation in the draft | ⌘Z |
+
+Opening Research sends nothing. Check the search text before pressing **⌘Return**. Searches use Exa credits.
 
 ## Organize files
 
