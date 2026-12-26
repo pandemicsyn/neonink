@@ -35,7 +35,7 @@ Give new stores the values or callbacks they need. Keep the workspace reference 
 
 ## Library scans and backlinks
 
-`LibrarySnapshotQueue` processes scans in arrival order within each library. Other libraries can proceed independently. After a scan, `SnapshotReaderUpdate` decides whether the reader needs a reload. A deferred read receipt can mark only the exact revision the reader displayed. Seeing the previously rejected revision can trigger one rescan.
+`LibrarySnapshotCoordinator` validates the library root before publishing a scan and checks that the registration is still current between asynchronous updates. It rechecks the selected document after refreshing review state so a late result cannot update a different note. `LibrarySnapshotQueue` processes scans in arrival order within each library. Other libraries can proceed independently. After a scan, `SnapshotReaderUpdate` decides whether the reader needs a reload. A deferred read receipt can mark only the exact revision the reader displayed. Seeing the previously rejected revision can trigger one rescan.
 
 On launch, Neon Ink walks each connected library to find additions, removals and renames. It reuses a saved SHA-256 revision when the file identity, size, precise modification time and nonzero macOS write generation all match. The write generation catches edits that preserve both size and timestamp. New files, older baselines without this information and volumes without a reliable counter require hashing. A manual rescan also hashes every file.
 

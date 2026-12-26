@@ -147,7 +147,7 @@ struct LibrarySnapshotPublication {
         await refreshInbox()
         guard currentRoot() != nil, let active = activeDocument(), active.libraryID == snapshot.libraryID else { return }
         await refreshReview(active)
-        guard currentRoot() != nil else { return }
+        guard currentRoot() != nil, activeDocument() == active else { return }
         await updateReader(active, mutated)
     }
 }

@@ -69,7 +69,7 @@ final class LibrarySnapshotCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.pending[id], pending)
     }
 
-    func testSynchronizationStopsAfterEachSuspensionIfRootChanges() async {
+    func testSynchronizationStopsIfRootOrReaderSelectionChanges() async {
         let library = LibraryRecord(displayName: "Notes", rootPath: "/Notes")
         let id = library.id
         let document = DocumentID(libraryID: id, relativePath: "Note.md")
@@ -87,7 +87,7 @@ final class LibrarySnapshotCoordinatorTests: XCTestCase {
             restoredDocuments: [], unchangedCount: 0, reconciledAt: Date()
         )
         let order = ["review", "annotations", "notify", "requests", "saves", "read", "index", "inbox", "document", "reader"]
-        for stop in ["review", "annotations", "requests", "saves", "read", "inbox", "document", "reader"] {
+        for stop in ["review", "annotations", "requests", "saves", "read", "inbox", "document", "navigation", "reader"] {
             var events: [String] = []
             await publication.synchronize(
                 currentRoot: { events.contains(stop) ? nil : library },
@@ -103,7 +103,7 @@ final class LibrarySnapshotCoordinatorTests: XCTestCase {
                 replayRead: { events.append("read") },
                 index: { _ in events.append("index") },
                 refreshInbox: { events.append("inbox") },
-                activeDocument: { document },
+                activeDocument: { stop == "navigation" && events.contains("document") ? nil : document },
                 refreshReview: { _ in events.append("document") },
                 updateReader: { active, mutated in
                     XCTAssertEqual(active, document)
@@ -111,7 +111,8 @@ final class LibrarySnapshotCoordinatorTests: XCTestCase {
                     events.append("reader")
                 }
             )
-            XCTAssertEqual(events, Array(order.prefix { $0 != stop }) + [stop])
+            let last = stop == "navigation" ? "document" : stop
+            XCTAssertEqual(events, Array(order.prefix { $0 != last }) + [last])
         }
     }
 
