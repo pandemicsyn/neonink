@@ -4,7 +4,7 @@
 import sys
 from pathlib import Path
 
-from swift_work import build_flags, checkout_lock, run_swift, slot
+from swift_work import build_active, build_slot, checkout_lock, hardware, memory_pressure, run_swift
 
 
 def has_job_override(args: list[str]) -> bool:
@@ -20,10 +20,28 @@ def has_job_override(args: list[str]) -> bool:
 
 root = Path(__file__).absolute().parents[1]
 args = sys.argv[1:]
+if args == ["--show-budget"]:
+    host = hardware()
+    jobs = host.build_jobs()
+    ram = f"{host.gib} GiB" if host.gib else "unknown (assuming 8 GiB)"
+    pressure = memory_pressure()
+    compiling = build_active()
+    if pressure:
+        jobs = jobs[-1:]
+    print(f"Logical CPUs: {host.cpus or 'unknown (assuming 2)'}")
+    print(f"Physical memory: {ram}")
+    print(f"Concurrent builds: {len(jobs)}")
+    counts = str(jobs[0]) if jobs[0] == jobs[-1] else ", ".join(map(str, jobs))
+    print(f"SwiftPM jobs per build: {counts}")
+    print(f"XCTest workers: {host.test_workers(pressure=pressure, compiling=compiling)}")
+    if compiling:
+        print("The build queue is active. Default XCTest workers leave room for compilation.")
+    if pressure:
+        print("Elevated memory pressure. New builds will run one at a time.")
+    raise SystemExit(0)
+
 # Forward a caller's explicit SwiftPM job count without adding a second
-# --jobs flag. It may exceed half the budget, so reserve both slots.
-explicit_jobs = has_job_override(args)
-flags = () if explicit_jobs else build_flags()
-cmd = ("swift", "build", *flags, "-Xswiftc", "-warnings-as-errors", *args)
-with checkout_lock(root), slot("build", exclusive=explicit_jobs):
+# --jobs flag. Reserve the whole queue in case it exceeds one share.
+with checkout_lock(root), build_slot(reserve_only=has_job_override(args)) as flags:
+    cmd = ("swift", "build", *flags, "-Xswiftc", "-warnings-as-errors", *args)
     raise SystemExit(run_swift(cmd, root))

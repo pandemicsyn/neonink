@@ -30,6 +30,13 @@ def fake_popen(lines: list[str], code: int = 0):
     return types.SimpleNamespace(stdout=io.StringIO("".join(lines)), wait=lambda: code)
 
 
+def expected_swift_cmd(flt: str) -> tuple[str, ...]:
+    return (
+        "swift", "test", "--jobs", "3", "--force-resolved-versions",
+        "-Xswiftc", "-warnings-as-errors", "--filter", flt,
+    )
+
+
 class CheckTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -87,6 +94,7 @@ class CheckTests(unittest.TestCase):
 
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(check, "git_changed_paths", return_value=git_paths))
+            stack.enter_context(patch("swift_work.memory_pressure", return_value=False))
             stack.enter_context(patch.object(subprocess, "Popen", side_effect=stream_command))
             stack.enter_context(patch.object(subprocess, "run", side_effect=run_command))
             stack.enter_context(contextlib.redirect_stdout(out))
@@ -97,7 +105,7 @@ class CheckTests(unittest.TestCase):
     def test_areas_filter_and_cli_errors(self) -> None:
         for area in check.AREAS.keys() - {"smoke", "kit"}:
             code, _, err, calls = self._run([area])
-            self.assertEqual((code, calls), (0, [(check.swift_cmd(check.AREAS[area][0]), self.root)]), err)
+            self.assertEqual((code, calls), (0, [(expected_swift_cmd(check.AREAS[area][0]), self.root)]), err)
         self.assertEqual(
             self._run(["--filter", "UncheckedByParser[Regex"])[3][0][0][-1], "UncheckedByParser[Regex"
         )
@@ -153,7 +161,7 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(self._run([], git_paths=paths)[3], [(("git", "diff", "--check", "HEAD"), self.root)])
         self.assertEqual(self._run([], git_paths=paths, run_rc=1)[0], 1)
         mixed = paths + ["Sources/NeonInkRendering/HTMLIsolation.swift"]
-        self.assertEqual(self._run([], git_paths=mixed)[3][0][0], check.swift_cmd(check.AREAS["reader"][0]))
+        self.assertEqual(self._run([], git_paths=mixed)[3][0][0], expected_swift_cmd(check.AREAS["reader"][0]))
         self.assertEqual(self._run([], git_paths=paths + ["Package.swift"])[3][0][0], (str(self.root / "script/test"),))
 
     def test_smoke_builds_the_app_tests_and_requires_each_journey(self) -> None:
@@ -234,7 +242,7 @@ class CheckTests(unittest.TestCase):
         both = ["script/check", "Sources/NeonInkCore/Editing/SourceTextCodec.swift"]
         self.assertEqual(
             [c[0] for c in self._run([], git_paths=both)[3]],
-            [check.SCRIPT_TEST, check.swift_cmd(check.AREAS["editor"][0])],
+            [check.SCRIPT_TEST, expected_swift_cmd(check.AREAS["editor"][0])],
         )
         self.assertEqual(len(self._run([], git_paths=both, run_rc=1)[3]), 1)
 

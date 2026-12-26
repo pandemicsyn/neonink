@@ -17,7 +17,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from swift_work import build_flags, checkout_lock, run_swift, slot, swift_environment
+from swift_work import (
+    build_active, build_slot, checkout_lock, hardware, memory_pressure, run_swift, swift_environment, test_slot,
+)
 
 ROOT = Path(os.path.abspath(__file__)).parents[1]
 BUILD_CMD = ("swift", "build", "--build-tests", "-Xswiftc", "-warnings-as-errors")
@@ -80,19 +82,6 @@ class JobResult:
     returncode: int
     duration: float
     log_path: Path
-
-
-def default_workers() -> int:
-    env_raw = os.environ.get("NEONINK_TEST_WORKERS", "").strip()
-    if env_raw:
-        try:
-            value = int(env_raw)
-            if value >= 1:
-                return value
-        except ValueError:
-            pass
-    cpus = os.cpu_count() or 2
-    return max(2, min(cpus - 1, 6))
 
 
 def discover_xctest_bundles(root: Path) -> list[tuple[str, Path]]:
@@ -437,7 +426,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         type=int,
         default=None,
         metavar="N",
-        help="Total concurrent XCTest shard workers (default: min(max(2, CPUs - 1), 6) or NEONINK_TEST_WORKERS)",
+        help="Concurrent XCTest workers (default: up to six based on CPUs and memory, or NEONINK_TEST_WORKERS)",
     )
     args = parser.parse_args(argv)
     if args.workers is not None and args.workers < 1:
@@ -450,14 +439,14 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
 
     with checkout_lock(root):
         if not args.skip_build:
-            cmd = (*BUILD_CMD, *build_flags())
-            with slot("build"):
+            with build_slot() as flags:
+                cmd = (*BUILD_CMD, *flags)
                 print(f"==> {' '.join(cmd)}", flush=True)
                 rc = run_swift(cmd, root)
                 if rc != 0:
                     return rc
 
-        with slot("test"):
+        with test_slot():
             return run_tests(args, root)
 
 
@@ -466,7 +455,7 @@ def run_tests(args: argparse.Namespace, root: Path) -> int:
         print(f"==> {' '.join(SERIAL_CMD)}", flush=True)
         return run_swift(SERIAL_CMD, root)
 
-    workers = args.workers if args.workers is not None else default_workers()
+    workers = args.workers or hardware().test_workers(pressure=memory_pressure(), compiling=build_active())
     jobs = build_jobs(root, workers)
     if jobs is None:
         print(
