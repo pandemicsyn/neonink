@@ -146,29 +146,100 @@ struct ResearchInspector: View {
             if expanded == index {
                 Text(verbatim: source.url.absoluteString).font(.caption).textSelection(.enabled)
             }
-            HStack(spacing: 14) {
-                Button(expanded == index ? "Less" : "Read", systemImage: "book") {
-                    expanded = expanded == index ? nil : index
-                }.accessibilityHint("Show or hide excerpts from \(title)")
-                if research.documentID.format == .markdown {
-                    Button("Cite", systemImage: "quote.closing") { store.cite(source) }
-                        .disabled(research.pending != nil)
-                        .help("Add a Markdown link to your draft")
-                        .accessibilityHint("Add a link to \(title) in your draft")
-                }
-                Button("Copy Citation", systemImage: "doc.on.doc") {
+            ResearchResultActions(
+                colors: colors, title: title, expanded: expanded == index,
+                checkingDraft: research.pending != nil,
+                read: { expanded = expanded == index ? nil : index },
+                cite: research.documentID.format == .markdown ? { store.cite(source) } : nil,
+                copy: {
                     guard let link = ResearchCitation.link(for: source) else { return }
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(link, forType: .string)
                     research.message = "Markdown citation copied."
-                }.labelStyle(.iconOnly).help("Copy Citation")
-                Button("Collect", systemImage: "bookmark") { store.presentCollect(source: source, libraryID: research.documentID.libraryID) }
-                    .accessibilityHint("Open \(title) in Collect")
-            }
-            .buttonStyle(.link)
+                },
+                collect: { store.presentCollect(source: source, libraryID: research.documentID.libraryID) }
+            )
             .padding(.vertical, 4)
         }
         .padding(.horizontal, 16).padding(.bottom, 8)
         .accessibilityElement(children: .contain)
+    }
+}
+
+struct ResearchResultActions: View {
+    let colors: ThemePaletteColors
+    let title: String
+    let expanded: Bool
+    let checkingDraft: Bool
+    let read: () -> Void
+    let cite: (() -> Void)?
+    let copy: () -> Void
+    let collect: () -> Void
+
+    @ViewBuilder private var readingActions: some View {
+        Button(expanded ? "Less" : "Read", systemImage: "book", action: read)
+            .accessibilityHint("Show or hide excerpts from \(title)")
+        if let cite {
+            Button("Cite", systemImage: "quote.closing", action: cite)
+                .disabled(checkingDraft)
+                .help("Add a Markdown link to your draft")
+                .accessibilityHint("Add a link to \(title) in your draft")
+        }
+    }
+
+    @ViewBuilder private var sourceActions: some View {
+        Button("Copy", systemImage: "doc.on.doc", action: copy)
+            .help("Copy Citation")
+            .accessibilityLabel("Copy Citation")
+            .accessibilityHint("Copy a Markdown link to \(title)")
+        Button("Collect", systemImage: "bookmark", action: collect)
+            .accessibilityHint("Open \(title) in Collect")
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                readingActions
+                sourceActions
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) { readingActions }
+                HStack(spacing: 6) { sourceActions }
+            }
+        }
+        .buttonStyle(ResultButtonStyle(colors: colors))
+        .labelStyle(.titleAndIcon)
+        .font(.callout)
+    }
+}
+
+private struct ResultButtonStyle: ButtonStyle {
+    let colors: ThemePaletteColors
+
+    func makeBody(configuration: Configuration) -> some View {
+        Face(configuration: configuration, colors: colors)
+    }
+
+    private struct Face: View {
+        let configuration: ButtonStyle.Configuration
+        let colors: ThemePaletteColors
+        @Environment(\.isEnabled) private var enabled
+        @State private var hovering = false
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+            let active = enabled && (hovering || configuration.isPressed)
+            let accent = colors.accent.swiftUIColor
+            configuration.label
+                .padding(.horizontal, 9)
+                .frame(minHeight: 26)
+                .background(colors.text.swiftUIColor.opacity(0.06), in: shape)
+                .background(accent.opacity(active ? (configuration.isPressed ? 0.32 : 0.15) : 0), in: shape)
+                .overlay(shape.strokeBorder(active ? accent : colors.text.swiftUIColor.opacity(0.22)))
+                .contentShape(shape)
+                .contentShape(.focusEffect, shape)
+                .opacity(enabled ? 1 : 0.45)
+                .onHover { hovering = $0 }
+        }
     }
 }

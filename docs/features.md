@@ -38,7 +38,7 @@ Collect offers Exa first for public links in those libraries. Choose **On My Mac
 
 Select a sentence in Read, Live or Source and press **⌃⌘R**. Check the words in the search field before you choose **Search with Exa**. Only those words go to Exa. Compare excerpts or follow a link to check the original. Choose **Collect** to preview a result without saving it.
 
-Choose **Cite** to add a Markdown link to your draft. If Research covers the note, press **Escape** first. In the draft, press **⌘Z** to undo. If Neon Ink can’t tell where the link belongs, use **Copy Citation** and paste it yourself. To cite a second passage, widen the window if needed, select the words and choose **Use Selection**. This reuses the same results without another search.
+Choose **Cite** to add a Markdown link to your draft. If Research covers the note, press **Escape** first. In the draft, press **⌘Z** to undo. If Neon Ink can’t tell where the link belongs, choose **Copy** and paste it yourself. To cite a second passage, widen the window if needed, select the words and choose **Use Selection**. This reuses the same results without another search.
 
 ## Libraries and discovery
 

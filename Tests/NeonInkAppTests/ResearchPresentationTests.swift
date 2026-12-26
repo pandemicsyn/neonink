@@ -1,9 +1,25 @@
 import AppKit
 @testable import NeonInk
+import NeonInkCore
 import NeonInkKit
+import SwiftUI
 import XCTest
 
 final class ResearchPresentationTests: XCTestCase {
+    @MainActor
+    func testResultActionsWrapInNarrowOverlay() {
+        let colors = ThemeCatalog.baseColors(for: "paper", fallbackAppearance: .light)
+        let actions = ResearchResultActions(
+            colors: colors, title: "Aurora", expanded: false, checkingDraft: false,
+            read: {}, cite: {}, copy: {}, collect: {}
+        )
+        let ideal = NSHostingView(rootView: actions).fittingSize
+        let sidebar = NSHostingView(rootView: actions.frame(width: 360 - 32)).fittingSize
+        let overlay = NSHostingView(rootView: actions.frame(width: 240 - 32)).fittingSize
+        XCTAssertEqual(sidebar.height, ideal.height)
+        XCTAssertGreaterThanOrEqual(overlay.height, 2 * sidebar.height)
+    }
+
     @MainActor
     func testCollectSymbolIsAvailable() {
         XCTAssertNotNil(NSImage(systemSymbolName: ReaderTitleBar.collectSymbol, accessibilityDescription: nil))
