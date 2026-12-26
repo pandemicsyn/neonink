@@ -117,6 +117,7 @@ public actor LibraryChangeMonitor {
         var debounceTask: Task<Void, Never>?
         var hasPendingEventRescan: Bool = false
         var pendingNeedsFullScan: Bool = false
+        var pendingRequiresDiscovery = false
         var pendingDirtyPaths: Set<String> = []
     }
 
@@ -379,6 +380,7 @@ public actor LibraryChangeMonitor {
         }
         preservedDirtyPaths.formUnion(dirtyRelativePaths)
 
+        let canReplace = allowReplacement && (!state.isScanning || state.activeScanIsReplacement)
         state.debounceTask?.cancel()
         state.debounceTask = nil
         state.hasPendingEventRescan = false
@@ -386,6 +388,7 @@ public actor LibraryChangeMonitor {
         state.pendingDirtyPaths.removeAll()
         state.activeScanTask?.cancel()
         state.activeScanNeedsFullScan = false
+        state.activeScanIsReplacement = false
         state.activeScanDirtyPaths.removeAll()
         let generation = state.generation
         states[libraryID] = state
@@ -396,7 +399,7 @@ public actor LibraryChangeMonitor {
             libraryID: libraryID,
             expectedGeneration: generation,
             dirtyRelativePaths: effectiveDirtyPaths,
-            allowReplacement: allowReplacement && (!state.isScanning || state.activeScanIsReplacement),
+            allowReplacement: canReplace,
             preScanEventIDForWatcher: preScanEventID,
             alwaysEmitUnavailable: true
         )
@@ -423,6 +426,7 @@ public actor LibraryChangeMonitor {
             existing.pendingDirtyPaths.removeAll()
             existing.isScanning = false
             existing.activeScanNeedsFullScan = false
+            existing.activeScanIsReplacement = false
             existing.activeScanDirtyPaths.removeAll()
             existing.generation &+= 1
             existing.library = updatedLibrary
@@ -492,6 +496,7 @@ public actor LibraryChangeMonitor {
         existing.pendingDirtyPaths.removeAll()
         existing.isScanning = false
         existing.activeScanNeedsFullScan = false
+        existing.activeScanIsReplacement = false
         existing.activeScanDirtyPaths.removeAll()
         existing.generation &+= 1
         let generation = existing.generation
@@ -649,7 +654,7 @@ public actor LibraryChangeMonitor {
         if let launchBaseline {
             cache = .coldStart(launchBaseline)
         } else if let dirtyRelativePaths, let previous = state.currentSnapshot {
-            if allowReplacement, dirtyRelativePaths.count == 1, let path = dirtyRelativePaths.first,
+            if allowReplacement, !state.pendingRequiresDiscovery, dirtyRelativePaths.count == 1, let path = dirtyRelativePaths.first,
                state.watchedRootIdentity == previous.scannedRootIdentity {
                 state.activeScanIsReplacement = true
                 cache = .replacement(previous, path: path)
@@ -660,6 +665,8 @@ public actor LibraryChangeMonitor {
             // Explicit refresh, dropped events and error recovery always rehash.
             cache = nil
         }
+        let isReplacement = state.activeScanIsReplacement
+        state.pendingRequiresDiscovery = false
         let scanTask = Task { [scanner] in
             await scanner.scanSnapshot(for: library, reusing: cache)
         }
@@ -681,6 +688,7 @@ public actor LibraryChangeMonitor {
             updatedState.isScanning = false
             updatedState.activeScanTask = nil
             updatedState.activeScanNeedsFullScan = false
+            updatedState.activeScanIsReplacement = false
             updatedState.activeScanDirtyPaths.removeAll()
         } else {
             // A newer scan superseded this one; discard stale completion without mutating state.
@@ -696,6 +704,8 @@ public actor LibraryChangeMonitor {
             if thisScanNeedsFullScan {
                 updatedState.pendingNeedsFullScan = true
             } else {
+                // A cancelled structural refresh still needs discovery even with just one dirty path.
+                updatedState.pendingRequiresDiscovery = !isReplacement
                 updatedState.pendingDirtyPaths.formUnion(thisScanDirtyPaths)
             }
             states[libraryID] = updatedState

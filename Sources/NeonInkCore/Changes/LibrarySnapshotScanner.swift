@@ -156,6 +156,8 @@ public struct LibrarySnapshotScanner: Sendable {
                 return Task.isCancelled ? .failure(.cancelled) : .success(updated)
             }
 
+            guard !Task.isCancelled else { return .failure(.cancelled) }
+
             // Discovery still has precise dirty paths unless the pinned root changed.
             // A write through a hard link invalidates every name for the same file.
             if previous.scannedRootIdentity == pinnedRoot.identity {
@@ -334,8 +336,9 @@ public struct LibrarySnapshotScanner: Sendable {
               let old = previous.documents[id], !old.isUbiquitous, old.item.relativePath == path,
               ICloudDrive.current.metadata(at: canonicalRoot) == local else { return nil }
 
-        let url = canonicalRoot.appendingPathComponent(path, isDirectory: false)
         func verifiedPath(matching identity: FilesystemIdentity? = nil) -> Bool {
+            // Recreate URLs on each pass so Finder visibility is read again after hashing.
+            let url = canonicalRoot.appendingPathComponent(path, isDirectory: false)
             var info = stat()
             guard fstatat(root.fd, path, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0,
                   info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
@@ -343,14 +346,23 @@ public struct LibrarySnapshotScanner: Sendable {
                   identity == nil || DocumentFileStat(info, writeGeneration: nil).identity == identity,
                   ICloudDrive.current.metadata(at: url) == local,
                   (try? url.resourceValues(forKeys: [.isHiddenKey]).isHidden) == false else { return false }
-            let parent = old.item.directoryPath
-            return parent.isEmpty || (previous.folderIdentities[parent] != nil &&
-                CloudFileIdentity(rootFD: root.fd, path: parent, directory: true) == previous.folderIdentities[parent])
+            var ancestor = ""
+            for component in LibraryFileSystem.pathComponents(path).dropLast() {
+                ancestor = ancestor.isEmpty ? component : ancestor + "/" + component
+                let folder = canonicalRoot.appendingPathComponent(ancestor, isDirectory: true)
+                guard let prior = previous.folderIdentities[ancestor],
+                      CloudFileIdentity(rootFD: root.fd, path: ancestor, directory: true) == prior,
+                      let values = try? folder.resourceValues(forKeys: [.isHiddenKey, .isPackageKey]),
+                      values.isHidden == false, values.isPackage == false,
+                      ICloudDrive.current.metadata(at: folder) == local else { return false }
+            }
+            return true
         }
 
         guard verifiedPath() else { return nil }
         beforeOpenFileForTesting?(path)
-        guard case .opened(let file) = openRegularFile(relativePath: path, underRootFD: root.fd, fullPathForError: url.path) else { return nil }
+        let fullPath = canonicalRoot.appendingPathComponent(path, isDirectory: false).path
+        guard case .opened(let file) = openRegularFile(relativePath: path, underRootFD: root.fd, fullPathForError: fullPath) else { return nil }
         defer { Darwin.close(file.fd) }
         let identity = DocumentFileStat(file.info, writeGeneration: nil).identity
         guard file.info.st_flags & UInt32(SF_DATALESS) == 0, file.info.st_nlink == 1,

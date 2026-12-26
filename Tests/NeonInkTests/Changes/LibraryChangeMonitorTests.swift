@@ -87,7 +87,82 @@ final class LibraryChangeMonitorTests: XCTestCase {
         XCTAssertNotEqual(echo?.capturedAt, save.snapshot.capturedAt)
         XCTAssertEqual(echo?.documents, save.snapshot.documents)
         XCTAssertEqual(opened.withLock { $0 }, [path])
+        opened.withLock { $0.removeAll() }
+
+        // A second save notification can arrive after another editor changed the bytes.
+        let recorder = await EventRecorder.start(stream: monitor.events(replayLatest: false))
+        try writeUTF8("external", to: path, in: root)
+        await monitor.ingestRawFSEventsForTesting([
+            RawFileSystemEvent(path: FSEventsEventClassifier.realPath(of: url.path), flags: flags, eventID: 2)
+        ], libraryID: library.id)
+        let intervening = await nextEvent(from: recorder)
+        XCTAssertEqual(intervening?.snapshot?.documents[id]?.revision, DocumentRevisionHasher.sha256Hex(data: Data("external".utf8)))
+        XCTAssertEqual(opened.withLock { $0 }, [path])
+        await recorder.stop()
         await monitor.shutdown()
+    }
+
+    func testLinkAndWrappedEventFlagsRequireDiscoveryEvenWithFileFlag() {
+        for flag in [kFSEventStreamEventFlagItemIsSymlink, kFSEventStreamEventFlagItemIsHardlink,
+                     kFSEventStreamEventFlagItemIsLastHardlink, kFSEventStreamEventFlagEventIdsWrapped] {
+            let event = RawFileSystemEvent(path: "/Notes/A.md", flags: UInt32(kFSEventStreamEventFlagItemIsFile | flag), eventID: 1)
+            XCTAssertEqual(FSEventsEventClassifier.classify(events: [event], canonicalRootPath: "/Notes", normalizedExclusions: []),
+                           .fullRescan(rootChanged: false))
+        }
+    }
+
+    func testCancelledStructuralScanStillRequiresDiscoveryOnNextSave() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("original", to: "A.md", in: root)
+        let cancel = Mutex(false)
+        let scanner = LibrarySnapshotScanner(afterDiscoveryForTesting: {
+            if cancel.withLock({ $0 }) { withUnsafeCurrentTask { $0?.cancel() } }
+        })
+        let monitor = LibraryChangeMonitor(scanner: scanner, deliverLiveEvents: false)
+        _ = try await monitor.startMonitoring(library).get()
+        try writeUTF8("new", to: "B.md", in: root)
+        cancel.withLock { $0 = true }
+        let interrupted = await monitor.rescan(libraryID: library.id, forceFullHash: false, dirtyRelativePaths: ["A.md"])
+        XCTAssertEqual(interrupted, .failure(.cancelled))
+        cancel.withLock { $0 = false }
+        try writeUTF8("saved", to: "A.md", in: root)
+        let saved = try await monitor.reconcileEditorSave(libraryID: library.id, dirtyRelativePaths: ["A.md"]).get()
+        XCTAssertEqual(saved.snapshot.sortedItems.map(\.relativePath), ["A.md", "B.md"])
+        await monitor.shutdown()
+    }
+
+    func testCancellationDuringReplacementWinsOverRootLoss() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: folder.path)
+        try writeUTF8("original", to: "A.md", in: folder)
+        let initial = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+        let scanner = LibrarySnapshotScanner(beforeHashForTesting: { _ in
+            try FileManager.default.moveItem(at: folder, to: root.appendingPathComponent("Moved"))
+            withUnsafeCurrentTask { $0?.cancel() }
+        })
+        let result = await scanner.scanSnapshot(for: library, reusing: .replacement(initial, path: "A.md"))
+        XCTAssertEqual(result, .failure(.cancelled))
+    }
+
+    func testReplacementChecksAncestorsAboveUnchangedParent() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let path = "A/B/Note.md"
+        try writeUTF8("original", to: path, in: root)
+        let scanner = LibrarySnapshotScanner()
+        let initial = try await scanner.scanSnapshot(for: library).get()
+        try FileManager.default.moveItem(at: root.appendingPathComponent("A"), to: root.appendingPathComponent(".Old"))
+        try writeUTF8("new", to: "A/New.md", in: root)
+        try FileManager.default.moveItem(at: root.appendingPathComponent(".Old/B"), to: root.appendingPathComponent("A/B"))
+        let saved = try await scanner.scanSnapshot(for: library, reusing: .replacement(initial, path: path)).get()
+        XCTAssertEqual(saved.documents.count, 2)
+        XCTAssertNotEqual(saved.folderIdentities["A"], initial.folderIdentities["A"])
+        XCTAssertEqual(saved.folderIdentities["A/B"], initial.folderIdentities["A/B"])
     }
 
     func testDiscoveryFallbackHashesOnlyAddedOrChangedFiles() async throws {
