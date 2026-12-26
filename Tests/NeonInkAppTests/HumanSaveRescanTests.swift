@@ -114,7 +114,8 @@ final class HumanSaveRescanTests: XCTestCase {
         let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
         let barrier = ScanBarrier()
         let scanner = LibrarySnapshotScanner(
-            afterDiscoveryForTesting: {
+            // Both targeted saves and full refreshes open the root. Only refreshes require discovery.
+            beforeOpenRootForTesting: {
                 barrier.recordAndPauseIfArmed()
             }
         )

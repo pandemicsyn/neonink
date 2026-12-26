@@ -112,6 +112,7 @@ public actor LibraryChangeMonitor {
         var isScanning: Bool = false
         var activeScanTask: Task<Result<LibrarySnapshot, LibraryScanError>, Never>?
         var activeScanNeedsFullScan: Bool = false
+        var activeScanIsReplacement = false
         var activeScanDirtyPaths: Set<String> = []
         var debounceTask: Task<Void, Never>?
         var hasPendingEventRescan: Bool = false
@@ -352,6 +353,18 @@ public actor LibraryChangeMonitor {
         forceFullHash: Bool = true,
         dirtyRelativePaths: Set<String> = []
     ) async -> Result<LibraryScanOutcome, LibraryScanError> {
+        await rescan(libraryID: libraryID, forceFullHash: forceFullHash, dirtyRelativePaths: dirtyRelativePaths, allowReplacement: false)
+    }
+
+    package func reconcileEditorSave(
+        libraryID: UUID, dirtyRelativePaths: Set<String>
+    ) async -> Result<LibraryScanOutcome, LibraryScanError> {
+        await rescan(libraryID: libraryID, forceFullHash: false, dirtyRelativePaths: dirtyRelativePaths, allowReplacement: true)
+    }
+
+    private func rescan(
+        libraryID: UUID, forceFullHash: Bool, dirtyRelativePaths: Set<String>, allowReplacement: Bool
+    ) async -> Result<LibraryScanOutcome, LibraryScanError> {
         guard var state = states[libraryID] else {
             return .failure(.folderUnavailable("Library \(libraryID.uuidString) is not monitored."))
         }
@@ -383,6 +396,7 @@ public actor LibraryChangeMonitor {
             libraryID: libraryID,
             expectedGeneration: generation,
             dirtyRelativePaths: effectiveDirtyPaths,
+            allowReplacement: allowReplacement && (!state.isScanning || state.activeScanIsReplacement),
             preScanEventIDForWatcher: preScanEventID,
             alwaysEmitUnavailable: true
         )
@@ -600,6 +614,7 @@ public actor LibraryChangeMonitor {
             libraryID: libraryID,
             expectedGeneration: generation,
             dirtyRelativePaths: needsFullScan ? nil : dirtyPaths,
+            allowReplacement: true,
             preScanEventIDForWatcher: nil,
             alwaysEmitUnavailable: false
         )
@@ -611,6 +626,7 @@ public actor LibraryChangeMonitor {
         libraryID: UUID,
         expectedGeneration: UInt64,
         dirtyRelativePaths: Set<String>?,
+        allowReplacement: Bool = false,
         preScanEventIDForWatcher: UInt64?,
         alwaysEmitUnavailable: Bool,
         launchBaseline: LibraryBaseline? = nil
@@ -628,11 +644,18 @@ public actor LibraryChangeMonitor {
         state.activeScanDirtyPaths = thisScanDirtyPaths
 
         let library = state.library
+        state.activeScanIsReplacement = false
         let cache: LibrarySnapshotScanner.RevisionCache?
         if let launchBaseline {
             cache = .coldStart(launchBaseline)
         } else if let dirtyRelativePaths, let previous = state.currentSnapshot {
-            cache = .live(previous, dirtyPaths: dirtyRelativePaths)
+            if allowReplacement, dirtyRelativePaths.count == 1, let path = dirtyRelativePaths.first,
+               state.watchedRootIdentity == previous.scannedRootIdentity {
+                state.activeScanIsReplacement = true
+                cache = .replacement(previous, path: path)
+            } else {
+                cache = .live(previous, dirtyPaths: dirtyRelativePaths)
+            }
         } else {
             // Explicit refresh, dropped events and error recovery always rehash.
             cache = nil

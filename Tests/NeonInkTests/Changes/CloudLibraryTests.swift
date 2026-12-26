@@ -19,6 +19,27 @@ struct CloudLibraryTests {
         return ICloudMetadata(isUbiquitous: true, availability: local ? .local : .downloading)
     }, startDownload: { _ in Issue.record("Passive scans must never request downloads") })
 
+    @Test func `replacement rechecks cloud availability before opening`() async throws {
+        let library = try fixture(["Report.md", "Local.md"])
+        defer { try? FileManager.default.removeItem(at: library.rootURL) }
+        let previous = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+        let scanner = LibrarySnapshotScanner(beforeOpenFileForTesting: { path in
+            #expect(path == "Local.md")
+        })
+        let transition = ICloudDrive(metadata: { url in
+            if url.lastPathComponent == "Report.md" {
+                return ICloudMetadata(isUbiquitous: true, availability: .downloading)
+            }
+            return ICloudMetadata(isUbiquitous: false, availability: .local)
+        })
+        let snapshot = try await ICloudDrive.$current.withValue(transition) {
+            try await scanner.scanSnapshot(for: library, reusing: .replacement(previous, path: "Report.md")).get()
+        }
+        #expect(snapshot.cloudDocuments.count == 1)
+        #expect(snapshot.documents.count == 1)
+        #expect(snapshot.isAwaitingContent(DocumentID(libraryID: library.id, relativePath: "Report.md")))
+    }
+
     @Test func discovery() async throws {
         var library = try fixture(["Iceland/Local.md", "Iceland/.Lagoon.md.icloud", "Report.html", "Iceland/.Local.md.icloud",
                                    ".private.md", "build/Skip.md", "Iceland/.Skip.md.icloud", ".obsidian/Hidden.md"])
