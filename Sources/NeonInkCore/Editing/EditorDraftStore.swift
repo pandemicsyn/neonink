@@ -137,6 +137,7 @@ public actor EditorDraftStore {
 
     /// Tracks whether cold-start pending cycle-journal recovery has already run cleanly.
     var hasCompletedStartupRecovery = false
+    var betaSlotsByLibrary: [UUID: [DocumentID: Set<String>]] = [:]
 
     var storageMetrics = StorageMetrics()
     var cycleRenameOperation: CycleRenameOperation?
@@ -242,6 +243,7 @@ public actor EditorDraftStore {
             return .invalid(.unreadableFile(Self.posixErrorDescription(err)))
         case .opened(let dirFD):
             defer { _ = Darwin.close(dirFD) }
+            if let reason = migrateBetaSlot(for: documentID, inDirectoryFD: dirFD) { return .invalid(reason) }
             let result = readDraftFile(
                 inDirectoryFD: dirFD,
                 fileName: fileName,
@@ -319,15 +321,20 @@ public actor EditorDraftStore {
 
     /// Evaluates restore status for `documentID` against the current on-disk revision and optional
     /// rename provenance (`renamedFrom`) or unambiguous `baseFilesystemIdentity` fallback.
-    /// Does not mutate persisted files; call `relocateDraft(from:to:)` to migrate a renamed draft.
+    /// May migrate a beta slot. Call `relocateDraft(from:to:)` to migrate a renamed document.
     public func restoreOutcome(
         for documentID: DocumentID,
         currentDiskRevision: String?,
         currentFilesystemIdentity: FilesystemIdentity? = nil,
-        renamedFrom: DocumentID? = nil
+        renamedFrom: DocumentID? = nil,
+        library: LibraryRecord? = nil
     ) -> EditorDraftRestoreOutcome {
         switch loadResult(for: documentID) {
         case .loaded(let draft):
+            if let library, library.id == documentID.libraryID,
+               Self.distinctFiles(documentID, draft.documentID, in: library) {
+                return .invalidRecord(.ambiguousDocument)
+            }
             let relation = Self.diskRelation(
                 draftBaseRevision: draft.baseRevision,
                 currentDiskRevision: currentDiskRevision
@@ -369,6 +376,20 @@ public actor EditorDraftStore {
         return .none
     }
 
+    /// Compare the two live entries, never a historical inode that an atomic save may have replaced.
+    static func distinctFiles(_ current: DocumentID, _ stored: DocumentID, in library: LibraryRecord) -> Bool {
+        guard !current.relativePath.utf8.elementsEqual(stored.relativePath.utf8),
+              let root = try? PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity) else { return false }
+        defer { root.close() }
+        func identity(_ path: String) -> FilesystemIdentity? {
+            guard let file = try? PinnedFileAccess.openDocument(pinnedRoot: root, library: library, path: path, hooks: .init()) else { return nil }
+            defer { Darwin.close(file.fd) }
+            return DocumentWritePathGuard.regularFileIdentity(of: file.fd)
+        }
+        guard let first = identity(current.relativePath), let second = identity(stored.relativePath) else { return false }
+        return first != second
+    }
+
     // MARK: - Saving & Discarding
 
     /// A cached version floor survives deletion and unreadable replacements.
@@ -403,7 +424,10 @@ public actor EditorDraftStore {
             throw EditorDraftStoreError.invalidDraft(invalidReason)
         }
 
-        let currentFloor = effectiveHighWater(for: draft.documentID)
+        if case .invalid(.ambiguousDocument) = inspectDraftMetadata(for: draft.documentID) {
+            throw EditorDraftStoreError.invalidDraft(.ambiguousDocument)
+        }
+        let currentFloor = versionHighWaterByDocumentID[draft.documentID] ?? 0
         if draft.version <= currentFloor {
             return .ignoredStale(currentVersion: currentFloor)
         }
@@ -469,7 +493,7 @@ public actor EditorDraftStore {
             return .notFound
 
         case .invalid(let reason):
-            if upToVersion != nil {
+            if upToVersion != nil || reason == .ambiguousDocument {
                 throw EditorDraftStoreError.invalidDraft(reason)
             }
             if reason == .nonRegularFile {
@@ -502,6 +526,7 @@ public actor EditorDraftStore {
         case .opened(let dirFD):
             defer { _ = Darwin.close(dirFD) }
 
+            if let reason = migrateBetaSlot(for: documentID, inDirectoryFD: dirFD) { return .invalid(reason) }
             var st = stat()
             if Darwin.fstatat(dirFD, fileName, &st, AT_SYMLINK_NOFOLLOW) != 0 {
                 let err = errno
