@@ -104,7 +104,7 @@ struct ReaderTitleBar: ToolbarContent {
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden().fixedSize()
-                        .disabled(capabilities.shouldDisplayEditorPane ? !capabilities.canReturnToReader : !capabilities.canStartEditing)
+                        .disabled(store.openingMode != nil || (capabilities.shouldDisplayEditorPane ? !capabilities.canReturnToReader : !capabilities.canStartEditing))
                         .help(ReaderWorkspaceCopy.documentModeHelp(capabilities: capabilities))
                         .accessibilityIdentifier("reader.toolbar.editButton")
                     }

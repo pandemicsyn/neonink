@@ -27,7 +27,13 @@ final class ReaderHandoff {
             while settledChecks < 2, ContinuousClock.now < deadline, stage?.isHolding == true {
                 try? await Task.sleep(for: .milliseconds(8))
                 guard !Task.isCancelled else { return }
-                settledChecks = stage?.isPagePending == false && isSettled() ? settledChecks + 1 : 0
+                guard stage?.isPagePending == false, isSettled() else {
+                    settledChecks = 0
+                    continue
+                }
+                // Live requests its images as TextKit lays them out.
+                stage?.window?.layoutIfNeeded()
+                settledChecks = isSettled() ? settledChecks + 1 : 0
             }
             stage?.release()
             self?.task = nil
