@@ -173,13 +173,7 @@ class PreCommitRunnerTests(unittest.TestCase):
         env_extra: dict[str, str] | None = None,
         format_rc: int = 0,
         cmd_rcs: dict[str, int] | None = None,
-        sparkle_present: bool = True,
     ):
-        if sparkle_present:
-            sp = self.root / pre_commit.SPARKLE_SIGN_UPDATE
-            sp.parent.mkdir(parents=True, exist_ok=True)
-            sp.write_text("", encoding="utf-8")
-
         calls: list[tuple[str, ...]] = []
         out, err = io.StringIO(), io.StringIO()
         cmd_rcs = cmd_rcs or {}
@@ -262,14 +256,10 @@ class PreCommitRunnerTests(unittest.TestCase):
             ],
         )
 
-    def test_script_only_resolves_sparkle_only_when_missing(self) -> None:
-        rc1, _, _, calls1 = self._run_main([entry("script/check")], sparkle_present=False)
-        self.assertEqual(rc1, 0)
-        self.assertEqual(calls1, [("swift", "package", "resolve"), pre_commit.SCRIPT_TEST_CMD])
-
-        rc2, _, _, calls2 = self._run_main([entry("script/check")], sparkle_present=True)
-        self.assertEqual(rc2, 0)
-        self.assertEqual(calls2, [pre_commit.SCRIPT_TEST_CMD])
+    def test_script_only_runs_tests_without_resolving_the_app(self) -> None:
+        rc, _, _, calls = self._run_main([entry("script/check")])
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, [pre_commit.SCRIPT_TEST_CMD])
 
     def test_non_macos_runs_format_and_skips_macos_tests(self) -> None:
         rc, out, _, calls = self._run_main(

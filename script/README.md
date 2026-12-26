@@ -47,6 +47,8 @@ Explicitly runs the full app checks in order, failing fast with one build. On Gi
 2. `script/test` (warnings-as-errors build and sharded Swift suite; pass `--serial` for the serial SwiftPM pass)
 3. `python3 -B -m unittest discover -s script`
 
+Appcast tests use the app’s Sparkle signer when available. In a fresh checkout, they resolve only the Sparkle revision from `Package.resolved` under `.build/appcast-tests/`. This also works when running Python tests directly.
+
 ## Pre-commit hook (`script/setup-hooks`)
 
 Enable the tracked Git pre-commit hook once per clone (applies to all linked worktrees):
