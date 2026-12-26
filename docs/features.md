@@ -14,8 +14,8 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - When you reopen the same Markdown note, Neon Ink remembers whether you were in Read, Live Preview or Source. New notes still open in Live Preview. After reading What’s New, choose **Back to Document** to return to the passage you left.
 - Restore each library’s last document and reading position across launches and external edits, with native text selection across blocks and VoiceOver support.
 - **Open one file.** Choose **File → Open…** (⌘O) or use **Open With → Neon Ink** in Finder. Choose a file ending in `.md`, `.markdown`, `.mdown` or `.mkd`. Your default Markdown app stays the same.
-- **Read and edit privately.** A file in one connected library opens there. A file outside your libraries or excluded from a library opens in its own window. Opening it this way keeps nearby images and notes private. Choose **Edit** and press ⌘S to save in place. If another app saved first, compare the versions before saving.
-- **Keep a draft.** Close the file window and choose **Keep Draft** to save your edits privately. Reopen the file and choose **Review Draft** to recover them. If you add the folder as a library in between, Finder and note links still take you to the window with your draft.
+- **Open a file on its own.** A file in one connected library opens there. A file outside your libraries or excluded from a library opens in its own window. Opening it this way keeps nearby images and notes private. Choose **Edit** to start writing. Neon Ink saves changes directly to the file. If another app saved first, compare the two versions before deciding what to keep.
+- **If a file can’t be saved**, choose **Keep Draft** when closing the window to keep your edits privately in Neon Ink. Reopen the file and choose **Review Draft** to recover them. If you add the folder as a library in between, Finder and note links still take you to the window with your draft.
 - **Future ideas.** Collapsible sections, split views, one-click code copy, expandable wide tables and image zoom.
 
 ## Collect a web page
@@ -40,7 +40,7 @@ Collect offers Exa first for public links when Exa is on for the destination lib
 
 Select a sentence in Read, Live or Source and press **⌃⌘R**. Check the words in the search field before you choose **Search with Exa**. Only those words go to Exa. Compare excerpts or follow a link to check the original. Choose **Collect** to preview a result without saving it.
 
-In Live or Source, you can select a whole top-level bullet, including its marker, if it contains one line of plain text. For nested lists and checklists, choose **Copy**. Choose **Cite** to add a Markdown link after the selection in your draft. The result appears beside the source. To undo, press **⌘Z** in the draft. If Research covers the note, press **Escape** first.
+In Live or Source, you can select a whole top-level bullet, including its marker, if it contains one line of plain text. For nested lists and checklists, choose **Copy**. Choose **Cite** to add a Markdown link after the selection in your note. The link saves automatically. The result appears beside the source. To undo, press **⌘Z** in the note. If Research covers the note, press **Escape** first.
 
 If Neon Ink can’t tell where the link belongs, choose **Copy** and paste it yourself. To cite a second passage, widen the window if needed, select the words and choose **Use Selection**, then **Cite**. This reuses the same results without another search.
 
@@ -79,11 +79,15 @@ HTML previews use local assets only. Hidden items, excluded paths and symbolic l
 
 Select a library or folder and choose **File → New Note** (`⌘N`) or **New Folder** (`⇧⌘N`). You can also right-click the destination or use the buttons in an empty library. The compose button beside the document list title also opens a new note. If two libraries share a name, check the parent folder in the sidebar. You can search for that parent when choosing where to save a draft.
 
-Start typing in Live Preview. Return adds a line. The first useful line suggests a filename, and your Markdown stays exactly as written. Click the title to edit the filename or choose a different folder. In All Libraries, check the open document’s folder or choose a destination when you save. Neon Ink keeps a Markdown extension you enter (`.md`, `.markdown`, `.mdown` or `.mkd`) and adds `.md` otherwise.
+New notes start in **Live**. Choose **Source** in the toolbar or press `⌥⌘U` to see all the Markdown as you type. Saving keeps you in the same mode. **Read** becomes available once the file exists.
 
-Until you press **⌘S**, the draft stays in Neon Ink. If a note called `Cove.md` already exists, Neon Ink suggests `Cove 2.md`. If you typed the name yourself, choose the suggested name or type another one. **Use First Line** returns to automatic naming. Saving creates the file in the folder you chose. Later edits leave its name alone.
+Return adds a line. The first useful line suggests a filename, and your Markdown stays exactly as written. Click the title to edit the filename or choose a different folder. In All Libraries, new notes use the open document’s folder. If there’s no clear destination, choose **Choose Folder…** to start saving there. Neon Ink keeps a Markdown extension you enter (`.md`, `.markdown`, `.mdown` or `.mkd`) and adds `.md` otherwise.
 
-Escape or Back drops an empty draft. You can return to a draft you’ve started under **Resume Draft** in the document list, even after reopening Neon Ink.
+**Just start typing.** Neon Ink creates the Markdown file in your chosen folder after a short pause and saves as you go. You can keep typing or undo your last edit while it saves. Once the file exists, changing the first line leaves the filename alone. An untouched note never creates a file.
+
+If a note called `Cove.md` already exists, Neon Ink suggests `Cove 2.md`. If you typed the name yourself, choose the suggested name or type another one. **Use First Line** returns to automatic naming.
+
+Escape or Back drops an empty draft. While a note needs a folder or a different name, Neon Ink keeps it privately. Choose **Resume Draft** in the document list to finish it, even after reopening Neon Ink.
 
 If Neon Ink can’t save a private draft, it cancels Quit. Check your storage and try again, or resume the draft and save it to a library. Use **Discard Draft** only if you no longer need the text. If the recovery file is damaged, Neon Ink keeps a copy and shows its location at launch.
 
@@ -152,7 +156,7 @@ The converter reads Bear’s `net.shinyfrog.bear` metadata in TextBundle `info.j
 
 ### Tags and smart collections
 
-Type `#travel` in a note and save it. Choose **Browse tags** in the sidebar or **File → Browse Tags…**. Pick a library or browse all connected libraries. Expand a tag to see its branches, or filter by any part of a tag path. A note tagged both `#travel` and `#travel/iceland` counts once under `#travel`.
+Type `#travel` in a note. Choose **Browse tags** in the sidebar or **File → Browse Tags…**. Pick a library or browse all connected libraries. Expand a tag to see its branches, or filter by any part of a tag path. A note tagged both `#travel` and `#travel/iceland` counts once under `#travel`.
 
 Use ↑ and ↓ to select a tag, → to expand it and ← to collapse it. Press Return to move to the matches. Check the library and path, then click a document or use the arrow keys and Return to open it. Escape closes the browser without changing your place.
 
@@ -270,9 +274,10 @@ Neon Ink opens editable Markdown in **Live** by default. Inbox reviews, links to
 
 - **Write in Live Preview.** Move the caret into a paragraph to reveal its Markdown. Command-click a link to follow it. Click a task box or press `⌥⌘Return` on its line to toggle it. Move the caret inside the brackets to edit the marker directly.
 - **Edit tables and media.** Click a cell to edit the whole pipe table, including the alignment row. Move outside the block to see the grid again. Incomplete tables stay editable as text. Click a local image or Mermaid diagram to edit its source. Choose **Read** to select text in a rendered table. [See examples and performance results](../experiments/live-preview/README.md).
-- **Switch views without losing your place.** In **Read**, choose **Live** or press `⌥⌘E` to start editing. Switch between **Live** and **Source** with `⌥⌘U`. Both share the same selection, undo history and formatting toolbar. Use `⌘B` for bold, `⌘I` for italic, `⌘E` for inline code, `⇧⌘K` for a link, `⌥⌘1` to `⌥⌘6` for headings and `⌥⌘0` for a plain paragraph. Save with `⌘S` and return to the saved paragraph with `⌘Return`.
+- **Switch views without losing your place.** In **Read**, choose **Live** or press `⌥⌘E` to start editing. Switch between **Live** and **Source** with `⌥⌘U`. Both share the same selection, undo history and formatting toolbar. Use `⌘B` for bold, `⌘I` for italic, `⌘E` for inline code, `⇧⌘K` for a link, `⌥⌘1` to `⌥⌘6` for headings and `⌥⌘0` for a plain paragraph. Return to the saved paragraph with `⌘Return`.
+- **Save as you write.** Live and Source save directly to your Markdown file after a short pause, periodically during longer edits, and when you leave the note. Press `⌘S` to save immediately. Other apps, sync services and agents with access can see saved changes.
 - **Preserve untouched bytes.** Atomic, revision-checked saves keep UTF-8 BOMs, line endings (LF, CRLF, CR or mixed), trailing newlines and untouched lines byte-for-byte. Opening and closing a document without edits leaves its bytes unchanged.
-- **Recover unsaved drafts.** Unsaved edits are stored in a local draft store outside your library folders and flushed across document switches, renames, window closes and quits. When a saved draft exists, a reader banner offers **Review Draft** to open the editor, where a recovery banner lets you confirm **Recover Draft…** or **Discard Draft…**.
+- **Recover unsaved edits.** If a save fails, Neon Ink keeps a private recovery draft outside your library folders. Opening a recovered draft leaves the file alone until you edit it or choose **Save**. When a saved draft exists, a reader banner offers **Review Draft** to open the editor, where a recovery banner lets you confirm **Recover Draft…** or **Discard Draft…**.
 - **Reconcile conflicting edits.** If both your draft and the saved file have changed, choose **Compare Draft with Saved File** or **Later**. Deferring preserves the draft and reading status. **Diff** opens at the first change. Choose **Use Saved Change** on individual changes, undo a merge, or switch to **Edit Draft**. Review the result and check the confirmation before **Save Draft to File**. Another change to the saved file requires a fresh review. **Discard Draft and Use Saved File…** requires separate confirmation.
 - **Future ideas.** Typewriter mode, slash commands, automatic list continuation, editing cells directly in the rendered grid, link and filename completion, pasted image management, frontmatter editing, local revision history and HTML or PDF export.
 

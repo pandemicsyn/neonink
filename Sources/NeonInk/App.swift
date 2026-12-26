@@ -207,6 +207,7 @@ struct NeonInkApp: App {
             persistence = PersistenceStore()
         }
         let createdStore = AppStore(persistence: persistence, autoLaunchRestore: true)
+        createdStore.startAutosaving()
 
         // Optional fixture launch helper: --add-library <path> (repeatable)
         var i = 0
@@ -533,14 +534,14 @@ struct NeonInkCommands: Commands {
 
             Button("Save") {
                 if let file = coordinator.files.key { file.save() }
-                else if let draft = store.noteDrafts.active { Task { await store.saveNote(draft) } }
+                else if let draft = store.noteDrafts.presented { Task { await store.saveNote(draft) } }
                 else { store.sourceEditor.save() }
             }
             .keyboardShortcut("s", modifiers: .command)
             .disabled(coordinator.files.key == nil && store.collectDraft != nil)
             .disabled(
                 coordinator.files.key.map { !$0.paneState.isStandardSaveEnabled } ??
-                    store.noteDrafts.active.map { $0.saving } ??
+                    store.noteDrafts.presented.map { $0.saving } ??
                     !(store.sourceEditor.isEditing && (store.sourceEditor.paneState?.isStandardSaveEnabled ?? false))
             )
         }
@@ -558,7 +559,7 @@ struct NeonInkCommands: Commands {
                 Button("Find in Document…") { file.find() }.keyboardShortcut("f")
                 Button("Find Next") { file.find(.nextMatch) }.keyboardShortcut("g")
                 Button("Find Previous") { file.find(.previousMatch) }.keyboardShortcut("g", modifiers: [.command, .shift])
-            } else if store.noteDrafts.active == nil {
+            } else if store.noteDrafts.presented == nil {
                 Button("Find in Document…") {
                     openMainReaderWindow()
                     store.openFind()
@@ -589,7 +590,7 @@ struct NeonInkCommands: Commands {
                 .keyboardShortcut("d", modifiers: .command)
                 .disabled(favoriteTarget == nil)
                 Divider()
-                if let itemTarget, store.noteDrafts.active == nil {
+                if let itemTarget, store.noteDrafts.presented == nil {
                     LibraryItemActions(store: store, target: itemTarget, requiresFocus: true)
                     Divider()
                 }
@@ -656,7 +657,13 @@ struct NeonInkCommands: Commands {
                 Button(file.session.isOpen ? "Return to Reader" : "Edit Markdown Source") {
                     Task { if file.session.isOpen { await file.read() } else { await file.edit() } }
                 }.keyboardShortcut("e", modifiers: [.command, .option])
-            } else if store.noteDrafts.active == nil {
+            } else if let draft = store.noteDrafts.presented {
+                Button(draft.showsSource ? "Edit in Live Preview" : "Edit Markdown Source") {
+                    draft.showsSource.toggle()
+                }
+                .keyboardShortcut("u", modifiers: [.command, .option])
+                .disabled(draft.saving)
+            } else {
                 Button("Previous Change") { changes?.previous() }
                     .keyboardShortcut("[", modifiers: [.option, .command]).disabled(changes == nil)
                 Button("Next Change") { changes?.next() }

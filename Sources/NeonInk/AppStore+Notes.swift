@@ -1,11 +1,18 @@
 import AppKit
 import NeonInkCore
+import NeonInkKit
+import NeonInkRendering
 
 extension AppStore {
+    func startAutosaving(after delay: Duration = .milliseconds(650), newNoteDelay: Duration = .seconds(1)) {
+        sourceEditor.session.startAutosaving(after: delay)
+        noteDrafts.autosave = NewNoteAutosave(store: self, delay: newNoteDelay)
+    }
+
     /// Browsing stays put underneath a draft. Its list, sidebar and commands
     /// follow the proposed destination until the writer leaves the editor.
     var documentScope: SidebarSelection {
-        guard let draft = noteDrafts.active, noteDrafts.previousSidebar == selectedSidebar else { return selectedSidebar }
+        guard let draft = noteDrafts.presented, noteDrafts.previousSidebar == selectedSidebar else { return selectedSidebar }
         guard let location = draft.buffer.location, let library = library(for: location.library.id),
               location.matches(library) else { return .allLibraries }
         return location.directory.isEmpty
@@ -28,17 +35,21 @@ extension AppStore {
     }
 
     var needsWorkspaceDraftFlush: Bool {
-        sourceEditor.needsDraftFlush || noteDrafts.needsFlush
+        sourceEditor.needsDraftFlush || noteDrafts.needsFlush || noteDrafts.autosave?.hasWork == true
+            || standaloneWindows?.hasPendingAutosaves == true
     }
 
     var workspaceDraftFlushIsCurrent: Bool {
-        !noteDrafts.needsFlush && !sourceEditor.session.needsFlushBeforeQuit
+        !noteDrafts.needsFlush && noteDrafts.autosave?.hasWork != true && !sourceEditor.session.needsFlushBeforeQuit
+            && standaloneWindows?.hasPendingAutosaves != true
     }
 
     func flushWorkspaceDrafts() async -> Bool {
+        await noteDrafts.autosave?.flush()
+        let windowsOK = await standaloneWindows?.flushAutosaves() ?? true
         let editorOK = await sourceEditor.flushPendingDraft()
         let notesOK = await noteDrafts.flushBeforeClosing()
-        return editorOK && notesOK && workspaceDraftFlushIsCurrent
+        return editorOK && notesOK && windowsOK && workspaceDraftFlushIsCurrent
     }
 
     func validateNoteLocations() {
@@ -90,6 +101,7 @@ extension AppStore {
             if previous === draft { draft.focus(); return }
             previous.scrollOrigin = previous.editor?.enclosingScrollView?.contentView.bounds.origin
             previous.editingPath = false
+            noteDrafts.autosave?.finishEditing(previous)
             if previous.buffer.untouched && !previous.saving {
                 noteDrafts.items.removeAll { $0 === previous }
             } else {
@@ -126,7 +138,7 @@ extension AppStore {
         middlePane = noteDrafts.previousPane
         let responder = noteDrafts.previousResponder
         DispatchQueue.main.async { [weak self] in
-            guard let self, noteDrafts.active == nil else { return }
+            guard let self, noteDrafts.presented == nil else { return }
             if let view = responder as? NSView, let window = view.window {
                 window.makeFirstResponder(view)
             } else if let responder { NSApp?.keyWindow?.makeFirstResponder(responder) }
@@ -157,8 +169,7 @@ extension AppStore {
         draft.disconnected = false
         draft.buffer.location = location
         if explicit {
-            draft.buffer.parent = nil
-            draft.buffer.requiresChoice = false
+            draft.chooseNewDestination()
         }
         draft.probe = nil
         guard let location else { return }
@@ -198,6 +209,7 @@ extension AppStore {
             }
             draft.buffer.parent = identity
             draft.taken = names.names
+            if explicit || draft.wantsAutosave { draft.requestAutosave() }
             if noteDrafts.active === draft {
                 expandDestination(libraryID: location.library.id, directory: location.directory)
             }
@@ -217,27 +229,43 @@ extension AppStore {
     }
 
     func saveNote(_ draft: NoteDraft) async {
+        if let autosave = noteDrafts.autosave {
+            await autosave.saveNow(draft)
+        } else {
+            await createNoteFile(draft, automatically: false)
+        }
+    }
+
+    func createNoteFile(_ draft: NoteDraft, automatically: Bool) async {
         let original = draft.filename
         let originalLocation = draft.buffer.location
         while let probe = draft.probe { await probe.value }
-        guard noteDrafts.active === draft, !draft.saving, draft.editor?.hasMarkedText() != true else { return }
+        guard !Task.isCancelled, !draft.saving, !draft.confirmingDiscard, draft.editor?.hasMarkedText() != true else { return }
+        if automatically {
+            guard noteDrafts.items.contains(where: { $0 === draft }), draft.canAutosave,
+                  !draft.isNameBlocked, !draft.disconnected else { return }
+        } else {
+            guard noteDrafts.active === draft else { return }
+        }
         guard !draft.buffer.requiresChoice, let location = draft.buffer.location, let parent = draft.buffer.parent, let library = creationLibraries.first(where: location.matches) else {
-            draft.editingPath = true
+            if !automatically { draft.editingPath = true }
             return
         }
         let name = draft.filename
-        guard originalLocation == location else {
+        guard automatically || originalLocation == location else {
             draft.accessError = "The folder changed to “\(notePath(location))”. Check it, then save again."
             return
         }
-        guard original == name else {
+        guard automatically || original == name else {
             draft.nameError = "The name changed to “\(name)”. Save again to use it."
             draft.nameErrorBlocksFilename = false
             return
         }
         if draft.manualNameError != nil || draft.hasManualConflict {
-            draft.focusNameRequest += 1
-            draft.editingPath = true
+            if !automatically {
+                draft.focusNameRequest += 1
+                draft.editingPath = true
+            }
             return
         }
         let permit = LibraryCreationPermit(library)
@@ -245,65 +273,14 @@ extension AppStore {
         draft.saving = true
         draft.accessError = nil
         draft.editingPath = false
-        let text = draft.buffer.text
         noteDrafts.persist()
         defer { draft.saving = false; draft.authorization = nil }
         do {
-            let target = DocumentID(libraryID: library.id, relativePath: location.directory.isEmpty ? name : location.directory + "/" + name)
-            guard try await !hasNoteHistory(target, library: library) else {
-                draft.taken.insert(name.lowercased())
-                draft.nameError = "“\(name)” has history from an earlier note here. Try “\(draft.available)”."
-                draft.nameErrorBlocksFilename = !draft.buffer.name.isEmpty
-                if !draft.buffer.name.isEmpty {
-                    draft.focusNameRequest += 1
-                    draft.editingPath = true
-                }
-                return
+            if let saved = try await writeNewNote(draft, automatically: automatically, location: location, parent: parent.filesystemIdentity, permit: permit) {
+                await finishCreatingNote(draft, saved: saved, location: location, permit: permit, automatically: automatically)
             }
-            let path = try await Task.detached(priority: .userInitiated) { [state = persistence.fileURL] in
-                try LibraryCreation.note.create(name: name, in: location.directory, library: library, stateURL: state, markdown: text, expectedParent: parent.filesystemIdentity) {
-                    try permit.authorize()
-                }
-            }.value
-            guard draft.buffer.text.utf8.elementsEqual(text.utf8) else {
-                draft.taken.insert(name.lowercased())
-                draft.nameError = "Saved \(name). Newer edits remain in this draft."
-                draft.nameErrorBlocksFilename = false
-                return
-            }
-            noteDrafts.items.removeAll { $0 === draft }
-            noteDrafts.history.removeAll { $0 == draft.id }
-            noteDrafts.recent.removeAll { $0 == location }
-            noteDrafts.recent.insert(location, at: 0)
-            noteDrafts.recent = Array(noteDrafts.recent.prefix(5))
-            noteDrafts.persist()
-            let wasActive = noteDrafts.active === draft
-            if wasActive { noteDrafts.park() }
-            guard !permit.isRevoked else { return }
-            scanLibrary(id: library.id, forceFullHash: false)
-            guard wasActive else { return }
-            let id = DocumentID(libraryID: library.id, relativePath: path)
-            if selectedSidebar != .allLibraries && (selectedSidebar.libraryID != library.id || (selectedSidebar.folderPath ?? "") != location.directory) {
-                expandDestination(libraryID: library.id, directory: location.directory)
-                selectedSidebar = location.directory.isEmpty ? .library(library.id) : .folder(libraryID: library.id, relativePath: location.directory)
-            }
-            listFilterQuery = ""
-            noteDrafts.savedSelection = (id, draft.buffer.selection)
-            sourceEditor.newNoteFocus = id
-            openDocument(id)
         } catch ItemOperationError.unavailable {
             draft.accessError = "Your note is still a draft. We couldn’t check for earlier reviews under this name. Try saving again once reviews are available."
-        } catch DocumentWriteError.conflict, DocumentWriteError.ioFailure(_, EEXIST), DocumentWriteError.invalidFileType {
-            draft.taken.insert(name.lowercased())
-            if draft.buffer.name.isEmpty {
-                draft.nameError = "“\(name)” is taken. Save again to use “\(draft.available)”."
-                draft.nameErrorBlocksFilename = false
-            } else {
-                draft.nameError = nil
-                draft.nameErrorBlocksFilename = false
-                draft.focusNameRequest += 1
-                draft.editingPath = true
-            }
         } catch DocumentWriteError.ioFailure(_, ESTALE), DocumentWriteError.rootIdentityChanged {
             draft.buffer.requiresChoice = true
             draft.accessError = "This folder changed. Check where to save your note and choose the folder again."
@@ -321,9 +298,9 @@ extension AppStore {
             } else {
                 draft.nameError = message
                 draft.nameErrorBlocksFilename = true
-                draft.focusNameRequest += 1
+                if !automatically { draft.focusNameRequest += 1 }
             }
-            draft.editingPath = true
+            if !automatically { draft.editingPath = true }
         } catch DocumentWriteError.excludedPath {
             let result = LibraryCreationMessage.excludedPath(directory: location.directory, library: library, kind: .note)
             if result.skippedFolder {
@@ -332,11 +309,144 @@ extension AppStore {
             } else {
                 draft.nameError = result.message
                 draft.nameErrorBlocksFilename = true
-                draft.focusNameRequest += 1
+                if !automatically { draft.focusNameRequest += 1 }
             }
-            draft.editingPath = true
+            if !automatically { draft.editingPath = true }
         } catch {
             draft.accessError = "We couldn’t save this note. Check that you can add files to this folder in Finder."
+        }
+    }
+
+    private struct CreatedNote: Sendable {
+        let id: DocumentID
+        let text: String
+        let revision: String
+    }
+
+    private func writeNewNote(
+        _ draft: NoteDraft, automatically: Bool, location: NoteLocation,
+        parent: FilesystemIdentity, permit: LibraryCreationPermit
+    ) async throws -> CreatedNote? {
+        let library = permit.library
+        // The original folder listing can be stale. A generated name may
+        // advance, but never change a name the writer explicitly chose.
+        let attempts = automatically && draft.buffer.name.isEmpty ? 8 : 1
+        for attempt in 1...attempts {
+            guard !permit.isRevoked, !Task.isCancelled else { return nil }
+            let name = draft.filename
+            let target = DocumentID(libraryID: library.id, relativePath: location.directory.isEmpty ? name : location.directory + "/" + name)
+            if try await hasNoteHistory(target, library: library) {
+                draft.taken.insert(name.lowercased())
+                if attempt < attempts { continue }
+                draft.nameError = "“\(name)” has history from an earlier note here. Try “\(draft.available)”."
+                draft.nameErrorBlocksFilename = !draft.buffer.name.isEmpty
+                if !automatically, !draft.buffer.name.isEmpty {
+                    draft.focusNameRequest += 1
+                    draft.editingPath = true
+                }
+                return nil
+            }
+            guard !automatically || draft.hasContent else { return nil }
+            let text = draft.buffer.text
+            do {
+                return try await Task.detached(priority: .userInitiated) { [state = persistence.fileURL] in
+                    let path = try LibraryCreation.note.create(
+                        name: name, in: location.directory, library: library, stateURL: state,
+                        markdown: text, expectedParent: parent
+                    ) { try permit.authorize() }
+                    return CreatedNote(
+                        id: DocumentID(libraryID: library.id, relativePath: path), text: text,
+                        revision: DocumentRevisionHasher.sha256Hex(data: Data(text.utf8))
+                    )
+                }.value
+            } catch DocumentWriteError.conflict, DocumentWriteError.ioFailure(_, EEXIST), DocumentWriteError.invalidFileType {
+                draft.taken.insert(name.lowercased())
+                if attempt < attempts { continue }
+                if draft.buffer.name.isEmpty {
+                    draft.nameError = "“\(name)” is taken. Choose another name or press ⌘S to use “\(draft.available)”."
+                    draft.nameErrorBlocksFilename = false
+                } else {
+                    draft.nameError = nil
+                    draft.nameErrorBlocksFilename = false
+                    if !automatically {
+                        draft.focusNameRequest += 1
+                        draft.editingPath = true
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    private func finishCreatingNote(
+        _ draft: NoteDraft, saved: CreatedNote, location: NoteLocation, permit: LibraryCreationPermit, automatically: Bool
+    ) async {
+        draft.didCreateFile(saved.id, text: saved.text)
+        noteDrafts.history.removeAll { $0 == draft.id }
+        noteDrafts.recent.removeAll { $0 == location }
+        noteDrafts.recent.insert(location, at: 0)
+        noteDrafts.recent = Array(noteDrafts.recent.prefix(5))
+        let wasActive = noteDrafts.active === draft
+        if wasActive { noteDrafts.park() }
+        var transferred = false
+        if !permit.isRevoked {
+            scanLibrary(id: saved.id.libraryID, forceFullHash: false)
+            // A user-initiated open keeps the draft active during preflight.
+            // Don't replace that request, even if its download is still pending.
+            if wasActive, !hasPendingReaderOpen {
+                if selectedSidebar != .allLibraries && (selectedSidebar.libraryID != saved.id.libraryID || (selectedSidebar.folderPath ?? "") != location.directory) {
+                    expandDestination(libraryID: saved.id.libraryID, directory: location.directory)
+                    selectedSidebar = location.directory.isEmpty ? .library(saved.id.libraryID) : .folder(libraryID: saved.id.libraryID, relativePath: location.directory)
+                }
+                if !automatically { listFilterQuery = "" }
+                let destination = NavigationEntry(
+                    documentID: saved.id, anchor: nil, mode: draft.showsSource ? .source : .live,
+                    revision: saved.revision, selection: draft.buffer.selection.nsRange,
+                    viewport: draft.editor?.visibleRect, editorViewport: draft.editor.flatMap { MarkdownViewport.capture(in: $0) }
+                )
+                transferred = await openSavedNote(draft, at: destination, savedText: saved.text, automatically: automatically)
+            }
+        }
+        if !transferred, !SourceTextCodec.utf8BytesEqual(draft.buffer.text, saved.text) {
+            transferred = await saveRemainingText(draft, saved: saved, permit: permit)
+        }
+        if transferred || SourceTextCodec.utf8BytesEqual(draft.buffer.text, saved.text) {
+            noteDrafts.items.removeAll { $0 === draft }
+        } else {
+            let name = saved.id.fileName
+            draft.taken.insert(name.lowercased())
+            draft.buffer.requiresChoice = true
+            draft.nameError = "Saved \(name). Newer edits remain in this draft."
+            draft.nameErrorBlocksFilename = false
+        }
+        noteDrafts.persist()
+    }
+
+    /// The writer moved on while the file was opening. Commit any final
+    /// keystrokes against the exact revision we just created, without
+    /// redirecting the visible editor or creating a second file.
+    private func saveRemainingText(_ draft: NoteDraft, saved: CreatedNote, permit: LibraryCreationPermit) async -> Bool {
+        await sourceEditor.waitForPendingClose(of: saved.id)
+        guard !permit.isRevoked else { return false }
+        let text = draft.buffer.text
+        // Navigation can cancel the transfer after the session opens. Let
+        // that session own the write and its disk revision in this case.
+        if sourceEditor.session.documentID == saved.id {
+            return await sourceEditor.saveInterruptedCreation(text, revision: saved.revision)
+        }
+        do {
+            let (result, data) = try await Task.detached(priority: .userInitiated) { [state = persistence.fileURL] in
+                let data = Data(text.utf8)
+                let result = try HumanMarkdownSaveService.save(
+                    library: permit.library, path: saved.id.relativePath,
+                    expectedRevision: saved.revision, data: data, stateURL: state
+                ) { try permit.authorize() }
+                return (result, data)
+            }.value
+            reloadAfterHumanSave(saved.id, saved: .init(revision: result.revision, data: data, identity: result.filesystemIdentity))
+            return SourceTextCodec.utf8BytesEqual(draft.buffer.text, text)
+        } catch {
+            return false
         }
     }
 }

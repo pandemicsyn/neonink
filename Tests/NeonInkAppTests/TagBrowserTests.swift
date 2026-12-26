@@ -124,7 +124,7 @@ import XCTest
     func testTagBrowserCopyAndFooterStates() {
         XCTAssertEqual(
             TagBrowser.emptyLibraryDescription,
-            "Type #travel in a note and save it. Your tag will appear here."
+            "Type #travel in a note. Your tag will appear here."
         )
         XCTAssertNil(TagBrowser.countFooterNote(failed: false, loaded: true, hasTags: false))
         XCTAssertNil(TagBrowser.countFooterNote(failed: true, loaded: true, hasTags: true))

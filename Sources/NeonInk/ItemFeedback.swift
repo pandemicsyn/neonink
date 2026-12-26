@@ -108,7 +108,7 @@ extension AppStore {
 
     func itemValue(for target: LibraryTarget) -> String {
         var parts = target.folder ? [target.id.relativePath] : []
-        if !target.folder, noteDrafts.active == nil, currentDocumentID == target.id { parts.append("Currently open") }
+        if !target.folder, noteDrafts.presented == nil, currentDocumentID == target.id { parts.append("Currently open") }
         if !target.folder, isFavorite(target.id) { parts.append("Favorite") }
         if focusedLibraryItem == target { parts.append("File commands") }
         return parts.filter { !$0.isEmpty }.joined(separator: ", ")

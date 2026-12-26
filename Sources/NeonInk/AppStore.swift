@@ -2842,6 +2842,10 @@ public final class AppStore {
     }
 
     func cancelPendingOpen() {
+        if noteDrafts.opening != nil {
+            noteDrafts.opening = nil
+            sourceEditor.newNoteFocus = nil
+        }
         if pendingLinkChoice?.inlineImageDownload != nil { pendingLinkChoice = nil }
         documentDownload = nil
         openPreflightTask?.cancel()
@@ -2921,10 +2925,6 @@ public final class AppStore {
     }
 
     func initialEditorSelection(for document: LoadedDocument) -> EditorSelection? {
-        if let (id, selection) = noteDrafts.savedSelection, id == document.id {
-            noteDrafts.savedSelection = nil
-            return selection
-        }
         if let entry = navigationDestination, entry.mode != .read, entry.documentID == document.id,
            entry.revision == document.contentRevision, let range = entry.selection {
             return EditorSelection(nsRange: range)
@@ -2947,6 +2947,38 @@ public final class AppStore {
         let snapshot = AnchorDocumentSnapshot.markdownSource(source)
         let remapped = ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot)
         return EditorSelection(location: remapped.utf16Offset)
+    }
+
+    /// Hold the existing draft view across authorization, loading and editor
+    /// startup. Navigating away cancels the handoff without undoing the save.
+    func openSavedNote(_ draft: NoteDraft, at destination: NavigationEntry, savedText: String, automatically: Bool = false) async -> Bool {
+        let id = destination.documentID
+        let deferredDownload = automatically ? documentDownload : nil
+        openDocument(id, navigation: destination)
+        guard pendingOpenID == id, let openPreflightTask else { return false }
+        noteDrafts.opening = draft
+        defer {
+            if noteDrafts.opening === draft {
+                noteDrafts.opening = nil
+                // If the user kept typing while another note downloaded, the
+                // option to open it (or retry it) belongs to them.
+                if let deferredDownload, deferredDownload.phase != .waiting, documentDownload == nil,
+                   DocumentDownload.matches(deferredDownload.library, library(for: deferredDownload.library.id)) {
+                    documentDownload = deferredDownload
+                }
+            }
+        }
+        await openPreflightTask.value
+        guard noteDrafts.opening === draft, loadedDocument?.id == id, currentDocumentID == id else { return false }
+        // The workspace may already have consumed the same one-shot intent.
+        await presentDefaultMarkdownMode()
+        await sourceEditor.waitForEditorOpen()
+        guard noteDrafts.opening === draft, sourceEditor.isEditing, sourceEditor.session.documentID == id else { return false }
+        // Install focus, selection and the native undo stack before SwiftUI can
+        // mount the saved editor or remove its draft counterpart.
+        let stillTyping = draft.editor.map { $0.window?.firstResponder === $0 } == true
+        sourceEditor.newNoteFocus = !automatically || stillTyping ? id : nil
+        return sourceEditor.adoptNewNote(draft, savedText: savedText, revision: destination.revision)
     }
 
     public func openDocument(
@@ -3006,7 +3038,7 @@ public final class AppStore {
                 noteDrafts.park()
                 isPresentingWhatsNew = false
             }
-            if sourceEditor.newNoteFocus != docID { sourceEditor.newNoteFocus = nil; noteDrafts.savedSelection = nil }
+            if sourceEditor.newNoteFocus != docID { sourceEditor.newNoteFocus = nil }
             self.resumeDestination = nil
             self.navigationDestination = request.navigation
             self.passageSelection.returningSelection = request.navigation?.mode == .read ? request.navigation : nil
@@ -3925,15 +3957,22 @@ public final class AppStore {
         }
     }
 
-    public var canGoBack: Bool { noteDrafts.active != nil || !backHistory.isEmpty }
-    public var canGoForward: Bool { noteDrafts.active == nil && !forwardHistory.isEmpty }
+    public var canGoBack: Bool { noteDrafts.presented != nil || !backHistory.isEmpty }
+    public var canGoForward: Bool { noteDrafts.presented == nil && !forwardHistory.isEmpty }
 
     public func goBack() {
+        if noteDrafts.opening != nil {
+            let alreadyNavigated = pendingOpen == nil
+            cancelPendingOpen()
+            // The previous note is still on screen until preflight commits.
+            if !alreadyNavigated { return }
+        }
         if noteDrafts.active != nil { returnFromDraft(); return }
         navigateHistory(.back)
     }
 
     public func goForward() {
+        guard noteDrafts.presented == nil else { return }
         navigateHistory(.forward)
     }
 

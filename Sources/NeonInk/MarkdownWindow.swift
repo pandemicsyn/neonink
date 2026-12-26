@@ -25,6 +25,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         self.store = store
         self.owner = owner
         session = MarkdownEditorSession(stateURL: store.persistence.fileURL, draftStore: store.looseDrafts, scope: target.scope, file: target.id)
+        if store.sourceEditor.session.savesAutomatically { session.startAutosaving() }
     }
 
     func show() {
@@ -46,6 +47,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) { owner?.key = self }
     func windowDidResignKey(_ notification: Notification) {
         if owner?.key === self { owner?.key = nil }
+        Task { await session.flushAutosave() }
     }
 
     var paneState: EditorPaneState {
@@ -65,6 +67,10 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
     }
 
     var needsAttention: Bool { busy || session.hasUnsavedChanges || session.needsFlushBeforeQuit }
+    var canFinishAutomatically: Bool {
+        !busy && session.savesAutomatically &&
+            (session.hasPendingAutosave || (!session.hasUnsavedChanges && session.needsFlushBeforeQuit))
+    }
 
     static let closePromptMessage =
         "Keep Draft leaves the file unchanged and keeps your edits in Neon Ink. Reopen the file and choose Review Draft to see them."
@@ -72,6 +78,21 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard !busy, endEditing() else { return false }
         guard needsAttention else { return true }
+        if canFinishAutomatically {
+            busy = true
+            Task {
+                let flushed = await session.prepareForQuit()
+                busy = false
+                if flushed, !session.hasUnsavedChanges { sender.close() }
+                else { confirmClose(sender) }
+            }
+            return false
+        }
+        confirmClose(sender)
+        return false
+    }
+
+    private func confirmClose(_ sender: NSWindow) {
         let alert = NSAlert()
         alert.messageText = "Keep your changes to “\(target.url.lastPathComponent)”?"
         alert.informativeText = Self.closePromptMessage
@@ -81,7 +102,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         let response = alert.runModal()
         let saveFirst = canSave && response == .alertFirstButtonReturn
-        guard saveFirst || response == (canSave ? .alertSecondButtonReturn : .alertFirstButtonReturn) else { return false }
+        guard saveFirst || response == (canSave ? .alertSecondButtonReturn : .alertFirstButtonReturn) else { return }
         busy = true
         Task {
             defer { busy = false }
@@ -90,7 +111,6 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
             }
             if await session.close() { sender.close() }
         }
-        return false
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -139,7 +159,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
             return "Compare your draft with the saved file before returning to the reader."
         }
         if session.hasUnsavedChanges {
-            return paneState.isStandardSaveEnabled
+            return session.paneState.isStandardSaveEnabled
                 ? "Save your changes to return to the reader."
                 : "Finish editing or keep your draft before returning to the reader."
         }
@@ -189,12 +209,13 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
 
     func read() async {
         guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        await session.flushAutosave()
         guard !session.hasUnsavedChanges else {
             notice = returnToReaderMessage
             return
         }
-        busy = true
-        defer { busy = false }
         do {
             try await reload()
             hasPrivateDraft = session.hasRecoverableDraft

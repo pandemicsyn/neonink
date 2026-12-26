@@ -14,7 +14,47 @@ enum MarkdownWorkspaceMode: String, Hashable {
 @MainActor
 @Observable
 public final class AppEditorController {
-    var newNoteFocus: DocumentID?
+    var newNoteFocus: DocumentID? {
+        didSet { if newNoteFocus == nil { newNoteUndo = nil } }
+    }
+
+    @ObservationIgnored var newNoteUndo: EditorUndoController?
+
+    private func canAdoptCreatedFile(revision: String?) -> Bool {
+        guard let revision else { return false }
+        return session.baseRevision == revision && session.isEditable && !session.hasUnsavedChanges
+            && !session.hasActiveConflict && !session.hasRecoverableDraft
+    }
+
+    /// A save can finish after another keystroke. Only carry it forward
+    /// into the exact file we wrote, never over a concurrent external edit.
+    func adoptNewNote(_ draft: NoteDraft, savedText: String, revision: String?) -> Bool {
+        guard canAdoptCreatedFile(revision: revision) else { return false }
+        if !SourceTextCodec.utf8BytesEqual(draft.buffer.text, savedText) { text = draft.buffer.text }
+        guard SourceTextCodec.utf8BytesEqual(text, draft.buffer.text) else { return false }
+        selection = draft.buffer.selection
+        if let pane = paneState, let editor = draft.editor,
+           let coordinator = editor.delegate as? EditorTextViewBridge.Coordinator,
+           coordinator.undoController.activeCoordinator === coordinator {
+            editor.onCancelDraft = nil
+            let undo = coordinator.undoController
+            undo.prepareForFirstSave(documentID: pane.documentID, undoResetRevision: pane.undoResetRevision)
+            newNoteUndo = undo
+        }
+        return true
+    }
+
+    func waitForPendingClose(of id: DocumentID) async {
+        if pendingCloseDocuments.values.contains(id) { _ = await pendingCloseTask.task?.value }
+    }
+
+    func saveInterruptedCreation(_ text: String, revision: String) async -> Bool {
+        guard canAdoptCreatedFile(revision: revision) else { return false }
+        session.updateText(text)
+        guard SourceTextCodec.utf8BytesEqual(session.text, text) else { return false }
+        if case .saved = await session.save() { return true }
+        return false
+    }
 
     // MARK: - Removal Safety
 
@@ -361,6 +401,7 @@ public final class AppEditorController {
     /// Called synchronously when `AppStore` is about to switch away from or clear the active document.
     /// Flushes any dirty draft durably and exits editing without losing edits.
     public func documentWillChange() {
+        newNoteUndo = nil
         readingPosition.flush()
         readingPosition.cancelParkedPosition()
         recoveryMode = nil
@@ -859,6 +900,7 @@ public final class AppEditorController {
     }
 
     private func handleSaveCompleted(_ completion: MarkdownEditorSaveCompletion) {
+        store?.passageResearch?.didSave(completion)
         if !completion.hasRemainingUnsavedChanges {
             if readerRecoverableDraftDocumentID == completion.documentID {
                 readerRecoverableDraftDocumentID = nil
@@ -870,6 +912,14 @@ public final class AppEditorController {
         if session.documentID == completion.documentID,
            let library = store?.library(for: completion.documentID.libraryID) {
             refreshActiveDocumentFilesystemIdentity(for: completion.documentID, in: library)
+        }
+        // A fast second save (including Undo/Redo) replaces the first receipt
+        // before the reader catches up. Don't expose a comparison against
+        // bytes the new write just verified and replaced.
+        if let store, store.currentDocumentID == completion.documentID,
+           store.currentDocumentRevision == completion.writeResult.previousRevision,
+           completion.writeResult.previousRevision != completion.writeResult.revision {
+            store.currentDocumentComparison = nil
         }
         store?.reloadAfterHumanSave(
             completion.documentID,
@@ -1166,6 +1216,7 @@ public final class AppEditorController {
     ) {
         savedComparisonJump = nil
         let closingDocID = session.documentID ?? openingDocumentID
+        newNoteUndo = nil
         let shouldCloseSession = session.isOpen || openingDocumentID != nil || pendingCloseTask.isRunning
 
         controllerGeneration &+= 1
@@ -1696,7 +1747,7 @@ public final class AppEditorController {
             && !isReturningToReader && !isDraftActionInFlight && !isSaveInFlight && !session.saveState.isSaving
     }
 
-    func waitForResearchEditor() async {
+    func waitForEditorOpen() async {
         await awaitSettled(.open)
     }
 

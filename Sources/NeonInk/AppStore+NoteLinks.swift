@@ -82,7 +82,7 @@ extension AppStore {
 
     func noteLink(for id: DocumentID, heading: OutlineHeading? = nil) -> URL? {
         guard currentDocumentID == id, let loadedDocument, loadedDocument.id == id,
-              id.format == .markdown, noteDrafts.active == nil else { return nil }
+              id.format == .markdown, noteDrafts.presented == nil else { return nil }
         var target: NoteLink.Heading?
         if let heading {
             let matches = loadedDocument.outline.filter { $0.title == heading.title }

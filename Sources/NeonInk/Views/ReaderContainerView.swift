@@ -240,7 +240,7 @@ struct ReaderContainerView: View {
                     .frame(height: 1)
             }
 
-            if store.noteDrafts.active == nil { workspaceNotice(colors: colors) }
+            if store.noteDrafts.presented == nil { workspaceNotice(colors: colors) }
 
             if !capabilities.shouldDisplayEditorPane,
                let loaded = store.loadedDocument,
@@ -280,7 +280,11 @@ struct ReaderContainerView: View {
             }
 
             HStack(spacing: 0) {
-                if capabilities.shouldDisplayEditorPane {
+                if store.noteDrafts.opening != nil {
+                    // The draft still owns the shared text view until the
+                    // file-backed session is ready to take it over.
+                    Color.clear
+                } else if capabilities.shouldDisplayEditorPane {
                     editorWorkspaceBody(colors: colors)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -343,11 +347,11 @@ struct ReaderContainerView: View {
                     .id(ObjectIdentifier(research))
             }
         }
-        .opacity(store.noteDrafts.active == nil ? 1 : 0)
-        .disabled(store.noteDrafts.active != nil)
-        .accessibilityHidden(store.noteDrafts.active != nil)
+        .opacity(store.noteDrafts.presented == nil ? 1 : 0)
+        .disabled(store.noteDrafts.presented != nil)
+        .accessibilityHidden(store.noteDrafts.presented != nil)
         .overlay {
-            if let draft = store.noteDrafts.active {
+            if let draft = store.noteDrafts.presented {
                 VStack(spacing: 0) {
                     workspaceNotice(colors: colors)
                     NoteDraftView(store: store, draft: draft).id(draft.id)
@@ -990,6 +994,10 @@ struct ReaderContainerView: View {
                 onOpenLink: { store.handleLinkTap(rawHref: $0) },
                 controller: store.sourceEditor
             )
+            // A local first save can finish in a single SwiftUI update. Give
+            // each file its own editor so it adopts the draft's undo manager
+            // even when the previous editor never rendered its hidden state.
+            .id(paneState.documentID)
             .task(id: citationID) {
                 if let citationID { await store.insertPendingCitation(id: citationID) }
             }

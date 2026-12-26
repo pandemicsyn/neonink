@@ -1,5 +1,6 @@
 import Foundation
 import NeonInkCore
+import NeonInkKit
 
 /// Keep the entire route until the file arrives. In particular a retry must
 /// still land on the requested heading, passage or history entry.
@@ -114,7 +115,9 @@ extension AppStore {
             return false
         }
         let originalText = sourceEditor.text
-        let draft = noteDrafts.active?.buffer
+        let editSequence = sourceEditor.session.localEditSequence
+        let writer = noteDrafts.active
+        let draft = writer?.buffer
         documentDownload = DocumentDownload(request: request, library: library, phase: .waiting)
         do {
             try await drive.download(in: library, relativePath: id.relativePath) { [weak self] in
@@ -133,8 +136,12 @@ extension AppStore {
         documentDownload = nil
         guard canDownload(library, generation: generation) else { return false }
         scanLibrary(id: library.id, forceFullHash: false)
-        if (sourceEditor.session.hasUnsavedChanges && sourceEditor.text != originalText) ||
-            noteDrafts.active?.buffer.text != draft?.text || noteDrafts.active?.buffer.name != draft?.name {
+        // Saving an unchanged draft can remove it while the download runs.
+        // Follow the original writer's edits, even after autosave cleared
+        // the dirty flag, instead of treating the save itself as typing.
+        if (sourceEditor.session.localEditSequence != editSequence && sourceEditor.text != originalText) ||
+            (noteDrafts.active != nil && noteDrafts.active !== writer) ||
+            writer?.buffer.text != draft?.text || writer?.buffer.name != draft?.name {
             documentDownload = DocumentDownload(request: request, library: library, phase: .ready)
             return false
         }

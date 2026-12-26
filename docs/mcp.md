@@ -59,7 +59,7 @@ Each library starts **Off**. While the server is running, every client with the 
 
 **What you share.** The catalog includes the library name, ID and grant. Document results can include relative paths, titles, sizes, modification dates, revisions, tags, aliases, links and excerpts. A [shared thread](#shared-comments) includes the quoted text, messages and resolution status. Its quote may still contain text removed from the current file. Archived threads stay hidden until you restore them.
 
-**What stays private.** MCP skips hidden files and folders, including items hidden in Finder, as well as excluded paths, packages and symbolic links. It does not expose library root paths, private notes, favorites, draft edits, reading history, saved comparisons, approval records, Inbox status, caches or credentials. Anything you put into a shared document or comment can be read by clients with access to that library.
+**What stays private.** MCP skips hidden files and folders, including items hidden in Finder, as well as excluded paths, packages and symbolic links. It does not expose library root paths, private notes, favorites, draft edits, reading history, saved comparisons, approval records, Inbox status, caches or credentials. Neon Ink saves Markdown files automatically. Clients with access to that library can read saved changes and shared comments. Private recovery copies stay on this Mac.
 
 **What you decide.** Only a person can start, reattach, resolve, reopen or restore a thread, mark a submission reviewed, approve a revision or change a library’s grant. Saving changed bytes through MCP sends the document to your **Inbox**. A preview, an unchanged save or a reply leaves the Inbox alone. Even a preview requires **Read & Write**.
 

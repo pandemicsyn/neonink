@@ -46,7 +46,8 @@ struct DocumentListView: View {
         let target = store.focusedLibraryItem
         let owner = target?.folder == false ? target?.id : nil
         let selectedID = isFilterFocused && target == nil ? Self.selection(in: documents, preferred: keyboardSelection) : owner
-        let accessibilityID = Self.accessibilitySelection(highlighted: selectedID, open: store.noteDrafts.active == nil ? store.currentDocumentID : nil)
+        let openID = store.noteDrafts.presented == nil ? store.currentDocumentID : nil
+        let accessibilityID = Self.accessibilitySelection(highlighted: selectedID, open: openID)
         let duplicates = store.duplicateFileNamesInVisibleList
         let isAllLibraries = (store.documentScope.libraryID == nil)
 
@@ -60,7 +61,7 @@ struct DocumentListView: View {
             if !store.noteDrafts.items.isEmpty {
                 NoteDraftRows(store: store)
             }
-            if store.noteDrafts.active != nil && (documents.isEmpty || selectedOfflineLibrary != nil) {
+            if store.noteDrafts.presented != nil && (documents.isEmpty || selectedOfflineLibrary != nil) {
                 Spacer()
             } else if store.libraries.isEmpty {
                 noLibrariesEmptyState(colors: colors)
@@ -102,7 +103,7 @@ struct DocumentListView: View {
                                 item: item,
                                 libraryName: libraryName,
                                 showsFavorite: store.documentScope != .favorites && store.isFavorite(item.id),
-                                isOpen: store.noteDrafts.active == nil && store.currentDocumentID == item.id && (!item.isCloudOnly || store.loadedDocument?.id == item.id),
+                                isOpen: openID == item.id && (!item.isCloudOnly || store.loadedDocument?.id == item.id),
                                 isKeyboardFocused: selectedID == item.id,
                                 isAccessibilitySelected: accessibilityID == item.id,
                                 locations: store.documentLocations,
@@ -272,7 +273,7 @@ struct DocumentListView: View {
                     .font(.headline).lineLimit(1).truncationMode(.middle)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
-                if !documents.isEmpty || store.noteDrafts.active != nil || !store.listFilterQuery.isEmpty {
+                if !documents.isEmpty || store.noteDrafts.presented != nil || !store.listFilterQuery.isEmpty {
                     Button("New Note", systemImage: "square.and.pencil") { store.beginCreation(.note) }
                         .labelStyle(.iconOnly).buttonStyle(.borderless).help("New Note (⌘N)")
                         .disabled(store.creation != nil || store.organizingItem)

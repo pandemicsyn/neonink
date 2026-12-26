@@ -62,8 +62,16 @@ public final class MarkdownSourceTextView: NSTextView {
         didSet { scheduleFocusIfAttached() }
     }
 
+    /// Keep the insertion point and Live Preview's active line intact while
+    /// AppKit moves this same text view between the draft and file scroll views.
+    fileprivate var transferringFirstResponder = false
+
     override public func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if transferringFirstResponder, let window {
+            transferringFirstResponder = false
+            if isEditable, pendingFocus != nil { window.makeFirstResponder(self) }
+        }
         scheduleFocusIfAttached()
     }
 
@@ -89,10 +97,10 @@ public final class MarkdownSourceTextView: NSTextView {
     private(set) var linkPoint = NSPoint.zero
 
     public nonisolated static let sourceAccessibilityHelp =
-        "Edit Markdown source. Press Command-S to save or Command-Return to return to the rendered paragraph."
+        "Edit Markdown source. Changes save automatically. Command-S saves now. Command-Return returns to the rendered paragraph."
 
     public nonisolated static let livePreviewAccessibilityHelp =
-        "Edit Markdown in Live Preview. Move the insertion point to see formatting. Command-click a link to open it. Option-Command-Return toggles a task or shows image options. Command-S saves."
+        "Edit Markdown in Live Preview. Move the insertion point to see formatting. Command-click a link to open it. Option-Command-Return toggles a task or shows image options. Changes save automatically. Command-S saves now."
 
     func setPresentation(_ document: LivePreviewDocument?, theme: ResolvedThemeSnapshot) {
         let position = MarkdownViewport.capture(in: self)
@@ -128,7 +136,9 @@ public final class MarkdownSourceTextView: NSTextView {
 
     override public func resignFirstResponder() -> Bool {
         let accepted = super.resignFirstResponder()
-        if accepted { livePreview?.selectionDidChange(focused: enclosingScrollView?.isFindBarVisible == true) }
+        if accepted, !transferringFirstResponder {
+            livePreview?.selectionDidChange(focused: enclosingScrollView?.isFindBarVisible == true)
+        }
         return accepted
     }
 
@@ -540,6 +550,23 @@ public final class EditorUndoController {
     var lastUndoResetRevision: Int = -1
     var lastStyleSignature: EditorTextViewBridge.StyleSignature?
 
+    /// The outgoing draft can still get a final SwiftUI update. Defer changing
+    /// identity until the new bridge is actually attached, or the old bridge
+    /// interprets that update as a document switch and erases the undo stack.
+    private var firstSave: (documentID: String, revision: Int)?
+
+    func prepareForFirstSave(documentID: String, undoResetRevision: Int) {
+        firstSave = (documentID, undoResetRevision)
+        if let textView { textView.transferringFirstResponder = textView.window?.firstResponder === textView }
+    }
+
+    fileprivate func adoptFirstSaveIfNeeded(documentID: String, undoResetRevision: Int) {
+        guard firstSave?.documentID == documentID, firstSave?.revision == undoResetRevision else { return }
+        firstSave = nil
+        lastDocumentID = documentID
+        lastUndoResetRevision = undoResetRevision
+    }
+
     /// Exact LF-normalized contiguous UTF-8 text last synchronized between `textView` and SwiftUI.
     var lastSynchronizedText: String?
     /// Monotonic count of character-editing passes observed on `textView.textStorage`.
@@ -919,6 +946,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         )
         coordinator.updateColumnInsets()
         if selection.location > 0 { textView.scrollRangeToVisible(textView.selectedRange()) }
+        textView.pendingFocus = initialFocus
 
         return scrollView
     }
@@ -1048,6 +1076,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         ) {
             guard let textView else { return }
 
+            undoController.adoptFirstSaveIfNeeded(documentID: documentID, undoResetRevision: undoResetRevision)
             syncPresentation(themeSnapshot)
             let requiresFullReset = undoController.lastDocumentID != documentID
                 || undoController.lastUndoResetRevision != undoResetRevision

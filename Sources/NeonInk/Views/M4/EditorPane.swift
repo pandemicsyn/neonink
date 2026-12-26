@@ -24,7 +24,7 @@ public struct EditorPane: View {
     @State private var nextCommandID: Int = 1
     @State private var isRecoverDraftConfirmationPresented = false
     @State private var isDiscardDraftConfirmationPresented = false
-    @State private var undoController = EditorUndoController()
+    @State private var undoController: EditorUndoController
 
     public init(
         text: Binding<String>,
@@ -46,6 +46,7 @@ public struct EditorPane: View {
         self.onOpenLink = onOpenLink
         self.controller = controller
         self.standalone = standalone
+        self._undoController = State(initialValue: controller?.newNoteUndo ?? EditorUndoController())
     }
 
     private var initialFocus: ((MarkdownSourceTextView) -> Void)? {
@@ -144,7 +145,10 @@ public struct EditorPane: View {
                     onReturnToReaderShortcut: triggerReturnToReader
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onAppear { controller?.readingPosition.attach(undoController.textView) }
+                .onAppear {
+                    controller?.readingPosition.attach(undoController.textView)
+                    if controller?.newNoteUndo === undoController { controller?.newNoteUndo = nil }
+                }
                 .task {
                     // A recovery prompt can keep the newly attached source view read-only.
                     guard standalone else { return }
@@ -203,7 +207,7 @@ public struct EditorPane: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Your current editor text will be replaced with the saved draft. Nothing will be written to disk until you save.")
+            Text("This replaces the text in the editor. Your file stays unchanged until you make another edit or choose Save.")
         }
         .confirmationDialog(
             "Discard saved draft?",
@@ -240,8 +244,17 @@ public struct EditorPane: View {
                                            colors: colors, undoController: undoController,
                                            dispatchFormattingCommand: dispatchFormattingCommand)
                 Spacer(minLength: 0)
-                if controlsWidth >= 385 { saveStatePill }
-                primaryActionButtons.labelStyle(.titleAndIcon)
+                if state.savesAutomatically {
+                    let saving = state.saveState.isSaving || state.saveState == .dirty
+                    Text(saving ? "Saving…" : "Saved")
+                        .font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
+                        .lineLimit(1).fixedSize()
+                        .help("Changes save automatically. Press ⌘S to save now.")
+                        .accessibilityLabel(saving ? "Saving changes" : "Changes saved")
+                } else {
+                    if controlsWidth >= 385 { saveStatePill }
+                    primaryActionButtons.labelStyle(.titleAndIcon)
+                }
             }
             .controlSize(.small)
             .labelStyle(.iconOnly)
@@ -280,7 +293,7 @@ public struct EditorPane: View {
         .help(
             state.conflict != nil
                 ? "Review the disk conflict below before saving"
-                : "Save changes (⌘S)"
+                : "Write your changes to the Markdown file (⌘S)"
         )
         .accessibilityIdentifier("editor.toolbar.saveButton")
         .accessibilityLabel("Save")

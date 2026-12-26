@@ -17,6 +17,7 @@ final class CreationWindowTests: XCTestCase {
     }
 
     private func withDraftWindow(
+        overLiveEditor: Bool = false,
         _ check: @MainActor (AppStore, NSView, NSWindow, URL, NoteDraft, MarkdownSourceTextView) async throws -> Void
     ) async throws {
         let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
@@ -40,11 +41,81 @@ final class CreationWindowTests: XCTestCase {
         try await settle(host) { store.latestSnapshotsByLibrary[library.id]?.folders.contains("Journal") == true }
         store.expandDestination(libraryID: library.id, directory: "Journal")
         store.selectSidebar(.folder(libraryID: library.id, relativePath: "Journal"))
+        if overLiveEditor {
+            try Data("# Previous".utf8).write(to: journal.appendingPathComponent("Previous.md"))
+            store.openDocument(DocumentID(libraryID: library.id, relativePath: "Journal/Previous.md"))
+            await store.loadTask?.value
+            await store.presentDefaultMarkdownMode()
+            try await settle(host) {
+                store.sourceEditor.mode == .live && store.sourceEditor.readingPosition.view?.window === window
+            }
+        }
         store.beginCreation(.note)
         let draft = try XCTUnwrap(store.noteDrafts.active)
         try await settle(host) { draft.editor != nil && window.firstResponder === draft.editor }
         let editor = try XCTUnwrap(draft.editor)
         try await check(store, host, window, journal, draft, editor)
+    }
+
+    func testFirstAutosaveKeepsTheFocusedEditorAndItsUndoHistory() async throws {
+        try await checkFirstAutosave(overLiveEditor: false)
+    }
+
+    func testFirstAutosaveKeepsTheNewUndoStackWhenAnotherEditorIsMounted() async throws {
+        try await checkFirstAutosave(overLiveEditor: true)
+    }
+
+    private func checkFirstAutosave(overLiveEditor: Bool) async throws {
+        try await withDraftWindow(overLiveEditor: overLiveEditor) { store, host, window, journal, draft, editor in
+            store.startAutosaving(after: .milliseconds(20), newNoteDelay: .milliseconds(30))
+            let content = "# Lens tests\n\nMeet at dawn."
+            let file = journal.appendingPathComponent("Lens tests.md")
+            XCTAssertTrue(editor.insertPlainLFText(content))
+            let selection = editor.selectedRange()
+            let undo = try XCTUnwrap(editor.undoManager)
+            XCTAssertTrue(undo.canUndo)
+
+            try await settle(host) {
+                store.noteDrafts.presented == nil && store.sourceEditor.isEditing &&
+                    window.firstResponder === editor && editor.window === window
+            }
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), content)
+            XCTAssertEqual(store.sourceEditor.mode, .live)
+            XCTAssertEqual(editor.selectedRange(), selection)
+            XCTAssertTrue(editor.undoManager === undo)
+            XCTAssertTrue(undo.canUndo)
+            undo.undo()
+            try await settle(host) { store.sourceEditor.text.isEmpty && !store.sourceEditor.session.hasUnsavedChanges }
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "")
+            XCTAssertTrue(undo.canRedo)
+            undo.redo()
+            try await settle(host) { store.sourceEditor.text == content && !store.sourceEditor.session.hasUnsavedChanges }
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), content)
+            XCTAssertTrue(window.firstResponder === editor)
+            XCTAssertNil(store.readerChangeNotice)
+            XCTAssertFalse(store.noteDrafts.items.contains { $0 === draft })
+        }
+    }
+
+    func testFirstAutosaveLeavesTheFilterAndFolderNameFieldAlone() async throws {
+        try await withDraftWindow { store, host, window, journal, _, editor in
+            store.startAutosaving(newNoteDelay: .seconds(30))
+            XCTAssertTrue(editor.insertPlainLFText("# Ferry"))
+            store.listFilterQuery = "Ferry"
+            store.beginCreation(.folder)
+            try await settle(host) {
+                guard let text = window.firstResponder as? NSTextView, text.isFieldEditor else { return false }
+                return text.string == "New Folder"
+            }
+            let field = try XCTUnwrap(window.firstResponder as? NSTextView)
+            await store.noteDrafts.autosave?.flush()
+            try await settle(host) { store.sourceEditor.readingPosition.view === editor && editor.window === window }
+            XCTAssertTrue(window.firstResponder === field)
+            XCTAssertEqual(field.string, "New Folder")
+            XCTAssertEqual(store.listFilterQuery, "Ferry")
+            XCTAssertEqual(try String(contentsOf: journal.appendingPathComponent("Ferry.md"), encoding: .utf8), "# Ferry")
+            XCTAssertTrue(editor.undoManager?.canUndo == true)
+        }
     }
 
     func testWorkspaceWarningsRemainVisibleOverADraftWithoutTakingFocus() async throws {

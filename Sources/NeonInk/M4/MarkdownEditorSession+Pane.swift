@@ -27,6 +27,8 @@ extension MarkdownEditorSession {
             documentTitle: documentTitle,
             relativePath: documentID.relativePath,
             isEditable: isEditable,
+            savesAutomatically: savesAutomatically && !hasRecoverableDraft && !hasActiveConflict &&
+                (!hasUnsavedChanges || hasPendingAutosave || saveState.isSaving),
             saveState: saveState,
             canSave: isEditable && hasUnsavedChanges && !saveState.isSaving && conflict == nil,
             canReturnToReader: true,

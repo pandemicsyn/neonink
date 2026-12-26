@@ -17,7 +17,7 @@ extension AppStore {
     }
 
     var activeFavoriteTarget: DocumentID? {
-        guard noteDrafts.active == nil, !isPresentingWhatsNew, let id = currentDocumentID,
+        guard noteDrafts.presented == nil, !isPresentingWhatsNew, let id = currentDocumentID,
               loadedDocument?.id == id, canToggleFavorite(id) else { return nil }
         return id
     }

@@ -27,6 +27,9 @@ struct NoteBuffer: Codable, Identifiable, Sendable {
     var text = ""
     var name = ""
     var selection = EditorSelection()
+    /// Only present in recovery records containing edits made after creation
+    /// but before the file editor took ownership of the draft.
+    var createdFile: DocumentID?
 
     var untouched: Bool { text.isEmpty && name.isEmpty }
 
@@ -61,10 +64,11 @@ final class NoteDraft: Identifiable {
     let id: UUID
     var buffer: NoteBuffer {
         didSet {
-            if oldValue.name != buffer.name || oldValue.text != buffer.text {
+            if oldValue.name != buffer.name || !SourceTextCodec.utf8BytesEqual(oldValue.text, buffer.text) {
                 nameError = nil
                 nameErrorBlocksFilename = false
                 proposed = NoteBuffer.filename(buffer.name.isEmpty ? NoteBuffer.suggestion(buffer.text) : buffer.name)
+                requestAutosave()
             }
             owner?.schedule()
         }
@@ -79,12 +83,67 @@ final class NoteDraft: Identifiable {
     var accessError: String?
     var disconnected = false
     var saving = false
-    var editingPath = false
+    private(set) var wantsAutosave = false
+
+    func requestAutosave() {
+        wantsAutosave = true
+        owner?.autosave?.edited(self)
+    }
+
+    var hasContent: Bool {
+        buffer.text.contains { !$0.isWhitespace } || buffer.name.contains { !$0.isWhitespace }
+    }
+
+    var canAutosave: Bool {
+        wantsAutosave && !editingPath && !confirmingDiscard && !disconnected
+            && buffer.location != nil && !buffer.requiresChoice && !isNameBlocked && hasContent
+    }
+
+    var saveStatus: String {
+        if saving || owner?.autosave?.hasWork(for: self) == true { return "Saving…" }
+        if hasContent { return "Private draft" }
+        return "Saves automatically"
+    }
+
+    var showsSource = false
+    var confirmingDiscard = false {
+        didSet { if oldValue != confirmingDiscard { owner?.autosave?.edited(self) } }
+    }
+
+    var editingPath = false {
+        didSet { if oldValue != editingPath { owner?.autosave?.edited(self) } }
+    }
+
     var probe: Task<Void, Never>?
     var probeID = UUID()
     weak var editor: MarkdownSourceTextView?
     var authorization: LibraryCreationPermit?
     var scrollOrigin: NSPoint?
+    @ObservationIgnored private var publishedText: String?
+
+    func didCreateFile(_ id: DocumentID, text: String) {
+        publishedText = text
+        buffer.createdFile = id
+        owner?.persist()
+    }
+
+    /// A crash during the handoff must not offer an already-saved note as
+    /// a second new note. Only newer, unpublished edits need recovery.
+    var recoveryBuffer: NoteBuffer? {
+        guard !buffer.untouched else { return nil }
+        guard let publishedText else { return buffer }
+        guard !SourceTextCodec.utf8BytesEqual(buffer.text, publishedText) else { return nil }
+        var recovery = buffer
+        recovery.requiresChoice = true
+        return recovery
+    }
+
+    func chooseNewDestination() {
+        publishedText = nil
+        buffer.createdFile = nil
+        buffer.parent = nil
+        buffer.requiresChoice = false
+    }
 
     init(_ buffer: NoteBuffer) {
         id = buffer.id
@@ -165,13 +224,20 @@ final class NoteDraft: Identifiable {
 
     var folderWarning: String? {
         if let accessError { return accessError }
-        if buffer.requiresChoice { return "Choose where to save this note." }
+        if buffer.requiresChoice { return destinationWarning }
         return nil
+    }
+
+    private var destinationWarning: String {
+        if let created = buffer.createdFile {
+            return "Saved \(created.fileName). Choose where to keep a copy with your later edits."
+        }
+        return "Choose where to save this note."
     }
 
     func warningMessage(folderName: String? = nil) -> String? {
         if let warning = nameWarning(folderName: folderName) { return warning }
-        if buffer.requiresChoice { return "Choose where to save this note." }
+        if buffer.requiresChoice { return destinationWarning }
         return nil
     }
 
@@ -186,11 +252,18 @@ final class NoteDraft: Identifiable {
 /// The profile owns provisional notes. No DocumentID enters the catalog until publication.
 @MainActor @Observable
 final class NoteDrafts {
+    var autosave: NewNoteAutosave?
     private let file: URL
     private let queue = DispatchQueue(label: "NeonInk.NoteRecovery", qos: .utility)
     private var pending: Task<Void, Never>?
     var items: [NoteDraft] = [] {
-        didSet { if !restoring { schedule() } }
+        didSet {
+            if let autosave {
+                let retained = Set(items.map(\.id))
+                for draft in oldValue where !retained.contains(draft.id) { autosave.cancel(draft) }
+            }
+            if !restoring { schedule() }
+        }
     }
 
     struct RecoveryNotice: Identifiable, Equatable, Sendable {
@@ -216,7 +289,10 @@ final class NoteDrafts {
 
     var active: NoteDraft?
     var history: [UUID] = []
-    var savedSelection: (DocumentID, EditorSelection)?
+    /// Keep the editor on screen and accepting input until the file opens.
+    /// During that handoff, navigation targets the saved file.
+    var opening: NoteDraft?
+    var presented: NoteDraft? { active ?? opening }
     var previousPane: WorkspaceMiddlePane = .documents
     var previousSidebar: SidebarSelection = .allLibraries
     weak var previousResponder: NSResponder?
@@ -352,6 +428,7 @@ final class NoteDrafts {
         guard let current = active else { return }
         current.scrollOrigin = current.editor?.enclosingScrollView?.contentView.bounds.origin
         current.editingPath = false
+        autosave?.finishEditing(current)
         if current.buffer.untouched && !current.saving { items.removeAll { $0 === current } }
         active = nil
         history.removeAll()
@@ -373,7 +450,7 @@ final class NoteDrafts {
         pending?.cancel()
         pending = nil
         generation = UUID()
-        let records = items.map(\.buffer).filter { !$0.untouched }
+        let records = items.compactMap(\.recoveryBuffer)
         return (generation, { [file, protectedFile] in
             let fm = FileManager.default
             do {

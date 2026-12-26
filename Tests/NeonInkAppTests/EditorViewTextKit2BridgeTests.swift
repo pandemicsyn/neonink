@@ -87,7 +87,7 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         textView.setPresentation(liveDoc, theme: lightTheme)
         XCTAssertEqual(
             textView.accessibilityHelp(),
-            "Edit Markdown in Live Preview. Move the insertion point to see formatting. Command-click a link to open it. Option-Command-Return toggles a task or shows image options. Command-S saves."
+            "Edit Markdown in Live Preview. Move the insertion point to see formatting. Command-click a link to open it. Option-Command-Return toggles a task or shows image options. Changes save automatically. Command-S saves now."
         )
         XCTAssertFalse((textView.accessibilityHelp() ?? "").contains("caret"))
 
