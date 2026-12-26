@@ -107,8 +107,9 @@ find 'Field Notes' Journal -type f ! -name .DS_Store -exec shasum -a 256 {} + | 
 diff -u original.sha256 final.sha256
 ```
 
-Follow the [removal instructions](README.md#remove-neon-ink), including token
-revocation, and confirm that the client disconnects. Run the following check.
+[Revoke the test token](docs/mcp.md#control-or-stop-access) and confirm that
+the client disconnects. Then [uninstall Neon Ink](docs/install.md#remove-neon-ink)
+and run the following check.
 An empty diff means the library files and their contents survived removal.
 Record the version, build, commit, architecture and results.
 

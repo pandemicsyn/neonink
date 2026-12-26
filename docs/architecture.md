@@ -69,7 +69,7 @@ The MCP bearer token lives in the macOS Keychain. Mac app access stays independe
 
 ## Collect and web research
 
-In the source build, NeonInkKit handles [native article extraction](native-collection.md) and Exa requests. **On My Mac** fetches a public page directly. An Exa preview stays in memory. To save article text or an excerpt, Collect fetches the original page on your Mac after you choose a native preview.
+NeonInkKit handles [native article extraction](native-collection.md) and Exa requests. **On My Mac** fetches a public page directly. An Exa preview stays in memory. To save article text or an excerpt, Collect fetches the original page on your Mac after you choose a native preview.
 
 The app stores the Exa key in Keychain separately from the MCP token. Library permissions and estimated spending live outside the library folders. Reader and agent requests share a monthly limit. The service reserves the estimated cost before dispatch. A failed request can still count toward the limit.
 

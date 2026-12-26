@@ -2,8 +2,6 @@
 
 The [product vision](../PRODUCT.md) explains who Neon Ink is for. This catalog covers the reader, review and editing workflows, and longer-term ideas. Check the [roadmap](../ROADMAP.md) for delivery and verification status.
 
-This guide covers [Neon Ink 1.0 beta 7](releases.md) and marks newer features available in the [source build](../README.md#run-from-source).
-
 Two workflows should feel equally natural. Open years of existing notes and find a paragraph without setting up an agent. Or ask an agent for a draft, review it in Neon Ink and follow the revisions as they arrive.
 
 ## Reading
@@ -13,7 +11,7 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - Choose a typeface, text size, line spacing and reading width in **Settings → Reading**. **Comfortable** aims for 70 characters per line and leaves extra space for wide blocks. **Custom** remembers an exact point width. You can also switch widths from the document title. Use Focus (`⇧⌘F`) to hide the navigation and inspector panes.
 - Pair independent light and dark themes, including the warm sepia Parchment theme. Adjust the lights in the [empty reader](themes.md#empty-reader) or switch to a still or plain background. Preview, customize, import and export [themes](themes.md).
 - Jump to headings from the document title or choose **Navigate → Show Outline**. Toggle the inspector with `⌥⌘O`. Navigate with back and forward history (`⌘[` and `⌘]`), Find (`⌘F`) and keyboard navigation, plus source view (`⌥⌘U`) for oversized files.
-- **In the source build**, quit in Read, Live Preview or Source and return to that mode when Neon Ink reopens the same Markdown note. New notes still open in Live Preview. After reading What’s New, choose **Back to Document** to return to the passage you left.
+- When you reopen the same Markdown note, Neon Ink remembers whether you were in Read, Live Preview or Source. New notes still open in Live Preview. After reading What’s New, choose **Back to Document** to return to the passage you left.
 - Restore each library’s last document and reading position across launches and external edits, with native text selection across blocks and VoiceOver support.
 - **Open one file.** Choose **File → Open…** (⌘O) or use **Open With → Neon Ink** in Finder. Choose a file ending in `.md`, `.markdown`, `.mdown` or `.mkd`. Your default Markdown app stays the same.
 - **Read and edit privately.** A file in one connected library opens there. A file outside your libraries or excluded from a library opens in its own window. Opening it this way keeps nearby images and notes private. Choose **Edit** and press ⌘S to save in place. If another app saved first, compare the versions before saving.
@@ -22,7 +20,7 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 
 ## Collect a web page
 
-In the source build, click the bookmark in the reader toolbar or choose **File → Collect…** (⌥⌘L). Check the folder and paste a public link. Choose **Keep Link Only** to make a bookmark without opening the site, or **Preview on My Mac** to fetch the page directly. You don’t need an account or an API key.
+Click the bookmark in the reader toolbar or choose **File → Collect…** (⌥⌘L). Check the folder and paste a public link. Choose **Keep Link Only** to make a bookmark without opening the site, or **Preview on My Mac** to fetch the page directly. You don’t need an account or an API key.
 
 Check the title and the text before you save. Keep the article where permitted, select a passage for an excerpt, or save the bookmark. Add tags separated by commas. If a site needs JavaScript or a sign-in, the preview may be incomplete. You can still keep the link.
 
@@ -30,7 +28,7 @@ Collect creates a new Markdown note and leaves your open draft alone. The note k
 
 ### Use Exa for previews
 
-In the source build, open **Settings → Research** and save your own Exa API key in Keychain. Choose which libraries can use it. Check the monthly limit before your first preview. The $5 default limit covers searches and previews across libraries and agents on this Mac. The estimate includes failed requests and resets on the first of each month (UTC). Your Exa bill may differ. [Agent spending](mcp.md#on-demand-web-research) requires separate permission.
+Open **Settings → Research** and save your own Exa API key in Keychain. Choose which libraries can use it. Check the monthly limit before your first preview. The $5 default limit covers searches and previews across libraries and agents on this Mac. The estimate includes failed requests and resets on the first of each month (UTC). Your Exa bill may differ. [Agent spending](mcp.md#on-demand-web-research) requires separate permission.
 
 Collect offers Exa first for public links in those libraries. Choose **On My Mac** before previewing if you’d rather open the page directly. Links with a query or a fragment use your Mac. An Exa preview spends credits and sends the link to Exa. To keep the link, choose **Save Bookmark**. To save an article or excerpt where permitted, switch to **On My Mac** and choose **Preview on My Mac**.
 
@@ -224,7 +222,7 @@ Diagrams render locally with a bundled copy of Mermaid. Turning off JavaScript i
 
 ## Rich documents and embeds
 
-| Format | In 1.0 beta 7 |
+| Format | What you can do |
 | --- | --- |
 | Markdown | Native reading and source editing, including tables, tasks and code |
 | HTML | [Isolated previews](#html-previews) for `.html` and `.htm` files |
@@ -278,7 +276,7 @@ Neon Ink opens editable Markdown in **Live** by default. Inbox reviews, links to
 
 Enable the [embedded MCP server](mcp.md) in **Settings → Agents**, then right-click a library in the sidebar and choose **Read Only** or **Read & Write** under **Agent Access…**. Closing the reader window leaves Neon Ink in the menu bar where you can pause access or quit to disconnect.
 
-Beta 7 adds two read-only tools for a total of 15. An agent can browse nested tags, narrow a search by tag or folder, check a file’s availability and follow wiki backlinks. It can give you a Markdown note link without opening the app or downloading a cloud-only file. Your favorites, drafts and approval history stay private.
+An agent can browse nested tags, narrow a search by tag or folder, check a file’s availability and follow wiki backlinks. It can give you a Markdown note link without opening the app or downloading a cloud-only file. Your favorites, drafts and approval history stay private.
 
 Only the five write and review actions require `read_write` access. You decide when to start a thread, resolve it, reattach its anchor or approve a revision.
 
@@ -287,6 +285,7 @@ Only the five write and review actions require `read_write` access. You decide w
 | Discover | `list_libraries`, `list_documents`, `list_tags`, `search` |
 | Read | `get_metadata`, `read_document`, `get_outline`, `read_section` |
 | Explore links | `get_backlinks` |
+| [Search the web](mcp.md#on-demand-web-research) (requires permission to spend Exa credits) | `research_web` |
 | Write (`read_write`) | `create_document`, `update_section`, `replace_report` |
 | Review and shared feedback | `request_review` (`read_write`), `get_comments`, `reply_to_comment` (`read_write`) |
 
@@ -302,7 +301,7 @@ Click the note title and choose **Copy Link**. To link to a section, filter the 
 
 A link like `neonink://open?library=935EA984-6B45-4105-984B-1A129A95BBF5&path=Trips/Plan.md&heading=Day%20one` opens Read. Copy a fresh link after moving the file. For repeated headings, copied links include the occurrence and total in reading order. Recopy after reordering sections. If the title is missing or ambiguous, choose a section in the outline.
 
-The packaged app includes a command-line helper. Add its folder to the current shell session and run it from your project.
+Neon Ink includes a command-line helper. Add its folder to the current shell session and run it from your project.
 
 ```sh
 export PATH="/Applications/Neon Ink.app/Contents/Helpers:$PATH"
@@ -317,16 +316,12 @@ Use the exact heading title. The helper sends an absolute path such as `neonink:
 
 Opening a link never adds a folder or grants agent access. If an import is open, finish or cancel it first. Neon Ink will then handle the request.
 
-For a local build, run `"/path/to/Neon Ink.app/Contents/Helpers/neonink" open ./plan.md` directly from the unpacked app. From a checkout, `swift run NeonInkCLI open ./plan.md --heading "Implementation"` looks up Neon Ink through macOS. Open the matching app bundle first.
-
 Finder Quick Look, a Share extension, Spotlight, Apple Shortcuts, Services and menu bar capture remain ideas for later.
 
 ## Priorities
 
 - **Core v1 workflow.** Reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML previews, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
-- **Also in beta 3.** Live Preview, guided setup, themed landscapes, in-app release notes, backlinks, Mermaid diagrams, STL previews and side-by-side comparison of HTML revisions.
-- **Added in beta 5.** [File and folder management](#create-and-organize-files-and-folders), [Obsidian vaults](#import-obsidian-vaults), [Bear imports](#import-from-bear), [tags](#tags-and-smart-collections), Finder and [links to notes and headings](#link-to-a-markdown-note-or-heading).
-- **Added in beta 6.** [Download notes and attachments from iCloud Drive](#icloud-drive) as you need them. [Preview a move or rename](#create-and-organize-files-and-folders) to see which links would open a different note.
-- **New in beta 7.** Star files across libraries, [check links faster](#create-and-organize-files-and-folders) before moving or renaming a note and [ask an agent](#agent-tools) to find notes by tag or folder.
+- **Organize your library.** [Manage files and folders](#create-and-organize-files-and-folders), [open an Obsidian vault](#import-obsidian-vaults), [import from Bear](#import-from-bear) or [find notes by tag](#tags-and-smart-collections).
+- **Research.** [Collect a web page](#collect-a-web-page) or [cite a source](#find-sources-for-a-passage).
 - **Follow-up candidates.** PDF, structured data and additional embeds.
-- **Longer term.** Knowledge graph, semantic search and iPhone and iPad clients.
+- **Longer term.** Knowledge graph, semantic search across your notes and iPhone and iPad clients.

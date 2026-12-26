@@ -1,6 +1,6 @@
 # Themes
 
-In [1.0 beta 3](releases.md), use **Reading** for type and layout and **Appearance** for light and dark themes.
+Use **Reading** for type and layout and **Appearance** for light and dark themes.
 
 ## Settings → Reading
 

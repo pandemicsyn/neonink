@@ -1,7 +1,5 @@
 # Keyboard navigation and accessibility
 
-These shortcuts apply to [Neon Ink 1.0 beta 7](releases.md) unless marked as source build only.
-
 **Favorites.** Press **⌘D** or choose **Library → Add to Favorites** for the open document. Press it again to remove the star without leaving the page. The star beside the title fills in, and VoiceOver identifies starred rows as “Favorite”. To star a different document without opening it, use its context menu in Documents. Choose **Favorites** in the sidebar, then press **⇧⌘L** to focus the filter.
 
 On first launch, press Return for **Get started**. Use **←** and **→** to preview themes and Return to continue. **Mute music** and **Pause motion** are separate controls.
@@ -16,7 +14,7 @@ Press **⌥⌘F** to search the selected library or **All Libraries**. From a fo
 
 Choose **File → Browse Tags…**. Use ↑ and ↓ to move through tags and → or ← to expand or collapse a branch. Press Return to move to the matching notes, then Return again to open one.
 
-## Collect and Research (source build only)
+## Collect and Research
 
 | To do this | Press |
 | --- | --- |

@@ -6,6 +6,8 @@ Read [PRODUCT.md](PRODUCT.md) before planning, implementing, reviewing or writin
 
 Before finishing a feature, review all new or changed user-facing text against [Copy and tone](PRODUCT.md#copy-and-tone), including errors, empty states, tooltips and accessibility labels.
 
+Write the README and user guides for someone using the packaged Mac app. Describe the workflow as it should read at release. Keep version history in the release notes and build instructions in developer docs. Don’t ask readers to compile the app to use a feature.
+
 ## Pull requests, screenshots and progress blurbs
 
 Aim for one PR per user-facing feature within a milestone. Keep the implementation, tests and documentation together. Use focused checks during development and apply the verification rules below to the combined feature before opening or updating its PR.

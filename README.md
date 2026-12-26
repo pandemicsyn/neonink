@@ -11,7 +11,7 @@
   <a href="https://neonink.app/">Website</a> ·
   <a href="https://neonink.app/features/">Docs</a> ·
   <a href="https://neonink.app/install/">Installation guide</a><br>
-  <sub>1.0 beta 7 · Apple silicon · macOS 27 or later</sub>
+  <sub>Apple silicon · macOS 27 or later</sub>
 </p>
 
 **[▶ Watch Second Pour · 25 seconds](https://cdn.jsdelivr.net/gh/pandemicsyn/neonink@main/demo/media/Neon-Ink-Second-Pour.mp4)** — Open a field note, rotate a 3D terrain model (STL), then return to the page and edit it.
@@ -43,19 +43,9 @@ Compare the revision, check the new steps and resolve the thread. Only you can a
 
 ## Research and save sources
 
-**Available in the [source build](#run-from-source) after beta 7.** Click the bookmark in the toolbar to [save a web page as Markdown](docs/features.md#collect-a-web-page). You can collect articles on your Mac without an account.
+Click the bookmark in the toolbar to [save a web page as Markdown](docs/features.md#collect-a-web-page). You can collect articles on your Mac without an account.
 
 With your own Exa key, [search from a passage and cite a source](docs/features.md#find-sources-for-a-passage). You choose which libraries can use Exa and whether [agents can spend credits](docs/mcp.md#on-demand-web-research).
-
-## Run from source
-
-On macOS 27 or later, open Xcode 27 or later once to finish setup. Then run these commands in Terminal.
-
-```sh
-git clone https://github.com/pandemicsyn/neonink.git
-cd neonink
-swift run NeonInk
-```
 
 ## Project reference
 
