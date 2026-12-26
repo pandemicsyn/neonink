@@ -35,6 +35,12 @@ The standalone NeonInkDocuments library uses Foundation and CryptoKit. Call `Doc
 
 NeonInkKit, NeonInkCore and NeonInkDocuments compiled for iOS devices and simulators in a one-time check with a minimum deployment target of iOS 18.4. The check did not build an iOS app or test runtime behavior.
 
+## Find in the Markdown reader
+
+Find searches the visible source or the current formatted text using nonoverlapping UTF-16 ranges. At 64 KiB of UTF-8 text, the scan moves off the main actor. Cancellation takes effect between Foundation searches and again before publishing results. Navigation commands received during the scan wrap against the final count. A newer scroll request takes precedence over the automatic jump.
+
+The result revision and active index change independently. TextKit paints Find above passage backgrounds. Moving between results replaces only the old and new background colors, preserving passage underlines. Changes to content, palette, passages or results rebuild the temporary attributes. Width and theme changes can reuse results when the rendered bytes are identical.
+
 ## Mermaid diagrams
 
 The Markdown renderer keeps the source in the selectable text and reserves space with an attachment. The reader schedules visible diagrams first, then nearby diagrams. As images arrive it adjusts the reserved height and compensates for layout changes above the viewport. The text offsets used by Find, selection and passage highlights stay stable.

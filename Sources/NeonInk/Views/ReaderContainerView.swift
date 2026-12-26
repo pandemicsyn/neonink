@@ -769,7 +769,7 @@ struct ReaderContainerView: View {
         )
 
         let matchCounterText: String = {
-            if store.findQuery.isEmpty {
+            if store.findQuery.isEmpty || store.findTask != nil {
                 return ""
             }
             if store.findMatches.isEmpty {
@@ -874,7 +874,7 @@ struct ReaderContainerView: View {
                     Image(systemName: "chevron.up")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(
-                            store.findMatches.isEmpty
+                            !store.canNavigateFind
                                 ? colors.mutedText.swiftUIColor.opacity(0.4)
                                 : colors.text.swiftUIColor
                         )
@@ -889,7 +889,7 @@ struct ReaderContainerView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .disabled(store.findMatches.isEmpty)
+                .disabled(!store.canNavigateFind)
                 .help("Previous Match (⇧⏎)")
                 .accessibilityLabel("Previous Match")
 
@@ -899,7 +899,7 @@ struct ReaderContainerView: View {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(
-                            store.findMatches.isEmpty
+                            !store.canNavigateFind
                                 ? colors.mutedText.swiftUIColor.opacity(0.4)
                                 : colors.text.swiftUIColor
                         )
@@ -914,7 +914,7 @@ struct ReaderContainerView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .disabled(store.findMatches.isEmpty)
+                .disabled(!store.canNavigateFind)
                 .help("Next Match (⏎)")
                 .accessibilityLabel("Next Match")
             }

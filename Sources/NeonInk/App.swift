@@ -572,13 +572,13 @@ struct NeonInkCommands: Commands {
                     if store.sourceEditor.isEditing { store.sourceEditor.find(.next) } else { store.nextFindMatch() }
                 }
                 .keyboardShortcut("g", modifiers: .command)
-                .disabled(store.sourceEditor.isEditing ? store.sourceEditor.paneState?.conflict != nil : store.findMatches.isEmpty)
+                .disabled(store.sourceEditor.isEditing ? store.sourceEditor.paneState?.conflict != nil : !store.canNavigateFind)
 
                 Button("Find Previous") {
                     if store.sourceEditor.isEditing { store.sourceEditor.find(.previous) } else { store.previousFindMatch() }
                 }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
-                .disabled(store.sourceEditor.isEditing ? store.sourceEditor.paneState?.conflict != nil : store.findMatches.isEmpty)
+                .disabled(store.sourceEditor.isEditing ? store.sourceEditor.paneState?.conflict != nil : !store.canNavigateFind)
             }
         }
 

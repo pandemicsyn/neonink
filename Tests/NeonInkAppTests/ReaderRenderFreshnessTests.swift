@@ -137,6 +137,78 @@ final class ReaderRenderFreshnessTests: XCTestCase {
         )
     }
 
+    func testLargeFindSupersessionNavigationAndClose() async throws {
+        let root = try makeTempDirectory(prefix: "ReaderFind")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let docs = root.appendingPathComponent("Docs")
+        let markdown = "# Café\n\n" + String(repeating: "ordinary text ", count: 5000) + "cafe CAFÉ"
+        try writeUTF8(markdown, to: "find.md", in: docs)
+        let library = LibraryRecord(displayName: "Docs", rootPath: docs.path)
+        let (store, _) = try makeStore(appSupportDir: root, libraries: [library])
+        _ = try await reconcileLibrary(library, into: store)
+        store.openDocument(DocumentID(libraryID: library.id, relativePath: "find.md"), recordHistory: false, userInitiated: false)
+        await flushDocumentWork(store)
+        store.openFind()
+        store.updateFindQuery("ordinary")
+        let obsolete = try XCTUnwrap(store.findTask)
+        store.updateFindQuery("cafe")
+        XCTAssertTrue(obsolete.isCancelled)
+        XCTAssertTrue(store.findMatches.isEmpty)
+        XCTAssertTrue(store.canNavigateFind)
+        store.previousFindMatch()
+        await store.findTask?.value
+        await obsolete.value
+        XCTAssertEqual(store.findMatches.count, 3)
+        XCTAssertEqual(store.currentFindMatchIndex, 2)
+        XCTAssertEqual(store.pendingScrollTarget, .range(try XCTUnwrap(store.findMatches.last)))
+        let revision = store.findRevision
+        store.nextFindMatch()
+        XCTAssertEqual(store.findRevision, revision)
+        XCTAssertEqual(store.currentFindMatchIndex, 0)
+        XCTAssertEqual(store.pendingScrollTarget, .range(try XCTUnwrap(store.findMatches.first)))
+
+        store.previousFindMatch()
+        store.reRenderPreservingAnchor(contentWidth: 461)
+        await store.renderTask?.value
+        XCTAssertEqual(store.findRevision, revision)
+        XCTAssertEqual(store.currentFindMatchIndex, 2)
+
+        store.toggleFindCaseSensitive()
+        store.pendingScrollTarget = .characterOffset(42)
+        store.scrollRequestRevision += 1
+        await store.findTask?.value
+        XCTAssertEqual(store.findMatches.count, 1)
+        XCTAssertEqual(store.pendingScrollTarget, .characterOffset(42))
+
+        store.updateFindQuery("# Café")
+        let formatted = try XCTUnwrap(store.findTask)
+        XCTAssertTrue(store.setShowSourceView(true))
+        await store.findTask?.value
+        await formatted.value
+        XCTAssertTrue(formatted.isCancelled)
+        XCTAssertEqual(store.findMatches, [NSRange(location: 0, length: 6)])
+
+        store.updateFindQuery("ordinary")
+        let closing = try XCTUnwrap(store.findTask)
+        store.closeFind()
+        await closing.value
+        XCTAssertTrue(closing.isCancelled)
+        XCTAssertFalse(store.canNavigateFind)
+        XCTAssertNil(store.pendingScrollTarget)
+
+        store.openFind()
+        let replaced = try XCTUnwrap(store.findTask)
+        store.loadedDocument = nil
+        await replaced.value
+        XCTAssertTrue(replaced.isCancelled)
+        XCTAssertFalse(store.canNavigateFind)
+    }
+
+    func testFindUsesUTF16AndNonOverlappingRanges() {
+        let search = ReaderFind(text: "🍐aaaaa", query: "aa", caseSensitive: false)
+        XCTAssertEqual(search.matches(), [NSRange(location: 2, length: 2), NSRange(location: 4, length: 2)])
+    }
+
     // MARK: - 1. Mid-Render Stale Selection & Annotation Guard
 
     func testMidRenderReloadRejectsStaleSelectionAndAnnotationAsNewRevision() async throws {

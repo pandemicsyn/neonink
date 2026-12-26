@@ -96,6 +96,49 @@ final class PassageSelectionBridgeTests: XCTestCase {
         return (view, coordinator, scrollView)
     }
 
+    func testFindNavigationTouchesOnlyTwoBackgroundsAndPreservesPassageUnderline() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (loaded, rendered) = try await renderMarkdown("one two three", in: root)
+        let text = rendered.attributedString.string as NSString
+        let matches = ["one", "two", "three"].map { text.range(of: $0) }
+        let controller = PassageSelectionController()
+        let theme = makeThemeSnapshot()
+        func view(_ index: Int, theme: ResolvedThemeSnapshot) -> SelectableReaderView {
+            SelectableReaderView(
+                renderedDocument: rendered, sourceText: loaded.sourceText, sourceRevision: loaded.contentRevision,
+                documentFormat: .markdown, isSourceMode: false, themeSnapshot: theme,
+                findMatches: matches, activeFindMatchIndex: index, findRevision: 1,
+                scrollTarget: nil, scrollRequestRevision: 0, passageSelectionController: controller,
+                onContentWidthChange: { _ in }, onReadingPositionChange: { _, _ in }, onLinkTap: { _ in }
+            )
+        }
+        let initial = view(0, theme: theme)
+        let coordinator = initial.makeCoordinator()
+        let scroll = coordinator.makeScrollView()
+        defer { withExtendedLifetime(scroll) {} }
+        coordinator.applyViewUpdate(initial)
+        let layout = try XCTUnwrap(coordinator.layoutManager)
+        _ = await controller.setHighlights([
+            PassageHighlight(id: "note", utf16Range: matches[0], role: .privateNote)
+        ])
+        func fill(_ index: Int) -> NSColor? {
+            layout.temporaryAttribute(.backgroundColor, atCharacterIndex: matches[index].location, effectiveRange: nil) as? NSColor
+        }
+        // A full repaint would overwrite this unrelated temporary background.
+        layout.addTemporaryAttribute(.backgroundColor, value: NSColor.magenta, forCharacterRange: matches[2])
+        coordinator.applyViewUpdate(view(1, theme: theme))
+        XCTAssertEqual(fill(0), theme.colors.accent.nsColor.withAlphaComponent(0.22))
+        XCTAssertEqual(fill(1), theme.colors.accent.nsColor.withAlphaComponent(0.55))
+        XCTAssertEqual(fill(2), .magenta)
+        XCTAssertNotNil(layout.temporaryAttribute(.underlineStyle, atCharacterIndex: matches[0].location, effectiveRange: nil))
+
+        let dark = AppearancePreferences.default.snapshot(for: .dark)
+        coordinator.applyViewUpdate(view(0, theme: dark))
+        XCTAssertEqual(fill(0), dark.colors.accent.nsColor.withAlphaComponent(0.55))
+        XCTAssertEqual(fill(2), dark.colors.accent.nsColor.withAlphaComponent(0.22))
+    }
+
     func testBacklinkHighlightKeepsLinkAndClearsBeforeFind() async throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
