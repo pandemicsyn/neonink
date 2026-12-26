@@ -2,7 +2,7 @@
 
 The [product vision](../PRODUCT.md) explains who Neon Ink is for. This catalog covers the reader, review and editing workflows, and longer-term ideas. Check the [roadmap](../ROADMAP.md) for delivery and verification status.
 
-This guide covers [Neon Ink 1.0 beta 7](releases.md), including Favorites and the expanded [agent tools](#agent-tools).
+This guide covers [Neon Ink 1.0 beta 7](releases.md) and marks newer features available in the [source build](../README.md#run-from-source).
 
 Two workflows should feel equally natural. Open years of existing notes and find a paragraph without setting up an agent. Or ask an agent for a draft, review it in Neon Ink and follow the revisions as they arrive.
 
@@ -22,23 +22,25 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 
 ## Collect a web page
 
-In the source build, choose **File → Collect…** (⌥⌘L). Check the folder and paste a public link. Choose **Keep Link Only** to make a bookmark without opening the site, or **Preview on My Mac** to fetch the page directly. You don’t need an account or an API key.
+In the source build, click the bookmark in the reader toolbar or choose **File → Collect…** (⌥⌘L). Check the folder and paste a public link. Choose **Keep Link Only** to make a bookmark without opening the site, or **Preview on My Mac** to fetch the page directly. You don’t need an account or an API key.
 
 Check the title and the text before you save. Keep the article where permitted, select a passage for an excerpt, or save the bookmark. Add tags separated by commas. If a site needs JavaScript or a sign-in, the preview may be incomplete. You can still keep the link.
 
-Collect creates a new Markdown note and leaves your open draft alone. The note keeps the source link and any available credits. Anyone with access to the saved note can read the link, so remove private details from it first.
+Collect creates a new Markdown note and leaves your open draft alone. The note keeps the source link. A preview on your Mac can also include the author, publisher and publication date. Anyone with access to the saved note can read the link, so remove private details from it first.
 
 ### Use Exa for previews
 
-In the source build, open **Settings → Research** and save your own Exa API key in Keychain. Choose which libraries can use it. Check the monthly limit before your first preview. The estimate covers this Mac. Your Exa account may also have charges from other apps.
+In the source build, open **Settings → Research** and save your own Exa API key in Keychain. Choose which libraries can use it. Check the monthly limit before your first preview. The $5 default limit covers searches and previews across libraries and agents on this Mac. The estimate includes failed requests and resets on the first of each month (UTC). Your Exa bill may differ. [Agent spending](mcp.md#on-demand-web-research) requires separate permission.
 
-Collect offers Exa first for public links in those libraries. Choose **On My Mac** before previewing if you’d rather open the page directly. Links with a query or a fragment use your Mac. An Exa preview spends credits and sends the link to Exa. You can save a bookmark or fetch the page directly on your Mac to keep the text where permitted.
+Collect offers Exa first for public links in those libraries. Choose **On My Mac** before previewing if you’d rather open the page directly. Links with a query or a fragment use your Mac. An Exa preview spends credits and sends the link to Exa. To keep the link, choose **Save Bookmark**. To save an article or excerpt where permitted, switch to **On My Mac** and choose **Preview on My Mac**.
+
+**Remove Key** turns off Exa for all libraries. You can still read saved notes and collect pages directly on your Mac.
 
 ### Find sources for a passage
 
-Select a sentence in Read, Live or Source and press **⌃⌘R**. Check the words in the search field before you choose **Search with Exa**. Only those words go to Exa. Compare excerpts, open a source or choose **Collect** to keep it.
+Select a sentence in Read, Live or Source and press **⌃⌘R**. Check the words in the search field before you choose **Search with Exa**. Only those words go to Exa. Compare excerpts or follow a link to check the original. Choose **Collect** to preview a result without saving it.
 
-Choose **Cite** to add a Markdown link to your draft. Press **⌘Z** to undo. If Neon Ink can’t tell where the link belongs, use **Copy Citation** and paste it yourself. To cite a second passage, widen the window if needed, select the words and choose **Use Selection**. This reuses the same results without another search.
+Choose **Cite** to add a Markdown link to your draft. If Research covers the note, press **Escape** first. In the draft, press **⌘Z** to undo. If Neon Ink can’t tell where the link belongs, use **Copy Citation** and paste it yourself. To cite a second passage, widen the window if needed, select the words and choose **Use Selection**. This reuses the same results without another search.
 
 ## Libraries and discovery
 

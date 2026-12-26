@@ -41,6 +41,12 @@ Compare the revision, check the new steps and resolve the thread. Only you can a
 | ![Previewing the Aurora reading theme during setup](https://raw.githubusercontent.com/pandemicsyn/neonink/pr-assets/after-dark/palette.png) | ![Obsidian vaults listed by folder so you can choose which one to open](https://raw.githubusercontent.com/pandemicsyn/neonink/pr-assets/m7-operations/vault-locations.png) |
 | Pick [themes for day and night](https://neonink.app/themes/). Follow your Mac’s appearance while keeping the same font and reading width. | Open a folder, Git repository or [Obsidian vault](https://neonink.app/features/#import-obsidian-vaults) in place. You can also [convert a Bear backup](https://neonink.app/features/#import-from-bear) to Markdown. |
 
+## Research and save sources
+
+**Available in the [source build](#run-from-source) after beta 7.** Click the bookmark in the toolbar to [save a web page as Markdown](docs/features.md#collect-a-web-page). You can collect articles on your Mac without an account.
+
+With your own Exa key, [search from a passage and cite a source](docs/features.md#find-sources-for-a-passage). You choose which libraries can use Exa and whether [agents can spend credits](docs/mcp.md#on-demand-web-research).
+
 ## Run from source
 
 On macOS 27 or later, open Xcode 27 or later once to finish setup. Then run these commands in Terminal.

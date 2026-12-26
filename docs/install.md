@@ -58,6 +58,8 @@ To remove just one library, save any drafts you need, right-click the library in
 
 To uninstall the app, you can leave your libraries connected.
 
+**Optional if you used Exa in the source build.** You can leave your key in Keychain. If you’d like to remove this Mac’s copy, choose **Settings → Research → Remove Key** before you quit. This turns off Exa for all libraries in Neon Ink. It doesn’t revoke the key at Exa or change your saved notes.
+
 1. Save any drafts you want to keep. In **Settings → Agents → Advanced**, turn off **Launch at Login** if it’s on.
 2. If you ever turned on **MCP Server**, expand **Connect an agent app** in **Settings → Agents** and choose **Revoke… → Revoke & Turn Off** if available. Turning on the server creates a Keychain token even if no agent connects. Wait for **Copy Token** and **Revoke…** to disappear. If you see a Keychain error, restore Keychain access and retry revocation even if the server says **Off**. Remove the connection and any copied token from your agent’s configuration.
 3. Choose **Neon Ink → Quit Neon Ink**. Closing the reader alone can leave the server running.
