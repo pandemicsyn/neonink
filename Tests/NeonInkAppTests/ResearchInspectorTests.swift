@@ -50,9 +50,11 @@ final class ResearchInspectorTests: XCTestCase {
         XCTAssertEqual(research.resultIndex, 1)
         XCTAssertNotEqual(research.feedbackID, first)
         let second = try XCTUnwrap(research.feedbackID)
+        let superseded = try XCTUnwrap(research.copyTimer)
         research.copyCitation(source, at: 1) { _ in true }
         XCTAssertNotEqual(research.feedbackID, second)
-        await Task.yield()
+        await superseded.value
+        XCTAssertTrue(superseded.isCancelled)
         XCTAssertEqual(research.citationResult, .copied)
         research.message = "Previous placement guidance"
         research.copyCitation(source, at: 0) { _ in false }
@@ -64,11 +66,10 @@ final class ResearchInspectorTests: XCTestCase {
         XCTAssertEqual(research.resultIndex, 0)
         let expiring = PassageResearch(document: document, visible: text, selection: research.selection,
                                        generation: 1, viewport: nil)
-        expiring.copyCitation(source, at: 0) { _ in true }
-        let deadline = ContinuousClock.now + .seconds(5)
-        while expiring.citationResult != nil, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        expiring.copyCitation(source, at: 0, confirmationDuration: .zero) { _ in true }
+        XCTAssertEqual(expiring.citationResult, .copied)
+        let timer = try XCTUnwrap(expiring.copyTimer)
+        await timer.value
         XCTAssertNil(expiring.citationResult)
         XCTAssertEqual(research.citationResult, .copyFailed)
         research.copyCitation(source, at: 0) { _ in true }
@@ -140,6 +141,7 @@ final class ResearchInspectorTests: XCTestCase {
     }
 
     func testResearchMenuRoutesCommandReturnToQueryWhileEditing() throws {
+        _ = NSApplication.shared
         var searches = 0
         var returns = 0
         let menu = NSHostingMenu(rootView: ResearchReturnCommand(submit: { searches += 1 }, editing: true, canReturn: true) {
