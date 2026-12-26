@@ -28,9 +28,11 @@ Collect creates a new Markdown note and leaves your open draft alone. The note k
 
 ### Use Exa for previews
 
-Open **Settings → Research** and save your own Exa API key in Keychain. Choose which libraries can use it. Check the monthly limit before your first preview. The $5 default limit covers searches and previews across libraries and agents on this Mac. The estimate includes failed requests and resets on the first of each month (UTC). Your Exa bill may differ. [Agent spending](mcp.md#on-demand-web-research) requires separate permission.
+Open **Settings → Research** and save your own Exa API key in Keychain. Exa is on by default for every library you already have and any you add later. To exclude a library, turn off **Use Exa** for that library. It stays off even if you remove or replace your key.
 
-Collect offers Exa first for public links in those libraries. Choose **On My Mac** before previewing if you’d rather open the page directly. Links with a query or a fragment use your Mac. An Exa preview spends credits and sends the link to Exa. To keep the link, choose **Save Bookmark**. To save an article or excerpt where permitted, switch to **On My Mac** and choose **Preview on My Mac**.
+Check the monthly limit before your first preview. The $5 default limit covers searches and previews across libraries and agents on this Mac. The estimate includes failed requests and resets on the first of each month (UTC). Your Exa bill may differ. [Agent spending](mcp.md#on-demand-web-research) requires separate permission for each library.
+
+Collect offers Exa first for public links when Exa is on for the destination library. Choose **On My Mac** before previewing if you’d rather open the page directly. Links with a query or a fragment use your Mac. An Exa preview spends credits and sends the link to Exa. To keep the link, choose **Save Bookmark**. To save an article or excerpt where permitted, switch to **On My Mac** and choose **Preview on My Mac**.
 
 **Remove Key** turns off Exa for all libraries. You can still read saved notes and collect pages directly on your Mac.
 

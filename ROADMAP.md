@@ -143,7 +143,7 @@ Select a claim in a migration plan, find the original documentation and cite it 
 
 ### Find evidence for a passage
 
-- [x] Enable Exa per library with your own API key stored in macOS Keychain. Connect directly from the Mac without requiring a Neon Ink account or a separate language model.
+- [x] Store your own Exa API key in macOS Keychain and control access per library. Connect directly from the Mac without requiring a Neon Ink account or a separate language model.
 - [x] Run a semantic web search on demand from a selected passage. Let the reader review and edit the exact query before sending it. Leave surrounding text and private annotations out of the request.
 - [x] Show relevant excerpts, source links, publishers and dates in a research inspector when available. Compare primary sources and opposing views, insert a Markdown citation or open a result in Collect without losing the original reading position.
 - [x] Show estimated usage and let people set a monthly budget. Pause paid requests when the local estimate reaches the limit. Keep usage, caches and research history outside library folders.
@@ -162,7 +162,7 @@ Select a claim in a migration plan, find the original documentation and cite it 
 
 **Agent research** passed `script/verify`. [Local HTTP tests](Tests/NeonInkAppTests/MCPHTTPEndToEndTests.swift) check independent permissions, cancellation and bounded results with synthetic sources.
 
-**Ready when** someone can save an article without an API key, then enable Exa for one library, search from a passage and cite a primary source. Collect defaults to Exa in that library and still saves a permitted article natively if the budget runs out. Saved notes reopen offline after the key is removed. An agent with only library access cannot spend research credits.
+**Ready when** someone can save an article without an API key, then save a key, search from a passage and cite a primary source. Exa defaults to on for current and future libraries unless the reader turns it off for a library. That choice survives key changes. Collect offers Exa first where enabled and still saves a permitted article natively if the budget runs out. Saved notes reopen offline after the key is removed. An agent with only library access cannot spend research credits.
 
 ## Updates and What’s New in 1.0 beta 3
 
