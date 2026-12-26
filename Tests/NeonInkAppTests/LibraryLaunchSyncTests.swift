@@ -36,6 +36,39 @@ final class LibraryLaunchSyncTests: XCTestCase {
         XCTAssertNil(store.indexingProgress(for: notes.id))
     }
 
+    func testUnchangedLibraryReturnsToSearchAfterOfflineRebuild() async throws {
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let detached = workspace.appendingPathComponent("Detached")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("Lighthouse".utf8).write(to: root.appendingPathComponent("Plan.md"))
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let persistence = PersistenceStore(fileURL: workspace.appendingPathComponent("Support/state.json"))
+        try persistence.save(AppStateSnapshot(libraries: [library]))
+        let index = try SearchIndex(databaseURL: persistence.searchDatabaseURL)
+        let store = AppStore(persistence: persistence, searchIndex: index, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let snapshot = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        await store.lastSearchSyncTask?.value
+        let initial = try await index.search("Lighthouse", allowedLibraryIDs: [library.id])
+        XCTAssertEqual(initial.count, 1)
+
+        store.offlineLibraryIDs.insert(library.id)
+        try FileManager.default.moveItem(at: root, to: detached)
+        let summary = try await index.rebuild(libraries: [library])
+        XCTAssertTrue(summary.unavailableLibraryIDs.contains(library.id))
+        let offline = try await index.search("Lighthouse", allowedLibraryIDs: [library.id])
+        XCTAssertTrue(offline.isEmpty)
+
+        try FileManager.default.moveItem(at: detached, to: root)
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: .empty(libraryID: library.id), isInitialBaseline: false)
+        await store.lastSearchSyncTask?.value
+        let restored = try await index.search("Lighthouse", allowedLibraryIDs: [library.id])
+        XCTAssertEqual(restored.map(\.relativePath), ["Plan.md"])
+    }
+
     func testLaunchRebuildsADamagedSearchIndexByItself() async throws {
         // Without a library, no scan can start the rebuild instead.
         try await checkDamagedSearchIndexIsRebuiltOnce(folders: [], scanNoticesFirst: false)

@@ -1041,7 +1041,10 @@ public final class AppStore {
         let projection = publication.projection
         cleanReplacementResetState[libraryID] = nil
         scanningLibraryIDs.remove(libraryID)
-        offlineLibraryIDs.remove(libraryID)
+        // A rebuild may have skipped this library even if the scanner sees no changes.
+        if offlineLibraryIDs.remove(libraryID) != nil {
+            pendingFullSearchResyncLibraryIDs.insert(libraryID)
+        }
         reconcileFavorites(snapshot, library: publication.library, renamed: publication.reconciliation?.renamed ?? [:])
         let items = projection.items
         documentsByLibrary[libraryID] = items
