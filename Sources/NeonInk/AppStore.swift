@@ -2749,7 +2749,15 @@ public final class AppStore {
         }
         let position = rendered.readingPosition(for: anchor, revision: loaded.contentRevision, source: loaded.sourceText)
         activeHeadingID = rendered.activeHeading(atCharacterOffset: position.offset)?.id
-        pendingScrollTarget = position.exact ? .anchor(anchor) : .characterOffset(position.offset)
+        if position.exact {
+            // An exact restore doesn't report intermediate layout positions.
+            // Keep the restored line for the next Back or Forward, even in the same note.
+            currentLiveAnchor = anchor
+            persistCurrentAnchor(for: loaded.id)
+            pendingScrollTarget = .anchor(anchor)
+        } else {
+            pendingScrollTarget = .characterOffset(position.offset)
+        }
     }
 
     /// Live and Source use UTF-16 source coordinates. Record a bounded snippet

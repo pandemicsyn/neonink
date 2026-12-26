@@ -6,7 +6,7 @@ import NeonInkCore
 import XCTest
 
 @MainActor
-final class MermaidReaderIntegrationTests: XCTestCase, BoolWaitUntilTestSupport {
+final class MermaidReaderIntegrationTests: XCTestCase, BoolWaitUntilTestSupport, AppStoreFactoryTestSupport {
     func testJumpToMatchInLongDocumentShowsTheRequestedLine() async throws {
         let manual = (1...4200).map { number in
             "## Sequence \(number)\n\nThe sea mist rolled in at dawn. Frame \(String(format: "%04d", number)) shows the light returning over the bay.\n\n"
@@ -65,6 +65,67 @@ final class MermaidReaderIntegrationTests: XCTestCase, BoolWaitUntilTestSupport 
         XCTAssertGreaterThanOrEqual(line.minY + view.textContainerOrigin.y, scroll.contentView.bounds.minY)
         XCTAssertLessThanOrEqual(line.maxY + view.textContainerOrigin.y, scroll.contentView.bounds.maxY)
         XCTAssertEqual(rendered.activeHeading(atCharacterOffset: try XCTUnwrap(position))?.id, heading.id)
+    }
+
+    func testHistoryRestoresTheLineBelowADiagramBeforeItFinishesRendering() async throws {
+        let renderer = FakeRenderer()
+        let (_, loaded, rendered, coordinator, scroll) = try await openReader(
+            markdown: "# Plan\n\n```mermaid\nflowchart TD\n    A --> B\n```\n\n## Compare the frames\n\nFrame 17.",
+            service: makeService(renderer: renderer)
+        )
+        let view = try XCTUnwrap(coordinator.textView)
+        let heading = try XCTUnwrap(rendered.headings.last)
+        var saved = rendered.makeReadingAnchor(atCharacterOffset: heading.range.location, scrollFraction: 1)
+        saved.viewport = .init(revision: loaded.contentRevision, length: rendered.attributedString.length, lineY: 320)
+        // History also remembers the old clip rect. Its origin is beyond the placeholder.
+        let oldRect = view.visibleRect.offsetBy(dx: 0, dy: 500)
+        coordinator.applyScrollTarget(.anchor(saved), viewport: oldRect)
+        let started = await waitUntil { await renderer.requests.count == 1 }
+        XCTAssertTrue(started)
+        let placed = await waitUntil { !coordinator.isApplyingProgrammaticUpdate }
+        XCTAssertTrue(placed)
+        let request = await renderer.requests.first
+        await renderer.complete(try XCTUnwrap(request).id, with: .success(try makeSnapshot(width: 440, height: 600)))
+        let expanded = await waitUntil { coordinator.mermaidController?.slot(for: "mermaid-0")?.isShowingDiagram == true }
+        XCTAssertTrue(expanded)
+        XCTAssertEqual(scroll.contentView.bounds.maxY, view.frame.height, accuracy: 1)
+        XCTAssertFalse(coordinator.hasPendingPositionReport)
+    }
+
+    func testHistoryRecordsThePendingJumpAndRestoresTheActiveHeading() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: workspace.appendingPathComponent("Notes").path)
+        let id = DocumentID(libraryID: library.id, relativePath: "Plan.md")
+        let prose = String(repeating: "Along the shore.\n\n", count: 30)
+        _ = try writeUTF8("# Plan\n\n\(prose)## Setup\n\n\(prose)## Finish\n\nFrame 17.", to: id.relativePath, in: library.rootURL)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        defer { store.shutdownMonitoring() }
+        store.openDocument(id, targetSlug: "plan")
+        await flushDocumentWork(store)
+        let loaded = try XCTUnwrap(store.loadedDocument)
+        let rendered = try XCTUnwrap(store.renderedDocument)
+        let setup = try XCTUnwrap(rendered.heading(forSlug: "setup"))
+        let finish = try XCTUnwrap(rendered.heading(forSlug: "finish"))
+        let reader = makeView(loaded: loaded, rendered: rendered, passage: store.passageSelection,
+                              onPosition: store.reportReadingPosition, service: makeService(renderer: FakeRenderer()))
+        let coordinator = reader.makeCoordinator()
+        let scroll = coordinator.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 760, height: 480)
+        coordinator.applyViewUpdate(reader)
+        coordinator.applyScrollTarget(.headingID(setup.id))
+        let jumped = await waitUntil { coordinator.hasPendingPositionReport }
+        XCTAssertTrue(jumped)
+        store.followHeading("finish")
+        coordinator.applyScrollTarget(try XCTUnwrap(store.pendingScrollTarget))
+        let arrived = await waitUntil { store.currentLiveAnchor.characterOffset == finish.range.location }
+        XCTAssertTrue(arrived)
+        store.goBack()
+        XCTAssertEqual(store.activeHeadingID, setup.id)
+        XCTAssertEqual(store.currentLiveAnchor.characterOffset, setup.range.location)
+        store.goForward()
+        XCTAssertEqual(store.activeHeadingID, finish.id)
+        XCTAssertEqual(store.currentLiveAnchor.characterOffset, finish.range.location)
     }
 
     func testChangingInspectorWidthKeepsTheSelectedHeadingUntilScrolling() async throws {

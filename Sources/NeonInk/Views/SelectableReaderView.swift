@@ -1092,7 +1092,7 @@ struct SelectableReaderView: NSViewRepresentable {
             case .anchor(let anchor):
                 if !parent.isSourceMode, let rendered = parent.effectiveRenderedDocument {
                     let position = rendered.readingPosition(for: anchor, revision: parent.sourceRevision, source: parent.sourceText)
-                    if position.exact, viewport == nil, rendered.attributedString.length == totalLength {
+                    if position.exact, rendered.attributedString.length == totalLength {
                         line = .restore(anchor)
                     } else {
                         line = .jump(offset: position.offset)
@@ -1130,7 +1130,9 @@ struct SelectableReaderView: NSViewRepresentable {
                 guard let self, self.scrollGeneration == generation else { return }
                 defer { self.isApplyingProgrammaticUpdate = false }
                 self.placeLine(line)
-                if let viewport, let view = self.textView, view.visibleRect.width == viewport.width {
+                // The old clip rect can be out of range while a diagram is still a
+                // placeholder. Use it only when there's no matching line to restore.
+                if case .jump = line, let viewport, let view = self.textView, view.visibleRect.width == viewport.width {
                     self.placement = nil
                     view.scroll(viewport.origin)
                 }
