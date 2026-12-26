@@ -619,6 +619,25 @@ public actor ReviewInboxStore {
 
     // MARK: - Per-Revision Read & Review Actions (Revision-Guarded)
 
+    private enum RevisionTarget {
+        case present(PersistedDocumentRecord)
+        case rejected(ReviewActionRejection)
+    }
+
+    private func revisionTarget(_ id: DocumentID, expectedRevision: String) -> RevisionTarget {
+        let key = state.libraryKey(for: id.libraryID)
+        guard let record = state.libraries[key]?.documents[id.relativePath] else {
+            return .rejected(.unknownDocument(id))
+        }
+        guard record.presence == .present else {
+            return .rejected(.documentUnavailable(documentID: id, presence: record.presence))
+        }
+        guard record.currentRevision == expectedRevision else {
+            return .rejected(.staleRevision(documentID: id, expectedRevision: expectedRevision, currentRevision: record.currentRevision))
+        }
+        return .present(record)
+    }
+
     /// Marks `expectedRevision` as read for `documentID`. Does not mark the revision reviewed.
     ///
     /// When `sourceText` is provided, retains it as the bounded last-read source for future diffs
@@ -632,20 +651,10 @@ public actor ReviewInboxStore {
         var nextState = state
         let libKey = nextState.libraryKey(for: documentID.libraryID)
 
-        guard var record = nextState.libraries[libKey]?.documents[documentID.relativePath] else {
-            return .rejected(.unknownDocument(documentID))
-        }
-        guard record.presence == .present else {
-            return .rejected(.documentUnavailable(documentID: documentID, presence: record.presence))
-        }
-        guard record.currentRevision == expectedRevision else {
-            return .rejected(
-                .staleRevision(
-                    documentID: documentID,
-                    expectedRevision: expectedRevision,
-                    currentRevision: record.currentRevision
-                )
-            )
+        var record: PersistedDocumentRecord
+        switch revisionTarget(documentID, expectedRevision: expectedRevision) {
+        case .present(let current): record = current
+        case .rejected(let reason): return .rejected(reason)
         }
 
         let wasAlreadyReadForCurrent = record.isCurrentRevisionRead
@@ -713,21 +722,10 @@ public actor ReviewInboxStore {
         var nextState = state
         let libKey = nextState.libraryKey(for: documentID.libraryID)
 
-        guard var library = nextState.libraries[libKey],
-              var record = library.documents[documentID.relativePath] else {
-            return .rejected(.unknownDocument(documentID))
-        }
-        guard record.presence == .present else {
-            return .rejected(.documentUnavailable(documentID: documentID, presence: record.presence))
-        }
-        guard record.currentRevision == expectedRevision else {
-            return .rejected(
-                .staleRevision(
-                    documentID: documentID,
-                    expectedRevision: expectedRevision,
-                    currentRevision: record.currentRevision
-                )
-            )
+        var record: PersistedDocumentRecord
+        switch revisionTarget(documentID, expectedRevision: expectedRevision) {
+        case .present(let current): record = current
+        case .rejected(let reason): return .rejected(reason)
         }
 
         let wasRead = record.isCurrentRevisionRead
@@ -744,8 +742,7 @@ public actor ReviewInboxStore {
             }
         }
 
-        library.documents[documentID.relativePath] = record
-        nextState.libraries[libKey] = library
+        nextState.libraries[libKey]?.documents[documentID.relativePath] = record
 
         if wasRead {
             appendHistory(
@@ -781,21 +778,10 @@ public actor ReviewInboxStore {
         var nextState = state
         let libKey = nextState.libraryKey(for: documentID.libraryID)
 
-        guard var library = nextState.libraries[libKey],
-              var record = library.documents[documentID.relativePath] else {
-            return .rejected(.unknownDocument(documentID))
-        }
-        guard record.presence == .present else {
-            return .rejected(.documentUnavailable(documentID: documentID, presence: record.presence))
-        }
-        guard record.currentRevision == expectedRevision else {
-            return .rejected(
-                .staleRevision(
-                    documentID: documentID,
-                    expectedRevision: expectedRevision,
-                    currentRevision: record.currentRevision
-                )
-            )
+        var record: PersistedDocumentRecord
+        switch revisionTarget(documentID, expectedRevision: expectedRevision) {
+        case .present(let current): record = current
+        case .rejected(let reason): return .rejected(reason)
         }
 
         let didRecordNewReview: Bool
@@ -825,8 +811,7 @@ public actor ReviewInboxStore {
             }
         }
 
-        library.documents[documentID.relativePath] = record
-        nextState.libraries[libKey] = library
+        nextState.libraries[libKey]?.documents[documentID.relativePath] = record
 
         if didRecordNewReview {
             appendHistory(
@@ -855,21 +840,10 @@ public actor ReviewInboxStore {
         var nextState = state
         let libKey = nextState.libraryKey(for: documentID.libraryID)
 
-        guard var library = nextState.libraries[libKey],
-              var record = library.documents[documentID.relativePath] else {
-            return .rejected(.unknownDocument(documentID))
-        }
-        guard record.presence == .present else {
-            return .rejected(.documentUnavailable(documentID: documentID, presence: record.presence))
-        }
-        guard record.currentRevision == expectedRevision else {
-            return .rejected(
-                .staleRevision(
-                    documentID: documentID,
-                    expectedRevision: expectedRevision,
-                    currentRevision: record.currentRevision
-                )
-            )
+        var record: PersistedDocumentRecord
+        switch revisionTarget(documentID, expectedRevision: expectedRevision) {
+        case .present(let current): record = current
+        case .rejected(let reason): return .rejected(reason)
         }
 
         let wasReviewed = record.isCurrentRevisionReviewed || record.isSubmissionReviewed
@@ -882,8 +856,7 @@ public actor ReviewInboxStore {
             record.lastReviewedAt = nil
         }
 
-        library.documents[documentID.relativePath] = record
-        nextState.libraries[libKey] = library
+        nextState.libraries[libKey]?.documents[documentID.relativePath] = record
 
         if wasReviewed {
             appendHistory(
@@ -925,21 +898,10 @@ public actor ReviewInboxStore {
         var nextState = state
         let libKey = nextState.libraryKey(for: documentID.libraryID)
 
-        guard var library = nextState.libraries[libKey],
-              var record = library.documents[documentID.relativePath] else {
-            return .rejected(.unknownDocument(documentID))
-        }
-        guard record.presence == .present else {
-            return .rejected(.documentUnavailable(documentID: documentID, presence: record.presence))
-        }
-        guard record.currentRevision == expectedRevision else {
-            return .rejected(
-                .staleRevision(
-                    documentID: documentID,
-                    expectedRevision: expectedRevision,
-                    currentRevision: record.currentRevision
-                )
-            )
+        var record: PersistedDocumentRecord
+        switch revisionTarget(documentID, expectedRevision: expectedRevision) {
+        case .present(let current): record = current
+        case .rejected(let reason): return .rejected(reason)
         }
 
         if record.isCurrentRevisionReviewed {
@@ -984,8 +946,7 @@ public actor ReviewInboxStore {
                 record.lastChangedAt = date
             }
 
-            library.documents[documentID.relativePath] = record
-            nextState.libraries[libKey] = library
+            nextState.libraries[libKey]?.documents[documentID.relativePath] = record
 
             if promotedToExplicit {
                 appendHistory(
@@ -1030,8 +991,7 @@ public actor ReviewInboxStore {
             record.lastChangedAt = date
         }
 
-        library.documents[documentID.relativePath] = record
-        nextState.libraries[libKey] = library
+        nextState.libraries[libKey]?.documents[documentID.relativePath] = record
 
         appendHistory(
             to: &nextState,
