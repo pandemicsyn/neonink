@@ -135,7 +135,6 @@ public enum IsolatedHTMLPreviewState: Equatable, Sendable {
 ///   or overwrite newer state.
 @MainActor
 public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
-    public typealias DocumentLoadHandler = @MainActor (WKWebView, URL, URL) -> Void
     public typealias NavigationLoadHandler = @MainActor (WKWebView, URL, URL) -> WKNavigation?
 
     public weak var webView: WKWebView?
@@ -179,17 +178,14 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
 
     private static let installedRules = NSMapTable<WKUserContentController, RuleBinding>.weakToStrongObjects()
     private var installedContentRuleScope: String?
-    private weak var activeNavigation: WKNavigation?
+    private var activeNavigation: WKNavigation?
     private var teardownNavigation: WKNavigation?
     private var loadAfterTeardown: IsolatedHTMLLoadTarget?
     private var activeNavigationGeneration: UInt64 = 0
-    private var hasPendingActiveNavigation: Bool = false
-    private var expectsSpecificNavigation: Bool = false
 
     public init(
         ruleListIdentifier: String = HTMLIsolation.blockRemoteRuleListIdentifier,
         ruleCompiler: ContentRuleCompiler? = nil,
-        loadHandler: DocumentLoadHandler? = nil,
         navigationLoadHandler: NavigationLoadHandler? = nil,
         javaScriptPolicy: HTMLPreviewJavaScriptPolicy = .disabled,
         library: LibraryRecord? = nil
@@ -198,16 +194,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         self.ruleListIdentifier = ruleListIdentifier
         self.ruleCompiler = ruleCompiler ?? HTMLIsolation.makeContentRuleCompiler()
         self.javaScriptPolicy = javaScriptPolicy
-        if let navigationLoadHandler {
-            self.navigationLoadHandler = navigationLoadHandler
-        } else if let loadHandler {
-            self.navigationLoadHandler = { webView, documentURL, libraryRootURL in
-                loadHandler(webView, documentURL, libraryRootURL)
-                return nil
-            }
-        } else {
-            self.navigationLoadHandler = nil
-        }
+        self.navigationLoadHandler = navigationLoadHandler
         super.init()
     }
 
@@ -469,8 +456,6 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         loadAfterTeardown = nil
         activeNavigation = nil
         activeNavigationGeneration = 0
-        hasPendingActiveNavigation = false
-        expectsSpecificNavigation = false
     }
 
     private func activeNavigationContext(
@@ -479,17 +464,11 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     ) -> (documentURL: URL, libraryRootURL: URL)? {
         guard self.webView === webView,
               hasInstalledContentRules,
-              hasPendingActiveNavigation,
+              let activeNavigation, navigation === activeNavigation,
               activeNavigationGeneration == requestGeneration,
               let docURL = activeDocumentURL,
               let rootURL = activeLibraryRootURL else {
             return nil
-        }
-
-        if expectsSpecificNavigation {
-            guard let expectedNav = activeNavigation, navigation === expectedNav else {
-                return nil
-            }
         }
 
         return (docURL, rootURL)
@@ -513,7 +492,6 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
             return
         }
         syncWebViewPreferences(on: webView)
-        activeNavigationGeneration = generation
         let navigation: WKNavigation?
         if let navigationLoadHandler {
             navigation = navigationLoadHandler(webView, target.documentURL, target.libraryRootURL)
@@ -524,15 +502,12 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         } else {
             navigation = nil
         }
-        // The injected loader may deliver delegate callbacks without a navigation
-        // object. A nil result from WebKit itself means no callback will arrive.
-        guard navigation != nil || navigationLoadHandler != nil else {
+        guard let navigation else {
             failActiveLoad(in: webView, error: URLError(.cannotOpenFile))
             return
         }
         activeNavigation = navigation
-        expectsSpecificNavigation = (navigation != nil)
-        hasPendingActiveNavigation = true
+        activeNavigationGeneration = generation
         transition(to: .loaded(target.documentURL))
     }
 
@@ -658,7 +633,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         guard navigationResponse.canShowMIMEType else {
             reportBlockedNavigation("Blocked response in isolated HTML preview.")
             decisionHandler(.cancel)
-            if hasPendingActiveNavigation,
+            if activeNavigation != nil,
                activeNavigationGeneration == requestGeneration,
                responseURL.absoluteString.lowercased() != "about:blank" {
                 transition(to: .failed(.loadFailed))
