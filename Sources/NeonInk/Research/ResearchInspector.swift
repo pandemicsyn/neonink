@@ -189,6 +189,7 @@ struct ResearchResultActions: View {
 
     @ViewBuilder private var sourceActions: some View {
         Button("Copy", systemImage: "doc.on.doc", action: copy)
+            .disabled(checkingDraft)
             .help("Copy Citation")
             .accessibilityLabel("Copy Citation")
             .accessibilityHint("Copy a Markdown link to \(title)")
@@ -224,18 +225,20 @@ private struct ResultButtonStyle: ButtonStyle {
         let configuration: ButtonStyle.Configuration
         let colors: ThemePaletteColors
         @Environment(\.isEnabled) private var enabled
+        @Environment(\.colorSchemeContrast) private var contrast
         @State private var hovering = false
 
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
             let active = enabled && (hovering || configuration.isPressed)
             let accent = colors.accent.swiftUIColor
+            let border = colors.text.swiftUIColor.opacity(contrast == .increased ? 0.65 : 0.22)
             configuration.label
                 .padding(.horizontal, 9)
                 .frame(minHeight: 26)
                 .background(colors.text.swiftUIColor.opacity(0.06), in: shape)
                 .background(accent.opacity(active ? (configuration.isPressed ? 0.32 : 0.15) : 0), in: shape)
-                .overlay(shape.strokeBorder(active ? accent : colors.text.swiftUIColor.opacity(0.22)))
+                .overlay(shape.strokeBorder(active ? accent : border))
                 .contentShape(shape)
                 .contentShape(.focusEffect, shape)
                 .opacity(enabled ? 1 : 0.45)

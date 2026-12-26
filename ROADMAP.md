@@ -156,7 +156,7 @@ Select a claim in a migration plan, find the original documentation and cite it 
 
 **Exa previews and spending controls** passed `script/verify`. [Provider tests](Tests/NeonInkKitTests/ExaResearchTests.swift) use sample responses and a test key store. In a separate live check, the Swift client returned ten sources with excerpts for an aurora search and previewed a NASA page. Exa reported $0.007 for the search and $0.001 for the preview.
 
-**Research Selection** passed `script/verify`. [Inspector tests](Tests/NeonInkAppTests/ResearchInspectorTests.swift) cover query edits, cancellation and placement. Use **Copy Citation** when a passage can’t be matched safely.
+**Research Selection** passed `script/verify`. [Inspector tests](Tests/NeonInkAppTests/ResearchInspectorTests.swift) cover query edits, cancellation and placement. Use **Copy** when a passage can’t be matched safely.
 
 **Mac walkthrough.** We saved a tagged article without a key, searched from a sample note, cited NASA and undid the edit. Removing the key switched Collect back to **On My Mac**. After [the display fixes](https://github.com/pandemicsyn/neonink/pull/130), we checked the bookmark button in the app and verified dates and excerpts in both views with sample results. [Presentation tests](Tests/NeonInkAppTests/ResearchPresentationTests.swift) and [excerpt tests](Tests/NeonInkAppTests/ResearchExcerptTests.swift) passed in `script/verify`. VoiceOver navigation still needs a manual check.
 

@@ -9,15 +9,21 @@ final class ResearchPresentationTests: XCTestCase {
     @MainActor
     func testResultActionsWrapInNarrowOverlay() {
         let colors = ThemeCatalog.baseColors(for: "paper", fallbackAppearance: .light)
-        let actions = ResearchResultActions(
-            colors: colors, title: "Aurora", expanded: false, checkingDraft: false,
-            read: {}, cite: {}, copy: {}, collect: {}
-        )
-        let ideal = NSHostingView(rootView: actions).fittingSize
-        let sidebar = NSHostingView(rootView: actions.frame(width: 360 - 32)).fittingSize
-        let overlay = NSHostingView(rootView: actions.frame(width: 240 - 32)).fittingSize
+        func actions(checkingDraft: Bool) -> ResearchResultActions {
+            ResearchResultActions(
+                colors: colors, title: "Aurora", expanded: false, checkingDraft: checkingDraft,
+                read: {}, cite: {}, copy: {}, collect: {}
+            )
+        }
+        let idle = actions(checkingDraft: false)
+        let checking = actions(checkingDraft: true)
+        let ideal = NSHostingView(rootView: idle).fittingSize
+        let sidebar = NSHostingView(rootView: idle.frame(width: 360 - 32)).fittingSize
+        let overlay = NSHostingView(rootView: idle.frame(width: 240 - 32)).fittingSize
         XCTAssertEqual(sidebar.height, ideal.height)
         XCTAssertGreaterThanOrEqual(overlay.height, 2 * sidebar.height)
+        XCTAssertEqual(NSHostingView(rootView: checking).fittingSize, ideal)
+        XCTAssertEqual(NSHostingView(rootView: checking.frame(width: 240 - 32)).fittingSize, overlay)
     }
 
     @MainActor
