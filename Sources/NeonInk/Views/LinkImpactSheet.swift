@@ -193,6 +193,7 @@ final class MoveReview {
     let source: DocumentID
     let directory: String
     let rename: Bool
+    private let naming: DocumentID?
     let folder: Bool
     let suffix: String
     var stem: String
@@ -205,7 +206,8 @@ final class MoveReview {
     var destination: String { (directory.isEmpty ? "" : directory + "/") + stem + suffix }
     var primaryActionTitle: String { LinkImpactPresentation.primaryActionTitle(verb: verb, impact: impact, repairs: repairs) }
 
-    init(store: AppStore, library: LibraryRecord, source: DocumentID, directory: String, rename: Bool) {
+    init(store: AppStore, library: LibraryRecord, source: DocumentID, directory: String, rename: Bool, naming: DocumentID? = nil) {
+        self.naming = naming
         self.store = store
         self.library = library
         self.source = source
@@ -300,7 +302,7 @@ final class MoveReview {
         }
     }
 
-    func review(naming: DocumentID? = nil) {
+    func review() {
         guard !busy else { return }
         error = nil
         busy = true
@@ -362,7 +364,7 @@ final class MoveReview {
                 let paths = Set(impact.selected(repairs).keys)
                 let check = Task.detached(priority: .userInitiated) { try impact.preflightRepairs(paths) }
                 try await withTaskCancellationHandler { try await check.value } onCancel: { check.cancel() }
-                try await store.checkHistory(impact.plan)
+                try await store.checkHistory(impact.plan, naming: repairs.isEmpty ? naming : nil)
                 try await store.editorDraftStore.checkLinkRepairs(paths, in: library.id)
                 try Task.checkCancellation()
                 finish()

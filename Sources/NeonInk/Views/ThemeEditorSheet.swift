@@ -858,8 +858,14 @@ struct ThemeEditorSheet: View {
         syncLivePreviewIfNeeded()
     }
 
+    static func undo(_ stack: inout [ThemeDefinition], invalidEntries: inout [ThemeColorRole: String]) -> ThemeDefinition? {
+        guard let previous = stack.popLast() else { return nil }
+        invalidEntries.removeAll()
+        return previous
+    }
+
     private func undoLastChange() {
-        guard let previous = undoStack.popLast() else { return }
+        guard let previous = Self.undo(&undoStack, invalidEntries: &invalidEntries) else { return }
         lastEditedRole = nil
         overrides = previous.overrides
         landscape = previous.landscape

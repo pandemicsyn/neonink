@@ -10,6 +10,28 @@ import XCTest
 
 @MainActor
 final class AppEditorControllerTests: XCTestCase {
+    func testCancellingRenderOnWhatsNewResizeStopsDetachedWorker() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (store, _, _) = try makeStore(appSupportDir: root, libraries: [])
+        let url = try writeUTF8("# Release notes", to: "releases.md", in: root)
+        let loaded = try WhatsNewReleaseNotes.loadDocument(from: url)
+        store.whatsNewDocument = loaded
+        let (started, signal) = AsyncStream.makeStream(of: Void.self)
+        store.startWhatsNewRender(for: loaded, contentWidth: 600) { _, _, _, _ in
+            signal.finish()
+            try? await Task.sleep(for: .seconds(2))
+            XCTAssertTrue(Task.isCancelled)
+            return .empty
+        }
+        let first = try XCTUnwrap(store.whatsNewRenderTask)
+        for await _ in started {}
+        store.startWhatsNewRender(for: loaded, contentWidth: 400)
+        await first.value
+        await store.whatsNewRenderTask?.value
+        XCTAssertNotNil(store.currentRenderedWhatsNewDocument(for: loaded))
+    }
+
     // MARK: - Helpers
 
     private func makeTempDirectory(prefix: String = "NeonInkAppEditorTests") throws -> URL {

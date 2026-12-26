@@ -6,6 +6,13 @@ import SwiftUI
 import XCTest
 
 final class ResearchPresentationTests: XCTestCase {
+    func testBlankSourceFieldsDoNotLeaveSeparators() throws {
+        let url = try XCTUnwrap(URL(string: "https://sky.example/"))
+        let source = ResearchSource(url: url, title: "Sky", publisher: " ", author: "  ", publishedDate: " Spring 2025 ")
+        XCTAssertEqual(source.displayMetadata(), "sky.example · Spring 2025")
+        XCTAssertEqual(ResearchSource(url: url, title: "Sky", author: "", publishedDate: "\n").displayMetadata(), "sky.example")
+    }
+
     @MainActor
     func testResultActionsWrapInNarrowOverlay() {
         let colors = ThemeCatalog.baseColors(for: "paper", fallbackAppearance: .light)

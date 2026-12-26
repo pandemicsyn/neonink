@@ -7,6 +7,26 @@ import XCTest
 
 @MainActor
 final class MermaidReaderIntegrationTests: XCTestCase {
+    func testFlushCancelsBothDeferredPositionReports() async throws {
+        var reports = 0
+        let (_, _, rendered, coordinator, scroll) = try await openReader(
+            markdown: String(repeating: "Along the shore.\n\n", count: 80),
+            onPosition: { _, _ in reports += 1 }, service: makeService(renderer: FakeRenderer())
+        )
+        coordinator.applyScrollTarget(.characterOffset(rendered.attributedString.length - 1))
+        let scheduled = await waitUntil { coordinator.hasPendingProgrammaticScrollReset }
+        XCTAssertTrue(scheduled)
+        reports = 0
+        coordinator.flushReadingPosition()
+        XCTAssertFalse(coordinator.hasPendingProgrammaticScrollReset)
+        XCTAssertEqual(reports, 1)
+        scroll.contentView.scroll(to: .zero)
+        coordinator.flushReadingPosition()
+        XCTAssertEqual(reports, 2)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(reports, 2)
+    }
+
     private actor FakeRenderer: MermaidSnapshotRendering {
         nonisolated let rendererVersion = "test-mermaid-v1"
 

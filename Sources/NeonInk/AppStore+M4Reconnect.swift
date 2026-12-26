@@ -471,7 +471,7 @@ extension AppStore {
         mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: libraryID)
         // Keep queue drains and Inbox refreshes away from the previous baseline.
         offlineLibraryIDs.insert(libraryID)
-        mcpRescanTasks.removeValue(forKey: libraryID)?.cancel()
+        mcpRescanTasks.removeValue(forKey: libraryID)?.task.cancel()
         mcpRescanScheduledLibraryIDs.remove(libraryID)
         inbox.invalidate(libraryID: libraryID)
         libraryStateDidChange(libraryID)

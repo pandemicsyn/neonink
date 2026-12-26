@@ -10,6 +10,8 @@ struct LinkChoice: Identifiable {
     let candidates: [DocumentID]
     let fragment: String?
     let library: LibraryRecord
+
+    var chooserTitle: String { "Open “\(WikiLink.decode(href)?.label ?? href)”" }
 }
 
 extension AppStore {
@@ -77,7 +79,7 @@ struct LinkChoiceView: View {
     private var chooser: some View {
         let wiki = WikiLink.decode(choice.href)
         return VStack(alignment: .leading, spacing: 12) {
-            Text(choice.candidates.count == 1 ? "File attachment" : "Open “\(wiki?.label ?? choice.href)”")
+            Text(choice.chooserTitle)
                 .font(.title2.weight(.semibold)).lineLimit(2).truncationMode(.middle)
             Text(sharedName ?? wiki?.raw ?? choice.library.displayName)
                 .lineLimit(2).truncationMode(.middle).help(wiki?.raw ?? choice.href)
