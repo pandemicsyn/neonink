@@ -29,17 +29,31 @@ final class DocumentReviewControllerLifecycleTests: XCTestCase {
     }
 
     func testAlreadyCancelledCallerCannotDisplaceQueuedFeedbackRefresh() async throws {
-        try await withReport { store, loaded, _ in
+        try await withReport(file: "report.md") { store, loaded, _ in
             let review = store.documentReview
-            var cancellations: [Bool] = []
-            review.onPerformRefreshForTesting = { cancellations.append(Task.isCancelled) }
+            store.reRenderPreservingAnchor()
+            await store.renderTask?.value
+            await review.waitForPendingTasks()
+            let text = try XCTUnwrap(store.renderedDocument?.attributedString.string)
+            let anchor = try XCTUnwrap(TextQuoteAnchor.capture(
+                in: text, range: (text as NSString).range(of: "Report"),
+                surface: .renderedMarkdown, revision: loaded.contentRevision
+            ))
+            let thread = try await store.sharedCommentStore.startThread(
+                documentID: loaded.id, anchor: anchor, body: "Verify these totals."
+            )
+            XCTAssertTrue(review.state.document?.items.isEmpty == true)
             review.agentFeedbackDebounceDuration = .zero
             let abandoned = Task { await review.refresh() }
             abandoned.cancel()
             review.handleAgentFeedbackChange(for: loaded.id)
             await abandoned.value
             await review.waitForPendingTasks()
-            XCTAssertEqual(cancellations, [false])
+            guard case .sharedThread(let item) = review.state.document?.items.first else {
+                return XCTFail("The cancelled refresh displaced the queued comment update.")
+            }
+            XCTAssertEqual(item.id, thread.id)
+            XCTAssertEqual(item.messages.first?.body, "Verify these totals.")
             XCTAssertFalse(review.state.isLoading)
         }
     }
