@@ -10,36 +10,55 @@ public enum ReviewSnapshotAdapter {
         reconciliation: LibraryReconciliation? = nil,
         activeExclusions: [String]? = nil
     ) -> ReviewLibrarySnapshot {
-        let docs = snapshot.sortedItems.compactMap { item -> ReviewSnapshotDocument? in
-            guard let docSnapshot = snapshot.documents[item.id] else { return nil }
-            return ReviewSnapshotDocument(
-                id: item.id,
-                title: item.title,
-                format: item.format,
-                contentRevision: docSnapshot.revision,
-                fileSize: item.fileSize,
-                modifiedAt: item.modifiedAt,
-                filesystemIdentity: docSnapshot.filesystemIdentity
+        Prepared(snapshot, sortedItems: snapshot.sortedItems, reconciliation: reconciliation)
+            .snapshot(cleanReplacement: false, activeExclusions: activeExclusions)
+    }
+
+    /// Hold scan-derived rows until root validation determines whether this
+    /// scan continues the previous library or establishes a clean baseline.
+    package struct Prepared: Sendable {
+        private let libraryID: UUID
+        private let capturedAt: Date
+        private let documents: [ReviewSnapshotDocument]
+        private let pending: Set<DocumentID>
+        private let downloaded: Set<DocumentID>
+        private let renames: [DocumentID: DocumentID]
+
+        package init(_ snapshot: LibrarySnapshot, sortedItems: [DocumentItem], reconciliation: LibraryReconciliation?) {
+            libraryID = snapshot.libraryID
+            capturedAt = snapshot.capturedAt
+            documents = sortedItems.compactMap { item in
+                guard let doc = snapshot.documents[item.id] else { return nil }
+                return ReviewSnapshotDocument(
+                    id: item.id,
+                    title: item.title,
+                    format: item.format,
+                    contentRevision: doc.revision,
+                    fileSize: item.fileSize,
+                    modifiedAt: item.modifiedAt,
+                    filesystemIdentity: doc.filesystemIdentity
+                )
+            }
+            pending = Set(snapshot.pendingPaths.keys.map { DocumentID(libraryID: snapshot.libraryID, relativePath: $0) })
+            downloaded = (reconciliation?.availabilityChanged ?? []).filter { snapshot.documents[$0] != nil }
+            if let reconciliation, reconciliation.libraryID == snapshot.libraryID {
+                renames = reconciliation.renamed
+            } else {
+                renames = [:]
+            }
+        }
+
+        package func snapshot(cleanReplacement: Bool, activeExclusions: [String]?) -> ReviewLibrarySnapshot {
+            ReviewLibrarySnapshot(
+                libraryID: libraryID,
+                documents: documents,
+                renames: cleanReplacement ? [:] : renames,
+                pendingDocumentIDs: pending,
+                downloadedDocumentIDs: cleanReplacement ? [] : downloaded,
+                activeExclusions: activeExclusions,
+                capturedAt: capturedAt
             )
         }
-
-        let renames: [DocumentID: DocumentID]
-        if let reconciliation, reconciliation.libraryID == snapshot.libraryID {
-            renames = reconciliation.renamed
-        } else {
-            renames = [:]
-        }
-
-        return ReviewLibrarySnapshot(
-            libraryID: snapshot.libraryID,
-            documents: docs,
-            renames: renames,
-            excludedDocumentIDs: [],
-            pendingDocumentIDs: Set(snapshot.pendingPaths.keys.map { DocumentID(libraryID: snapshot.libraryID, relativePath: $0) }),
-            downloadedDocumentIDs: Set((reconciliation?.availabilityChanged ?? []).filter { snapshot.documents[$0] != nil }),
-            activeExclusions: activeExclusions,
-            capturedAt: snapshot.capturedAt
-        )
     }
 }
 
