@@ -96,7 +96,7 @@ final class LibrarySnapshotCoordinator {
             let context = publish(publication)
             await reconcile(publication, context) {
                 guard let latest = self.latest[id], latest.scannedRootIdentity == snapshot.scannedRootIdentity else { return nil }
-                return matchingRoot()?.library
+                return ready()?.library
             }
         }
     }
@@ -128,6 +128,7 @@ struct LibrarySnapshotPublication {
         refreshReview: @MainActor (DocumentID) async -> Void,
         updateReader: @MainActor (DocumentID, Bool) async -> Void
     ) async {
+        guard currentRoot() != nil else { return }
         let summary = await review()
         guard currentRoot() != nil else { return }
         let mutated = await annotations(summary)

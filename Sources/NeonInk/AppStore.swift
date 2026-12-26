@@ -1018,11 +1018,11 @@ public final class AppStore {
             reconcile: { publication, reader, currentRoot in
                 await publication.synchronize(
                     currentRoot: currentRoot,
-                    review: { await reconcileSnapshotReview(publication) },
+                    review: { await reconcileSnapshotReview(publication, currentRoot: currentRoot) },
                     annotations: { summary in
                         await reconcileM4Stores(for: snapshot, reconciliation: publication.reconciliation, reviewSummary: summary,
                                                 isInitialBaseline: publication.isInitialBaseline, activeExclusions: publication.library.exclusions,
-                                                generation: generation)
+                                                isCurrent: { currentRoot() != nil })
                     },
                     notifyChange: { libraryStateDidChange(libraryID) },
                     consumeRequests: {
@@ -1077,17 +1077,22 @@ public final class AppStore {
         libraryBaselines[libraryID] = projection.baseline
     }
 
-    private func reconcileSnapshotReview(_ publication: LibrarySnapshotPublication) async -> ReviewReconcileSummary? {
+    private func reconcileSnapshotReview(
+        _ publication: LibrarySnapshotPublication,
+        currentRoot: @MainActor () -> LibraryRecord?
+    ) async -> ReviewReconcileSummary? {
         if let reviewInboxStore, let reviewSnapshot = publication.projection.review?.snapshot(
             cleanReplacement: publication.cleanReplacement, activeExclusions: publication.library.exclusions
         ) {
             do {
                 let summary = try await reviewInboxStore.reconcile(reviewSnapshot)
+                guard currentRoot() != nil else { return nil }
                 if reviewStoreErrorMessage != nil {
                     reviewStoreErrorMessage = nil
                 }
                 return summary
             } catch {
+                guard currentRoot() != nil else { return nil }
                 CrashReporting.record(error, operation: "review_store.reconcile")
                 let message = "Could not update Inbox state: \(error.localizedDescription)"
                 reviewStoreErrorMessage = message
@@ -1741,14 +1746,18 @@ public final class AppStore {
         scanningLibraryIDs.insert(id)
         lastMonitoringTask = Task { [weak self] in
             guard let self else { return }
+            @MainActor func currentRegistration() -> LibraryRecord? {
+                guard !Task.isCancelled, self.monitoringGeneration == generation,
+                      self.cleanReplacementResetState[id] != .needsReviewResetAndBaseline,
+                      self.blockedMismatchedRootByLibrary[id] == nil,
+                      let live = self.library(for: id), live.rootPath == updatedLibrary.rootPath,
+                      live.rootIdentity == updatedLibrary.rootIdentity else { return nil }
+                return live
+            }
             await monitoringReady.value
             guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             await self.cleanReplacementResetTasks[id]?.value
-            guard !Task.isCancelled, self.monitoringGeneration == generation,
-                  self.cleanReplacementResetState[id] != .needsReviewResetAndBaseline,
-                  let currentLib = self.library(for: id),
-                  currentLib.rootPath == updatedLibrary.rootPath,
-                  currentLib.rootIdentity == updatedLibrary.rootIdentity else { return }
+            guard let currentLib = currentRegistration() else { return }
             let result: Result<LibraryScanOutcome, LibraryScanError>
             if didReplaceRoot {
                 result = await self.changeMonitor.startMonitoring(currentLib, baseline: nil)
@@ -1762,11 +1771,15 @@ public final class AppStore {
                 await self.changeMonitor.stopMonitoring(libraryID: id)
                 return
             }
+            // A later reconnect can already own the monitor for this same ID.
+            guard currentRegistration() != nil else { return }
             if case .success(let outcome) = result {
                 self.scanningLibraryIDs.remove(id)
                 let didMutate = await self.consumePendingMCPReviewRequests(forLibraryID: id)
-                if didMutate, !Task.isCancelled, self.monitoringGeneration == generation {
+                guard currentRegistration() != nil else { return }
+                if didMutate {
                     await self.refreshReviewInboxFromStore()
+                    guard currentRegistration() != nil else { return }
                 }
                 if let current = self.currentDocumentID,
                    current.libraryID == id,

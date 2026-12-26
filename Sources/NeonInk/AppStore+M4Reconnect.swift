@@ -493,7 +493,8 @@ extension AppStore {
                         try Self.resetReplacementQueue(queue, for: libraryID)
                     }.value
                 }
-                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+                guard !Task.isCancelled, self.monitoringGeneration == generation,
+                      let live = self.library(for: libraryID), live.rootIdentity == identity else { return }
                 guard let inbox = self.reviewInboxStore else { throw CocoaError(.fileReadUnknown) }
                 try await inbox.removeLibrary(libraryID)
                 guard !Task.isCancelled, self.monitoringGeneration == generation,
@@ -508,7 +509,8 @@ extension AppStore {
                     throw error
                 }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.monitoringGeneration == generation,
+                      let live = self.library(for: libraryID), live.rootIdentity == identity else { return }
                 CrashReporting.record(error, operation: "review_store.reset_clean_replacement")
                 let message = "Could not reset review state after folder replacement. Reconnect the folder to try again."
                 self.reviewStoreErrorMessage = message
@@ -516,7 +518,7 @@ extension AppStore {
                 return
             }
             guard !Task.isCancelled, self.monitoringGeneration == generation,
-                  self.library(for: libraryID)?.rootIdentity == identity else { return }
+                  let live = self.library(for: libraryID), live.rootIdentity == identity else { return }
             self.cleanReplacementResetState[libraryID] = .needsBaselineOnly
             guard restartMonitor, await self.changeMonitor.isMonitoring(libraryID: libraryID),
                   !Task.isCancelled, self.monitoringGeneration == generation,

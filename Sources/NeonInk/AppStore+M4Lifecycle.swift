@@ -183,7 +183,7 @@ extension AppStore {
         reviewSummary: ReviewReconcileSummary?,
         isInitialBaseline: Bool,
         activeExclusions: [String],
-        generation: UInt64
+        isCurrent: @MainActor () -> Bool
     ) async -> Bool {
         let libraryID = snapshot.libraryID
         // The monitor and Inbox baselines can be lost independently. Ignore only
@@ -197,7 +197,7 @@ extension AppStore {
         guard !delta.isEmpty else {
             return false
         }
-        guard monitoringGeneration == generation, library(for: libraryID) != nil else {
+        guard isCurrent() else {
             return false
         }
 
@@ -213,7 +213,7 @@ extension AppStore {
             renameDestinations: renameDestinations,
             snapshot: snapshot
         )
-        guard monitoringGeneration == generation, library(for: libraryID) != nil else {
+        guard isCurrent() else {
             return didMutate
         }
 
@@ -224,12 +224,11 @@ extension AppStore {
                 delta: delta,
                 renameDestinations: renameDestinations,
                 snapshot: snapshot,
-                libraryID: libraryID,
-                generation: generation
+                isCurrent: isCurrent
             )
             didMutate = didMutate || mutatedRevisionStore
         }
-        guard monitoringGeneration == generation, library(for: libraryID) != nil else {
+        guard isCurrent() else {
             return didMutate
         }
 
@@ -239,6 +238,7 @@ extension AppStore {
         if !annotationPlan.isEmpty {
             let mutatedNotes = await reconcileAnnotationStore(
                 plan: annotationPlan,
+                isCurrent: isCurrent,
                 operation: "private_note_store.reconcile",
                 errorPrefix: "Could not update private notes after library changes"
             ) { [privateNoteStore] plan in
@@ -250,12 +250,13 @@ extension AppStore {
                 )
             }
             didMutate = didMutate || mutatedNotes
-            guard monitoringGeneration == generation, library(for: libraryID) != nil else {
+            guard isCurrent() else {
                 return didMutate
             }
 
             let mutatedThreads = await reconcileAnnotationStore(
                 plan: annotationPlan,
+                isCurrent: isCurrent,
                 operation: "shared_comment_store.reconcile",
                 errorPrefix: "Could not update shared comments after library changes"
             ) { [sharedCommentStore] plan in
@@ -267,7 +268,7 @@ extension AppStore {
                 )
             }
             didMutate = didMutate || mutatedThreads
-            guard monitoringGeneration == generation, library(for: libraryID) != nil else {
+            guard isCurrent() else {
                 return didMutate
             }
         }
@@ -286,7 +287,7 @@ extension AppStore {
                 draftRenames,
                 forLibraryID: libraryID
             )
-            guard monitoringGeneration == generation, library(for: libraryID) != nil else {
+            guard isCurrent() else {
                 return didMutate
             }
             if relocatedDrafts {
@@ -623,8 +624,7 @@ extension AppStore {
         delta: M4SnapshotDelta,
         renameDestinations: Set<DocumentID>,
         snapshot: LibrarySnapshot,
-        libraryID: UUID,
-        generation: UInt64
+        isCurrent: @MainActor () -> Bool
     ) async -> Bool {
         var didMutate = false
 
@@ -632,7 +632,7 @@ extension AppStore {
             if !delta.renames.isEmpty {
                 var updatedAuthorities: [DocumentID: DocumentRevisionAuthority] = [:]
                 for (oldID, newID) in delta.renames where delta.changed.contains(newID) {
-                    guard monitoringGeneration == generation, library(for: libraryID) != nil else {
+                    guard isCurrent() else {
                         return didMutate
                     }
                     if let authority = await resolveRevisionAuthority(
@@ -644,7 +644,7 @@ extension AppStore {
                         updatedAuthorities[newID] = authority
                     }
                 }
-                guard monitoringGeneration == generation, library(for: libraryID) != nil else {
+                guard isCurrent() else {
                     return didMutate
                 }
                 try await revisionReviewStore.applyRenames(
@@ -655,63 +655,35 @@ extension AppStore {
             }
 
             for docID in Self.sortedDocumentIDs(delta.deleted) {
-                guard monitoringGeneration == generation, library(for: libraryID) != nil else {
+                guard isCurrent() else {
                     return didMutate
                 }
                 try await revisionReviewStore.handleDocumentDeleted(docID)
                 didMutate = true
             }
 
-            for docID in Self.sortedDocumentIDs(delta.added) {
-                guard monitoringGeneration == generation, library(for: libraryID) != nil else {
-                    return didMutate
-                }
+            // Recreate additions first, including new files at the source of a rename.
+            // A changed rename destination was already handled by applyRenames.
+            let changed = delta.changed.subtracting(renameDestinations).subtracting(delta.added)
+            for docID in Self.sortedDocumentIDs(delta.added) + Self.sortedDocumentIDs(changed) {
+                guard isCurrent() else { return didMutate }
                 guard let newRevision = snapshot.documents[docID]?.revision else { continue }
-                let existingSnap = await revisionReviewStore.reviewSnapshot(
+                let existing = await revisionReviewStore.reviewSnapshot(
                     for: docID,
                     current: DocumentRevisionAuthority(revision: newRevision, revisionGeneration: UInt64.max)
                 )
-                guard existingSnap.baseline != nil || existingSnap.approvalStatus != .notApproved else {
-                    continue
-                }
-                guard let authority = await resolveRevisionAuthority(
-                    for: docID,
-                    fallbackRecordDocumentID: docID,
-                    snapshot: snapshot,
-                    revisionReviewStore: revisionReviewStore
-                ) else {
-                    continue
-                }
-                _ = try await revisionReviewStore.handleDocumentRecreated(
-                    docID,
-                    authority: authority,
-                    format: docID.format
-                )
-                didMutate = true
-            }
+                guard isCurrent() else { return didMutate }
+                guard existing.baseline != nil || existing.approvalStatus != .notApproved,
+                      let authority = await resolveRevisionAuthority(
+                          for: docID,
+                          fallbackRecordDocumentID: docID,
+                          snapshot: snapshot,
+                          revisionReviewStore: revisionReviewStore
+                      ) else { continue }
 
-            let changedNonRename = delta.changed.subtracting(renameDestinations)
-            for docID in Self.sortedDocumentIDs(changedNonRename) {
-                guard monitoringGeneration == generation, library(for: libraryID) != nil else {
-                    return didMutate
-                }
-                guard let newRevision = snapshot.documents[docID]?.revision else { continue }
-                let existingSnap = await revisionReviewStore.reviewSnapshot(
-                    for: docID,
-                    current: DocumentRevisionAuthority(revision: newRevision, revisionGeneration: UInt64.max)
-                )
-                guard existingSnap.baseline != nil || existingSnap.approvalStatus != .notApproved else {
-                    continue
-                }
-                guard let authority = await resolveRevisionAuthority(
-                    for: docID,
-                    fallbackRecordDocumentID: docID,
-                    snapshot: snapshot,
-                    revisionReviewStore: revisionReviewStore
-                ) else {
-                    continue
-                }
-                if case .documentUnavailable(.deleted) = existingSnap.approvalStatus {
+                // Removal or a replacement can invalidate this publication during either lookup.
+                guard isCurrent() else { return didMutate }
+                if delta.added.contains(docID) || existing.approvalStatus == .documentUnavailable(.deleted) {
                     _ = try await revisionReviewStore.handleDocumentRecreated(
                         docID,
                         authority: authority,
@@ -727,6 +699,7 @@ extension AppStore {
                 didMutate = true
             }
         } catch {
+            guard isCurrent() else { return didMutate }
             CrashReporting.record(error, operation: "revision_review_store.reconcile")
             let message = "Could not update revision review state: \(error.localizedDescription)"
             revisionReviewStoreErrorMessage = message
@@ -762,15 +735,12 @@ extension AppStore {
         newRevision: String,
         in revisionReviewStore: RevisionReviewStore
     ) async -> UInt64 {
-        var maxObserved: UInt64 = 0
-        if let baseline = await revisionReviewStore.baseline(for: documentID) {
-            maxObserved = max(maxObserved, baseline.authority.revisionGeneration)
-        }
-        let zeroProbe = await revisionReviewStore.currentApprovalStatus(
+        let zeroProbe = await revisionReviewStore.reviewSnapshot(
             for: documentID,
             current: DocumentRevisionAuthority(revision: newRevision, revisionGeneration: 0)
         )
-        switch zeroProbe {
+        var maxObserved = zeroProbe.baseline?.authority.revisionGeneration ?? 0
+        switch zeroProbe.approvalStatus {
         case .staleAuthority(_, let lastObserved):
             maxObserved = max(maxObserved, lastObserved.revisionGeneration)
         case .approved(let record), .invalidatedByChange(let record, _):
@@ -787,6 +757,7 @@ extension AppStore {
     /// staging paths or intermediate on-disk states.
     private func reconcileAnnotationStore(
         plan: AnnotationReconciliationPlan,
+        isCurrent: @MainActor () -> Bool,
         operation: String,
         errorPrefix: String,
         apply: (AnnotationReconciliationPlan) async throws -> AnnotationReconciliationResult
@@ -795,6 +766,7 @@ extension AppStore {
             let result = try await apply(plan)
             return result.didMutate
         } catch {
+            guard isCurrent() else { return false }
             CrashReporting.record(error, operation: operation)
             showBanner("\(errorPrefix): \(error.localizedDescription)", kind: .warning)
             return false
