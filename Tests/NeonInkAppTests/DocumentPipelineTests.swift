@@ -36,6 +36,27 @@ final class DocumentPipelineTests: XCTestCase {
         XCTAssertEqual(pipeline.receipt?.shouldMarkReadOnSuccess, false)
     }
 
+    func testRenameDuringFirstLoadKeepsReaderPendingUntilReplacementLoads() async throws {
+        let (library, id, file) = try fixture()
+        let renamed = DocumentID(libraryID: library.id, relativePath: "renamed.md")
+        let pipeline = DocumentPipeline()
+        var selected = id
+        pipeline.load(id, in: library, intent: .open(userInitiated: true), reviewStore: nil,
+                      selection: { selected }, prepare: { _ in true }, validate: {
+                          selected = renamed
+                          return true
+                      }) { _, _ in XCTFail("Old path was published") }
+        await pipeline.task?.value
+        XCTAssertTrue(pipeline.isLoading)
+        XCTAssertNil(pipeline.document)
+        try FileManager.default.moveItem(at: file, to: file.deletingLastPathComponent().appendingPathComponent(renamed.relativePath))
+        pipeline.load(renamed, in: library, intent: .reload, reviewStore: nil,
+                      selection: { selected }, prepare: { _ in true }, validate: { true }) { _, _ in }
+        await pipeline.task?.value
+        XCTAssertEqual(pipeline.document?.id, renamed)
+        XCTAssertFalse(pipeline.isLoading)
+    }
+
     func testReloadRetainsLastGoodViewAndNeverMarksRead() async throws {
         let (library, id, file) = try fixture()
         let pipeline = DocumentPipeline()

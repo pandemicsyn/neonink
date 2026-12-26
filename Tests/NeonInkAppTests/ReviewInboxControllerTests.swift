@@ -32,8 +32,7 @@ final class ReviewInboxControllerTests: XCTestCase {
 
         // Simulate a library removal between the two durable reads.
         let applied = await inbox.refresh(libraries: {
-            inbox.refreshToken &+= 1
-            inbox.entries = []
+            inbox.invalidate(libraryID: library.id)
             return [library]
         }, offlineIDs: { [] })
         XCTAssertFalse(applied)

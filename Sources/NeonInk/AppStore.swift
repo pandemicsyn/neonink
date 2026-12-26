@@ -914,8 +914,7 @@ public final class AppStore {
             offlineLibraryIDs.insert(libraryID)
             libraryStateDidChange(libraryID)
             invalidateRecentlyChangedItems(purgeStaleCache: true)
-            reviewInboxRefreshToken &+= 1
-            reviewInboxEntries.removeAll { $0.documentID.libraryID == libraryID }
+            inbox.invalidate(libraryID: libraryID)
             if libraries.allSatisfy({ offlineLibraryIDs.contains($0.id) }) {
                 reviewBaselineEstablished = false
             }
@@ -1114,6 +1113,9 @@ public final class AppStore {
         if update.reload {
             reloadCurrentDocumentPreservingAnchor(for: activeDocID, expectedRevision: snapshot.documents[activeDocID]?.revision,
                                                   skipEntryRootGuard: true)
+        } else if renamed, loadedDocument == nil {
+            // No replacement load will finish the pending view for a cloud-only rename.
+            pipeline.isLoading = false
         }
         if let banner = update.banner {
             showBanner(banner.message, kind: banner.kind)
@@ -1904,8 +1906,7 @@ public final class AppStore {
             reviewInboxScope = .allLibraries
         }
         recentChanges.removeLibrary(id)
-        reviewInboxRefreshToken &+= 1
-        reviewInboxEntries.removeAll { $0.documentID.libraryID == id }
+        inbox.invalidate(libraryID: id)
         if libraries.isEmpty {
             reviewBaselineEstablished = false
         }

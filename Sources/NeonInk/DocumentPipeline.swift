@@ -92,7 +92,8 @@ final class DocumentPipeline {
                 !Task.isCancelled && self?.token == generation && selection() == id
             }
             defer {
-                if self?.token == generation { self?.isLoading = false }
+                // A scan can rename the selection before it schedules the replacement load.
+                if self?.token == generation, selection() == id { self?.isLoading = false }
             }
             guard current(), await prepare(generation), current() else { return }
             if case .reload = intent {

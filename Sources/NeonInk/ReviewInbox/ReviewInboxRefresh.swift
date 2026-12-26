@@ -29,11 +29,9 @@ extension ReviewInboxController {
                 } else {
                     _ = await monitor.startMonitoring(library, baseline: baseline)
                 }
-                if Task.isCancelled || !isCurrent() {
-                    await monitor.stopMonitoring(libraryID: id)
-                    return
-                }
-                if !isRegistered(id) { await monitor.stopMonitoring(libraryID: id) }
+                // A superseding refresh shares the same monitor registration.
+                if !isCurrent() || !isRegistered(id) { await monitor.stopMonitoring(libraryID: id) }
+                guard !Task.isCancelled, isCurrent() else { return }
             }
             guard !Task.isCancelled, isCurrent() else { return }
             await drain()

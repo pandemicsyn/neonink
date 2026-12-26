@@ -34,11 +34,6 @@ extension AppStore {
         set { inbox.currentDocumentState = newValue }
     }
 
-    var reviewInboxRefreshToken: UInt64 {
-        get { inbox.refreshToken }
-        set { inbox.refreshToken = newValue }
-    }
-
     var refreshReviewInboxTask: Task<Void, Never>? {
         get { inbox.refreshTask }
         set { inbox.refreshTask = newValue }

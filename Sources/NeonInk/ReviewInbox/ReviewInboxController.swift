@@ -20,7 +20,7 @@ final class ReviewInboxController {
     var reviewBaselineEstablished = false
     var isRefreshing = false
     var refreshTask: Task<Void, Never>?
-    @ObservationIgnored var refreshToken: UInt64 = 0
+    @ObservationIgnored private var refreshToken: UInt64 = 0
     private(set) var changedSinceReading: Set<DocumentID> = []
     var currentDocumentState: ReviewDocumentState?
     var counts: ReviewInboxPresentationCounts { ReviewInboxPresentation.counts(for: entries) }
@@ -57,6 +57,13 @@ final class ReviewInboxController {
     var currentSubmission: ReviewInboxRowItem? {
         guard let id = selection.documentID, selection.loadedID == id, let rev = selection.revision else { return nil }
         return entries.first { $0.documentID == id && $0.revisionState.currentRevisionID == rev }
+    }
+
+    func invalidate(libraryID: UUID) {
+        refreshToken &+= 1
+        entries.removeAll { $0.documentID.libraryID == libraryID }
+        changedSinceReading = changedSinceReading.filter { $0.libraryID != libraryID }
+        if reviewedReceipt?.documentID.libraryID == libraryID { reviewedReceipt = nil }
     }
 
     func refresh(libraries: () -> [LibraryRecord], offlineIDs: () -> Set<UUID>) async -> Bool {
