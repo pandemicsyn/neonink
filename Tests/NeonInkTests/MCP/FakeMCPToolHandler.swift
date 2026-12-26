@@ -234,7 +234,7 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
             format: .markdown,
             applied: !request.preview,
             preview: request.preview,
-            previousRevision: request.expectedRevision,
+            previousRevision: Self.sampleRevisionA,
             resultingRevision: Self.sampleRevisionB,
             diff: "--- \(request.path)\n+++ \(request.path)\n@@ -1 +1 @@\n+\(request.content)\n",
             byteCount: request.content.utf8.count

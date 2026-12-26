@@ -157,7 +157,6 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         let updateRes = try await client.callTool(name: "update_section", arguments: [
             "library_id": .string(libID),
             "path": .string(editPath),
-            "expected_revision": .string(planRev1),
             "section_id": .string(rolloutID),
             "content": .string("## Rollout\n\nPhase 1 steps with rollback verification.\n"),
             "preview": .bool(false),
@@ -237,7 +236,6 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             let wrongCaseSection = try await client.callTool(name: "update_section", arguments: [
                 "library_id": .string(libID),
                 "path": .string("plans/migration.md"),
-                "expected_revision": .string(planRev2),
                 "section_id": .string(rolloutID),
                 "content": .string("## Rollout\n\nShould not apply.\n"),
                 "preview": .bool(false)
@@ -328,7 +326,6 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             var updateArgs: [String: MCP.Value] = [
                 "library_id": .string(rwID),
                 "path": .string("plan.md"),
-                "expected_revision": .string(planRev),
                 "section_id": .string(sectionID),
                 "content": .string("## Section\n\nPreview body.\n"),
                 "meta": .object(["title": .string("Preview edit")])
@@ -356,7 +353,6 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         let noOpSection = try await client.callTool(name: "update_section", arguments: [
             "library_id": .string(rwID),
             "path": .string("plan.md"),
-            "expected_revision": .string(planRev),
             "section_id": .string(sectionID),
             "content": .string("## Section\n\nUnchanged body.\n"),
             "preview": .bool(false),
@@ -386,6 +382,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertTrue(try fixture.reviewQueue.pendingRequests().isEmpty)
 
         // 3. Conflicts and unauthorized/invalid writes must NEVER trigger enqueue.
+        let staleSection = try sampleSectionID()
         let staleRev = String(repeating: "0", count: 64)
         let failingCalls: [(String, [String: MCP.Value], String)] = [
             ("create_document", [
@@ -397,8 +394,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             ("update_section", [
                 "library_id": .string(rwID),
                 "path": .string("plan.md"),
-                "expected_revision": .string(staleRev),
-                "section_id": .string(sectionID),
+                "section_id": .string(staleSection),
                 "content": .string("## Section\n\nStale.\n"),
                 "preview": .bool(false)
             ], "conflict"),
@@ -543,6 +539,45 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
     }
 
+    func testSectionUpdateUsesExplicitTargetAndValidatesBoundsBeforeSaving() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let handler = fixture.handler
+        let id = fixture.readWriteLibrary.id
+        let source = fixture.readOnlyLibrary.rootURL.appendingPathComponent("plan.md")
+        let target = fixture.readWriteRoot.appendingPathComponent("copy.md")
+        let original = Data("# Original".utf8)
+        try original.write(to: source)
+        try original.write(to: target)
+        let outline = try await handler.getOutline(.init(libraryID: fixture.readOnlyLibrary.id, path: "plan.md"))
+        let section = try XCTUnwrap(outline.sections.first?.sectionID)
+        let wrongBounds = "sec_" + Data("v1:\(outline.revision):0:0:1".utf8)
+            .base64EncodedString().replacingOccurrences(of: "=", with: "")
+        let failures: [(String, String, MCPToolErrorCode)] = [
+            ("missing.md", section, .notFound),
+            ("copy.md", "malformed", .invalidArguments),
+            ("copy.md", wrongBounds, .invalidArguments)
+        ]
+        for (path, token, code) in failures {
+            do {
+                _ = try await handler.updateSection(.init(
+                    libraryID: id, path: path, sectionID: token, content: "# Changed", preview: false
+                ))
+                XCTFail("Unexpected section update")
+            } catch let error as MCPToolExecutionError {
+                XCTAssertEqual(error.code, code)
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.readWriteRoot.appendingPathComponent("missing.md").path))
+        XCTAssertEqual(try Data(contentsOf: target), original)
+        XCTAssertTrue(try fixture.reviewQueue.pendingRequests().isEmpty)
+        _ = try await handler.updateSection(.init(
+            libraryID: id, path: "copy.md", sectionID: section, content: "# Changed", preview: false
+        ))
+        XCTAssertEqual(try Data(contentsOf: target), Data("# Changed".utf8))
+        XCTAssertEqual(try Data(contentsOf: source), original)
+    }
+
     func testStaleSectionConflictRechecksWriteScope() async throws {
         let fixture = try makeFixture()
         defer { fixture.cleanup() }
@@ -553,11 +588,16 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         var handler = fixture.handler
         let outline = try await handler.getOutline(.init(libraryID: id, path: path))
         let section = try XCTUnwrap(outline.sections.first?.sectionID)
+        let preview = try await handler.updateSection(.init(
+            libraryID: id, path: path, sectionID: section, content: "# Replacement"
+        ))
+        XCTAssertEqual(preview.previousRevision, outline.revision)
+        XCTAssertEqual(try Data(contentsOf: file), Data("# Old".utf8))
         let current = Data("# New".utf8)
         try current.write(to: file)
         let request = MCPUpdateSectionRequest(
-            libraryID: id, path: path, expectedRevision: DocumentRevisionHasher.sha256Hex(data: current),
-            sectionID: section, content: "# Replacement"
+            libraryID: id, path: path,
+            sectionID: section, content: "# Replacement", preview: false
         )
         for revoke in [false, true] {
             handler.beforeWriteDisclosureForTesting = { [store = fixture.accessStore] in
@@ -568,9 +608,11 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
                 XCTFail("Expected stale section")
             } catch let error as MCPToolExecutionError {
                 XCTAssertEqual(error.code, revoke ? .accessDenied : .conflict)
-                XCTAssertEqual(error.currentRevision, revoke ? nil : request.expectedRevision)
+                XCTAssertEqual(error.currentRevision, revoke ? nil : DocumentRevisionHasher.sha256Hex(data: current))
             }
         }
+        XCTAssertEqual(try Data(contentsOf: file), current)
+        XCTAssertTrue(try fixture.reviewQueue.pendingRequests().isEmpty)
     }
 
     func testWriteDisclosureRequiresOriginalScope() async throws {

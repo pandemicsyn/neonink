@@ -218,9 +218,6 @@ public enum MCPToolCatalog {
                         "Opaque revision-bound section identifier returned by get_outline.",
                         minLength: 1,
                         maxBytes: limits.maxSectionIDBytes
-                    ),
-                    "expected_revision": revisionSchema(
-                        "Optional lowercase 64-character SHA-256 revision to verify before reading."
                     )
                 ],
                 required: ["library_id", "path", "section_id"]
@@ -294,16 +291,13 @@ public enum MCPToolCatalog {
     private static func updateSectionTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.updateSection.rawValue,
-            description: "Replace one Markdown section (including its heading) using expected_revision and section_id. Defaults to preview: true. Pass preview: false to commit atomically. Committed edits that change bytes add the resulting revision to Inbox. Include optional meta for review context and populate meta.session using known session info only. Omit if unknown and never invent session IDs or URLs.",
+            description: "Replace one Markdown section (including its heading) using the revision-bound section_id. Defaults to preview: true. Pass preview: false to commit atomically. Committed edits that change bytes add the resulting revision to Inbox. Include optional meta for review context and populate meta.session using known session info only. Omit if unknown and never invent session IDs or URLs.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
                     "path": relativePathSchema(
                         "Relative path to the Markdown document.",
                         maxBytes: limits.maxPathBytes
-                    ),
-                    "expected_revision": revisionSchema(
-                        "Required lowercase 64-character SHA-256 revision of the current file bytes."
                     ),
                     "section_id": stringSchema(
                         "Opaque revision-bound section identifier from get_outline.",
@@ -317,7 +311,7 @@ public enum MCPToolCatalog {
                     "preview": previewSchema(),
                     "meta": reviewMetadataSchema(limits: limits)
                 ],
-                required: ["library_id", "path", "expected_revision", "section_id", "content"]
+                required: ["library_id", "path", "section_id", "content"]
             ),
             annotations: MCP.Tool.Annotations(
                 readOnlyHint: false,

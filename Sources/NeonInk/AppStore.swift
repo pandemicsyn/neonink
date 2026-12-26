@@ -488,6 +488,14 @@ public final class AppStore {
     private let searchSession: SearchSessionController
     var pendingFullSearchResyncLibraryIDs: Set<UUID> = []
 
+    struct WorkspaceUnavailable: LocalizedError {
+        var errorDescription: String? {
+            "We couldn’t load your library list. Quit Neon Ink and restore your app data from a backup or try a newer version."
+        }
+    }
+
+    let workspaceError: WorkspaceUnavailable?
+    private var pendingLibraryRemovals: Set<UUID>
     private var didLoadAuthoritativeStateOnLaunch: Bool = false
     var monitoringGeneration: UInt64 = 0
     private var monitorEventsTask: Task<Void, Never>?
@@ -536,6 +544,8 @@ public final class AppStore {
             infoDictionary: Bundle.main.infoDictionary ?? [:]
         )
     ) {
+        let loadResult = persistence.launchState()
+        workspaceError = loadResult == .invalid ? WorkspaceUnavailable() : nil
         noteDrafts = NoteDrafts(state: persistence.fileURL)
         self.persistence = persistence
         self.changeMonitor = changeMonitor
@@ -545,7 +555,6 @@ public final class AppStore {
         self.privateNoteStore = PrivateNoteStore(stateURL: persistence.fileURL)
         self.sharedCommentStore = SharedCommentStore(stateURL: persistence.fileURL)
         self.editorDraftStore = EditorDraftStore(stateURL: persistence.fileURL)
-        // Library cleanup prunes unknown IDs, so standalone drafts have their own directory.
         self.looseDrafts = EditorDraftStore(stateURL: persistence.fileURL.deletingLastPathComponent().appendingPathComponent("Standalone/state.json"))
         let coordinator = SearchIndexCoordinator(
             databaseURL: persistence.searchDatabaseURL,
@@ -570,16 +579,16 @@ public final class AppStore {
             }
         }
 
-        let loadResult = persistence.loadResult()
         let snapshot: AppStateSnapshot
         switch loadResult {
         case .loaded(let decoded):
             snapshot = decoded
             self.didLoadAuthoritativeStateOnLaunch = true
         case .missing, .invalid:
-            snapshot = persistence.load()
+            snapshot = AppStateSnapshot()
             self.didLoadAuthoritativeStateOnLaunch = false
         }
+        pendingLibraryRemovals = snapshot.pendingLibraryRemovals
         // A pre-tour snapshot belongs to a returning user, even with no folders left.
         self.welcomeFlow = WelcomeFlow(
             isComplete: !snapshot.libraries.isEmpty || (snapshot.welcomeCompleted ?? (loadResult != .missing))
@@ -703,41 +712,21 @@ public final class AppStore {
             if self.activeLoadToken == launchLoadToken, self.pendingOpenID == nil {
                 self.restoreLaunchDocument()
             }
-            if let reviewStoreErrorMessage = self.reviewStoreErrorMessage,
-               let revisionReviewStoreErrorMessage = self.revisionReviewStoreErrorMessage {
-                self.showBanner("\(reviewStoreErrorMessage) \(revisionReviewStoreErrorMessage)", kind: .warning)
-            } else if let reviewStoreErrorMessage = self.reviewStoreErrorMessage {
-                self.showBanner(reviewStoreErrorMessage, kind: .warning)
-            } else if let revisionReviewStoreErrorMessage = self.revisionReviewStoreErrorMessage {
-                self.showBanner(revisionReviewStoreErrorMessage, kind: .warning)
+            let warnings = [self.workspaceError?.localizedDescription, self.reviewStoreErrorMessage, self.revisionReviewStoreErrorMessage]
+                .compactMap { $0 }
+            if !warnings.isEmpty {
+                self.showBanner(warnings.joined(separator: " "), kind: .warning)
             }
 
-            // Prune durable review state and MCP review queue entries for removed libraries ONLY
-            // when `state.json` was authoritatively loaded on launch and remains valid on disk.
-            // Union in-memory and persisted IDs so offline libraries or stale state are never purged.
-            // Checking the index reads all of it. Search waits for that, the sidebar does not.
             async let searchOpened: Void = self.openSearchOnLaunch(generation: generation)
-            if self.didLoadAuthoritativeStateOnLaunch, let saved = self.persistence.registeredLibraries() {
-                let keepIDs = Set(self.libraries.map(\.id)).union(saved.map(\.id))
-                if let reviewInboxStore = self.reviewInboxStore {
-                    do {
-                        _ = try await reviewInboxStore.pruneLibraries(keeping: keepIDs)
-                    } catch {
-                        guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-                        let message = "Some Inbox records for removed libraries may still be on this Mac. \(error.localizedDescription)"
-                        self.reviewStoreErrorMessage = message
-                        self.showBanner(message, kind: .warning)
-                    }
-                }
+            // Absence from the registry alone never authorizes deletion.
+            for id in self.pendingLibraryRemovals {
                 guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-                let queue = self.mcpReviewQueue
-                await Task.detached(priority: .utility) {
-                    try? queue.pruneLibraries(keeping: keepIDs)
-                }.value
-                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-                await self.pruneM4Stores(keeping: keepIDs, generation: generation)
-                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+                guard self.activeRemoveLibraryTasks[id] == nil, self.library(for: id) == nil,
+                      self.persistence.hasPendingRemoval(id) else { continue }
+                await self.finishLibraryRemoval(id)
             }
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
 
             await self.refreshReviewInboxFromStore()
             guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
@@ -1179,6 +1168,7 @@ public final class AppStore {
         libraryBaselines: [UUID: LibraryBaseline]
     ) throws {
         persistTask?.cancel()
+        if let workspaceError { throw workspaceError }
         var snapshot = AppStateSnapshot(
             libraries: libraries,
             selectedSidebar: selectedSidebar,
@@ -1190,6 +1180,7 @@ public final class AppStore {
             lastSeenAppVersion: whatsNewUpgradeState.lastSeenAppVersion,
             pendingWhatsNewVersion: whatsNewUpgradeState.pendingWhatsNewVersion
         )
+        snapshot.pendingLibraryRemovals = pendingLibraryRemovals
         if currentDocument == currentDocumentID {
             snapshot.currentMarkdownMode = currentMarkdownMode?.rawValue
         }
@@ -1539,6 +1530,10 @@ public final class AppStore {
     }
 
     func addLibrary(url: URL, customName: String?, captureIdentity: (URL) -> LibraryRootIdentity?) -> LibraryRecord? {
+        if let workspaceError {
+            showBanner(workspaceError.localizedDescription, kind: .warning)
+            return nil
+        }
         let canonical: URL
         let identity: LibraryRootIdentity
         switch WorkspaceLibraries.validate(url, among: libraries) {
@@ -1823,6 +1818,28 @@ public final class AppStore {
         sourceEditor.libraryRemovalBlocker(for: id)
     }
 
+    private func finishLibraryRemoval(_ id: UUID) async {
+        await persistence.removeBearRecord(libraryID: id)
+        let queueCleared = await purgeMCPReviewRequests(forLibraryID: id)
+        var inboxCleared = false
+        if let reviewInboxStore {
+            do {
+                try await reviewInboxStore.removeLibrary(id)
+                inboxCleared = true
+            } catch {
+                CrashReporting.record(error, operation: "review_store.remove_library")
+                let message = "Could not clear review state for removed library: \(error.localizedDescription)"
+                reviewStoreErrorMessage = message
+                showBanner(message, kind: .warning)
+            }
+        }
+        let recordsCleared = await purgeM4Stores(forLibraryID: id)
+        guard queueCleared, inboxCleared, recordsCleared, !Task.isCancelled,
+              persistence.hasPendingRemoval(id) else { return }
+        pendingLibraryRemovals.remove(id)
+        saveImmediately()
+    }
+
     public func removeLibrary(id: UUID) {
         if pendingOpenID?.libraryID == id || documentDownload?.library.id == id { cancelPendingOpen() }
         guard let lib = library(for: id) else { return }
@@ -1848,6 +1865,7 @@ public final class AppStore {
         let candidateSidebar: SidebarSelection = (selectedSidebar.libraryID == id) ? .allLibraries : selectedSidebar
         let candidateDocument: DocumentID? = (currentDocumentID?.libraryID == id) ? nil : currentDocumentID
 
+        pendingLibraryRemovals.insert(id)
         do {
             try persistStateSnapshot(
                 libraries: candidateLibraries,
@@ -1856,6 +1874,7 @@ public final class AppStore {
                 libraryBaselines: candidateBaselines
             )
         } catch {
+            pendingLibraryRemovals.remove(id)
             refreshMCPAccessState()
             let suffix: String
             switch revocationOutcome {
@@ -1926,21 +1945,10 @@ public final class AppStore {
                 self.activeRemoveLibraryTasks.removeValue(forKey: id)
             }
             await self.sourceEditor.settlePendingWork(forLibraryID: id)
-            await self.persistence.removeBearRecord(libraryID: id)
             await self.changeMonitor.stopMonitoring(libraryID: id)
-            await self.purgeMCPReviewRequests(forLibraryID: id)
             try? await self.searchCoordinator.removeLibrary(id)
-            if let reviewInboxStore = self.reviewInboxStore {
-                do {
-                    try await reviewInboxStore.removeLibrary(id)
-                } catch {
-                    CrashReporting.record(error, operation: "review_store.remove_library")
-                    self.reviewStoreErrorMessage = "Could not clear review state for removed library: \(error.localizedDescription)"
-                    self.showBanner(self.reviewStoreErrorMessage!, kind: .warning)
-                }
-            }
             await self.revisionOpenTask?.value
-            await self.purgeM4Stores(forLibraryID: id)
+            await self.finishLibraryRemoval(id)
             await self.refreshReviewInboxFromStore()
             if self.isSearchSelected && !self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 self.executeSearchNow()

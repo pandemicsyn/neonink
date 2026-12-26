@@ -96,7 +96,7 @@ final class MCPReadScopeTests: XCTestCase {
         let outline = try await fixture.handler.getOutline(.init(libraryID: id, path: path))
         let section = try XCTUnwrap(outline.sections.first?.sectionID)
         let stale = MCPReadSectionRequest(
-            libraryID: id, path: path, sectionID: section, expectedRevision: String(repeating: "0", count: 64)
+            libraryID: id, path: path, sectionID: try sampleSectionID()
         )
         do {
             _ = try await fixture.handler.readSection(stale)
