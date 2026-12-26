@@ -158,9 +158,9 @@ public struct LibrarySnapshotScanner: Sendable {
 
             guard !Task.isCancelled else { return .failure(.cancelled) }
 
-            // Discovery still has precise dirty paths unless the pinned root changed.
+            // A moved root can retain its inode while leaving the watched path.
             // A write through a hard link invalidates every name for the same file.
-            if previous.scannedRootIdentity == pinnedRoot.identity {
+            if previous.rootPath == canonicalRoot.path, previous.scannedRootIdentity == pinnedRoot.identity {
                 var dirty: Set<String> = [path]
                 var info = stat()
                 if fstatat(rootFD, path, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0,
