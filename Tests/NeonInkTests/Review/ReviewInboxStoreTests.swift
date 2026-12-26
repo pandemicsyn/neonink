@@ -2267,6 +2267,39 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(state.lastReviewRequestedRevision, "arch-1")
     }
 
+    func testVersionOneInboxWithoutSubmissionsPreservesReadHistoryAndSource() async throws {
+        let directory = try makeTempDirectory(prefix: "ReviewReadOnlyMigration")
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let libraryID = UUID()
+        let doc = makeDoc(libraryID: libraryID, path: "Plan.md", revision: "rev1")
+        let snapshot = ReviewLibrarySnapshot(libraryID: libraryID, documents: [doc], capturedAt: Date())
+        let original = try ReviewInboxStore(storageDirectoryURL: directory)
+        _ = try await original.reconcile(snapshot)
+        _ = try await original.markRead(documentID: doc.id, expectedRevision: "rev1", sourceText: "# Plan", at: Date())
+
+        // Without a submission, v1 and v2 share the same document and snapshot fields.
+        let url = directory.appendingPathComponent("state.json")
+        var state = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        state["schemaVersion"] = 1
+        try JSONSerialization.data(withJSONObject: state).write(to: url, options: .atomic)
+
+        let upgraded = try ReviewInboxStore(storageDirectoryURL: directory)
+        func checkReadHistory(_ store: ReviewInboxStore) async throws {
+            let record = try await XCTUnwrapAsync(store.documentState(for: doc.id))
+            XCTAssertEqual(record.status, .baseline)
+            XCTAssertFalse(record.isPendingInInbox)
+            XCTAssertEqual(record.lastReadRevision, "rev1")
+            let source = await store.retainedLastReadSource(for: doc.id)
+            XCTAssertEqual(source?.text, "# Plan")
+        }
+        try await checkReadHistory(upgraded)
+        _ = try await upgraded.reconcile(snapshot)
+        try await checkReadHistory(ReviewInboxStore(storageDirectoryURL: directory))
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        XCTAssertEqual(saved["schemaVersion"] as? Int, 2)
+    }
+
     func testFlatSubmissionMigrationPreservesLaterReviewWithoutManufacturingSubmissionOrRewindingReceipt() async throws {
         let storageDir = try makeTempDirectory(prefix: "ReviewLegacyLaterReview")
         defer { try? FileManager.default.removeItem(at: storageDir) }
