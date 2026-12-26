@@ -2,6 +2,7 @@ import AppKit
 import ImageIO
 import MarkdownKit
 import NeonInkCore
+import UniformTypeIdentifiers
 
 /// Only a control drawn by the renderer can initiate a download. A link typed
 /// into a document can still show the attachment sheet, never start a transfer.
@@ -78,6 +79,16 @@ public actor WikiImages {
         ICloudDrive.$current.withValue(drive) { resolve(href) }
     }
 
+    private static let imageTypes = [UTType.image]
+        + (CGImageSourceCopyTypeIdentifiers() as? [String] ?? []).compactMap { UTType($0) }
+
+    /// Markdown image syntax accepts any file. Rule out known models, PDFs, videos
+    /// and archives by name so a render never reads them. Unknown types may be images.
+    static func mayBeImage(_ path: String) -> Bool {
+        guard let type = UTType(filenameExtension: (path as NSString).pathExtension), !type.isDynamic else { return true }
+        return imageTypes.contains { type.conforms(to: $0) }
+    }
+
     private func resolve(_ href: String) -> AttachmentDisplay? {
         guard !Task.isCancelled else { return nil }
         let path: String
@@ -107,7 +118,7 @@ public actor WikiImages {
         } else {
             guard let exact = MarkdownAttachment.path(href, from: context.source.relativePath, image: true) else { return nil }
             path = context.canonicalPath(exact) ?? exact
-            preview = true
+            preview = Self.mayBeImage(path)
             title = (path as NSString).lastPathComponent
         }
         var result = AttachmentDisplay(title: title, href: wiki == nil ? MarkdownAttachment.href(for: path) : href)

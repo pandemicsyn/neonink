@@ -182,6 +182,37 @@ final class CloudAttachmentTests: XCTestCase {
         XCTAssertEqual(unavailable?.status, "File unavailable")
     }
 
+    func testMarkdownImageSyntaxReadsOnlyFilesThatMayBeImages() async throws {
+        let (root, context) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let bytes = try XCTUnwrap(image.representation(using: .png, properties: [:]))
+        // Valid image bytes would decode if the renderer still read these files.
+        for name in ["Hook.stl", "Clip.mp4", "Archive.zip", "Guide.pdf", "Sky", "Sky.PNG", "Sky.unknownformat"] {
+            try bytes.write(to: root.appendingPathComponent(name))
+        }
+        let images = WikiImages(context)
+        for name in ["Hook.stl", "Clip.mp4", "Archive.zip", "Guide.pdf"] {
+            let display = await images.display(MarkdownAttachment.href(for: name))
+            XCTAssertEqual(display?.label, name)
+            XCTAssertNil(display?.image, name)
+        }
+        for name in ["Sky", "Sky.PNG", "Sky.unknownformat"] {
+            let display = await images.display(MarkdownAttachment.href(for: name))
+            XCTAssertNotNil(display?.image, name)
+        }
+        for name in ["Photo.heic", "Scan.tiff", "Raw.cr2", "Drawing.svg"] {
+            XCTAssertTrue(WikiImages.mayBeImage(name), name)
+        }
+
+        try Data("![Hook](Hook.stl)".utf8).write(to: root.appendingPathComponent("Start.md"))
+        let loaded = try DocumentLoader.load(documentID: context.source, in: context.library)
+        let rendered = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: [], snapshot: AppearancePreferences.default.snapshot(for: .light), contentWidth: 640, images: images)
+        let text = rendered.attributedString
+        XCTAssertEqual(text.string.trimmingCharacters(in: .whitespacesAndNewlines), "Hook")
+        XCTAssertEqual((text.attribute(.link, at: 0, effectiveRange: nil) as? URL)?.absoluteString, "/Hook.stl")
+    }
+
     func testMarkdownImagesRespectVolumeSpellingAndExtensionlessTargets() async throws {
         let (root, context) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
