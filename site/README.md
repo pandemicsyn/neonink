@@ -63,8 +63,8 @@ Run from `site/`:
 
 The Mac download, checksum and review samples use `/download`,
 `/download/checksum` and `/download/samples`. The [release script](../RELEASING.md#sparkle-updates)
-updates `public/_redirects` and the signed Sparkle feed together after the
-GitHub prerelease is public. Keep both in every deploy. Check the public
+stages the signed Sparkle feed after publication. It updates `public/_redirects`
+for stable releases and for betas before the first stable release. Keep both in every deploy. Check the public
 files against the release artifacts after deployment.
 
 `cloudflare.config.ts` defines an assets-only Worker named `neonink-site` with no server code. `cf deploy ./dist` uploads the prerendered pages, serves Starlight's `404.html` for unknown paths, and attaches the `neonink.app` custom domain. The domain's zone must be in the same Cloudflare account.

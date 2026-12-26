@@ -162,6 +162,32 @@ class ReleaseTests(unittest.TestCase):
             self.build("--draft")
         self.assertFalse(any(cmd[0] in ("hdiutil", "sentry") or cmd[:2] == ("gh", "release") for cmd in self.commands))
 
+    def test_draft_checks_feed_before_building(self):
+        with patch.object(release.appcast, "retained_items", side_effect=SystemExit("conflict")) as check:
+            with self.assertRaisesRegex(SystemExit, "conflict"):
+                self.build("--draft")
+        check.assert_called_once_with("1.0.0-beta.1", "1100.0.1", release.platform.machine())
+        release.build_app.assert_not_called()
+
+    def test_stable_draft_and_build_order(self):
+        (self.root / "docs/releases.md").write_text("## 1.0\nStable highlights.\n")
+        with patch("sys.argv", ["release_macos.py", "1.0.0", "--draft"]):
+            release.main()
+        upload = self.commands[-1]
+        self.assertEqual(upload[:4], ("gh", "release", "create", "v1.0.0"))
+        self.assertIn("--draft", upload)
+        self.assertNotIn("--prerelease", upload)
+        self.assertIn("Stable highlights.", upload[-1])
+        versions = ["1.0.0-beta.10", "1.0.0", "1.0.1", "1.1.0-beta.1", "1.1.0"]
+        builds = [release.appcast.build_number(version) for version in versions]
+        self.assertEqual(builds, ["1100.0.10", "1100.0.99", "1100.1.99", "1101.0.1", "1101.0.99"])
+        for invalid in ("90.0.0", "1.100.0", "1.0.100", "1.0.0-beta.99"):
+            with self.assertRaises(ValueError):
+                release.appcast.build_number(invalid)
+        for invalid in ("1.0", "1.0.0-rc.1", "1.0.0-beta.0", "1.0.0-beta.1extra"):
+            with self.assertRaises(ValueError):
+                release.appcast.release_channel(invalid)
+
     def test_draft_targets_commit_after_ticket_validation(self):
         self.build("--draft")
         self.assertEqual(self.sentry_status.call_args.args[0], ["sentry", "auth", "status"])
@@ -392,8 +418,6 @@ class BuildAppPackagingTests(unittest.TestCase):
     def fake_read(self, *args):
         if "--show-bin-path" in args:
             return str(self.binary_dir)
-        if args[:2] == ("git", "rev-list"):
-            return "42"
         return ""
 
     def assert_markdown_open_with(self, info):
@@ -587,7 +611,7 @@ class BuildAppPackagingTests(unittest.TestCase):
     def test_build_app_embeds_mcp_and_sentry_in_signed_release(self):
         with patch.dict(os.environ, {"SENTRY_DSN": "https://key@example.invalid/1"}):
             number = release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "Developer ID Application: Test")
-        self.assertEqual(number, "42")
+        self.assertEqual(number, "1100.0.1")
         app = self.stage / "Neon Ink.app"
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         self.assert_markdown_open_with(info)

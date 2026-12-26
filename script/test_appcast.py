@@ -117,6 +117,12 @@ class FeedTests(unittest.TestCase):
             docs.mkdir(parents=True)
             (docs / "releases.md").write_text(
                 "# Release notes\n\n"
+                "## 1.1\n\nPromotion.\n\n"
+                "## 1.0.1\n\nMaintenance.\n\n"
+                "## 1.0\n\nStable notes.\n\n"
+                "## 1.1 beta 3\n\nThird beta.\n\n"
+                "## 1.1 beta 2\n\nAnother beta.\n\n"
+                "## 1.1 beta 1\n\nNext beta.\n\n"
                 "## 1.0 beta 2\n\n"
                 "Newer beta notes.\n\n"
                 "## 1.0 beta 1\n\n"
@@ -126,7 +132,7 @@ class FeedTests(unittest.TestCase):
             )
             dmg = Path("NeonInk-1.0.0-beta.1-arm64.dmg")
             dmg.write_bytes(b"test image")
-            feed = appcast.create(dmg, "1.0.0-beta.1", "42", "arm64")
+            feed = appcast.create(dmg, "1.0.0-beta.1", "1100.0.1", "arm64")
             item = ET.parse(feed).find("channel/item")
             self.assertEqual(item.findtext(appcast.SU + "channel"), "beta")
             self.assertEqual(item.findtext(appcast.SU + "minimumSystemVersion"), appcast.MINIMUM_MACOS)
@@ -179,3 +185,78 @@ class FeedTests(unittest.TestCase):
             feed.write_bytes(feed.read_bytes().replace(b"First beta summary.", b"Tampered notes."))
             with self.assertRaises(subprocess.CalledProcessError):
                 stage()
+
+            def draft(version, build, prerelease):
+                folder = Path(version)
+                folder.mkdir()
+                image = folder / f"NeonInk-{version}-arm64.dmg"
+                image.write_bytes(b"test image")
+                xml = appcast.create(image, version, build, "arm64")
+                digest = hashlib.sha256(image.read_bytes()).hexdigest()
+                image.with_suffix(".dmg.sha256").write_text(f"{digest}  {image.name}\n")
+                (folder / samples.name).write_bytes(b"samples")
+                prefix = f"https://github.com/{appcast.REPO}/releases/download/v{version}/"
+                assets = [dict(browser_download_url=prefix + path.name, size=path.stat().st_size,
+                               digest="sha256:" + hashlib.sha256(path.read_bytes()).hexdigest())
+                          for path in folder.iterdir()]
+                return xml, dict(draft=False, prerelease=prerelease, assets=assets)
+
+            def publish(xml, release):
+                with patch.object(subprocess, "check_output", return_value=json.dumps(release)):
+                    appcast.stage(xml.parent, xml.parent.name, "arm64")
+
+            # Model the live integer-build feed with the ephemeral signing key.
+            staged = public / "updates" / feed.name
+            legacy = ET.parse(staged)
+            legacy.find("channel/item/" + appcast.SU + "version").text = "711"
+            legacy.find("channel/item/" + appcast.SU + "shortVersionString").text = "1.0.0-beta.9"
+            legacy.write(staged, encoding="utf-8", xml_declaration=True)
+            sign(staged)
+            self.assertEqual(appcast.retained_items("1.0.0-beta.10", "1100.0.10", "arm64"), [])
+            stale = draft("1.1.0-beta.2", "1101.0.2", True)
+            stable, release = draft("1.0.0", "1100.0.99", False)
+            stable_item = ET.parse(stable).find("channel/item")
+            self.assertIsNone(stable_item.find(appcast.SU + "channel"))
+            self.assertEqual(stable_item.findtext("description"), "Stable notes.")
+            with patch.dict(release, prerelease=True), self.assertRaisesRegex(SystemExit, "prerelease"):
+                publish(stable, release)
+            publish(stable, release)
+            stable_links = redirects.read_bytes()
+            self.assertEqual(stable_links.count(b"/v1.0.0/"), 3)
+            with self.assertRaisesRegex(SystemExit, "other channel"):
+                publish(*stale)
+            with self.assertRaisesRegex(SystemExit, "newer"):
+                appcast.create(dmg, "1.0.0-beta.1", "1100.0.1", "arm64")
+            beta, release = draft("1.1.0-beta.1", "1101.0.1", True)
+            publish(beta, release)
+            self.assertEqual(redirects.read_bytes(), stable_links)
+            staged = public / "updates" / beta.name
+            self.assertEqual(staged.read_bytes(), beta.read_bytes())
+            newest, retained = ET.parse(staged).findall("channel/item")
+            self.assertEqual(newest.findtext(appcast.SU + "channel"), "beta")
+            self.assertEqual(ET.tostring(retained), ET.tostring(stable_item))
+            with self.assertRaisesRegex(SystemExit, "Unexpected build"):
+                appcast.retained_items("1.0.1", "1101.0.2", "arm64")
+
+            # An older stable line can advance without displacing the newer beta.
+            patch_feed, release = draft("1.0.1", "1100.1.99", False)
+            publish(patch_feed, release)
+            self.assertEqual(redirects.read_bytes().count(b"/v1.0.1/"), 3)
+            patch_links = redirects.read_bytes()
+            patch_item, beta_item = ET.parse(staged).findall("channel/item")
+            self.assertEqual(patch_item.findtext(appcast.SU + "version"), "1100.1.99")
+            self.assertEqual(beta_item.findtext(appcast.SU + "version"), "1101.0.1")
+            self.assertEqual(beta_item.find("enclosure").attrib, newest.find("enclosure").attrib)
+            with self.assertRaisesRegex(SystemExit, "newer"):
+                appcast.retained_items("1.0.0", "1100.0.99", "arm64")
+            with self.assertRaisesRegex(SystemExit, "newer"):
+                appcast.retained_items("1.1.0-beta.1", "1101.0.1", "arm64")
+
+            publish(*draft("1.1.0-beta.3", "1101.0.3", True))
+            self.assertEqual(redirects.read_bytes(), patch_links)
+            newest, retained = ET.parse(staged).findall("channel/item")
+            self.assertEqual(retained.findtext(appcast.SU + "version"), "1100.1.99")
+            publish(*draft("1.1.0", "1101.0.99", False))
+            self.assertEqual(redirects.read_bytes().count(b"/v1.1.0/"), 3)
+            promoted, = ET.parse(staged).findall("channel/item")
+            self.assertIsNone(promoted.find(appcast.SU + "channel"))

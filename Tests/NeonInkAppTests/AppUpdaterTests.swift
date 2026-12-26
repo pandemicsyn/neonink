@@ -33,6 +33,28 @@ struct BetaUpdateSchedulePolicyTests {
     }
 
     @Test
+    func `Only full beta versions opt in to the beta channel`() {
+        var info = ["SUFeedURL": "https://neonink.app/updates/appcast-arm64.xml",
+                    "CFBundleShortVersionString": "1.0.0"]
+        #expect(BetaUpdateSchedulePolicy.allowedChannels(infoDictionary: info).isEmpty)
+        for version in ["1.0.0", "1.0.0-beta.0", "1.0.0-beta.2-extra", "1.0-beta.1", "1.0.0-rc.1"] {
+            info["NeonInkVersion"] = version
+            #expect(BetaUpdateSchedulePolicy.allowedChannels(infoDictionary: info).isEmpty)
+        }
+        info["NeonInkVersion"] = "1.0.0-beta.12"
+        #expect(BetaUpdateSchedulePolicy.allowedChannels(infoDictionary: info) == ["beta"])
+    }
+
+    @Test
+    func `Sparkle orders legacy beta, stable patches and the next beta line`() {
+        let builds = ["711", "1100.0.10", "1100.0.99", "1100.1.99", "1101.0.1", "1101.0.99"]
+        let comparator = SUStandardVersionComparator()
+        for (older, newer) in zip(builds, builds.dropFirst()) {
+            #expect(comparator.compareVersion(older, toVersion: newer) == .orderedAscending)
+        }
+    }
+
+    @Test
     func `Random intervals stay within 60-90 minutes and respect Sparkle minimum`() {
         let minVal = BetaUpdateSchedulePolicy.nextInterval(randomFraction: { -0.5 })
         let midVal = BetaUpdateSchedulePolicy.nextInterval(randomFraction: { 0.5 })

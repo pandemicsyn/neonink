@@ -1,4 +1,4 @@
-"""A single latest beta per architecture, signed before deploying to Astro."""
+"""Stable and beta offers per architecture, signed before deploying to Astro."""
 from email.utils import formatdate
 import hashlib
 import json
@@ -43,6 +43,13 @@ _HEADING_RE = re.compile(r"^##\s+(.+?)\s*$")
 
 def filename(arch):
     return f"appcast-{arch}.xml"
+
+
+def release_channel(version):
+    match = re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-(beta)\.[1-9][0-9]*)?", version)
+    if not match:
+        raise ValueError("expected X.Y.Z or X.Y.Z-beta.N with N starting at 1")
+    return match[1]  # Sparkle's default channel has no channel element.
 
 
 def parse_version_key(text):
@@ -127,6 +134,54 @@ def sign(*args):
     return subprocess.check_output([TOOLS / "sign_update", "--account", BUNDLE_ID, *args], text=True).strip()
 
 
+def build_number(version):
+    """Encode release order within CFBundleVersion's three numeric components."""
+    release_channel(version)
+    major, minor, patch, _, beta = parse_version_key(version)
+    # Reserve the range above legacy commit counts (beta 9 was build 711).
+    if major > 89 or minor > 99 or patch > 99 or (beta or 0) > 98:
+        raise ValueError("Build numbers support versions through 89.99.99 and betas 1–98.")
+    return f"{1000 + major * 100 + minor}.{patch}.{beta or 99}"
+
+
+def build_key(build):
+    return tuple(map(int, build.split(".")))
+
+
+def retained_items(version, build, arch):
+    """Recheck the signed site state both before drafting and before staging."""
+    if build != build_number(version):
+        raise SystemExit("Unexpected build number for this version.")
+    previous = Path("site/public/updates") / filename(arch)
+    if not previous.exists():
+        return []
+    sign("--verify", previous)
+    channel = ET.parse(previous).find("channel")
+    if channel.findtext(SU + "bundleIdentifier") != BUNDLE_ID or not channel.findall("item"):
+        raise SystemExit("Unexpected site feed.")
+    retained = []
+    target = release_channel(version)
+    proposed = build_key(build)
+    for item in channel.findall("item"):
+        current = item.findtext(SU + "shortVersionString")
+        source = release_channel(current)
+        if item.findtext(SU + "channel") != source:
+            raise SystemExit("Unexpected site feed channel.")
+        # Legacy betas have integer builds. Check both version and actual build
+        # order so a maintenance release can never downgrade beta installs.
+        existing = build_key(item.findtext(SU + "version"))
+        if target is None and source == "beta" and proposed < build_key(build_number(current)):
+            if proposed >= existing:
+                raise SystemExit(f"Build order conflicts with the newer beta {current}.")
+            retained.append(item)
+            continue
+        if proposed <= existing or proposed <= build_key(build_number(current)):
+            raise SystemExit(f"Choose a newer version than {current}.")
+        if source is None and target == "beta":
+            retained.append(item)
+    return retained
+
+
 def create(dmg, version, build, arch, notes_path=RELEASE_NOTES):
     highlights = extract_release_notes(version, notes_path=notes_path)
     feed = dmg.parent / filename(arch)
@@ -140,7 +195,8 @@ def create(dmg, version, build, arch, notes_path=RELEASE_NOTES):
     ET.SubElement(item, "description", {SU + "format": "markdown"}).text = highlights
     ET.SubElement(item, SU + "version").text = str(build)
     ET.SubElement(item, SU + "shortVersionString").text = version
-    ET.SubElement(item, SU + "channel").text = "beta"
+    if release_channel(version):
+        ET.SubElement(item, SU + "channel").text = "beta"
     ET.SubElement(item, SU + "minimumSystemVersion").text = MINIMUM_MACOS
     ET.SubElement(item, SU + "fullReleaseNotesLink").text = "https://neonink.app/releases/"
     signature = sign("-p", dmg)
@@ -150,6 +206,7 @@ def create(dmg, version, build, arch, notes_path=RELEASE_NOTES):
         "type": "application/octet-stream", "length": str(dmg.stat().st_size),
         SU + "edSignature": signature,
     })
+    channel.extend(retained_items(version, build, arch))
     ET.indent(rss)
     ET.ElementTree(rss).write(feed, encoding="utf-8", xml_declaration=True)
     sign(feed)
@@ -172,14 +229,15 @@ def verify_release(output, version, arch):
     base = f"https://github.com/{REPO}/releases/download/v{version}/"
     url = base + name
     if (channel.findtext(SU + "bundleIdentifier") != BUNDLE_ID or
+            item.findtext(SU + "channel") != release_channel(version) or
             item.findtext(SU + "shortVersionString") != version or enclosure.get("url") != url):
         raise SystemExit("Unexpected feed target.")
     dmg = output / name
     sign("--verify", dmg, enclosure.attrib[SU + "edSignature"])
     release = json.loads(subprocess.check_output(["gh", "api", f"repos/{REPO}/releases/tags/v{version}"]))
     digest = hashlib.sha256(dmg.read_bytes()).hexdigest()
-    if release["draft"] or not release["prerelease"]:
-        raise SystemExit("Publish the matching GitHub prerelease before staging its feed.")
+    if release["draft"] or release["prerelease"] != bool(release_channel(version)):
+        raise SystemExit("Publish the matching GitHub release with the correct prerelease flag before staging its feed.")
     checksum = output / (name + ".sha256")
     if (dmg.stat().st_size != int(enclosure.attrib["length"]) or
             checksum.read_text() != f"{digest}  {name}\n"):
@@ -203,12 +261,14 @@ def stage(output, version, arch):
         raise SystemExit("Run from a checkout containing the Astro site.")
     dest = public / "updates" / feed.name
     dest.parent.mkdir(exist_ok=True)
-    if dest.exists():
-        sign("--verify", dest)
-        previous = ET.parse(dest).findtext("channel/item/" + SU + "version")
-        if int(previous) >= int(build):
-            raise SystemExit("The site already has this build or a newer one.")
-    if arch == "arm64":
+    retained = retained_items(version, build, arch)
+    actual = ET.parse(feed).findall("channel/item")[1:]
+    # An offer moving from first to last has different trailing indentation.
+    for item in actual + retained:
+        item.tail = None
+    if [ET.tostring(item) for item in actual] != [ET.tostring(item) for item in retained]:
+        raise SystemExit("The signed feed does not preserve the current offer on the other channel.")
+    if arch == "arm64" and (release_channel(version) is None or not retained):
         # The public Mac download is for Apple silicon. Keep unrelated redirect rules intact.
         redirects = public / "_redirects"
         rules = redirects.read_text().splitlines() if redirects.exists() else []
