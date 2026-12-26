@@ -76,7 +76,7 @@ struct ResearchInspector: View {
                 if research.results != nil, research.documentID.format == .markdown {
                     Button("Use Selection", systemImage: "text.cursor") { store.researchSelection() }
                         .disabled(!store.canResearchSelection || research.pending != nil)
-                        .help("Place citations after the selected text without searching again")
+                        .help("Select words in your draft, choose Use Selection, then choose Cite. This reuses your search results.")
                 }
                 if let message = research.message {
                     Text(verbatim: message).textSelection(.enabled)
@@ -86,15 +86,23 @@ struct ResearchInspector: View {
                 }
             }
             .padding(.horizontal, 16)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if let results = research.results {
-                        if results.isEmpty {
-                            Text("No sources found. Try a shorter question.").padding(16)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if let results = research.results {
+                            if results.isEmpty {
+                                Text("No sources found. Try a shorter question.").padding(16)
+                            }
+                            ForEach(results.indices, id: \.self) { index in
+                                result(results[index], index: index)
+                            }
                         }
-                        ForEach(results.indices, id: \.self) { index in
-                            result(results[index], index: index)
-                        }
+                    }
+                }
+                .onChange(of: research.feedbackID) { _, id in
+                    if let id, let result = research.citationResult {
+                        scroll.scrollTo(id)
+                        AccessibilityNotification.Announcement(result.text).post()
                     }
                 }
             }
@@ -151,22 +159,35 @@ struct ResearchInspector: View {
                     expanded = expanded == index ? nil : index
                 }.accessibilityHint("Show or hide excerpts from \(title)")
                 if research.documentID.format == .markdown {
-                    Button("Cite", systemImage: "quote.closing") { store.cite(source) }
+                    Button("Cite", systemImage: "quote.closing") { store.cite(source, at: index) }
                         .disabled(research.pending != nil)
                         .help("Add a Markdown link to your draft")
                         .accessibilityHint("Add a link to \(title) in your draft")
                 }
-                Button("Copy Citation", systemImage: "doc.on.doc") {
-                    guard let link = ResearchCitation.link(for: source) else { return }
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(link, forType: .string)
-                    research.message = "Markdown citation copied."
+                Button("Copy Citation", systemImage: research.resultIndex == index && research.citationResult == .copied ? "checkmark" : "doc.on.doc") {
+                    research.copyCitation(source, at: index)
                 }.labelStyle(.iconOnly).help("Copy Citation")
+                    .disabled(research.pending != nil)
                 Button("Collect", systemImage: "bookmark") { store.presentCollect(source: source, libraryID: research.documentID.libraryID) }
                     .accessibilityHint("Open \(title) in Collect")
             }
             .buttonStyle(.link)
             .padding(.vertical, 4)
+            if research.resultIndex == index, let result = research.citationResult, let id = research.feedbackID {
+                VStack(alignment: .leading, spacing: 8) {
+                    if result == .copied {
+                        Label(result.text, systemImage: "checkmark").font(.callout)
+                    } else {
+                        Text(verbatim: result.text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
+                    switch result {
+                    case .failed, .copyFailed:
+                        Button("Copy Citation") { research.copyCitation(source, at: index) }
+                    default: EmptyView()
+                    }
+                }
+                .id(id)
+            }
         }
         .padding(.horizontal, 16).padding(.bottom, 8)
         .accessibilityElement(children: .contain)
