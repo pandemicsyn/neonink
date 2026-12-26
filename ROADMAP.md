@@ -4,7 +4,7 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 
 **The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. [1.0 beta 2](docs/releases.md) added side-by-side HTML comparison and improved reading, navigation and review. [1.0 beta 3](docs/releases.md) added [Live Preview](docs/features.md#writing), guided setup, [themed landscapes](docs/themes.md#empty-reader) and in-app release notes. [1.0 beta 4](docs/releases.md) sped up revision comparisons and tightened checks on agent access. [1.0 beta 5](docs/releases.md) brings file and folder management, Obsidian and Bear imports, nested tags, wiki links, Finder and command-line opening. [1.0 beta 6](docs/releases.md) added on-demand downloads from iCloud Drive and clearer previews for moves and renames. [1.0 beta 7](docs/releases.md) brings Favorites, faster link previews and two new read-only [agent tools](docs/mcp.md#tools).
 
-**[Milestone 8](#8-research-and-save-sources) is complete.** Save a web page as Markdown, search from a passage and cite a source in your draft.
+**[1.0 beta 8](docs/releases.md) adds [research and source collection](#8-research-and-save-sources).** Save a web page as Markdown, search from a passage with Exa and cite a source in your draft. Neon Ink also remembers your reading mode when you reopen the same note.
 
 ## 1. Read across existing libraries
 
@@ -112,14 +112,14 @@ The [import tests](Tests/NeonInkAppTests/BearConversionPlanTests.swift) cover pr
 - [x] Download a cloud-only document when the reader opens it. Show progress for longer waits, let the reader retry a failed download and keep local documents usable offline.
 - [x] Offer an inline download for an attachment in iCloud. Show the image or file actions when it arrives. Distinguish a pending download from a broken link or a permissions problem.
 
-The [folder and vault tests](Tests/NeonInkAppTests/AppStoreReaderAndReviewTests.swift) open a note from Quick Open, download one image and reopen both offline without requesting other files. Tests also cover [incomplete folders](Tests/NeonInkTests/Changes/CloudLibraryTests.swift), [cancellation and retry](Tests/NeonInkAppTests/ICloudDocumentOpenTests.swift), [attachments](Tests/NeonInkTests/CloudAttachmentTests.swift), [HTML assets](Tests/NeonInkTests/HTMLInteractionPolicyTests.swift) and [agent access](Tests/NeonInkTests/ICloudLocalAccessTests.swift). The full build and test suite passed on a Mac mini. We also ran 45 file and library tests on case-sensitive APFS. The Mac walkthrough used sample notes and simulated downloads. A live iCloud Drive sync check is still outstanding.
+The [folder and vault tests](Tests/NeonInkAppTests/AppStoreReaderAndReviewTests.swift) open a note from Quick Open, download one image and reopen both offline without requesting other files. Tests also cover [incomplete folders](Tests/NeonInkTests/Changes/CloudLibraryTests.swift), [cancellation and retry](Tests/NeonInkAppTests/ICloudDocumentOpenTests.swift), [attachments](Tests/NeonInkTests/CloudAttachmentTests.swift), [HTML assets](Tests/NeonInkTests/HTMLInteractionPolicyTests.swift) and [agent access](Tests/NeonInkTests/ICloudLocalAccessTests.swift). The full build and test suite passed on a Mac mini. We also ran 45 file and library tests on case-sensitive APFS. In a live iCloud Drive check with a folder and an Obsidian vault, we opened one note and downloaded one image in each. Both reopened with downloads blocked. The other four files stayed in iCloud.
 
 ### Agent access to the workspace
 
 - [x] Let agents browse nested tags, filter by tag and folder, and follow links to notes, headings and aliases in shared libraries.
 - [x] Return saved document metadata and iCloud availability without downloading files. Keep favorites and private notes on this Mac.
 
-The [MCP guide](docs/mcp.md) describes all 15 tools in beta 7. The warnings-as-errors build, Swift suites and release-script tests passed on a Mac mini. [HTTP checks](Tests/NeonInkAppTests/MCPEmbeddedHTTPJourneyTests.swift) verify that starring a note leaves agent results unchanged. Tests also cover [tag counts and backlinks](Tests/NeonInkTests/MCP/Reads/MCPDiscoverySearchBacklinksTests.swift), [hidden files and metadata](Tests/NeonInkTests/MCP/MCPDocumentMetadataTests.swift), [permission changes](Tests/NeonInkTests/MCP/Server/MCPReadScopeTests.swift) and [iCloud recovery](Tests/NeonInkTests/ICloudLocalAccessTests.swift).
+The [MCP guide](docs/mcp.md) covers the 15 tools in beta 7 and the [web research tool](docs/mcp.md#on-demand-web-research) added in beta 8. The warnings-as-errors build, Swift suites and release-script tests passed on a Mac mini. [HTTP checks](Tests/NeonInkAppTests/MCPEmbeddedHTTPJourneyTests.swift) verify that starring a note leaves agent results unchanged. Tests also cover [tag counts and backlinks](Tests/NeonInkTests/MCP/Reads/MCPDiscoverySearchBacklinksTests.swift), [hidden files and metadata](Tests/NeonInkTests/MCP/MCPDocumentMetadataTests.swift), [permission changes](Tests/NeonInkTests/MCP/Server/MCPReadScopeTests.swift) and [iCloud recovery](Tests/NeonInkTests/ICloudLocalAccessTests.swift).
 
 ### Favorites and collections
 
@@ -171,7 +171,7 @@ Select a claim in a migration plan, find the original documentation and cite it 
 - [x] Show a quiet **Update available** reminder in the sidebar and menu bar. Open Sparkle on click and let it present critical updates immediately.
 - [x] Open **Help → What’s New** in the Markdown reader. After an upgrade, offer a dismissible sidebar entry until the reader opens or dismisses it for that version.
 
-**Verified locally** with `script/verify`, including signed feed tests and [update and reader tests](Tests/NeonInkAppTests/AppUpdaterTests.swift). A live upgrade between signed betas still needs the [release checklist](RELEASING.md#sparkle-updates).
+**Verified locally** with `script/verify`, including signed feed tests and [update and reader tests](Tests/NeonInkAppTests/AppUpdaterTests.swift). We also [tested a live update](RELEASING.md#sparkle-updates) from signed beta 6 to beta 7. The reminders appeared in the sidebar and menu bar, and the update preserved the open note and both libraries.
 
 ## Decisions to revisit
 

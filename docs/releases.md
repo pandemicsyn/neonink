@@ -1,5 +1,27 @@
 # Release notes
 
+## 1.0 beta 8
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 685
+
+Already using Neon Ink? Choose **Neon Ink → Check for Updates…**.
+
+### Find a source for a sentence
+
+Select a passage and press **⌃⌘R**. Edit the search before sending it to Exa, compare excerpts and open the original page. Choose **Cite** to add a Markdown link to your draft. You can undo it with **⌘Z**.
+
+### Save a web page alongside your notes
+
+Press **⌥⌘L** to open [Collect](features.md#collect-a-web-page). Paste a link and save it as a bookmark, or choose **Preview on My Mac** to keep an excerpt or article where permitted. Pick a folder and add tags. You can do all of this without an account or API key.
+
+### Choose who can use your Exa credits
+
+In **Settings → Research**, add your own Exa key, choose which libraries can use it and set a monthly limit on estimated spending. Exa can search the web and preview public links in those libraries. [Agent research](mcp.md#on-demand-web-research) stays off until you give separate permission.
+
+### Come back to the same passage
+
+When you return from What’s New, the paragraph you left stays in view, even as diagrams load. Quit and reopen the same Markdown note and Neon Ink remembers whether you were in Read, Live Preview or Source.
+
 ## 1.0 beta 7
 
 [Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 645
