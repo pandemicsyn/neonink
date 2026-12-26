@@ -1,5 +1,6 @@
 """Fast stubbed tests for script/test and script/verify."""
 
+import fcntl
 import importlib.machinery
 import importlib.util
 import os
@@ -199,9 +200,10 @@ class LocalCommandsTests(unittest.TestCase):
         )
 
     def test_build_budget_and_override(self):
-        for cpus, expected in ((1, 1), (3, 2), (12, 8), (32, 8)):
+        for cpus, expected, solo in ((1, 1, 1), (3, 2, 2), (6, 2, 4), (10, 3, 6), (12, 4, 8), (32, 4, 8)):
             with patch.object(os, "cpu_count", return_value=cpus), patch.dict(os.environ, NEONINK_BUILD_JOBS=""):
                 self.assertEqual(TEST_MOD.build_flags(), ("--jobs", str(expected)))
+                self.assertEqual(TEST_MOD.build_flags(exclusive=True), ("--jobs", str(solo)))
         for bad in ("0", "-2", "many"):
             result = self.run_cmd("build", NEONINK_BUILD_JOBS=bad)
             self.assertNotEqual(result.returncode, 0)
@@ -212,6 +214,10 @@ class LocalCommandsTests(unittest.TestCase):
         self.assertEqual(self.invs(), [
             (str(self.repo), "swift", "build --jobs 2 -Xswiftc -warnings-as-errors --target NeonInkKit"),
         ])
+        for flags in (["--jobs", "5"], ["--jobs=5"], ["-j", "5"], ["-j5"]):
+            result = self.run_cmd("build", *flags)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.invs()[-1][2], "build -Xswiftc -warnings-as-errors " + " ".join(flags))
 
     def test_agent_invocations_give_swiftpm_stable_manifest_inputs(self):
         env_log = self.repo.parent / "swift-env.log"
@@ -224,42 +230,115 @@ class LocalCommandsTests(unittest.TestCase):
             "build unset /custom/toolchain", "test unset /custom/toolchain",
         ] * 2)
 
-    def test_builds_queue_across_checkouts_and_cancellation_releases_both_locks(self):
-        other = self.repo.parent / "second checkout"
-        (other / "script").mkdir(parents=True)
-        os.symlink(SCRIPT_DIR / "build", other / "script/build")
-        fifo = self.repo.parent / "building.fifo"
-        os.mkfifo(fifo)
-        fd = os.open(fifo, os.O_RDWR)
-        self.addCleanup(os.close, fd)
+    def launch_helper(self, name, *args, hold=False, jobs="", cpus=12):
+        root = self.repo.parent / name
+        (root / "script").mkdir(parents=True, exist_ok=True)
+        script = root / "script" / args[0]
+        if not script.exists():
+            script.symlink_to(SCRIPT_DIR / args[0])
+        ready = root / "ready.fifo"
+        if hold:
+            os.mkfifo(ready)
+            self.addCleanup(ready.unlink, missing_ok=True)
+            fd = os.open(ready, os.O_RDWR)
+            self.addCleanup(os.close, fd)
+        # Simulate the Mac mini or a small CI runner. Exercise real helpers
+        # and file locks across processes with a stub Swift compiler.
+        runner = f"""
+import os, runpy, sys
+os.cpu_count = lambda: {cpus}
+sys.argv = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(os.path.realpath(sys.argv[0])))
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        proc = subprocess.Popen(
+            [sys.executable, "-c", runner, str(script), *args[1:]], cwd=self.cwd,
+            env=self.make_env(NEONINK_BUILD_JOBS=jobs, STUB_BUILD_READY=ready if hold else ""),
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        self.addCleanup(proc.stderr.close)
+        self.addCleanup(lambda: (proc.terminate(), proc.wait(timeout=5)) if proc.poll() is None else None)
+        return (proc, fd) if hold else proc
 
-        def launch(root, *args, **env):
-            proc = subprocess.Popen(
-                [sys.executable, str(root / "script" / args[0]), *args[1:]],
-                cwd=self.cwd, env=self.make_env(**env), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            )
-            self.addCleanup(proc.stderr.close)
-            self.addCleanup(lambda: (proc.terminate(), proc.wait(timeout=5)) if proc.poll() is None else None)
-            return proc
+    def build_started(self, fd):
+        self.assertTrue(select.select([fd], [], [], 5)[0], "Build did not start")
+        return int(os.read(fd, 256))
 
-        leader = launch(self.repo, "test", STUB_BUILD_READY=fifo)
-        self.assertTrue(select.select([fd], [], [], 5)[0], "First build did not start")
-        swift_pid = int(os.read(fd, 256))
-        second = launch(other, "build")
-        same = launch(self.repo, "test", "--serial", "--skip-build")
-        for proc, label in ((second, b"build slot"), (same, b"this checkout")):
-            self.assertTrue(select.select([proc.stderr], [], [], 5)[0], "Missing wait message")
-            self.assertIn(label, proc.stderr.readline())
-        self.assertEqual(self.invs(), [(str(self.repo), "swift", BUILD_ARGS)])
-        leader.terminate()
-        self.assertEqual(leader.wait(timeout=5), 143)
-        self.assertRaises(ProcessLookupError, os.kill, swift_pid, 0)
-        for proc in (same, second):
-            self.assertEqual(proc.wait(timeout=5), 0)
-        self.assertCountEqual(self.invs()[1:], [
-            (str(other), "swift", "build --jobs 3 -Xswiftc -warnings-as-errors"),
-            (str(self.repo), "swift", "test --skip-build"),
+    def assert_waiting(self, proc, label=b"build slot"):
+        self.assertTrue(select.select([proc.stderr], [], [], 5)[0], "Missing wait message")
+        message = proc.stderr.readline()
+        self.assertIn(b"Waiting for", message)
+        self.assertIn(label, message)
+
+    def stop_build(self, proc, pid):
+        proc.terminate()
+        self.assertEqual(proc.wait(timeout=5), 143)
+        self.assertRaises(ProcessLookupError, os.kill, pid, 0)
+
+    def test_two_builds_overlap_and_third_takes_first_free_slot(self):
+        first, fd = self.launch_helper("repo", "test", hold=True)
+        first_pid = self.build_started(fd)
+        same = self.launch_helper("repo", "test", "--serial", "--skip-build")
+        self.assert_waiting(same, b"this checkout")
+        second, fd = self.launch_helper("second checkout", "build", hold=True)
+        second_pid = self.build_started(fd)
+        third = self.launch_helper("third", "build")
+        self.assert_waiting(third)
+        self.assertEqual([args for _, _, args in self.invs()], [
+            BUILD_ARGS.replace("--jobs 3", "--jobs 4"), "build --jobs 4 -Xswiftc -warnings-as-errors",
         ])
+        self.stop_build(second, second_pid)
+        self.assertEqual(third.wait(timeout=5), 0)
+        self.assertIsNone(first.poll())
+        self.assertIsNone(same.poll())
+        self.stop_build(first, first_pid)
+        self.assertEqual(same.wait(timeout=5), 0)
+        self.assertEqual(self.invs()[-1], (str(self.repo), "swift", "test --skip-build"))
+
+    def test_exclusive_build_drains_both_slots_and_blocks_new_arrivals(self):
+        for prefix, jobs, args in (("env", "8", []), ("flag", "", ["-j", "6"])):
+            first, fd = self.launch_helper(prefix + "-first", "build", jobs="3", hold=True)
+            pid = self.build_started(fd)
+            second, other_fd = self.launch_helper(prefix + "-second", "build", hold=True)
+            other_pid = self.build_started(other_fd)
+            wide, wide_fd = self.launch_helper(prefix + "-wide", "build", *args, jobs=jobs, hold=True)
+            self.assert_waiting(wide)
+            later = self.launch_helper(prefix + "-later", "build")
+            self.assert_waiting(later, b"build queue")
+            self.stop_build(first, pid)
+            self.stop_build(second, other_pid)
+            wide_pid = self.build_started(wide_fd)
+            self.assertIsNone(later.poll())
+            self.stop_build(wide, wide_pid)
+            self.assertEqual(later.wait(timeout=5), 0)
+            self.assertEqual(
+                [Path(root).name for root, _, _ in self.invs()[-4:]],
+                [f"{prefix}-{name}" for name in ("first", "second", "wide", "later")],
+            )
+
+    def test_small_runner_keeps_one_build(self):
+        first, fd = self.launch_helper("small-first", "build", cpus=3, hold=True)
+        pid = self.build_started(fd)
+        other = self.launch_helper("small-second", "build", cpus=3)
+        self.assert_waiting(other)
+        self.stop_build(first, pid)
+        self.assertEqual(other.wait(timeout=5), 0)
+        self.assertEqual([args for _, _, args in self.invs()], ["build --jobs 2 -Xswiftc -warnings-as-errors"] * 2)
+
+    def test_old_exclusive_lock_and_cancelled_waiter(self):
+        cache = self.repo.parent / "cache"
+        cache.mkdir(exist_ok=True)
+        with (cache / "swift-build.lock").open("a") as legacy:
+            fcntl.flock(legacy, fcntl.LOCK_EX)
+            waiting = self.launch_helper("cancelled", "build")
+            self.assert_waiting(waiting)
+            waiting.terminate()
+            self.assertEqual(waiting.wait(timeout=5), -signal.SIGTERM)
+            successor = self.launch_helper("successor", "build")
+            self.assert_waiting(successor)
+            self.assertFalse(self.invs())
+        self.assertEqual(successor.wait(timeout=5), 0)
+        self.assertEqual(len(self.invs()), 1)
 
     def test_sharded_split_covers_all_suites_and_runs_swift_testing_once(self):
         self.make_test_sources()

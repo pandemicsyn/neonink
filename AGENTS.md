@@ -20,7 +20,7 @@ Protect user libraries. Only write documents when the feature requires it. Never
 Use focused checks during development. Before opening or updating a PR, choose checks from the full diff against the base and report results.
 
 - Use `script/check smoke` for a quick reader, save and review check, `script/check <area>` or `script/check --filter 'SuiteA|SuiteB'` while editing, and `script/build --product NeonInk` for a build alone. These helpers coordinate Swift work across worktrees. Direct `swift build`, `swift test` and `swift run` bypass the queue. If a helper is waiting, let it finish without starting a second copy.
-- When several agents share a Mac, keep static reviews build-free. Give implementation agents focused checks and run `script/verify` on the integrated change before the PR. Keep benchmark runs separate from other heavy work.
+- When several agents share a Mac, keep static reviews build-free. Give implementation agents focused checks and run `script/verify` on the integrated change before the PR. Leave the [build job count](script/README.md#sharing-a-mac) at its default so two worktrees can compile together on a shared Mac. Keep benchmark runs separate from other heavy work.
 - Only root Markdown, `docs/`, `demo/` or `.agents/skills/` changed? Run `git diff --check` and verify changed links, samples, skills or helpers. Build the site for published docs. Skip Swift checks.
 - Tooling only? Test the affected tools.
 - App, Swift package or test changes, including mixed PRs? Run `script/verify`. A successful [verification hook](script/README.md#pre-commit-hook-scriptsetup-hooks) counts for the unchanged tree.

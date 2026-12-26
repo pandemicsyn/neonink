@@ -7,6 +7,11 @@ from pathlib import Path
 from swift_work import build_flags, checkout_lock, run_swift, slot
 
 root = Path(__file__).absolute().parents[1]
-cmd = ("swift", "build", *build_flags(), "-Xswiftc", "-warnings-as-errors", *sys.argv[1:])
-with checkout_lock(root), slot("build"):
+args = sys.argv[1:]
+# Forward a caller's explicit SwiftPM job count without adding a second
+# --jobs flag. It may exceed half the budget, so reserve both slots.
+explicit_jobs = any(arg == "--jobs" or arg.startswith(("--jobs=", "-j")) for arg in args)
+flags = () if explicit_jobs else build_flags()
+cmd = ("swift", "build", *flags, "-Xswiftc", "-warnings-as-errors", *args)
+with checkout_lock(root), slot("build", exclusive=explicit_jobs):
     raise SystemExit(run_swift(cmd, root))
