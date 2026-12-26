@@ -1388,10 +1388,9 @@ final class MarkdownEditorSessionTests: XCTestCase {
 
         // Type concurrent edits and trigger external rename while save is still in flight.
         session.updateText("# Rename Me\n\nTyped during save.\n")
-        let renameTask = Task { @MainActor in
+        let renameTask = Task.immediate {
             await session.handleExternalRenames([docOld.id: docNewID])
         }
-        await Task.yield()
 
         releaseSave.signal()
         let saveOutcome = await saveTask.value

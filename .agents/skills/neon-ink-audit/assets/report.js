@@ -489,6 +489,7 @@
         const body = el.nextElementSibling;
         body.hidden = !body.hidden;
         el.setAttribute("aria-expanded", !body.hidden);
+        el.querySelector("svg").innerHTML = icons[body.hidden ? "ChevronDown" : "ChevronUp"];
         el.closest(".finding").classList.toggle("folded", body.hidden);
         return;
       }

@@ -100,6 +100,15 @@ async function verify(name) {
         assert.equal($(".chosen .hn strong").textContent, f.title);
         assert.equal($(".chosen .advice p").textContent, f.change);
         assert.equal($(".chosen .check p").textContent, f.check);
+        const head = $(".chosen .finding-head");
+        for (const folded of [true, false]) {
+          head.click();
+          assert.equal(head.nextElementSibling.hidden, folded);
+          assert.equal(head.getAttribute("aria-expanded"), String(!folded));
+          const expected = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+          expected.innerHTML = data.icons[folded ? "ChevronDown" : "ChevronUp"];
+          assert.equal(head.querySelector("svg").innerHTML, expected.innerHTML);
+        }
         act("detail");
         assert.equal($$(".detail-svg").length, f.witness ? 2 : 1);
         act("detail");

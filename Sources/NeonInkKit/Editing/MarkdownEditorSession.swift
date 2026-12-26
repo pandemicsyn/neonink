@@ -273,6 +273,7 @@ public final class MarkdownEditorSession {
 
     @ObservationIgnored private var activeRenameID: UInt64 = 0
     @ObservationIgnored private var activeRenameTask: Task<Bool, Never>?
+    @ObservationIgnored var beforeDraftRenameForTesting: (@MainActor () async -> Void)?
     @ObservationIgnored private var isApplyingExternalRename = false
 
     // MARK: - Initialization
@@ -1527,6 +1528,7 @@ public final class MarkdownEditorSession {
         let outcomes: [DocumentID: EditorDraftRelocateOutcome]
         var applyRenamesError: Error?
         do {
+            await beforeDraftRenameForTesting?()
             let result = try await draftStore.renameEditorDrafts(
                 renames, activeID: activeOldID, ownedVersion: preRenameOwnedDraftVersion, updatedAt: nowProvider()
             )

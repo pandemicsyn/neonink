@@ -5,6 +5,20 @@ import XCTest
 final class SearchCoordinatorRemediationTests: XCTestCase {
     // MARK: - Helpers
 
+    private static func waitForQueuedRebuild(
+        on coordinator: SearchIndexCoordinator,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await coordinator.pendingRebuildRequestCount == 0 {
+            guard ContinuousClock.now < deadline else {
+                return XCTFail("Secondary rebuild never queued", file: file, line: line)
+            }
+            await Task.yield()
+        }
+    }
+
     private func makeTempDirectory(prefix: String = "NeonInkSearchRemediation") throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
@@ -232,8 +246,7 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         }
 
         // Wait deterministically for secondaryTask to enter the actor and queue its continuation.
-        await Task.yield()
-        _ = await coordinator.hasPendingWork()
+        await Self.waitForQueuedRebuild(on: coordinator)
 
         // Cancel secondary WHILE primary is still paused! Secondary must throw CancellationError promptly.
         secondaryTask.cancel()
@@ -294,8 +307,7 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let secondaryTask = Task {
             try await coordinator.rebuild(libraries: [libA, libB])
         }
-        await Task.yield()
-        _ = await coordinator.hasPendingWork()
+        await Self.waitForQueuedRebuild(on: coordinator)
 
         await releaseStart.signal()
         let (summary1, summary2) = try await (primaryTask.value, secondaryTask.value)
@@ -332,8 +344,7 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let failSecondary = Task {
             try await failingCoordinator.rebuild(libraries: [libA, libB])
         }
-        await Task.yield()
-        _ = await failingCoordinator.hasPendingWork()
+        await Self.waitForQueuedRebuild(on: failingCoordinator)
         await failRelease.signal()
 
         do {
@@ -930,9 +941,7 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
                 }
                 secondaryTaskBox.set(secondary)
                 // Wait deterministically until secondary has registered in `pendingRebuildRequests` before hook returns.
-                while await coordinator.pendingRebuildRequestCount == 0 {
-                    await Task.yield()
-                }
+                await Self.waitForQueuedRebuild(on: coordinator)
             }
         )
 

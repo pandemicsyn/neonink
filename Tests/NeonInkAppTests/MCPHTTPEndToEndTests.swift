@@ -892,7 +892,8 @@ final class MCPHTTPEndToEndTests: XCTestCase {
 
             // 6. Verify zero app state/locks/review files leaked inside any user library directory
             for root in [workspace.privateRoot, workspace.readOnlyRoot, workspace.readWriteRoot] {
-                let entries = try FileManager.default.contentsOfDirectory(atPath: root.path)
+                let entries = try FileManager.default.subpathsOfDirectory(atPath: root.path)
+                    .map { ($0 as NSString).lastPathComponent }
                 XCTAssertFalse(entries.contains("MCP"))
                 XCTAssertFalse(entries.contains("Review"))
                 XCTAssertFalse(entries.contains("state.json"))

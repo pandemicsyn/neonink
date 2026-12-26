@@ -15,6 +15,8 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fromMarkdown } from 'mdast-util-from-markdown';
+import { visit } from 'unist-util-visit';
 import { BRANCH, PAGES, REPO_URL, readReleaseVersion } from '../src/docs-meta.mjs';
 import { docJsonLd, serializeJsonLd } from '../src/structured-data.mjs';
 
@@ -176,14 +178,21 @@ function stripTitle(markdown) {
  * @param {string} sourcePath repo-relative path of the file being converted
  * @param {Map<string, string>} routes
  */
-function rewriteLinks(markdown, sourcePath, routes) {
-	return markdown.replace(/\]\(([^)\s]+)\)/g, (match, target) => {
+export function rewriteLinks(markdown, sourcePath, routes) {
+	// Only touch destinations parsed as links or images. Keep the original source
+	// (including code examples and formatting) instead of serializing the tree.
+	const destinations = new Set();
+	visit(fromMarkdown(markdown), ['link', 'image'], (node) => {
+		destinations.add(node.position?.end.offset);
+	});
+	return markdown.replace(/\]\(([^)\s]+)\)/g, (match, target, offset) => {
+		if (!destinations.has(offset + match.length)) return match;
 		if (/^([a-z]+:|#|\/)/i.test(target)) return match;
 		const [path, hash = ''] = target.split('#');
 		const repoPath = posix.normalize(posix.join(posix.dirname(sourcePath), path));
 		const fragment = hash ? `#${hash}` : '';
-		if (routes.has(repoPath)) return `](${routes.get(repoPath)}${fragment})`;
-		return `](${REPO_URL}/blob/${BRANCH}/${repoPath}${fragment})`;
+		const url = routes.get(repoPath) ?? `${REPO_URL}/blob/${BRANCH}/${repoPath}`;
+		return `](${url}${fragment})`;
 	});
 }
 
