@@ -1265,6 +1265,41 @@ final class AppEditorControllerTests: XCTestCase {
         }
     }
 
+    func testMissingLibraryRetainsLatestModeForReconnectAndRelaunch() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "a.md")
+        _ = try writeUTF8("# One\n\nFirst paragraph", to: id.relativePath, in: root)
+        let (store, persistence, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        store.openDocument(id, targetSlug: "one")
+        await flushDocumentWork(store)
+        store.markLibraryOfflineForMissingRootSynchronously(libraryID: library.id, message: nil)
+        store.saveImmediately()
+        XCTAssertEqual(persistence.load().currentMarkdownMode, "read")
+        store.offlineLibraryIDs.remove(library.id)
+        store.openDocument(id, recordHistory: false, userInitiated: false)
+        await flushDocumentWork(store)
+        await store.presentDefaultMarkdownMode()
+        XCTAssertEqual(store.sourceEditor.mode, .read)
+        store.sourceEditor.selectMode(.source)
+        let opened = await waitUntil { store.sourceEditor.mode == .source }
+        XCTAssertTrue(opened)
+        store.markLibraryOfflineForMissingRootSynchronously(libraryID: library.id, message: nil)
+        store.saveImmediately()
+        XCTAssertEqual(persistence.load().currentMarkdownMode, "source")
+        store.shutdownMonitoring()
+
+        let reopened = AppStore(persistence: persistence, autoLaunchRestore: true)
+        defer { reopened.shutdownMonitoring() }
+        await reopened.restoreOnLaunchTask?.value
+        await flushDocumentWork(reopened)
+        await reopened.presentDefaultMarkdownMode()
+        let resumed = await waitUntil { reopened.sourceEditor.mode == .source }
+        XCTAssertTrue(resumed)
+    }
+
     func testWhatsNewIgnoresReportsAndLateRenderRespectsNewHeading() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }

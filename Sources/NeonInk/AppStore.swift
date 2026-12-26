@@ -166,7 +166,7 @@ public final class AppStore {
     var tagInventoryRevision = 0
     var queryFocusRequest = 0
     private var searchDestination: SearchResultRowItem?
-    @ObservationIgnored private var launchDestination: NavigationEntry?
+    @ObservationIgnored private var resumeDestination: NavigationEntry?
     @ObservationIgnored private var pendingLivePreviewID: DocumentID?
     var showOnlyChangesSinceReading = false
     private(set) var changedSinceReading: Set<DocumentID> = []
@@ -683,7 +683,7 @@ public final class AppStore {
         self.favorites = snapshot.favorites
         self.currentDocumentID = snapshot.currentDocument
         if let id = snapshot.currentDocument, let mode = snapshot.currentMarkdownMode.flatMap(MarkdownWorkspaceMode.init(rawValue:)) {
-            launchDestination = NavigationEntry(documentID: id, anchor: nil, mode: mode)
+            resumeDestination = NavigationEntry(documentID: id, anchor: nil, mode: mode)
         }
         self.appearance = snapshot.appearance
         if let value = snapshot.pinnedInspector, let tab = ReaderInspectorTab(rawValue: value) {
@@ -1069,6 +1069,12 @@ public final class AppStore {
             || (isLoadingDocument && currentDocumentID?.libraryID == libraryID) else {
             return
         }
+        // Keep the latest mode through a missing drive or a reconnect at a
+        // different path. A previous history entry may describe an older mode.
+        if let id = currentDocumentID, let mode = currentMarkdownMode {
+            resumeDestination = NavigationEntry(documentID: id, anchor: nil, mode: mode)
+            navigationDestination = nil
+        }
         if let existing = currentDocumentID, loadedDocument?.id == existing {
             persistCurrentAnchor(for: existing)
         }
@@ -1436,6 +1442,19 @@ public final class AppStore {
         }
     }
 
+    private var currentMarkdownMode: MarkdownWorkspaceMode? {
+        guard let id = currentDocumentID else { return nil }
+        guard let loadedDocument else {
+            let destination = navigationDestination ?? resumeDestination
+            return destination?.documentID == id ? destination?.mode : nil
+        }
+        guard loadedDocument.id == id, loadedDocument.format == .markdown else { return nil }
+        if !sourceEditor.isEditing, pendingLivePreviewID == id {
+            return navigationDestination?.mode ?? .live
+        }
+        return sourceEditor.resumeMode
+    }
+
     func persistStateSnapshot(
         libraries: [LibraryRecord],
         selectedSidebar: SidebarSelection,
@@ -1454,15 +1473,8 @@ public final class AppStore {
             lastSeenAppVersion: whatsNewUpgradeState.lastSeenAppVersion,
             pendingWhatsNewVersion: whatsNewUpgradeState.pendingWhatsNewVersion
         )
-        if let currentDocument, currentDocument == self.currentDocumentID {
-            if loadedDocument?.id == currentDocument, loadedDocument?.format == .markdown {
-                let mode = !sourceEditor.isEditing && pendingLivePreviewID == currentDocument ? (navigationDestination?.mode ?? .live) : sourceEditor.resumeMode
-                snapshot.currentMarkdownMode = mode.rawValue
-            } else if loadedDocument == nil {
-                snapshot.currentMarkdownMode = (navigationDestination ?? launchDestination).flatMap {
-                    $0.documentID == currentDocument ? $0.mode?.rawValue : nil
-                }
-            }
+        if currentDocument == currentDocumentID {
+            snapshot.currentMarkdownMode = currentMarkdownMode?.rawValue
         }
         for (id, favorite) in favorites where libraries.first(where: { $0.id == id.libraryID })?.rootIdentity?.matches(favorite.root) == true {
             snapshot.favorites[id] = favorite.afterSaves(in: id.libraryID)
@@ -2820,6 +2832,7 @@ public final class AppStore {
 
     public func clearActiveDocument() {
         cancelPendingOpen()
+        resumeDestination = nil
         sourceEditor.documentWillChange()
         documentReview.reset()
         activeLoadToken &+= 1
@@ -2929,7 +2942,7 @@ public final class AppStore {
     ) {
         // A passive retry after an offline launch still belongs to the same
         // session. Explicit opens always supply their own route or defaults.
-        let resume = !userInitiated && launchDestination?.documentID == docID ? launchDestination : nil
+        let resume = !userInitiated && resumeDestination?.documentID == docID ? resumeDestination : nil
         startDocumentOpen(DocumentOpenRequest(
             id: docID, recordHistory: recordHistory, targetAnchor: targetAnchor, targetSlug: targetSlug,
             keepMiddlePane: keepMiddlePane, userInitiated: userInitiated, passage: passage, navigation: navigation ?? resume
@@ -2975,7 +2988,7 @@ public final class AppStore {
                 isPresentingWhatsNew = false
             }
             if sourceEditor.newNoteFocus != docID { sourceEditor.newNoteFocus = nil; noteDrafts.savedSelection = nil }
-            self.launchDestination = nil
+            self.resumeDestination = nil
             self.navigationDestination = request.navigation
             self.passageSelection.returningSelection = request.navigation?.mode == .read ? request.navigation : nil
             self.searchDestination = request.passage
