@@ -48,6 +48,18 @@ Close the reader window and leave Neon Ink in the menu bar while the agent works
 4. **A note is always a note.** Create the Markdown file immediately and save edits automatically. People never have to decide whether a note is a draft or ready to publish. Keep recovery copies private and out of the way. If saving fails or the file changes elsewhere, explain what happened and help people compare **Your changes** with the **Saved file**.
 5. **Agent-native, agent-optional.** Open a folder without setup. Start with no libraries shared over MCP. Give people separate choices about reading, writing and sharing feedback.
 6. **Feedback belongs in context.** Keep a comment attached to its passage across revisions. If the passage disappears or has two plausible matches, ask the reader where it belongs.
+7. **Use progressive disclosure.** Keep the document and the current task in focus. Show the current state, reveal relevant actions as people work and give less frequent tools a predictable home.
+
+## Progressive disclosure
+
+Before adding a permanent control, ask when someone needs it. A first-time reader should be able to find an action at that moment without knowing a shortcut. Keep keyboard and VoiceOver access, preserve the reading position and leave important warnings visible. Show costs and sharing choices before anyone commits.
+
+### Proposed reader toolbar
+
+- **Mode.** Show the current mode in one compact menu. List Read, Live and Source as plain names with a checkmark beside the active mode. Any menu indicator belongs on the closed control only.
+- **Review.** Use a speech bubble with a tooltip and an accessible name. Signal pending work and keep the full Review label in the inspector.
+- **Research.** When someone selects text, offer Research in the existing action row. Keep the inspector where it is until they choose Research. Let them edit the query and explicitly start a search before sending text or spending credits.
+- **Small windows.** Leave a visible gap between toolbar groups. Move lower-priority actions into an overflow menu before controls touch. Check with the inspector open and closed, with a long title and with text selected.
 
 ## Copy and tone
 
