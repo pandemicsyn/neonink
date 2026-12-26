@@ -516,6 +516,7 @@ public final class AppStore {
     var canNavigateFind: Bool { findTask != nil || !findMatches.isEmpty }
     @ObservationIgnored private var pendingFindSteps = 0
     @ObservationIgnored private var findScrollRevision: Int?
+    @ObservationIgnored private var findTargetRevision: Int?
     @ObservationIgnored var runReaderFind: @Sendable (ReaderFind) async -> [NSRange] = { await $0.backgroundMatches() }
     public private(set) var findMatches: [NSRange] = []
     public private(set) var currentFindMatchIndex: Int = 0
@@ -4089,7 +4090,11 @@ public final class AppStore {
         findTask = nil
         findScrollRevision = nil
         pendingFindSteps = 0
-        if case .range = pendingScrollTarget { pendingScrollTarget = nil }
+        // Search results and backlinks also use range targets. Leave their jumps intact.
+        if findTargetRevision == scrollRequestRevision, case .range = pendingScrollTarget {
+            pendingScrollTarget = nil
+        }
+        findTargetRevision = nil
         guard !findMatches.isEmpty else { return }
         isBacklinkHighlight = false
         findMatches = []
@@ -4161,6 +4166,7 @@ public final class AppStore {
         if scroll {
             pendingScrollTarget = .range(findMatches[currentFindMatchIndex])
             scrollRequestRevision &+= 1
+            findTargetRevision = scrollRequestRevision
         }
     }
 
