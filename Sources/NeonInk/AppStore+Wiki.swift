@@ -80,6 +80,7 @@ extension DocumentID {
 
 extension AppStore {
     func navigationEntry(_ id: DocumentID) -> NavigationEntry {
+        passageSelection.flushReadingPosition()
         sourceEditor.readingPosition.flush()
         let mode = sourceEditor.mode
         let view: NSTextView? = mode == .read ? passageSelection.linkView : sourceEditor.readingPosition.view

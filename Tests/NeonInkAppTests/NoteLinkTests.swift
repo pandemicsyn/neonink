@@ -82,7 +82,7 @@ final class NoteLinkTests: XCTestCase {
         XCTAssertEqual(store.loadedDocument?.id, id)
         let last = try XCTUnwrap(store.renderedDocument?.headings.last)
         XCTAssertGreaterThan(last.range.location, 10000)
-        XCTAssertEqual(store.pendingScrollTarget, .characterOffset(last.range.location))
+        XCTAssertEqual(store.pendingScrollTarget, .headingID(last.id))
         let copy = try XCTUnwrap(store.noteLink(for: id))
         XCTAssertFalse(copy.absoluteString.contains("Northlight"))
         XCTAssertEqual(NoteLink(copy)?.library, library.id)
@@ -97,9 +97,9 @@ final class NoteLinkTests: XCTestCase {
         store.reloadCurrentDocumentPreservingAnchor(for: id)
         await store.loadTask?.value
         await store.renderTask?.value
-        XCTAssertEqual(store.pendingScrollTarget, .characterOffset(second.range.location))
+        XCTAssertEqual(store.pendingScrollTarget, .headingID(second.id))
         await store.openNoteLink(repeated)
-        XCTAssertEqual(store.pendingScrollTarget, .characterOffset(second.range.location))
+        XCTAssertEqual(store.pendingScrollTarget, .headingID(second.id))
         for title in ["Route", "Removed"] {
             let ambiguous = try XCTUnwrap(NoteLink(library: library.id, path: path, heading: .init(title: title)).url)
             await store.openNoteLink(ambiguous)
