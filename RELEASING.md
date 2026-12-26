@@ -1,13 +1,16 @@
-# Neon Ink macOS betas
+# Neon Ink macOS releases
 
-To build a beta, use macOS 27 or later, Xcode 27 or later, Python 3.9 or later and
+To build an installer, use macOS 27 or later, Xcode 27 or later, Python 3.9 or later and
 [uv](https://docs.astral.sh/uv/). The first build needs network access for uv
 to fetch the pinned Finder layout dependencies and Python 3.11+ if needed.
 Build on the architecture you want to distribute. Each DMG contains one architecture.
 
 The current release line is **1.0 beta**. Use `1.0.0-beta.N`, incrementing N for
 each public build until the project owner changes the release line. Publish each
-beta as a **prerelease** on GitHub Releases. Keep the public installation guide
+beta as a **prerelease** on GitHub Releases. For an approved stable release,
+substitute `X.Y.Z` (for example `1.0.0`) throughout the commands and paths below.
+The packager derives the channel from the full `NeonInkVersion`.
+Keep the public installation guide
 and release notes in [Starlight](site/README.md). Link readers to
 [neonink.app](https://neonink.app/) and its download routes.
 
@@ -48,7 +51,7 @@ The installed executable’s architecture and UUID must match the build Mac and
 the debug symbols. If verification fails, the previous DMG, checksum and symbols
 stay together and the script stops before uploading them.
 
-## Check a downloaded beta
+## Check a downloaded release
 
 Use the `NeonInk-Review.zip` from the same GitHub release as the installer.
 For a local check, run `./demo/prepare-review` at the commit being tested. It contains
@@ -122,7 +125,7 @@ diff -u final.sha256 removed.sha256
 
 ## Notarize a test installer
 
-1. Use a clean, full Git checkout and a fresh beta number.
+1. Use a clean, full Git checkout and a fresh version.
    Run `script/verify` in that checkout. If you verified elsewhere, run
    `swift build` here first to install the pinned Sparkle tools.
 2. Confirm the Developer ID Application certificate with
@@ -147,7 +150,7 @@ mounted app. The temporary ZIP stays out of GitHub Releases. The DMG, checksum a
 symbols stay in `.build/releases/v1.0.0-beta.1-notarized/`. This build has production
 updates and crash reporting enabled. The command skips GitHub and symbol uploads.
 
-## Stage a beta for testers
+## Create a draft for testers
 
 Use the [signing setup](#notarize-a-test-installer) above and push the verified
 commit. Authenticate the GitHub CLI with release access to
@@ -160,19 +163,21 @@ confirm the account can upload debug files to the project named by `SENTRY_DSN`.
 ```
 
 This builds and notarizes a fresh DMG, signs the update feed and uploads matching
-debug symbols to Sentry. The GitHub **draft prerelease**
+debug symbols to Sentry. The GitHub draft (marked prerelease only for betas)
 contains the DMG, SHA-256 checksum, signed appcast XML and disposable review samples
 for the current commit.
 Local artifacts remain under
 `.build/releases/v1.0.0-beta.1/`. The script never publishes a release.
 
-## Publish a beta
+## Publish a release
 
-Run the [downloaded beta checks](#check-a-downloaded-beta) and confirm the
+Run the [download checks](#check-a-downloaded-release) and confirm the
 target commit and architecture. Local verification is sufficient for publication.
 Verify that the GitHub draft and Sparkle feed include the matching section
 from [release notes](docs/releases.md). Publish the tested
 draft in place so the installer, checksum and feed keep their original bytes.
+For stable releases use `--prerelease=false --latest` in place of
+`--prerelease --latest=false` in this beta example.
 
 ```sh
 gh release edit v1.0.0-beta.1 --repo pandemicsyn/neonink \
@@ -205,39 +210,49 @@ every trace sampled. Production samples 10% of traces.
 
 ## Sparkle updates
 
-Before building a beta, add its highlights to [release notes](docs/releases.md)
-under a heading such as `## 1.0 beta 2`. Keep each entry focused on what the
+Before building a release, add its highlights to [release notes](docs/releases.md)
+under a heading such as `## 1.0 beta 2` or `## 1.0`. Keep each entry focused on what the
 reader can do. Check the version and highlights in the generated feed before
 publishing. Changes to the signed feed require a new signature.
 
-Only Developer ID betas enable Sparkle. While running, they schedule automatic
+Only Developer ID builds enable Sparkle. Stable installs receive only untagged
+stable offers. Betas also accept the `beta` channel. Installing stable ends
+beta enrollment. While running, signed betas schedule automatic
 checks at randomized intervals of 60–90 minutes. Sleep and time spent offline
 can delay discovery. Betas 1 and 2 retain their six-hour schedule until upgraded.
-All signed betas expose
+All Developer ID builds expose
 **Neon Ink → Check for Updates…**. Installation requires confirmation. Local
 DMGs and SwiftPM launches never check. Use a full Git checkout because the
-commit count is the build number. Each new beta needs a higher count.
+build number is twice the commit count for betas and one more for stable.
+A final beta and stable can share a commit. Use a higher count for the next beta.
+Start with the latest deployed signed feed in the checkout. Drafting and staging
+both require a build higher than every offer in that architecture’s feed.
 
 Run `swift build` first to install the pinned Sparkle tools. The draft command
-checks the public key, signs the final stapled DMG and a single-entry beta
+checks the public key, signs the final stapled DMG and the architecture’s
 appcast, verifies both signatures and uploads the XML alongside the DMG.
 Keep the release directory until the feed is deployed.
 
-After the GitHub prerelease is public, use an up-to-date checkout with the
+After the GitHub release is public, use an up-to-date checkout with the
 Astro site and the same local artifacts. Run on the same architecture as the build.
 
 ```sh
 ./script/release_macos.py 1.0.0-beta.1 --stage-feed
 ```
 
-This verifies both signatures, the prerelease status, the checksum and all four
+This verifies both signatures, the channel and GitHub prerelease status, the checksum and all four
 GitHub asset URLs, lengths and SHA-256 digests. It stages the XML in the site
-directory. On Apple silicon it also updates the three download routes in
-`site/public/_redirects`. Review and commit those files together, then deploy
+directory. A stable release replaces all older offers. A later beta carries
+the stable item forward and leaves the three Apple silicon download routes in
+`site/public/_redirects` unchanged. Until the first stable release those routes
+follow betas. If the stable offer changes after drafting, rebuild against the
+current feed with a new version. Review and commit those files together, then deploy
 the site normally.
 The assets-only Worker serves `https://neonink.app/updates/appcast-arm64.xml`
 (or `appcast-x86_64.xml` for Intel). GitHub Releases serves the DMG.
-Keep the XML byte-for-byte intact, including during site rollbacks. Verify after deployment:
+Keep the XML byte-for-byte intact, including during site rollbacks. Verify after deployment.
+For a beta after stable, compare the feed with the beta artifact and all three
+downloads with the current stable artifacts, adjusting the directory and DMG name.
 
 ```sh
 arch=$(uname -m)

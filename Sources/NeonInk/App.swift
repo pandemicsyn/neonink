@@ -31,7 +31,9 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
         onAvailableUpdateChange?(reminder)
     }
 
-    func allowedChannels(for updater: SPUUpdater) -> Set<String> { ["beta"] }
+    func allowedChannels(for updater: SPUUpdater) -> Set<String> {
+        BetaUpdateSchedulePolicy.allowedChannels(infoDictionary: Bundle.main.infoDictionary ?? [:])
+    }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: any Error) {
         setAvailableUpdate(nil)

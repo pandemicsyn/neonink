@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a local Neon Ink beta, notarize a test installer or stage a GitHub draft."""
+"""Build a local Neon Ink installer, notarize a test installer or stage a GitHub draft."""
 import argparse
 from contextlib import ExitStack
 import hashlib
@@ -91,7 +91,7 @@ def check_source(commit, tag=None):
         return
     run("gh", "api", "--silent", f"repos/{REPO}/commits/{commit}")
     if read("git", "ls-remote", "--tags", f"https://github.com/{REPO}.git", f"refs/tags/{tag}"):
-        raise SystemExit(f"{tag} already exists. Increment the beta number.")
+        raise SystemExit(f"{tag} already exists. Choose a new version.")
 
 
 def sentry_settings(identity):
@@ -112,6 +112,11 @@ def write_dsym(output):
     dsym = output / "NeonInk.dSYM"
     run("dsymutil", binary_dir / "NeonInk", "-o", dsym)
     return dsym
+
+
+def build_number(version, count):
+    # Reserve the next number for a stable release from the same commit.
+    return str(2 * int(count) + (appcast.release_channel(version) is None))
 
 
 def base_info(version, build, commit):
@@ -235,7 +240,8 @@ def stage_app(stage, version, commit, identity, binary_dir):
             notice = checkout / notice_name
             if notice.is_file():
                 shutil.copy2(notice, licenses / f"{package}-{suffix}")
-    info = base_info(version, read("git", "rev-list", "--count", "HEAD"), commit)
+    build = build_number(version, read("git", "rev-list", "--count", "HEAD"))
+    info = base_info(version, build, commit)
     info.update(sentry_settings(identity))
     if identity != "-":
         info.update(appcast.settings(platform.machine()))
@@ -381,14 +387,16 @@ def verify_installer(dmg, dsym, version, build, commit, identity="-"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("version", help="e.g. 1.0.0-beta.1")
+    parser.add_argument("version", help="e.g. 1.0.0 or 1.0.0-beta.1")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--stage-feed", action="store_true", help="copy a published beta feed into site/public")
+    mode.add_argument("--stage-feed", action="store_true", help="copy a published feed into site/public")
     mode.add_argument("--notarize", action="store_true", help="submit to Apple and keep the verified installer locally")
-    mode.add_argument("--draft", action="store_true", help="submit to Apple and upload a GitHub prerelease draft")
+    mode.add_argument("--draft", action="store_true", help="submit to Apple and upload a GitHub release draft")
     args = parser.parse_args()
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*", args.version):
-        parser.error("expected X.Y.Z-beta.N with N starting at 1")
+    try:
+        channel = appcast.release_channel(args.version)
+    except ValueError as error:
+        parser.error(str(error))
     os.chdir(ROOT)
     commit = read("git", "rev-parse", "HEAD")
     tag = "v" + args.version
@@ -457,7 +465,7 @@ def main():
             f"macOS {appcast.MINIMUM_MACOS} or later · {platform.machine()} · {commit}"
         )
         run("gh", "release", "create", tag, dmg, checksum, feed, samples, "--repo", REPO,
-            "--draft", "--prerelease", "--target", commit, "--title", f"Neon Ink {args.version}",
+            "--draft", *(["--prerelease"] if channel else []), "--target", commit, "--title", f"Neon Ink {args.version}",
             "--notes", github_notes)
 
 

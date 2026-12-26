@@ -67,13 +67,17 @@ enum BetaUpdateSchedulePolicy {
     static let scheduledCheckIntervalKey = "SUScheduledCheckInterval"
     static let managedIntervalKey = "NeonInkManagedScheduledCheckInterval"
 
+    static func allowedChannels(infoDictionary: [String: Any]) -> Set<String> {
+        isSignedBetaBuild(infoDictionary: infoDictionary) ? ["beta"] : []
+    }
+
     static func isSignedBetaBuild(infoDictionary: [String: Any]) -> Bool {
         guard let feedURL = infoDictionary["SUFeedURL"] as? String,
               !feedURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let version = infoDictionary["NeonInkVersion"] as? String else {
             return false
         }
-        return version.range(of: "-beta.", options: .caseInsensitive) != nil
+        return version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*/) != nil
     }
 
     static func nextInterval(

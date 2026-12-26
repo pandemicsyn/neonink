@@ -162,6 +162,24 @@ class ReleaseTests(unittest.TestCase):
             self.build("--draft")
         self.assertFalse(any(cmd[0] in ("hdiutil", "sentry") or cmd[:2] == ("gh", "release") for cmd in self.commands))
 
+    def test_stable_draft_and_build_order(self):
+        (self.root / "docs/releases.md").write_text("## 1.0\nStable highlights.\n")
+        with patch("sys.argv", ["release_macos.py", "1.0.0", "--draft"]):
+            release.main()
+        upload = self.commands[-1]
+        self.assertEqual(upload[:4], ("gh", "release", "create", "v1.0.0"))
+        self.assertIn("--draft", upload)
+        self.assertNotIn("--prerelease", upload)
+        self.assertIn("Stable highlights.", upload[-1])
+        beta = int(release.build_number("1.0.0-beta.9", "711"))
+        stable = int(release.build_number("1.0.0", "711"))
+        self.assertGreater(beta, 711)
+        self.assertGreater(stable, beta)
+        self.assertGreater(int(release.build_number("1.1.0-beta.1", "712")), stable)
+        for invalid in ("1.0", "1.0.0-rc.1", "1.0.0-beta.0", "1.0.0-beta.1extra"):
+            with self.assertRaises(ValueError):
+                release.appcast.release_channel(invalid)
+
     def test_draft_targets_commit_after_ticket_validation(self):
         self.build("--draft")
         self.assertEqual(self.sentry_status.call_args.args[0], ["sentry", "auth", "status"])
@@ -587,7 +605,7 @@ class BuildAppPackagingTests(unittest.TestCase):
     def test_build_app_embeds_mcp_and_sentry_in_signed_release(self):
         with patch.dict(os.environ, {"SENTRY_DSN": "https://key@example.invalid/1"}):
             number = release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "Developer ID Application: Test")
-        self.assertEqual(number, "42")
+        self.assertEqual(number, "84")
         app = self.stage / "Neon Ink.app"
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         self.assert_markdown_open_with(info)

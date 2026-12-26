@@ -117,6 +117,8 @@ class FeedTests(unittest.TestCase):
             docs.mkdir(parents=True)
             (docs / "releases.md").write_text(
                 "# Release notes\n\n"
+                "## 1.0\n\nStable notes.\n\n"
+                "## 1.1 beta 1\n\nNext beta.\n\n"
                 "## 1.0 beta 2\n\n"
                 "Newer beta notes.\n\n"
                 "## 1.0 beta 1\n\n"
@@ -179,3 +181,45 @@ class FeedTests(unittest.TestCase):
             feed.write_bytes(feed.read_bytes().replace(b"First beta summary.", b"Tampered notes."))
             with self.assertRaises(subprocess.CalledProcessError):
                 stage()
+
+            def draft(version, build, prerelease):
+                folder = Path(version)
+                folder.mkdir()
+                image = folder / f"NeonInk-{version}-arm64.dmg"
+                image.write_bytes(b"test image")
+                xml = appcast.create(image, version, build, "arm64")
+                digest = hashlib.sha256(image.read_bytes()).hexdigest()
+                image.with_suffix(".dmg.sha256").write_text(f"{digest}  {image.name}\n")
+                (folder / samples.name).write_bytes(b"samples")
+                prefix = f"https://github.com/{appcast.REPO}/releases/download/v{version}/"
+                assets = [dict(browser_download_url=prefix + path.name, size=path.stat().st_size,
+                               digest="sha256:" + hashlib.sha256(path.read_bytes()).hexdigest())
+                          for path in folder.iterdir()]
+                return xml, dict(draft=False, prerelease=prerelease, assets=assets)
+
+            def publish(xml, release):
+                with patch.object(subprocess, "check_output", return_value=json.dumps(release)):
+                    appcast.stage(xml.parent, xml.parent.name, "arm64")
+
+            stale = draft("1.0.0-beta.2", "44", True)
+            stable, release = draft("1.0.0", "43", False)
+            stable_item = ET.parse(stable).find("channel/item")
+            self.assertIsNone(stable_item.find(appcast.SU + "channel"))
+            self.assertEqual(stable_item.findtext("description"), "Stable notes.")
+            with patch.dict(release, prerelease=True), self.assertRaisesRegex(SystemExit, "prerelease"):
+                publish(stable, release)
+            publish(stable, release)
+            stable_links = redirects.read_bytes()
+            self.assertEqual(stable_links.count(b"/v1.0.0/"), 3)
+            with self.assertRaisesRegex(SystemExit, "stable offer"):
+                publish(*stale)
+            with self.assertRaisesRegex(SystemExit, "newer"):
+                appcast.create(dmg, "1.0.0-beta.1", "42", "arm64")
+            beta, release = draft("1.1.0-beta.1", "44", True)
+            publish(beta, release)
+            self.assertEqual(redirects.read_bytes(), stable_links)
+            staged = public / "updates" / beta.name
+            self.assertEqual(staged.read_bytes(), beta.read_bytes())
+            newest, retained = ET.parse(staged).findall("channel/item")
+            self.assertEqual(newest.findtext(appcast.SU + "channel"), "beta")
+            self.assertEqual(ET.tostring(retained), ET.tostring(stable_item))
