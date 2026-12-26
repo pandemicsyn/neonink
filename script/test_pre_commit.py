@@ -334,8 +334,8 @@ class PreCommitGitIntegrationTests(unittest.TestCase):
             verify.write_text('#!/bin/sh\ntest -z "$NEONINK_VERIFY_COMMIT" || exit 9\necho run >> .git/runs\n')
             verify.chmod(0o755)
             git("add", "script")
-            first = hook()
-            self.assertEqual(first.returncode, 0, first.stderr)
+            git("-c", "core.hooksPath=script", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                "commit", "--no-gpg-sign", "-m", "verify staged tree")
             self.assertEqual(log.read_text(), "run\n")
             extra = repo / "New.swift"
             extra.write_text("new")
@@ -346,10 +346,18 @@ class PreCommitGitIntegrationTests(unittest.TestCase):
             self.assertEqual(log.read_text(), "run\n")
             verify.write_text("#!/bin/sh\nexit 7\n")
             git("add", ".")
-            self.assertEqual(hook().returncode, 7)
+            for value in ("1", " true ", "YES"):
+                env["NEONINK_VERIFY_COMMIT"] = value
+                self.assertEqual(hook().returncode, 7)
             verify.write_text("#!/bin/sh\necho changed > New.swift\n")
             git("add", ".")
             self.assertNotEqual(hook().returncode, 0)
+
+            verify.write_text("#!/bin/sh\necho restaged > New.swift\ngit add New.swift\n")
+            git("add", ".")
+            changed = hook()
+            self.assertNotEqual(changed.returncode, 0)
+            self.assertIn("the index changed", changed.stderr)
 
     def test_real_git_hook_flow_with_partial_and_unstaged_edits(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

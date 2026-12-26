@@ -25,7 +25,7 @@ SCRIPT_TEST_PREFIXES = ("script/", ".githooks/", "installer/")
 SPARKLE_SIGN_UPDATE = Path(".build/artifacts/sparkle/Sparkle/bin/sign_update")
 SCRIPT_TEST_CMD = ("python3", "-B", "-m", "unittest", "discover", "-s", "script")
 PORTABILITY_TEST_CMD = ("python3", "-B", "-m", "unittest", "script/test_portability.py")
-SKIP_VALUES = frozenset({"1", "true", "yes"})
+TRUE_VALUES = frozenset({"1", "true", "yes"})
 # Git sets these inside hooks; strip them for child build/test subprocesses so
 # tests that run `git` in temporary repositories stay isolated from this commit.
 GIT_HOOK_ENV_VARS = frozenset(
@@ -259,13 +259,13 @@ def main(argv: list[str] | None = None, root: Path = ROOT, platform: str | None 
     args = parser.parse_args(argv)
     plat = sys.platform if platform is None else platform
 
-    if os.environ.get("NEONINK_VERIFY_COMMIT") == "1":
+    if os.environ.get("NEONINK_VERIFY_COMMIT", "").strip().lower() in TRUE_VALUES:
         if args.dry_run:
             print("plan: run script/verify once with a fully staged tree")
             return 0
         return verify_commit(root)
 
-    if os.environ.get("NEONINK_SKIP_PRE_COMMIT", "").strip().lower() in SKIP_VALUES:
+    if os.environ.get("NEONINK_SKIP_PRE_COMMIT", "").strip().lower() in TRUE_VALUES:
         print("pre-commit: skipped (NEONINK_SKIP_PRE_COMMIT is set)", flush=True)
         return 0
 
