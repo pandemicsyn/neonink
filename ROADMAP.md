@@ -6,7 +6,9 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 
 [1.0 beta 8](docs/releases.md) added [research and source collection](#8-research-and-save-sources). Save a web page as Markdown, search from a passage with Exa and cite a source in your note. Neon Ink also remembers your reading mode when you reopen the same note.
 
-**[1.0 beta 9](docs/releases.md) saves Markdown as you type.** Press **⌘N** to create a file in the selected folder. Name it and start writing in Live Preview. You can also cite a whole single-line bullet and see feedback beside the source you chose.
+[1.0 beta 9](docs/releases.md) added automatic saving in Live Preview and Source. Press **⌘N** to create a file in the selected folder. You can also cite a whole single-line bullet and see feedback beside the source you chose.
+
+**[1.0 beta 10](docs/releases.md) opens large libraries faster.** The outline follows your reading position, and Neon Ink can finish an interrupted rename. Use the [command line](docs/mcp.md#use-the-command-line) to search shared notes, read comments and preview edits from Terminal.
 
 ## 1. Read across existing libraries
 
