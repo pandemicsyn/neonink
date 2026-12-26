@@ -47,7 +47,7 @@ Click the bookmark in the toolbar to [save a web page as Markdown](docs/features
 
 With your own Exa key, [search from a passage and cite a source](docs/features.md#find-sources-for-a-passage). You choose which libraries can use Exa and whether [agents can spend credits](docs/mcp.md#on-demand-web-research).
 
-![An Iceland field note beside sample search results for “Why do auroras glow green?” with options to read, cite or collect each source](https://raw.githubusercontent.com/pandemicsyn/neonink/pr-assets/m8/research-demo.png)
+![“Why do auroras glow green” selected in an Iceland field note beside Exa results from the Canadian Space Agency, Natural History Museum and NASA](https://raw.githubusercontent.com/pandemicsyn/neonink/pr-assets/m8/research-live.png)
 
 ## Project reference
 
