@@ -14,14 +14,14 @@ struct ReviewInboxActions {
     let rescan: (UUID) async -> Void
     let banner: (String, StatusBanner.Kind) -> Void
 
-    func apply(_ decision: Decision, id: DocumentID, revision: String, title: String) async {
+    func apply(_ decision: Decision, id: DocumentID, target: ReviewInboxTarget, title: String) async {
         do {
             let result: ReviewActionResult
             switch decision {
             case .review:
-                result = try await store.markReviewed(documentID: id, expectedRevision: revision)
+                result = try await store.markReviewed(documentID: id, expected: target)
             case .reopen:
-                result = try await store.markUnreviewed(documentID: id, expectedRevision: revision)
+                result = try await store.markUnreviewed(documentID: id, expected: target)
             }
             await refresh()
             switch result {
@@ -29,7 +29,7 @@ struct ReviewInboxActions {
                 record(result)
             case .rejected(.staleRevision):
                 let verb = decision == .review ? "marked reviewed" : "returned to Needs Review"
-                banner("“\(title)” changed on disk before it could be \(verb).", .warning)
+                banner("“\(title)” changed before it could be \(verb).", .warning)
                 await rescan(id.libraryID)
             case .rejected(.documentUnavailable):
                 banner("“\(title)” is currently unavailable.", .warning)
@@ -51,7 +51,7 @@ struct ReviewInboxActions {
         let (appliedCount, staleCount) = await store.reviewPending(entries)
         await refresh()
         if staleCount > 0 {
-            banner("Marked \(appliedCount) reviewed. \(staleCount) changed on disk and stayed in Needs Review.", .info)
+            banner("Marked \(appliedCount) reviewed. \(staleCount) skipped because the file or submission changed.", .info)
         }
     }
 }

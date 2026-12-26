@@ -125,7 +125,8 @@ enum DocumentReviewFormatting {
         switch rejection {
         case .unknownDocument:
             return "This document is not yet tracked in the review store."
-        case .staleRevision(_, _, let currentRevision):
+        case .staleRevision(_, let expected, let currentRevision):
+            if expected == currentRevision { return "This Inbox item changed. Check the latest submission and try again." }
             return "The document changed on disk (now \(ReviewInboxPresentationAdapter.shortRevisionLabel(currentRevision))). Wait for reload and try again."
         case .documentUnavailable(_, let presence):
             return presenceMessage(presence)

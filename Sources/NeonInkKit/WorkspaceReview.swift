@@ -6,7 +6,7 @@ public extension ReviewInboxStore {
         var applied = 0
         var stale = 0
         for entry in entries where entry.needsReview {
-            guard let result = try? await markReviewed(documentID: entry.documentID, expectedRevision: entry.revisionState.currentRevisionID) else { continue }
+            guard let result = try? await markReviewed(documentID: entry.documentID, expected: entry.target) else { continue }
             if result.isApplied {
                 applied += 1
             } else if case .staleRevision = result.rejection {

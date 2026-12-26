@@ -207,6 +207,8 @@ Your **Inbox** is dedicated to agent submissions, covering both Markdown and HTM
 
 Agents replace entire HTML files under the same root checks and revision safeguards as Markdown edits. Submissions and optional self-reported submission metadata persist durably in local app storage outside user documents and outside `search.sqlite` so the app can pick them up after launch. Neon Ink treats those fields as unverified context and never launches external applications or executes shell commands from them. **Inbox** keeps one pending entry per document. A follow-up `request_review` call can add submission details to an existing entry without creating a duplicate. If a person later edits a pending submission, the entry stays in **Inbox** marked **Modified since submission**. Edits from any source across libraries appear in **Recently Changed**, sorted by file modification time. Opening a file marks it read, an explicit Inbox action marks that submission reviewed, and human revision approval remains separate. A replacement never inherits review or approval from its predecessor.
 
+Review, Reopen, Undo and bulk review carry the displayed file revision, file generation and submission generation. The Inbox store checks all three before each decision. This protects a new submission even if the file returned to earlier bytes or the agent submitted an existing personal edit. Adding details to the same submission keeps its generation.
+
 HTML files open in an isolated preview. The reader’s JavaScript setting applies regardless of who submitted the file or whether a reviewer approved it. Feedback stays outside the file so an agent can replace it without losing comments.
 
 ## HTML isolation

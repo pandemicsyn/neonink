@@ -359,93 +359,6 @@ final class M2PresentationTests: XCTestCase {
 
     // MARK: - Review Inbox Presentation
 
-    func testReviewInboxRevisionStateComputedPropertiesAndRevisionScopedRowID() {
-        let libA = UUID()
-        let docID = DocumentID(libraryID: libA, relativePath: "plans/migration.md")
-        let t1 = Date(timeIntervalSince1970: 1_700_000_100)
-        let t2 = Date(timeIntervalSince1970: 1_700_000_200)
-
-        // 1. New revision rev-1 starts unread and needs review
-        let rev1Initial = ReviewInboxRevisionState(currentRevisionID: "rev-1")
-        XCTAssertEqual(rev1Initial.readState, .unread)
-        XCTAssertEqual(rev1Initial.reviewState, .needsReview)
-        XCTAssertTrue(rev1Initial.isUnreadPendingReview)
-        XCTAssertFalse(rev1Initial.isReadPendingReview)
-        XCTAssertFalse(rev1Initial.hasUpdatedSinceLastRead)
-
-        // 2. Read but still awaiting explicit review
-        let rev1Read = ReviewInboxRevisionState(
-            currentRevisionID: "rev-1",
-            lastReadRevisionID: "rev-1",
-            lastReadAt: t1
-        )
-        XCTAssertEqual(rev1Read.readState, .read)
-        XCTAssertEqual(rev1Read.reviewState, .needsReview)
-        XCTAssertFalse(rev1Read.isUnread)
-        XCTAssertTrue(rev1Read.isReadPendingReview)
-        XCTAssertEqual(rev1Read.lastReadAt, t1)
-        XCTAssertNil(rev1Read.lastReviewedAt)
-
-        // 3. Explicitly reviewed while keeping reading history
-        let rev1Reviewed = ReviewInboxRevisionState(
-            currentRevisionID: "rev-1",
-            lastReadRevisionID: "rev-1",
-            lastReviewedRevisionID: "rev-1",
-            lastReadAt: t1,
-            lastReviewedAt: t2
-        )
-        XCTAssertEqual(rev1Reviewed.readState, .read)
-        XCTAssertEqual(rev1Reviewed.reviewState, .reviewed)
-        XCTAssertFalse(rev1Reviewed.needsReview)
-        XCTAssertEqual(rev1Reviewed.lastReadAt, t1)
-        XCTAssertEqual(rev1Reviewed.lastReviewedAt, t2)
-
-        // 4. Later revision rev-2 arrives -> unread AND needs review with prior read history preserved
-        let rev2Arrived = ReviewInboxRevisionState(
-            currentRevisionID: "rev-2",
-            lastReadRevisionID: "rev-1",
-            lastReviewedRevisionID: "rev-1",
-            lastReadAt: t1,
-            lastReviewedAt: t2
-        )
-        XCTAssertEqual(rev2Arrived.currentRevisionID, "rev-2")
-        XCTAssertEqual(rev2Arrived.readState, .unread)
-        XCTAssertEqual(rev2Arrived.reviewState, .needsReview)
-        XCTAssertTrue(rev2Arrived.isUnreadPendingReview)
-        XCTAssertFalse(rev2Arrived.isReadPendingReview)
-        XCTAssertTrue(rev2Arrived.hasUpdatedSinceLastRead)
-        XCTAssertEqual(rev2Arrived.lastReadRevisionID, "rev-1")
-        XCTAssertEqual(rev2Arrived.lastReviewedRevisionID, "rev-1")
-
-        // Row items for distinct revisions produce distinct revision-scoped identities
-        let rowRev1 = ReviewInboxRowItem(
-            documentID: docID,
-            title: "Migration Plan",
-            libraryName: "Project",
-            revisionState: rev1Reviewed,
-            revisionLabel: "rev-1"
-        )
-        let rowRev2 = ReviewInboxRowItem(
-            documentID: docID,
-            title: "Migration Plan",
-            libraryName: "Project",
-            revisionState: rev2Arrived,
-            revisionLabel: "rev-2"
-        )
-        XCTAssertNotEqual(rowRev1.id, rowRev2.id)
-        XCTAssertTrue(rowRev2.isUnread)
-        XCTAssertTrue(rowRev2.needsReview)
-
-        // 5. Unopened reviewed revision preserves unread state
-        let unopenedReviewed = ReviewInboxRevisionState(
-            currentRevisionID: "rev-1",
-            lastReviewedRevisionID: "rev-1",
-            lastReviewedAt: t2
-        )
-        XCTAssertEqual(unopenedReviewed.readState, .unread)
-        XCTAssertEqual(unopenedReviewed.reviewState, .reviewed)
-    }
-
     func testReviewInboxIndependentFilteringCountsScopedBulkActionsAndEmptyStates() {
         XCTAssertEqual(ReviewInboxPresentationFilter.defaultFilter, .needsReview)
 
@@ -456,7 +369,7 @@ final class M2PresentationTests: XCTestCase {
             documentID: DocumentID(libraryID: libA, relativePath: "plans/migration.md"),
             title: "Migration Plan",
             libraryName: "Project",
-            revisionID: "rev-1",
+            target: .init(revision: "rev-1", revisionGeneration: 1, submittedGeneration: 1),
             readState: .unread,
             reviewState: .needsReview,
             changeKind: .added,
@@ -467,7 +380,7 @@ final class M2PresentationTests: XCTestCase {
             documentID: DocumentID(libraryID: libA, relativePath: "reports/bench.html"),
             title: "Benchmark Report",
             libraryName: "Project",
-            revisionID: "rev-2",
+            target: .init(revision: "rev-2", revisionGeneration: 1, submittedGeneration: 1),
             readState: .read,
             reviewState: .needsReview,
             changeKind: .modified,
@@ -478,7 +391,7 @@ final class M2PresentationTests: XCTestCase {
             documentID: DocumentID(libraryID: libB, relativePath: "plans/migration.md"),
             title: "Migration Plan",
             libraryName: "Personal",
-            revisionID: "rev-4",
+            target: .init(revision: "rev-4", revisionGeneration: 1, submittedGeneration: 1),
             readState: .read,
             reviewState: .reviewed,
             changeKind: .modified,
@@ -488,7 +401,7 @@ final class M2PresentationTests: XCTestCase {
             documentID: DocumentID(libraryID: libB, relativePath: "notes/changelog.md"),
             title: "Changelog",
             libraryName: "Personal",
-            revisionID: "rev-3",
+            target: .init(revision: "rev-3", revisionGeneration: 1, submittedGeneration: 1),
             readState: .unread,
             reviewState: .reviewed,
             changeKind: .modified,
@@ -498,7 +411,7 @@ final class M2PresentationTests: XCTestCase {
             documentID: DocumentID(libraryID: libB, relativePath: "old/draft.md"),
             title: "Old Draft",
             libraryName: "Personal",
-            revisionID: "rev-del",
+            target: .init(revision: "rev-del", revisionGeneration: 1, submittedGeneration: 1),
             readState: .unread,
             reviewState: .needsReview,
             changeKind: .deleted
@@ -677,22 +590,14 @@ final class M2PresentationTests: XCTestCase {
         let libID = UUID()
         let docID = DocumentID(libraryID: libID, relativePath: "plans/rollout.md")
         let t1 = Date(timeIntervalSince1970: 1_765_000_100)
-        let t2 = Date(timeIntervalSince1970: 1_765_000_200)
-
-        // Opened & reviewed at rev-1, then personally edited on disk to rev-2:
-        // currentRevisionID != lastReadRevisionID (hasUpdatedSinceLastRead == true),
-        // status stays reviewed (lastReviewedRevisionID == currentRevisionID), modified flag true.
         let reviewedThenEdited = ReviewInboxRowItem(
             documentID: docID,
             title: "Rollout Plan",
             libraryName: "Platform",
-            revisionState: ReviewInboxRevisionState(
-                currentRevisionID: "rev-2",
-                lastReadRevisionID: "rev-1",
-                lastReviewedRevisionID: "rev-2",
-                lastReadAt: t1,
-                lastReviewedAt: t2
-            ),
+            target: .init(revision: "rev-2", revisionGeneration: 2, submittedGeneration: 1),
+            readState: .unread,
+            reviewState: .reviewed,
+            hasChangesSinceLastRead: true,
             isModifiedSinceSubmission: true,
             submittedAt: t1,
             submittedRevision: "rev-1"
@@ -741,7 +646,7 @@ final class M2PresentationTests: XCTestCase {
             documentID: DocumentID(libraryID: libID, relativePath: "plans/draft.md"),
             title: "Draft Plan",
             libraryName: "Platform",
-            revisionID: "rev-2",
+            target: .init(revision: "rev-2", revisionGeneration: 1, submittedGeneration: 1),
             readState: .unread,
             reviewState: .reviewed,
             isModifiedSinceSubmission: true
@@ -754,7 +659,7 @@ final class M2PresentationTests: XCTestCase {
             documentID: DocumentID(libraryID: libID, relativePath: "notes/summary.md"),
             title: "Summary",
             libraryName: "Platform",
-            revisionID: "rev-1",
+            target: .init(revision: "rev-1", revisionGeneration: 1, submittedGeneration: 1),
             readState: .unread,
             reviewState: .reviewed,
             isModifiedSinceSubmission: false
@@ -773,7 +678,7 @@ final class M2PresentationTests: XCTestCase {
             documentID: docID,
             title: "Document Title",
             libraryName: "Architecture",
-            revisionID: "rev-1",
+            target: .init(revision: "rev-1", revisionGeneration: 1, submittedGeneration: 1),
             readState: .unread,
             reviewState: .needsReview,
             documentTitle: "  \u{202E}Doc\tTitle\u{0007}  ",
@@ -792,7 +697,7 @@ final class M2PresentationTests: XCTestCase {
             documentID: docID,
             title: "   \n\t\u{202E}   ",
             libraryName: "Architecture",
-            revisionID: "rev-1",
+            target: .init(revision: "rev-1", revisionGeneration: 1, submittedGeneration: 1),
             readState: .unread,
             reviewState: .needsReview,
             documentTitle: "   \u{0000}\u{202E}   ",
@@ -819,7 +724,7 @@ final class M2PresentationTests: XCTestCase {
             documentID: docID,
             title: docTitle160,
             libraryName: "Architecture",
-            revisionID: "rev-max",
+            target: .init(revision: "rev-max", revisionGeneration: 1, submittedGeneration: 1),
             readState: .unread,
             reviewState: .needsReview,
             documentTitle: docTitle160,
@@ -848,7 +753,7 @@ final class M2PresentationTests: XCTestCase {
             documentID: docID,
             title: "Fallback",
             libraryName: "Architecture",
-            revisionID: "rev-bounded",
+            target: .init(revision: "rev-bounded", revisionGeneration: 1, submittedGeneration: 1),
             readState: .unread,
             reviewState: .needsReview,
             submittedTitle: overTitle,
@@ -1028,7 +933,7 @@ final class M2PresentationTests: XCTestCase {
             documentID: docID,
             title: "Migration Plan",
             libraryName: "Architecture",
-            revisionID: "rev-1",
+            target: .init(revision: "rev-1", revisionGeneration: 1, submittedGeneration: 1),
             readState: .unread,
             reviewState: .needsReview,
             detectedAt: earlierDiskDate,

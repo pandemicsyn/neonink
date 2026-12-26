@@ -581,10 +581,20 @@ public actor ReviewInboxStore {
         return .applied(record.toPublicState())
     }
 
-    /// Explicitly marks `expectedRevision` as reviewed for `documentID`. Does not alter read state.
+    private func reviewTarget(_ id: DocumentID, expected: ReviewInboxTarget) -> RevisionTarget {
+        let target = revisionTarget(id, expectedRevision: expected.revision)
+        guard case .present(let record) = target else { return target }
+        guard record.revisionGeneration == expected.revisionGeneration,
+              record.submittedGeneration == expected.submittedGeneration else {
+            return .rejected(.staleRevision(documentID: id, expectedRevision: expected.revision, currentRevision: record.currentRevision))
+        }
+        return target
+    }
+
+    /// Explicitly marks `expected.revision` as reviewed for `documentID`. Does not alter read state.
     ///
     /// When the document has a tracked agent submission that was later modified locally on disk
-    /// (`isModifiedSinceSubmission == true`), `expectedRevision` still guards against concurrent disk
+    /// (`isModifiedSinceSubmission == true`), `expected.revision` still guards against concurrent disk
     /// changes, while review is recorded against the *submitted* revision/generation rather than the
     /// newer on-disk bytes. That clears the submission from Needs Review (`status == .reviewed`,
     /// `isPendingInInbox == false`) without approving or implying a review of the newer bytes
@@ -592,14 +602,14 @@ public actor ReviewInboxStore {
     /// recorded at a newer generation.
     public func markReviewed(
         documentID: DocumentID,
-        expectedRevision: String,
+        expected: ReviewInboxTarget,
         at date: Date = Date()
     ) throws -> ReviewActionResult {
         var nextState = state
         let libKey = nextState.libraryKey(for: documentID.libraryID)
 
         var record: PersistedDocumentRecord
-        switch revisionTarget(documentID, expectedRevision: expectedRevision) {
+        switch reviewTarget(documentID, expected: expected) {
         case .present(let current): record = current
         case .rejected(let reason): return .rejected(reason)
         }
@@ -623,9 +633,9 @@ public actor ReviewInboxStore {
             let hasNewerReview = record.lastReviewedRevision != nil
                 && (record.lastReviewedGeneration.map { $0 > record.revisionGeneration } ?? false)
             didRecordNewReview = !record.isCurrentRevisionReviewed && !hasNewerReview
-            recordedRevision = expectedRevision
+            recordedRevision = expected.revision
             if !hasNewerReview {
-                record.lastReviewedRevision = expectedRevision
+                record.lastReviewedRevision = expected.revision
                 record.lastReviewedGeneration = record.revisionGeneration
                 record.lastReviewedAt = date
             }
@@ -650,26 +660,26 @@ public actor ReviewInboxStore {
         return .applied(record.toPublicState())
     }
 
-    /// Clears reviewed status for `expectedRevision` (or the cleared submission when
+    /// Clears reviewed status for `expected.revision` (or the cleared submission when
     /// `isModifiedSinceSubmission == true`), returning a submitted document to Needs Review.
     public func markUnreviewed(
         documentID: DocumentID,
-        expectedRevision: String,
+        expected: ReviewInboxTarget,
         at date: Date = Date()
     ) throws -> ReviewActionResult {
         var nextState = state
         let libKey = nextState.libraryKey(for: documentID.libraryID)
 
         var record: PersistedDocumentRecord
-        switch revisionTarget(documentID, expectedRevision: expectedRevision) {
+        switch reviewTarget(documentID, expected: expected) {
         case .present(let current): record = current
         case .rejected(let reason): return .rejected(reason)
         }
 
         let wasReviewed = record.isCurrentRevisionReviewed || record.isSubmissionReviewed
         let unreviewedRevision = record.isCurrentRevisionReviewed
-            ? expectedRevision
-            : (record.submittedRevision ?? expectedRevision)
+            ? expected.revision
+            : (record.submittedRevision ?? expected.revision)
         if wasReviewed {
             record.lastReviewedRevision = nil
             record.lastReviewedGeneration = nil

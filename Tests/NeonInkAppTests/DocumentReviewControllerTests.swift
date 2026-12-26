@@ -494,7 +494,8 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
             .markInboxReviewed(
                 operationID: inboxReviewedOp,
                 documentID: docA1.documentID,
-                revision: docA1.version.currentRevision
+                revision: docA1.version.currentRevision,
+                submittedGeneration: docA1.version.submittedGeneration
             )
         )
         await controller.waitForPendingTasks()
@@ -534,6 +535,17 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
             docAReverted.version.approval.isInvalidated,
             "Reverting A -> B -> A must keep prior approval invalidated because revisionGeneration changed."
         )
+
+        // The inspector still shows the earlier submission when the agent submits the reverted file.
+        _ = try await reviewStore.applyReviewRequest(documentID: docID, expectedRevision: revA)
+        let staleReopen = UUID()
+        controller.send(.reopenInboxReview(
+            operationID: staleReopen, documentID: docAReverted.documentID,
+            revision: docAReverted.version.currentRevision, submittedGeneration: docAReverted.version.submittedGeneration
+        ))
+        await controller.waitForPendingTasks()
+        XCTAssertEqual(controller.state.operations.failure?.operationID, staleReopen)
+        XCTAssertEqual(controller.state.document?.version.inboxReviewStatus, .pendingReview)
 
         // Identical text in a pinned comparison doesn't restore approval for this generation.
         let baseline = try XCTUnwrap(docAReverted.version.baseline)

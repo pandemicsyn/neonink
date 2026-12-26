@@ -600,7 +600,7 @@ struct ReaderContainerView: View {
         colors: ThemePaletteColors
     ) -> some View {
         let isUnreadCurrent = (store.currentDocumentReviewState?.isCurrentRevisionRead == false)
-        let isPendingReview = (store.currentDocumentReviewState?.isPendingInInbox == true)
+        let reviewState = store.currentDocumentReviewState
 
         let message: String = {
             let lead = comparison.detectedWhileOpen
@@ -686,9 +686,10 @@ struct ReaderContainerView: View {
                 .accessibilityLabel("Mark current revision as read")
             }
 
-            if isPendingReview {
+            if let reviewState, reviewState.isPendingInInbox,
+               reviewState.id == comparison.documentID, reviewState.currentRevision == comparison.currentRevision {
                 Button {
-                    store.markCurrentDocumentReviewed()
+                    store.markCurrentDocumentReviewed(reviewState)
                 } label: {
                     Label("Mark Reviewed", systemImage: "checkmark.circle")
                         .font(.system(size: 11, weight: .medium))

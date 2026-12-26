@@ -228,7 +228,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             let v2Pending = await reviewStore.documentState(for: reportID)
             XCTAssertEqual(v2Pending?.status, .unread)
 
-            _ = try await reviewStore.markReviewed(documentID: reportID, expectedRevision: sha256(v2))
+            _ = try await reviewStore.markReviewed(documentID: reportID, expected: XCTUnwrap(v2Pending).inboxTarget)
             let v2Reviewed = await reviewStore.documentState(for: reportID)
             XCTAssertEqual(v2Reviewed?.status, .reviewed)
 
@@ -255,7 +255,8 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let snapWithManual = try await scanSnapshot(for: library)
         await restartedStore.applySuccessfulSnapshot(snapWithManual, reconciliation: nil, isInitialBaseline: false)
-        _ = try await restartedReviewStore.markReviewed(documentID: manualID, expectedRevision: sha256(reviewedDocText))
+        let manual = await restartedReviewStore.documentState(for: manualID)
+        _ = try await restartedReviewStore.markReviewed(documentID: manualID, expected: XCTUnwrap(manual).inboxTarget)
 
         XCTAssertTrue(try queueAfterRestart.submit(library: library, path: "manual.md", revision: sha256(reviewedDocText)))
         await restartedStore.drainMCPReviewQueue()

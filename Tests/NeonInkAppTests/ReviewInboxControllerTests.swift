@@ -52,21 +52,49 @@ final class ReviewInboxControllerTests: XCTestCase {
             _ = await inbox.refresh(libraries: { [library] }, offlineIDs: { [] })
         }, record: inbox.recordInboxDecision, rescan: { scans.append($0) }, banner: { message, _ in banners.append(message) })
 
-        await actions.apply(.review, id: id, revision: "first", title: "Plan")
+        await actions.refresh()
+        let target = try XCTUnwrap(inbox.entries.first).target
+        await actions.apply(.review, id: id, target: target, title: "Plan")
         let receipt = try XCTUnwrap(inbox.inboxReviewReceipt)
         XCTAssertTrue(receipt.isReviewed)
-        await actions.apply(.reopen, id: id, revision: "first", title: "Plan")
+        await actions.apply(.reopen, id: id, target: target, title: "Plan")
         XCTAssertNil(inbox.inboxReviewReceipt)
         XCTAssertNil(inbox.inboxDecisionAnnouncement(for: receipt))
         XCTAssertTrue(try XCTUnwrap(inbox.entries.first).needsReview)
         XCTAssertTrue(banners.isEmpty)
 
         try await scan("second", in: store)
-        await actions.apply(.review, id: id, revision: "first", title: "Plan")
+        await actions.apply(.review, id: id, target: target, title: "Plan")
         XCTAssertEqual(scans, [library.id])
         XCTAssertEqual(banners.count, 1)
         XCTAssertNil(inbox.inboxReviewReceipt)
         XCTAssertTrue(try XCTUnwrap(inbox.entries.first).needsReview)
+    }
+
+    func testUndoCannotReopenReplacementSubmittedOnUnchangedEditedBytes() async throws {
+        let store = try await makeStore()
+        let inbox = ReviewInboxController(store: store) { .init(inboxVisible: true) }
+        var warnings: [String] = []
+        let actions = ReviewInboxActions(store: store, refresh: { [library] in
+            _ = await inbox.refresh(libraries: { [library] }, offlineIDs: { [] })
+        }, record: inbox.recordInboxDecision, rescan: { _ in }, banner: { message, _ in warnings.append(message) })
+
+        try await scan("second", in: store)
+        await actions.refresh()
+        let edited = try XCTUnwrap(inbox.entries.first)
+        await actions.apply(.review, id: id, target: edited.target, title: edited.title)
+        let receipt = try XCTUnwrap(inbox.inboxReviewReceipt)
+        _ = try await store.applyReviewRequest(documentID: id, expectedRevision: "second")
+        await actions.reviewPending([edited])
+        let replacement = try XCTUnwrap(inbox.visibleInbox.first)
+        XCTAssertNil(inbox.inboxReviewReceipt)
+        XCTAssertNotEqual(receipt.target, replacement.target)
+        XCTAssertNotEqual(receipt.id, replacement.id)
+        _ = try await store.markReviewed(documentID: id, expected: replacement.target)
+        await actions.apply(.reopen, id: id, target: receipt.target, title: receipt.title)
+        XCTAssertTrue(try XCTUnwrap(inbox.entries.first).isReviewed)
+        XCTAssertNil(inbox.inboxReviewReceipt)
+        XCTAssertEqual(warnings.count, 2)
     }
 
     func testBulkReviewKeepsStaleSubmissionPending() async throws {
@@ -92,7 +120,7 @@ final class ReviewInboxControllerTests: XCTestCase {
         }, record: { _ in XCTFail() }, rescan: { _ in XCTFail() }, banner: { message, _ in banners.append(message) })
         await actions.reviewPending(selection)
         XCTAssertEqual(inbox.visibleInbox.map(\.documentID), [id])
-        XCTAssertEqual(banners, ["Marked 1 reviewed. 1 changed on disk and stayed in Needs Review."])
+        XCTAssertEqual(banners, ["Marked 1 reviewed. 1 skipped because the file or submission changed."])
     }
 
     func testReadRejectionRequiresCurrentLoadAndReplaysOnlyAfterMatchingScan() async throws {

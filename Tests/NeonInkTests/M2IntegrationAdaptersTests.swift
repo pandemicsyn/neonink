@@ -3,39 +3,40 @@ import NeonInkCore
 import XCTest
 
 final class M2IntegrationAdaptersTests: XCTestCase {
-    private struct StubDocumentSource: ReviewInboxDocumentSource {
-        var id: DocumentID
-        var title: String
-        var format: DocumentFormat
-        var presence: ReviewDocumentPresence = .present
-        var inboxReason: ReviewInboxReason? = .reviewRequested
-        var currentRevision: String
-        var revisionGeneration: UInt64 = 1
-        var lastReadRevision: String?
-        var lastReadAt: Date?
-        var lastReviewedRevision: String?
-        var lastReviewedAt: Date?
-        var lastReviewRequestedRevision: String?
-        var lastReviewRequestedAt: Date?
-        var firstSeenAt: Date
-        var lastChangedAt: Date?
-        var renamedFrom: DocumentID?
-        var isCurrentRevisionRead: Bool = false
-        var isCurrentRevisionReviewed: Bool = false
-        var isCurrentRevisionReviewRequested: Bool = true
-        var hasChangesSinceLastRead: Bool = false
-        var canDiffSinceLastRead: Bool = false
-        var status: ReviewRevisionStatus
-        var submissionMetadata: ReviewSubmissionMetadata?
-        var isModifiedSinceSubmission: Bool = false
-        var isAutomaticSubmission: Bool = false
+    private func document(
+        id: DocumentID, title: String, format: DocumentFormat,
+        presence: ReviewDocumentPresence = .present, inboxReason: ReviewInboxReason? = .reviewRequested,
+        currentRevision: String, revisionGeneration: UInt64 = 1,
+        lastReadRevision: String? = nil, lastReadAt: Date? = nil,
+        lastReviewedRevision: String? = nil, lastReviewedAt: Date? = nil,
+        lastReviewRequestedRevision: String? = nil, lastReviewRequestedAt: Date? = nil,
+        firstSeenAt: Date, lastChangedAt: Date? = nil, renamedFrom: DocumentID? = nil,
+        isCurrentRevisionRead: Bool = false, isCurrentRevisionReviewed: Bool = false,
+        isCurrentRevisionReviewRequested: Bool = true, status: ReviewRevisionStatus,
+        submissionMetadata: ReviewSubmissionMetadata? = nil,
+        isModifiedSinceSubmission: Bool = false, isAutomaticSubmission: Bool = false
+    ) -> ReviewDocumentState {
+        ReviewDocumentState(
+            id: id, title: title, format: format, fileSize: 0, modifiedAt: nil, filesystemIdentity: nil,
+            presence: presence, origin: .baseline, inboxReason: inboxReason, currentRevision: currentRevision,
+            previousRevision: nil, baselineRevision: nil, revisionGeneration: revisionGeneration,
+            lastReadRevision: lastReadRevision, lastReadAt: lastReadAt,
+            lastReviewedRevision: lastReviewedRevision, lastReviewedAt: lastReviewedAt,
+            lastReviewRequestedRevision: lastReviewRequestedRevision, lastReviewRequestedAt: lastReviewRequestedAt,
+            submittedGeneration: status == .baseline ? nil : (isModifiedSinceSubmission ? 1 : revisionGeneration),
+            firstSeenAt: firstSeenAt, lastSeenAt: firstSeenAt, lastChangedAt: lastChangedAt, renamedFrom: renamedFrom,
+            lastRenamedAt: nil, deletedAt: nil, excludedAt: nil, retainedReadSource: nil, retainedSourceUnavailableReason: nil,
+            isCurrentRevisionRead: isCurrentRevisionRead, isCurrentRevisionReviewed: isCurrentRevisionReviewed,
+            isCurrentRevisionReviewRequested: isCurrentRevisionReviewRequested, status: status, submissionMetadata: submissionMetadata,
+            isModifiedSinceSubmission: isModifiedSinceSubmission, isAutomaticSubmission: isAutomaticSubmission
+        )
     }
 
     func testAdapterExcludesBaselineAndNonPresentDocuments() {
         let libID = UUID()
         let baseDate = Date(timeIntervalSince1970: 1_765_000_000)
 
-        let baselineDoc = StubDocumentSource(
+        let baselineDoc = document(
             id: DocumentID(libraryID: libID, relativePath: "notes/local-only.md"),
             title: "Local Edit",
             format: .markdown,
@@ -47,7 +48,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
             isCurrentRevisionReviewRequested: false,
             status: .baseline
         )
-        let deletedSubmittedDoc = StubDocumentSource(
+        let deletedSubmittedDoc = document(
             id: DocumentID(libraryID: libID, relativePath: "plans/removed.md"),
             title: "Removed Plan",
             format: .markdown,
@@ -58,7 +59,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
             firstSeenAt: baseDate,
             status: .unread
         )
-        let activeSubmission = StubDocumentSource(
+        let activeSubmission = document(
             id: DocumentID(libraryID: libID, relativePath: "plans/migration.md"),
             title: "Migration Plan",
             format: .markdown,
@@ -71,7 +72,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         )
 
         let rows = ReviewInboxPresentationAdapter.makeRowItems(
-            fromSources: [baselineDoc, deletedSubmittedDoc, activeSubmission],
+            from: [baselineDoc, deletedSubmittedDoc, activeSubmission],
             libraryNamesByID: [libID: "Project"]
         )
 
@@ -91,7 +92,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         // Reviewed at rev-submitted, then locally edited on disk to rev-personal-edit.
         // Store keeps status == .reviewed and flags isModifiedSinceSubmission == true,
         // even though currentRevision != lastReviewedRevision and isCurrentRevisionReviewed == false.
-        let reviewedThenPersonallyEdited = StubDocumentSource(
+        let reviewedThenPersonallyEdited = document(
             id: DocumentID(libraryID: libID, relativePath: "plans/rollout.md"),
             title: "Rollout Plan",
             format: .markdown,
@@ -108,7 +109,6 @@ final class M2IntegrationAdaptersTests: XCTestCase {
             isCurrentRevisionRead: false,
             isCurrentRevisionReviewed: false,
             isCurrentRevisionReviewRequested: false,
-            hasChangesSinceLastRead: true,
             status: .reviewed,
             submissionMetadata: ReviewSubmissionMetadata(
                 title: "Rollout checklist",
@@ -120,7 +120,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         )
 
         let rows = ReviewInboxPresentationAdapter.makeRowItems(
-            fromSources: [reviewedThenPersonallyEdited],
+            from: [reviewedThenPersonallyEdited],
             libraryNamesByID: [libID: "Platform"]
         )
         XCTAssertEqual(rows.count, 1)
@@ -133,7 +133,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         XCTAssertEqual(row.submittedRevision, "rev-submitted")
         XCTAssertEqual(row.submittedAt, t1)
         XCTAssertEqual(row.activityTimestamp, t1, "Submission timestamp must be preferred over later local disk change.")
-        XCTAssertEqual(row.revisionState.currentRevisionID, "rev-personal-edit")
+        XCTAssertEqual(row.target.revision, "rev-personal-edit")
         XCTAssertEqual(row.readState, .unread)
 
         // Counts and filters treat this item strictly as reviewed, never reopened into Needs Review or Unread
@@ -152,7 +152,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         XCTAssertEqual(ReviewInboxPresentation.filteredEntries(rows, filter: .reviewed).map(\.id), [row.id])
 
         // Tooltip and VoiceOver never falsely claim the reviewed document was never opened
-        XCTAssertTrue(row.revisionState.hasUpdatedSinceLastRead)
+        XCTAssertTrue(row.hasChangesSinceLastRead)
         XCTAssertFalse(row.statusIndicatorHelpText.localizedCaseInsensitiveContains("without opening"))
         XCTAssertFalse(row.accessibleStatusDescription.localizedCaseInsensitiveContains("without opening"))
         XCTAssertTrue(row.accessibleStatusDescription.contains("previously read"))
@@ -240,7 +240,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
 
         let reviewResult = try await store.markReviewed(
             documentID: docID,
-            expectedRevision: "rev-sub-1",
+            expected: XCTUnwrap(readPendingRows.first).target,
             at: t0.addingTimeInterval(30)
         )
         XCTAssertTrue(reviewResult.isApplied)
@@ -289,7 +289,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         )
         XCTAssertTrue(editedRow.isReviewed)
         XCTAssertTrue(editedRow.isModifiedSinceSubmission)
-        XCTAssertTrue(editedRow.revisionState.hasUpdatedSinceLastRead)
+        XCTAssertTrue(editedRow.hasChangesSinceLastRead)
         XCTAssertFalse(editedRow.statusIndicatorHelpText.localizedCaseInsensitiveContains("without opening"))
         XCTAssertFalse(editedRow.accessibleStatusDescription.localizedCaseInsensitiveContains("without opening"))
         XCTAssertTrue(editedRow.accessibleStatusDescription.contains("previously read"))
@@ -356,7 +356,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
 
         // Content reverted back to "rev-A" at generation 2, so lastReadRevision == currentRevision
         // while isCurrentRevisionRead == false and status == .unread.
-        let revertedPending = StubDocumentSource(
+        let revertedPending = document(
             id: DocumentID(libraryID: libID, relativePath: "notes/spec.md"),
             title: "Spec",
             format: .markdown,
@@ -374,7 +374,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
             status: .unread
         )
 
-        let readPending = StubDocumentSource(
+        let readPending = document(
             id: DocumentID(libraryID: libID, relativePath: "reports/bench.html"),
             title: "Benchmark",
             format: .html,
@@ -389,7 +389,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
             status: .readPendingReview
         )
 
-        let unopenedReviewed = StubDocumentSource(
+        let unopenedReviewed = document(
             id: DocumentID(libraryID: libID, relativePath: "notes/changelog.md"),
             title: "Changelog",
             format: .markdown,
@@ -405,7 +405,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         )
 
         let rows = ReviewInboxPresentationAdapter.makeRowItems(
-            fromSources: [unopenedReviewed, readPending, revertedPending],
+            from: [unopenedReviewed, readPending, revertedPending],
             libraryNamesByID: [libID: "Engineering"]
         )
 
@@ -414,7 +414,8 @@ final class M2IntegrationAdaptersTests: XCTestCase {
 
         XCTAssertTrue(rows[0].isUnread)
         XCTAssertTrue(rows[0].needsReview)
-        XCTAssertTrue(rows[0].revisionState.hasUpdatedSinceLastRead)
+        XCTAssertEqual(rows[0].target, ReviewInboxTarget(revision: "rev-A", revisionGeneration: 2, submittedGeneration: 2))
+        XCTAssertTrue(rows[0].hasChangesSinceLastRead)
 
         XCTAssertTrue(rows[1].isRead)
         XCTAssertTrue(rows[1].isReadPendingReview)
@@ -434,7 +435,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         let claudeUUID = "550e8400-e29b-41d4-a716-446655440000"
 
         // Older disk mtime, newer explicit submission timestamp -> must sort first!
-        let codexDoc = StubDocumentSource(
+        let codexDoc = document(
             id: DocumentID(libraryID: libA, relativePath: "docs/README.md"),
             title: "Repository README",
             format: .markdown,
@@ -459,7 +460,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         )
 
         // Newer disk mtime, older submission timestamp -> must sort second!
-        let claudeDoc = StubDocumentSource(
+        let claudeDoc = document(
             id: DocumentID(libraryID: libB, relativePath: "guides/README.md"),
             title: "Guides README",
             format: .markdown,
@@ -484,7 +485,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         )
 
         // Minimal automatic submission with no metadata and an arbitrary unsafe URL
-        let minimalDoc = StubDocumentSource(
+        let minimalDoc = document(
             id: DocumentID(libraryID: libB, relativePath: "reports/latency.html"),
             title: "Latency Report",
             format: .html,
@@ -503,7 +504,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         )
 
         let rows = ReviewInboxPresentationAdapter.makeRowItems(
-            fromSources: [minimalDoc, claudeDoc, codexDoc],
+            from: [minimalDoc, claudeDoc, codexDoc],
             libraryNamesByID: [libA: "Core Repo", libB: "Docs Repo"]
         )
 
@@ -558,7 +559,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         let provider64 = String(repeating: "p", count: 64)
         let sessionID256 = String(repeating: "s", count: 256)
 
-        let fullLengthSource = StubDocumentSource(
+        let fullLengthSource = document(
             id: DocumentID(libraryID: libID, relativePath: "docs/full-lengths.md"),
             title: docTitle160,
             format: .markdown,
@@ -575,7 +576,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
             )
         )
 
-        let maliciousSessionSource = StubDocumentSource(
+        let maliciousSessionSource = document(
             id: DocumentID(libraryID: libID, relativePath: "docs/malicious.md"),
             title: "Malicious Session",
             format: .markdown,
@@ -597,7 +598,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         )
 
         let rows = ReviewInboxPresentationAdapter.makeRowItems(
-            fromSources: [maliciousSessionSource, fullLengthSource],
+            from: [maliciousSessionSource, fullLengthSource],
             libraryNamesByID: [libID: "Security"]
         )
         XCTAssertEqual(rows.count, 2)

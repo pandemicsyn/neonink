@@ -440,6 +440,60 @@ final class ReviewInboxStoreTests: XCTestCase {
 
     // MARK: - 3. Stale Actions Rejected Safely
 
+    func testReviewRequiresBothDisplayedGenerationsAndAllowsMetadataEnrichment() async throws {
+        let directory = try makeTempDirectory(prefix: "ReviewTarget")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try ReviewInboxStore(storageDirectoryURL: directory)
+        let library = UUID()
+        let a = makeDoc(libraryID: library, path: "Plan.md", revision: "A")
+        let b = makeDoc(libraryID: library, path: "Plan.md", revision: "B")
+        func scan(_ document: ReviewSnapshotDocument) async throws {
+            _ = try await store.reconcile(.init(libraryID: library, documents: [document]))
+        }
+        func target() async throws -> ReviewInboxTarget {
+            let state = await store.documentState(for: a.id)
+            return try XCTUnwrap(state).inboxTarget
+        }
+        func assertRejected(_ old: ReviewInboxTarget) async throws {
+            let before = await store.history()
+            let review = try await store.markReviewed(documentID: a.id, expected: old)
+            let reopen = try await store.markUnreviewed(documentID: a.id, expected: old)
+            let stale = ReviewActionRejection.staleRevision(documentID: a.id, expectedRevision: old.revision, currentRevision: old.revision)
+            XCTAssertEqual(review.rejection, stale)
+            XCTAssertEqual(reopen.rejection, stale)
+            let after = await store.history()
+            XCTAssertEqual(before, after)
+        }
+
+        try await scan(a)
+        _ = try await store.applyReviewRequest(documentID: a.id, expectedRevision: "A")
+        let original = try await target()
+        try await scan(b)
+        try await scan(a)
+        let reverted = try await target()
+        XCTAssertEqual(original.submittedGeneration, reverted.submittedGeneration)
+        XCTAssertNotEqual(original.revisionGeneration, reverted.revisionGeneration)
+        try await assertRejected(original)
+
+        _ = try await store.applyReviewRequest(documentID: a.id, expectedRevision: "A")
+        try await assertRejected(original)
+        try await scan(b)
+        let edited = try await target()
+        _ = try await store.applyReviewRequest(documentID: a.id, expectedRevision: "B", isAutomatic: true)
+        let replacement = try await target()
+        XCTAssertEqual(edited.revisionGeneration, replacement.revisionGeneration)
+        XCTAssertNotEqual(edited.submittedGeneration, replacement.submittedGeneration)
+        try await assertRejected(edited)
+
+        _ = try await store.applyReviewRequest(documentID: a.id, expectedRevision: "B", metadata: .init(title: "Updated plan"))
+        let reviewed = try await store.markReviewed(documentID: a.id, expected: replacement)
+        XCTAssertTrue(reviewed.isApplied)
+        try await assertRejected(edited)
+        let state = await store.documentState(for: a.id)
+        XCTAssertEqual(state?.status, .reviewed)
+        XCTAssertEqual(state?.submissionMetadata?.title, "Updated plan")
+    }
+
     func testStaleActionsRejectedForChangedRenamedDeletedExcludedDisconnectedAndUnknownDocuments() async throws {
         let storageDir = try makeTempDirectory(prefix: "ReviewStale")
         defer { try? FileManager.default.removeItem(at: storageDir) }
@@ -2674,5 +2728,22 @@ final class ReviewInboxStoreTests: XCTestCase {
 
     private func XCTUnwrapAsync<T>(_ value: T?, file: StaticString = #filePath, line: UInt = #line) async throws -> T {
         try XCTUnwrap(value, file: file, line: line)
+    }
+}
+
+/// Legacy fixtures specify the expected bytes only. Capture generations here for setup
+/// so production callers always have to supply the full displayed target.
+extension ReviewInboxStore {
+    private func fixtureTarget(_ id: DocumentID, revision: String) -> ReviewInboxTarget {
+        let state = documentState(for: id)
+        return .init(revision: revision, revisionGeneration: state?.revisionGeneration ?? 0, submittedGeneration: state?.submittedGeneration)
+    }
+
+    func markReviewed(documentID: DocumentID, expectedRevision: String, at date: Date = Date()) throws -> ReviewActionResult {
+        try markReviewed(documentID: documentID, expected: fixtureTarget(documentID, revision: expectedRevision), at: date)
+    }
+
+    func markUnreviewed(documentID: DocumentID, expectedRevision: String, at date: Date = Date()) throws -> ReviewActionResult {
+        try markUnreviewed(documentID: documentID, expected: fixtureTarget(documentID, revision: expectedRevision), at: date)
     }
 }

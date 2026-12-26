@@ -275,6 +275,7 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
             lastReviewedAt: lastReviewedAt,
             lastReviewRequestedRevision: hasSubmission ? (submittedRevision ?? lastReviewRequestedRevision) : nil,
             lastReviewRequestedAt: hasSubmission ? (submittedAt ?? lastReviewRequestedAt) : nil,
+            submittedGeneration: submittedGeneration,
             firstSeenAt: firstSeenAt,
             lastSeenAt: lastSeenAt,
             lastChangedAt: lastChangedAt,
