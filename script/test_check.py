@@ -135,9 +135,25 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(self._run([], git_paths=mixed)[3][0][0], check.swift_cmd(check.AREAS["reader"][0]))
         self.assertEqual(self._run([], git_paths=paths + ["Package.swift"])[3][0][0], (str(self.root / "script/test"),))
 
+    def test_smoke_builds_the_app_tests_and_requires_each_journey(self) -> None:
+        passed = [f"Test Case '-[NeonInkAppTests.{suite} testExample]' passed (0.1 seconds).\n"
+                  for suite in check.SMOKE_SUITES]
+        summary = ["Executed 3 tests, with 0 failures\n"]
+        for argv, paths in (([], []), (["auto"], []), (["smoke"], ["Package.swift"]), ([], ["LICENSE"])):
+            code, _, err, calls = self._run(argv, git_paths=paths, popen=fake_popen(passed + summary))
+            self.assertEqual(code, 0, err)
+            cmd = calls[0][0]
+            self.assertEqual(cmd[cmd.index("--test-product") + 1], "NeonInkAppTests")
+            self.assertEqual(cmd[-1], check.SMOKE_FILTER)
+            self.assertNotIn("--skip-build", cmd)
+        skipped = [passed[0].replace("passed", "skipped"), *passed[1:]]
+        code, _, err, _ = self._run(["smoke"], popen=fake_popen(skipped + summary))
+        self.assertEqual(code, 1)
+        self.assertIn(check.SMOKE_SUITES[0], err)
+        self.assertEqual(self._run(["smoke"], popen=fake_popen(passed + summary, 7))[0], 7)
+        self.assertNotIn("--test-product", self._run(["reader"])[3][0][0])
+
     def test_auto_git_routing_and_script_tests(self) -> None:
-        for argv, paths in (([], []), (["auto"], [])):
-            self.assertEqual(self._run(argv, git_paths=paths)[3][0][0][-1], check.AREAS["reader"][0])
         calls = self._run(
             [],
             git_paths=[

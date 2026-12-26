@@ -15,8 +15,12 @@ from swift_work import build_flags, checkout_lock, run_swift, slot
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_TEST = ("python3", "-B", "-m", "unittest", "discover", "-s", "script")
 MANIFESTS = frozenset({"Package.swift", "Package.resolved"})
+SMOKE_SUITES = ("ReaderRenderFreshnessTests", "HumanSaveRescanTests", "M4ReviewAcceptanceTests")
+SMOKE_FILTER = rf"NeonInkAppTests\.({'|'.join(SMOKE_SUITES)})/"
+PASSED_CASE = re.compile(r"^Test Case '-\[NeonInkAppTests\.(\w+) .+\]' passed\b")
 
 AREAS = {
+    "smoke": (SMOKE_FILTER, "Reader freshness, save reconciliation and review journeys"),
     "reader": (
         "ReaderAndHTMLTests|ReaderRenderFreshnessTests|ReaderSidebarAndPassageActionTests|ReaderAuroraTests|ReadingSettingsTests|AppearanceSettingsViewTests|ReportComparisonTests|ThemeAndCodecTests|ThemeAppKitTests|HTMLPassageLifecycleTests|HTMLPassageActiveScriptBridgeTests|HTMLPassageNativeOverlayTests|HTMLInteractionPolicyTests|HTMLPreview",
         "Markdown reader, appearance/themes, and isolated HTML preview",
@@ -140,7 +144,11 @@ UNSAFE_TEST_RE = re.compile(r"^(?:@Test\b|extension\b)", re.MULTILINE)
 
 
 def swift_cmd(flt: str) -> tuple[str, ...]:
-    return ("swift", "test", "--force-resolved-versions", *build_flags(), "-Xswiftc", "-warnings-as-errors", "--filter", flt)
+    product = ("--test-product", "NeonInkAppTests") if flt == SMOKE_FILTER else ()
+    return (
+        "swift", "test", "--force-resolved-versions", *build_flags(), "-Xswiftc", "-warnings-as-errors",
+        *product, "--filter", flt,
+    )
 
 
 def fail(msg: str, code: int = 2) -> int:
@@ -182,11 +190,11 @@ def git_changed_paths(root: Path) -> list[str] | None:
 
 
 def plan_from_git(root: Path, paths: list[str] | None) -> list[tuple[tuple[str, ...], str, str | None]]:
-    full, smoke = (str(root / "script" / "test"),), AREAS["reader"][0]
+    full = (str(root / "script" / "test"),)
     if paths is None:
         return [(full, "Could not read git status; falling back to script/test", None)]
     if not paths:
-        return [(swift_cmd(smoke), "Working tree is clean; running 'reader' smoke check", smoke)]
+        return [(swift_cmd(SMOKE_FILTER), "Working tree is clean. Running smoke checks", SMOKE_FILTER)]
 
     # Match the content-only exclusions in .github/workflows/ci.yml.
     if all(
@@ -225,18 +233,22 @@ def plan_from_git(root: Path, paths: list[str] | None) -> list[tuple[tuple[str, 
         extra = [re.escape(s) for s in suites if not any(rx.search(s) for rx in area_rxs)]
         flt = "|".join([AREAS[a][0] for a in areas] + extra)
         return steps + [(swift_cmd(flt), f"Inferred from git ({', '.join(areas + suites)})", flt)]
-    return steps or [(swift_cmd(smoke), "Only non-code files changed; running 'reader' smoke check", smoke)]
+    return steps or [(swift_cmd(SMOKE_FILTER), "Only non-code files changed. Running smoke checks", SMOKE_FILTER)]
 
 
 def run_step(argv: tuple[str, ...], reason: str, swift_filter: str | None, root: Path) -> int:
     print(f"==> {reason}\n$ {shlex.join(argv)}", flush=True)
     executed = False
+    missing = set(SMOKE_SUITES) if swift_filter == SMOKE_FILTER else set()
 
     def output(line: str) -> None:
         nonlocal executed
         sys.stdout.write(line)
         sys.stdout.flush()
-        executed = executed or bool(EXECUTED_RE.search(ANSI_RE.sub("", line)))
+        clean = ANSI_RE.sub("", line)
+        executed = executed or bool(EXECUTED_RE.search(clean))
+        if missing and (match := PASSED_CASE.match(clean)):
+            missing.discard(match[1])
 
     try:
         if swift_filter is None:
@@ -252,6 +264,8 @@ def run_step(argv: tuple[str, ...], reason: str, swift_filter: str | None, root:
         )
     if code == 0 and not executed and argv[0] == "xcrun":
         return fail(f"no XCTest matched {swift_filter!r} in the debug bundle", 1)
+    if code == 0 and missing:
+        return fail(f"no passing smoke cases for {', '.join(sorted(missing))}", 1)
     return (
         fail(f"no tests matched --filter {swift_filter!r} (swift test ran 0 tests)", 1)
         if code == 0 and not executed

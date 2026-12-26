@@ -48,7 +48,8 @@ The build and test helpers omit the per-command `CODEX_TOOL_CALL_ID` from SwiftP
 
 Fast incremental checks with `-warnings-as-errors` during active work.
 
-- `script/check` inspects uncommitted changes (modified, staged and untracked) and runs matching Swift suites, Python script tests for `script/` edits, or `script/test` when shared Swift code, test helpers or package manifests change. On a clean tree it runs the `reader` smoke check. For edits limited to root Markdown, `docs/`, `demo/` or `.agents/skills/`, it runs `git diff --check HEAD` without starting Swift. Stage new files to include them in that whitespace check. Verify changed links, samples and helpers separately.
+- `script/check` inspects uncommitted changes (modified, staged and untracked) and runs matching Swift suites, Python script tests for `script/` edits, or `script/test` when shared Swift code, test helpers or package manifests change. On a clean tree it runs `script/check smoke`. For edits limited to root Markdown, `docs/`, `demo/` or `.agents/skills/`, it runs `git diff --check HEAD` without starting Swift. Stage new files to include them in that whitespace check. Verify changed links, samples and helpers separately.
+- `script/check smoke` builds the app test product and checks reader freshness, save reconciliation, and Markdown and HTML review journeys. Each suite must pass at least one case. Use `script/check reader` for the broader rendering, theme and HTML checks. Keep `script/verify` for full PR verification.
 - `script/check <area>` targets one area (`reader`, `editor`, `review`, `mcp`, `stl`, `mermaid`, `search` or `library`).
 - `script/check --filter REGEX` runs an incremental `swift test` with a custom filter regex. Focused Swift checks use the pins in `Package.resolved` and fail if the lockfile is stale. After changing package dependencies, run `script/build` to resolve them first.
 
