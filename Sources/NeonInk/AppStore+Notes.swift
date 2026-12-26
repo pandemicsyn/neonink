@@ -414,7 +414,7 @@ extension AppStore {
     private func finishCreatingNote(
         _ draft: NoteDraft, saved: CreatedNote, location: NoteLocation, permit: LibraryCreationPermit, automatically: Bool
     ) async {
-        draft.didCreateFile(saved.id, text: saved.text)
+        draft.didCreateFile(saved.id, revision: saved.revision)
         let destination = NavigationEntry(
             documentID: saved.id, anchor: nil, mode: draft.showsSource ? .source : .live,
             revision: saved.revision, selection: draft.buffer.selection.nsRange,
@@ -449,10 +449,15 @@ extension AppStore {
                 transferred = await openSavedNote(draft, at: destination, savedText: saved.text, automatically: automatically)
             }
         }
-        if !transferred, !SourceTextCodec.utf8BytesEqual(draft.buffer.text, saved.text) {
-            transferred = await saveRemainingText(draft, saved: saved, permit: permit)
+        var published = saved
+        if !transferred, !SourceTextCodec.utf8BytesEqual(draft.buffer.text, saved.text),
+           let updated = await saveRemainingText(draft, saved: saved, permit: permit) {
+            // An edit made during this second write belongs to the draft,
+            // even if it happens to match the *first* version on disk.
+            published = updated
+            draft.buffer.createdRevision = updated.revision
         }
-        if transferred || SourceTextCodec.utf8BytesEqual(draft.buffer.text, saved.text) {
+        if transferred || SourceTextCodec.utf8BytesEqual(draft.buffer.text, published.text) {
             noteDrafts.items.removeAll { $0 === draft }
         } else {
             let name = saved.id.fileName
@@ -467,14 +472,15 @@ extension AppStore {
     /// The writer moved on while the file was opening. Commit any final
     /// keystrokes against the exact revision we just created, without
     /// redirecting the visible editor or creating a second file.
-    private func saveRemainingText(_ draft: NoteDraft, saved: CreatedNote, permit: LibraryCreationPermit) async -> Bool {
+    private func saveRemainingText(_ draft: NoteDraft, saved: CreatedNote, permit: LibraryCreationPermit) async -> CreatedNote? {
         await sourceEditor.waitForPendingClose(of: saved.id)
-        guard !permit.isRevoked else { return false }
+        guard !permit.isRevoked else { return nil }
         let text = draft.buffer.text
         // Navigation can cancel the transfer after the session opens. Let
         // that session own the write and its disk revision in this case.
         if sourceEditor.session.documentID == saved.id {
-            return await sourceEditor.saveInterruptedCreation(text, revision: saved.revision)
+            guard let result = await sourceEditor.saveInterruptedCreation(text, revision: saved.revision) else { return nil }
+            return CreatedNote(id: saved.id, text: text, revision: result.revision)
         }
         do {
             let (result, data) = try await Task.detached(priority: .userInitiated) { [state = persistence.fileURL] in
@@ -486,9 +492,9 @@ extension AppStore {
                 return (result, data)
             }.value
             reloadAfterHumanSave(saved.id, saved: .init(revision: result.revision, data: data, identity: result.filesystemIdentity))
-            return SourceTextCodec.utf8BytesEqual(draft.buffer.text, text)
+            return CreatedNote(id: saved.id, text: text, revision: result.revision)
         } catch {
-            return false
+            return nil
         }
     }
 }

@@ -30,8 +30,21 @@ struct NoteBuffer: Codable, Identifiable, Sendable {
     /// Only present in recovery records containing edits made after creation
     /// but before the file editor took ownership of the draft.
     var createdFile: DocumentID?
+    var createdRevision: String?
 
     var untouched: Bool { text.isEmpty && name.isEmpty }
+
+    /// Compare against the bytes we wrote, even after a restart. Never open
+    /// a library file just to restore a draft, or drop edits from an older
+    /// record that didn't include the original revision.
+    var recoveryRecord: NoteBuffer? {
+        guard !untouched else { return nil }
+        guard createdFile != nil else { return self }
+        if let createdRevision, DocumentRevisionHasher.sha256Hex(data: Data(text.utf8)) == createdRevision { return nil }
+        var recovery = self
+        recovery.requiresChoice = true
+        return recovery
+    }
 
     static func suggestion(_ text: String) -> String {
         var lines = text.prefix(16384).split(whereSeparator: \.isNewline)[...]
@@ -121,28 +134,16 @@ final class NoteDraft: Identifiable {
     weak var editor: MarkdownSourceTextView?
     var authorization: LibraryCreationPermit?
     var scrollOrigin: NSPoint?
-    @ObservationIgnored private var publishedText: String?
 
-    func didCreateFile(_ id: DocumentID, text: String) {
-        publishedText = text
+    func didCreateFile(_ id: DocumentID, revision: String) {
         buffer.createdFile = id
+        buffer.createdRevision = revision
         owner?.persist()
     }
 
-    /// A crash during the handoff must not offer an already-saved note as
-    /// a second new note. Only newer, unpublished edits need recovery.
-    var recoveryBuffer: NoteBuffer? {
-        guard !buffer.untouched else { return nil }
-        guard let publishedText else { return buffer }
-        guard !SourceTextCodec.utf8BytesEqual(buffer.text, publishedText) else { return nil }
-        var recovery = buffer
-        recovery.requiresChoice = true
-        return recovery
-    }
-
     func chooseNewDestination() {
-        publishedText = nil
         buffer.createdFile = nil
+        buffer.createdRevision = nil
         buffer.parent = nil
         buffer.requiresChoice = false
     }
@@ -361,7 +362,7 @@ final class NoteDrafts {
             guard try hasRegularFile(file) else { return .records([]) }
             let data = try Data(contentsOf: file)
             do {
-                return try .records(JSONDecoder().decode([NoteBuffer].self, from: data))
+                return try .records(JSONDecoder().decode([NoteBuffer].self, from: data).compactMap(\.recoveryRecord))
             } catch {
                 let backup = file.appendingPathExtension(UUID().uuidString)
                 try FileManager.default.moveItem(at: file, to: backup)
@@ -473,11 +474,12 @@ final class NoteDrafts {
         pending?.cancel()
         pending = nil
         generation = UUID()
-        let records = items.compactMap(\.recoveryBuffer)
+        let buffers = items.map(\.buffer)
         return (generation, { [file, protectedFile] in
             let fm = FileManager.default
             do {
                 guard !protectedFile else { return false }
+                let records = buffers.compactMap(\.recoveryRecord)
                 let exists = try Self.hasRegularFile(file)
                 if records.isEmpty {
                     if exists { try fm.removeItem(at: file) }

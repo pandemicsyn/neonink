@@ -48,12 +48,12 @@ public final class AppEditorController {
         if pendingCloseDocuments.values.contains(id) { _ = await pendingCloseTask.task?.value }
     }
 
-    func saveInterruptedCreation(_ text: String, revision: String) async -> Bool {
-        guard canAdoptCreatedFile(revision: revision) else { return false }
+    func saveInterruptedCreation(_ text: String, revision: String) async -> DocumentWriteResult? {
+        guard canAdoptCreatedFile(revision: revision) else { return nil }
         session.updateText(text)
-        guard SourceTextCodec.utf8BytesEqual(session.text, text) else { return false }
-        if case .saved = await session.save() { return true }
-        return false
+        guard SourceTextCodec.utf8BytesEqual(session.text, text),
+              case .saved(let result) = await session.save() else { return nil }
+        return result
     }
 
     // MARK: - Removal Safety

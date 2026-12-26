@@ -193,7 +193,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         let id = DocumentID(libraryID: library.id, relativePath: "Cove.md")
         let url = root.appendingPathComponent(id.relativePath)
         try Data(draft.buffer.text.utf8).write(to: url)
-        draft.didCreateFile(id, text: draft.buffer.text)
+        draft.didCreateFile(id, revision: DocumentRevisionHasher.sha256Hex(data: Data(draft.buffer.text.utf8)))
         let afterCreation = await store.noteDrafts.flushBeforeClosing()
         XCTAssertTrue(afterCreation)
         XCTAssertTrue(NoteDrafts(state: state).items.isEmpty)
@@ -214,6 +214,55 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# Cove")
     }
 
+    func testReturningToCreatedTextAfterRecoveryDoesNotOfferAnotherDraft() async throws {
+        let (store, library) = try await fixture()
+        defer { store.shutdownMonitoring() }
+        store.beginNote(at: .library(library.id))
+        let draft = try XCTUnwrap(store.noteDrafts.active)
+        await draft.probe?.value
+        let id = DocumentID(libraryID: library.id, relativePath: "Cove.md")
+        let original = "# Cove"
+        let url = root.appendingPathComponent(id.relativePath)
+        try Data(original.utf8).write(to: url)
+        draft.buffer.text = original + "\nMore"
+        draft.didCreateFile(id, revision: DocumentRevisionHasher.sha256Hex(data: Data(original.utf8)))
+        XCTAssertTrue(store.noteDrafts.flush())
+
+        let recovered = NoteDrafts(state: state)
+        let late = try XCTUnwrap(recovered.items.first)
+        XCTAssertTrue(late.buffer.requiresChoice)
+        XCTAssertEqual(late.buffer.text, original + "\nMore")
+        late.buffer.text = original
+        XCTAssertTrue(recovered.flush())
+        XCTAssertTrue(NoteDrafts(state: state).items.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
+
+        late.chooseNewDestination()
+        XCTAssertTrue(recovered.flush())
+        let copy = try XCTUnwrap(NoteDrafts(state: state).items.first)
+        XCTAssertNil(copy.buffer.createdFile)
+        XCTAssertNil(copy.buffer.createdRevision)
+        XCTAssertEqual(copy.buffer.text, original)
+    }
+
+    func testRecoverySkipsOnlyKnownPublishedBytesAndKeepsOlderRecordsPrivate() throws {
+        try FileManager.default.createDirectory(at: state.deletingLastPathComponent(), withIntermediateDirectories: true)
+        addTeardownBlock { [base] in try? FileManager.default.removeItem(at: base) }
+        let id = DocumentID(libraryID: UUID(), relativePath: "Cove.md")
+        let saved = "Caf\u{00E9}"
+        let revision = DocumentRevisionHasher.sha256Hex(data: Data(saved.utf8))
+        let unchanged = NoteBuffer(id: UUID(), text: saved, createdFile: id, createdRevision: revision)
+        let differentBytes = NoteBuffer(id: UUID(), text: "Cafe\u{0301}", createdFile: id, createdRevision: revision)
+        let legacy = NoteBuffer(id: UUID(), text: saved, createdFile: id)
+        let data = try JSONEncoder().encode([unchanged, differentBytes, legacy])
+        try data.write(to: state.appendingPathExtension("notes"))
+
+        let recovered = NoteDrafts(state: state)
+        XCTAssertEqual(recovered.items.map(\.id), [differentBytes.id, legacy.id])
+        XCTAssertTrue(recovered.items.allSatisfy { $0.buffer.requiresChoice && !$0.canAutosave })
+        XCTAssertEqual(recovered.items.first?.buffer.createdRevision, revision)
+    }
+
     func testLateTypingGoesThroughAnAlreadyOpenedSessionOnlyAtTheCreatedRevision() async throws {
         let (store, library) = try await fixture()
         defer { store.shutdownMonitoring() }
@@ -229,9 +278,9 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         store.beginNote(at: .library(library.id))
         let next = try XCTUnwrap(store.noteDrafts.active)
         let first = await store.sourceEditor.saveInterruptedCreation("# Cove\n\nLate typing", revision: revision)
-        XCTAssertTrue(first)
+        XCTAssertEqual(first?.revision, DocumentRevisionHasher.sha256Hex(data: Data("# Cove\n\nLate typing".utf8)))
         let stale = await store.sourceEditor.saveInterruptedCreation("Obsolete", revision: revision)
-        XCTAssertFalse(stale)
+        XCTAssertNil(stale)
         XCTAssertTrue(store.noteDrafts.active === next)
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# Cove\n\nLate typing")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["Cove.md"])
