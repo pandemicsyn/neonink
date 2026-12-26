@@ -89,8 +89,8 @@ enum NeonInkMCPTools {
         limits: MCPInputLimits
     ) async throws -> MCP.CallTool.Result {
         do {
-            let arguments = try convertArguments(rawArguments, maxDepth: limits.maxJSONDepth)
-            return try await dispatchTool(tool, arguments: arguments, handler: handler, limits: limits)
+            try MCPArgumentValidator.validateTree(rawArguments, maxDepth: limits.maxJSONDepth)
+            return try await dispatchTool(tool, arguments: rawArguments, handler: handler, limits: limits)
         } catch let error as CancellationError {
             throw error
         } catch where Task.isCancelled {
@@ -116,7 +116,7 @@ enum NeonInkMCPTools {
 
     private static func dispatchTool(
         _ tool: MCPToolName,
-        arguments: [String: MCPJSONValue],
+        arguments: [String: MCP.Value],
         handler: any MCPToolHandler,
         limits: MCPInputLimits
     ) async throws -> MCP.CallTool.Result {
@@ -505,65 +505,7 @@ enum NeonInkMCPTools {
         }
     }
 
-    // MARK: - Value Conversion & Result Encoding
-
-    private static func convertArguments(
-        _ arguments: [String: MCP.Value],
-        maxDepth: Int
-    ) throws -> [String: MCPJSONValue] {
-        let limit = max(1, maxDepth)
-        var converted: [String: MCPJSONValue] = [:]
-        converted.reserveCapacity(arguments.count)
-        for (key, value) in arguments {
-            converted[key] = try convertValue(value, currentDepth: 1, maxDepth: limit)
-        }
-        return converted
-    }
-
-    private static func convertValue(
-        _ value: MCP.Value,
-        currentDepth: Int,
-        maxDepth: Int
-    ) throws -> MCPJSONValue {
-        switch value {
-        case .null:
-            return .null
-        case .bool(let boolValue):
-            return .bool(boolValue)
-        case .int(let intValue):
-            return .int(Int64(intValue))
-        case .double(let doubleValue):
-            guard doubleValue.isFinite else {
-                throw MCPArgumentValidationError(
-                    "Argument must not contain non-finite floating-point values."
-                )
-            }
-            return .double(doubleValue)
-        case .string(let stringValue):
-            return .string(stringValue)
-        case .array(let elements):
-            let nextDepth = currentDepth + 1
-            guard nextDepth <= maxDepth else {
-                throw MCPArgumentValidationError(
-                    "JSON nesting depth exceeds maximum limit of \(maxDepth)."
-                )
-            }
-            return .array(try elements.map { try convertValue($0, currentDepth: nextDepth, maxDepth: maxDepth) })
-        case .object(let dictionary):
-            let nextDepth = currentDepth + 1
-            guard nextDepth <= maxDepth else {
-                throw MCPArgumentValidationError(
-                    "JSON nesting depth exceeds maximum limit of \(maxDepth)."
-                )
-            }
-            var converted: [String: MCPJSONValue] = [:]
-            converted.reserveCapacity(dictionary.count)
-            for (key, nestedValue) in dictionary {
-                converted[key] = try convertValue(nestedValue, currentDepth: nextDepth, maxDepth: maxDepth)
-            }
-            return .object(converted)
-        }
-    }
+    // MARK: - Result Encoding
 
     private static func makeToolSuccessResult(_ payload: some Encodable) throws -> MCP.CallTool.Result {
         let jsonData = try MCPJSONCodec.encodeCompact(payload)

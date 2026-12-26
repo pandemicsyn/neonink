@@ -447,6 +447,26 @@ final class NeonInkMCPToolsTests: XCTestCase {
 
     // MARK: - Strict Validation & Input Bounds
 
+    func testArgumentDepthCountsContainersAndIgnoresQuotedBrackets() throws {
+        let text = String(repeating: #"\"[{"#, count: 40)
+        var value = MCP.Value.string(text)
+        for index in 1...31 {
+            value = index.isMultiple(of: 2) ? .array([value]) : .object(["key": value])
+        }
+        let arguments = ["query": value]
+        let data = try MCPJSONCodec.encodeCompact(arguments)
+        XCTAssertNoThrow(try MCPJSONCodec.validateDepth(in: data, maxDepth: 32))
+        XCTAssertNoThrow(try MCPArgumentValidator.validateTree(arguments, maxDepth: 32))
+        let tooDeep = ["query": MCP.Value.array([value])]
+        XCTAssertThrowsError(try MCPJSONCodec.validateDepth(in: MCPJSONCodec.encodeCompact(tooDeep), maxDepth: 32)) {
+            XCTAssertEqual($0 as? MCPJSONDepthError, .depthExceeded(limit: 32))
+        }
+        XCTAssertThrowsError(try MCPArgumentValidator.validateTree(tooDeep, maxDepth: 32)) {
+            XCTAssertEqual(($0 as? MCPArgumentValidationError)?.message, "JSON nesting depth exceeds maximum limit of 32.")
+        }
+        XCTAssertThrowsError(try MCPArgumentValidator.validateTree(["query": .array([.double(.infinity)])], maxDepth: 32))
+    }
+
     func testStrictInputValidationAndBoundsReturnRecoverableToolErrors() async throws {
         let limits = MCPInputLimits(
             maxMessageBytes: 64 * 1024,
@@ -469,9 +489,9 @@ final class NeonInkMCPToolsTests: XCTestCase {
         )
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        let deepObject: MCP.Value = .object([
-            "a": .object(["b": .object(["c": .object(["d": .int(1)])])])
-        ])
+        let deep = try await client.callTool(name: "search", arguments: ["query": .array([.object(["key": .array([.object([:])])])])])
+        XCTAssertTrue(deep.isError)
+        XCTAssertEqual(try decodeToolPayloadText(deep)["error"]?.objectValue?["message"]?.stringValue, "JSON nesting depth exceeds maximum limit of 4.")
 
         let invalidToolCalls: [(String, [String: MCP.Value], String)] = [
             ("get_metadata", ["path": .string("plan.md")], "invalid_arguments"),
@@ -483,8 +503,6 @@ final class NeonInkMCPToolsTests: XCTestCase {
             ], "invalid_arguments"),
             // Unknown argument on list_libraries
             ("list_libraries", ["unexpected": .bool(true)], "invalid_arguments"),
-            // Deeply nested argument exceeding maxJSONDepth
-            ("list_libraries", ["deep": deepObject], "invalid_arguments"),
             // Tag filters and discovery bounds
             ("list_tags", ["prefix": .string(" ")], "invalid_arguments"),
             ("list_tags", ["prefix": .string(String(repeating: "é", count: 513))], "payload_too_large"),

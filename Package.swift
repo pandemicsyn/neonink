@@ -92,6 +92,7 @@ let package = Package(
         .testTarget(
             name: "NeonInkAppTests",
             dependencies: [
+                .product(name: "MCP", package: "swift-sdk"),
                 "NeonInkLinks",
                 "NeonInk",
                 "NeonInkCLI",

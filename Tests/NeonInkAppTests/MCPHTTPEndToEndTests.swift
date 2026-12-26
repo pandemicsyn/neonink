@@ -1,4 +1,5 @@
 import Foundation
+import MCP
 @testable import NeonInk
 import NeonInkCore
 import NeonInkKit
@@ -250,8 +251,8 @@ final class MCPHTTPEndToEndTests: XCTestCase {
         let question = " Public rollback guide? "
         let objective = " Prefer official guides. "
         try await withHTTPService(stateURL: workspace.stateURL, agentSearch: fixture.agentSearch) { _, client, recorder, _ in
-            let args: [String: MCPJSONValue] = ["library_id": .string(id.uuidString), "query": .string(question), "objective": .string(objective)]
-            func denied(_ arguments: [String: MCPJSONValue], _ code: String) async throws {
+            let args: [String: MCP.Value] = ["library_id": .string(id.uuidString), "query": .string(question), "objective": .string(objective)]
+            func denied(_ arguments: [String: MCP.Value], _ code: String) async throws {
                 let response = try await client.callTool("research_web", arguments: arguments)
                 XCTAssertTrue(response.isError)
                 XCTAssertEqual(response.payload["error"]?.objectValue?["code"]?.stringValue, code)
@@ -288,7 +289,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             XCTAssertEqual(excerpts.last?.stringValue?.utf8.count, 1024)
             let url = try XCTUnwrap(first["url"]?.stringValue)
             XCTAssertEqual(url, "https://example.org/guide")
-            let save: [String: MCPJSONValue] = [
+            let save: [String: MCP.Value] = [
                 "library_id": .string(id.uuidString), "path": .string("source.md"),
                 "content": .string("[Guide](\(url))"), "preview": .bool(false)
             ]
@@ -300,7 +301,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
                 "library_id": .string(id.uuidString), "path": .string("guide.md")
             ])
             let section = try XCTUnwrap(outline.payload["sections"]?.arrayValue?.last?.objectValue?["section_id"])
-            let edit: [String: MCPJSONValue] = [
+            let edit: [String: MCP.Value] = [
                 "library_id": .string(id.uuidString), "path": .string("guide.md"),
                 "section_id": section,
                 "content": .string("## Architecture\n\nSee [Guide](\(url)).\n"), "preview": .bool(false)

@@ -1,4 +1,5 @@
 import Foundation
+import MCP
 @testable import NeonInk
 import NeonInkCore
 import NeonInkMCP
@@ -237,13 +238,13 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         message: String? = nil,
         sessionProvider: String? = nil,
         sessionID: String? = nil
-    ) -> MCPJSONValue {
-        var meta: [String: MCPJSONValue] = [:]
+    ) -> MCP.Value {
+        var meta: [String: MCP.Value] = [:]
         if let title { meta["title"] = .string(title) }
         if let agent { meta["agent"] = .string(agent) }
         if let message { meta["message"] = .string(message) }
 
-        var session: [String: MCPJSONValue] = [:]
+        var session: [String: MCP.Value] = [:]
         if let sessionProvider { session["provider"] = .string(sessionProvider) }
         if let sessionID { session["id"] = .string(sessionID) }
         if !session.isEmpty {
