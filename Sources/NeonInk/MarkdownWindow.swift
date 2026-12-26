@@ -142,7 +142,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
     func jump(_ heading: String) {
         let matches = document.outline.filter { $0.slug == heading }
         guard !session.isOpen, matches.count == 1, let match = matches.first else { return }
-        destination = .headingSlug(match.slug)
+        destination = .headingID(match.id)
         revision += 1
     }
 
@@ -176,7 +176,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
                 : "This heading repeats or has changed. Choose a section in the outline."
             return
         }
-        destination = .headingSlug(matches[index].slug)
+        destination = .headingID(matches[index].id)
         revision += 1
     }
 
@@ -190,6 +190,11 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
     private func reload() async throws {
         let loaded = try await Task.detached(priority: .userInitiated) { [target] in try target.load() }.value
         try Task.checkCancellation()
+        // Heading IDs include the index, which can shift during an edit.
+        if case .headingID(let id) = destination {
+            let slug = document.outline.first { $0.id == id }?.slug
+            destination = loaded.outline.first { $0.slug == slug }.map { .headingID($0.id) }
+        }
         document = loaded
         notice = nil
     }
@@ -278,7 +283,7 @@ struct MarkdownFileView: View {
                         Menu("Outline", systemImage: "list.bullet.indent") {
                             ForEach(document.outline) { item in
                                 Button(item.title) {
-                                    file.destination = .headingSlug(item.slug)
+                                    file.destination = .headingID(item.id)
                                     file.revision += 1
                                 }
                             }

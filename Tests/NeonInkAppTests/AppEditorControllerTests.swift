@@ -1564,6 +1564,30 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertTrue(resumed)
     }
 
+    func testOutlineJumpsToThirdHeadingDespiteNumberedTitle() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        for (titles, expected) in [(["Foo", "Foo", "Foo-1"], ["foo", "foo-1", "foo-1-1"]),
+                                   (["Foo", "Foo-1", "Foo"], ["foo", "foo-1", "foo-2"])] {
+            let note = DocumentID(libraryID: library.id, relativePath: "\(expected[2]).md")
+            _ = try writeUTF8(titles.map { "# \($0)" }.joined(separator: "\n"), to: note.relativePath, in: root)
+            store.openDocument(note)
+            await flushDocumentWork(store)
+            let outline = try XCTUnwrap(store.loadedDocument?.outline)
+            XCTAssertEqual(outline.map(\.slug), expected)
+            let third = try XCTUnwrap(outline.last)
+            store.jumpToHeading(third)
+            XCTAssertEqual(store.pendingScrollTarget, .headingID(third.id))
+            let rendered = try XCTUnwrap(store.renderedDocument)
+            let destination = try XCTUnwrap(rendered.headings.first { $0.id == third.id })
+            XCTAssertEqual(destination, rendered.headings.last)
+            XCTAssertEqual(rendered.heading(forSlug: expected[2]), destination)
+        }
+    }
+
     func testWhatsNewIgnoresReportsAndLateRenderRespectsNewHeading() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -1584,9 +1608,10 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(store.pendingScrollTarget, .anchor(expected))
         XCTAssertEqual(store.libraries.first?.readingPositions[note.relativePath], expected)
         store.reRenderPreservingAnchor(contentWidth: 410)
-        store.jumpToHeading(try XCTUnwrap(store.loadedDocument?.outline.last))
+        let heading = try XCTUnwrap(store.loadedDocument?.outline.last)
+        store.jumpToHeading(heading)
         await store.renderTask?.value
-        XCTAssertEqual(store.pendingScrollTarget, .headingSlug("two"))
+        XCTAssertEqual(store.pendingScrollTarget, .headingID(heading.id))
     }
 
     func testDefaultModeRespectsReaderDestinationsAndNewDocumentsResetToLive() async throws {

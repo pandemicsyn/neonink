@@ -1077,6 +1077,7 @@ struct SelectableReaderView: NSViewRepresentable {
             }
 
             let targetOffset: Int
+            var alignHeading = false
             switch target {
             case .characterOffset(let offset):
                 targetOffset = min(max(0, offset), max(0, totalLength - 1))
@@ -1104,8 +1105,13 @@ struct SelectableReaderView: NSViewRepresentable {
                 textView.showFindIndicator(for: diagram.attachmentRange)
                 AccessibilityNotification.Announcement("Diagram \(diagram.index + 1) in \(parent.documentID?.fileName ?? "the document")").post()
                 return
+            case .headingID(let id):
+                guard let heading = parent.effectiveRenderedDocument?.headings.first(where: { $0.id == id }) else { return }
+                alignHeading = true
+                targetOffset = heading.range.location
             case .headingSlug(let slug):
                 if let heading = parent.effectiveRenderedDocument?.heading(forSlug: slug) {
+                    alignHeading = true
                     targetOffset = min(max(0, heading.range.location), max(0, totalLength - 1))
                 } else {
                     targetOffset = 0
@@ -1131,7 +1137,7 @@ struct SelectableReaderView: NSViewRepresentable {
                     return
                 }
                 let clamped = min(max(0, targetOffset), max(0, length - 1))
-                _ = self.scrollToCharacterRange(NSRange(location: clamped, length: min(1, max(0, length - clamped))))
+                _ = self.scrollToCharacterRange(NSRange(location: clamped, length: 1), alignHeading: alignHeading)
                 if let viewport, let view = self.textView, view.visibleRect.width == viewport.width {
                     view.scroll(viewport.origin)
                 }
@@ -1160,7 +1166,7 @@ struct SelectableReaderView: NSViewRepresentable {
         }
 
         @discardableResult
-        private func scrollToCharacterRange(_ charRange: NSRange) -> Bool {
+        private func scrollToCharacterRange(_ charRange: NSRange, alignHeading: Bool = false) -> Bool {
             guard let textView,
                   let layoutManager,
                   let textContainer = textView.textContainer,
@@ -1180,7 +1186,8 @@ struct SelectableReaderView: NSViewRepresentable {
             let glyphRange = layoutManager.glyphRange(forCharacterRange: layoutRange, actualCharacterRange: nil)
             let rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
             let viewportHeight = scrollView.contentSize.height
-            let topMargin = max(24, floor(viewportHeight * 0.20))
+            // Keep the selected heading under the reading position sample 24 points from the top.
+            let topMargin = alignHeading ? 16 : max(24, floor(viewportHeight * 0.20))
             let targetY = max(0, rect.origin.y + textView.textContainerInset.height - topMargin)
             let maxScrollY = max(0, textView.frame.height - viewportHeight)
             let clampedY = min(targetY, maxScrollY)

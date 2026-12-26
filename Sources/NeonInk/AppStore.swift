@@ -2849,7 +2849,7 @@ public final class AppStore {
         if showSourceView {
             _ = setShowSourceView(false)
         }
-        pendingScrollTarget = .headingSlug(heading.slug)
+        pendingScrollTarget = .headingID(heading.id)
         activeHeadingID = heading.id
         scrollRequestRevision += 1
     }

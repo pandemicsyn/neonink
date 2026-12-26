@@ -3,6 +3,18 @@ import NeonInkCore
 import XCTest
 
 final class MCPMarkdownSectionsTests: XCTestCase {
+    func testNumberedTitlesAndRepeatedHeadingsHaveDistinctSlugs() throws {
+        for (titles, expected) in [(["Foo", "Foo", "Foo-1"], ["foo", "foo-1", "foo-1-1"]),
+                                   (["Foo", "Foo-1", "Foo"], ["foo", "foo-1", "foo-2"])] {
+            let data = Data(titles.map { "# \($0)\n" }.joined().utf8)
+            let outline = try MCPReadService.outline(in: data, libraryID: UUID(), path: "plan.md")
+            XCTAssertEqual(outline.sections.map(\.slug), expected)
+            let third = try XCTUnwrap(outline.sections.last)
+            let range = try MCPReadService.sectionRange(in: data, sectionID: third.sectionID)
+            XCTAssertEqual(String(decoding: data[range], as: UTF8.self), "# \(titles[2])\n")
+        }
+    }
+
     // MARK: - Nested Sections & Exact UTF-8 Byte Ranges
 
     func testNestedSectionRangesIncludeHeadingAndNestedContentUpToSameOrHigherHeading() throws {

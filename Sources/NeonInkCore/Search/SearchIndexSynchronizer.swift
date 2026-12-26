@@ -192,7 +192,6 @@ private struct SearchDocumentPreparation: Sendable {
     let paths: Set<String>
     let inventory: [DocumentID: DocumentSnapshot]?
     let existing: [String: SearchIndex.IndexedDocument]
-    let outdatedRows: Set<String>
     let maxFileBytes: Int
     let forceReindex: Bool
     let revisionProvider: (@Sendable (DocumentItem, Data) -> String)?
@@ -201,12 +200,11 @@ private struct SearchDocumentPreparation: Sendable {
     func prepare(_ item: DocumentItem) -> Result {
         let path = item.relativePath
         let stored = existing[path]
-        let needsExtraction = forceReindex || outdatedRows.contains(path)
         guard let fileURL = LibraryFileSystem.resolveDocumentURL(relativePath: path, in: root),
               fileURL.path == root.appendingPathComponent(path, isDirectory: false).path,
               let source = BoundedDocumentReader.read(
                   fileURL: fileURL, maxFileBytes: maxFileBytes, scanned: inventory?[item.id],
-                  matching: needsExtraction ? nil : stored,
+                  matching: forceReindex ? nil : stored,
                   onRead: { activity?(.read(path)) }
               ) else { return .unavailable }
         guard case .loaded(let loaded) = source else { return .unchanged() }
@@ -222,7 +220,7 @@ private struct SearchDocumentPreparation: Sendable {
         }
 
         let excerptSource = loaded.isTruncatedExcerpt ? loaded.scannedRevision : nil
-        if !needsExtraction, stored?.revision == revision {
+        if !forceReindex, stored?.revision == revision {
             return .unchanged(excerptSource: excerptSource)
         }
         let record = SearchRecord.make(
@@ -324,8 +322,7 @@ public extension SearchIndex {
             ?? DocumentRevisionHasher.sha256Hex(data: loaded.revisionData)
 
         let existingRevision = try indexedRevision(libraryID: library.id, relativePath: canonicalPath)
-        if !forceReindex, existingRevision == revision,
-           try needsExtraction(in: library.id, path: canonicalPath).isEmpty {
+        if !forceReindex, existingRevision == revision {
             return false
         }
 
@@ -414,7 +411,6 @@ public extension SearchIndex {
         let preparation = SearchDocumentPreparation(
             library: library, root: LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL),
             paths: paths, inventory: inventory, existing: existing,
-            outdatedRows: try needsExtraction(in: library.id),
             maxFileBytes: maxFileBytes, forceReindex: forceReindex,
             revisionProvider: revisionProvider, activity: onSyncActivity
         )

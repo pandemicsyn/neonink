@@ -7,6 +7,19 @@ import XCTest
 
 @MainActor
 final class MermaidReaderIntegrationTests: XCTestCase, BoolWaitUntilTestSupport {
+    func testOutlineJumpReportsSelectedNumberedHeading() async throws {
+        let prose = String(repeating: "Along the shore.\n\n", count: 35)
+        var position = 0
+        let (_, _, rendered, coordinator, scroll) = try await openReader(
+            markdown: "# Foo\n\n\(prose)# Foo\n\nSecond visit.\n\n# Foo-1\n\n\(prose)",
+            onPosition: { offset, _ in position = offset }, service: makeService(renderer: FakeRenderer())
+        )
+        let third = try XCTUnwrap(rendered.headings.last)
+        coordinator.applyScrollTarget(.headingID(third.id))
+        let arrived = await waitUntil { scroll.contentView.bounds.minY > 0 && rendered.activeHeading(atCharacterOffset: position)?.id == third.id }
+        XCTAssertTrue(arrived)
+    }
+
     func testFlushCancelsBothDeferredPositionReports() async throws {
         var reports = 0
         let (_, _, rendered, coordinator, scroll) = try await openReader(

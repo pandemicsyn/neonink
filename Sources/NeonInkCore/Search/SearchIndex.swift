@@ -270,7 +270,7 @@ public actor SearchIndex {
             """
             SELECT d.library, d.path, d.revision, d.title,
                    snippet(content_fts, 1, ?, ?, '…', 12),
-                   snippet(content_fts, 2, ?, ?, '…', 24)
+                   snippet(content_fts, 2, ?, ?, '…', 24), content_fts.headings
             \(plan.sql)
             """,
             bindings: bindings
@@ -290,7 +290,17 @@ public actor SearchIndex {
                 startMarker: startMarker,
                 endMarker: endMarker
             )
-            let matchedHeadingSlug = matchedHeading.map(OutlineHeading.makeSlug(from:))
+            let matchedHeadingSlug = matchedHeading.map { title in
+                let base = OutlineHeading.makeSlug(from: title)
+                // Only a numbered title can collide with an earlier generated slug.
+                guard base.last?.isNumber == true, base.contains("-") else { return base }
+                var slugs = MarkdownSource.HeadingSlugs()
+                for heading in SearchDatabase.text(statement, 6).split(separator: "\n") {
+                    let slug = slugs.next(for: String(heading))
+                    if heading == title { return slug }
+                }
+                return base
+            }
 
             let bodyParsed = Self.parseMarkedSnippet(
                 rawBodySnippet,
@@ -582,19 +592,6 @@ public actor SearchIndex {
         try replace(record)
     }
 
-    /// Refresh older cache rows once, even when scanner revisions match.
-    func needsExtraction(in library: UUID, path: String? = nil) throws -> Set<String> {
-        var sources = Set<String>()
-        try database.run(
-            """
-            SELECT d.path FROM documents d WHERE d.library = ? AND
-            (d.metadata_ready = 0 OR EXISTS (SELECT 1 FROM link_candidates c WHERE c.source = d.id AND c.excerpts IS NULL))
-            """ + (path == nil ? "" : " AND d.path = ?"),
-            [library.uuidString] + (path.map { [$0] } ?? [])
-        ) { sources.insert(SearchDatabase.text($0, 0)) }
-        return sources
-    }
-
     /// Re-evaluates stored outbound link candidates for unchanged referring documents in `library`
     /// whose candidate or resolved targets intersect `changedTargetPaths`, without reading or
     /// reparsing referring documents from disk.
@@ -711,7 +708,7 @@ public actor SearchIndex {
     private func replace(_ record: SearchRecord) throws {
         try erase(record.libraryID, record.relativePath)
         try database.run(
-            "INSERT INTO documents(library, path, revision, title, metadata_ready) VALUES (?, ?, ?, ?, 1)",
+            "INSERT INTO documents(library, path, revision, title) VALUES (?, ?, ?, ?)",
             [record.libraryID.uuidString, record.relativePath, record.revision, record.title]
         )
         let rowID = database.lastID
@@ -781,6 +778,7 @@ public actor SearchIndex {
         let db = try SearchDatabase(url: databaseURL)
         try db.run("PRAGMA foreign_keys = ON")
 
+        let currentVersion: Int64 = 5
         if verifyExisting {
             var checkResult: String?
             try db.run("PRAGMA quick_check(1)") { statement in
@@ -798,10 +796,17 @@ public actor SearchIndex {
             // Validate before CREATE IF NOT EXISTS can silently replace a missing table
             // with an empty one and leave searches or backlinks incomplete.
             do {
-                try db.run("SELECT id, library, path, revision, title FROM documents LIMIT 0")
+                var version: Int64 = 0
+                try db.run("PRAGMA user_version") { version = SearchDatabase.int64($0, 0) }
+                guard version == currentVersion else {
+                    throw SearchDatabaseError(code: SQLITE_FORMAT, message: "Unsupported search index version.")
+                }
+                try db.run("SELECT id, library, path, revision, title, excerpt_source_revision FROM documents LIMIT 0")
+                try db.run("SELECT source, tag FROM document_tags LIMIT 0")
+                try db.run("SELECT source, position, alias FROM document_aliases LIMIT 0")
                 try db.run("SELECT title, headings, body FROM content_fts LIMIT 0")
                 try db.run("SELECT source, target FROM links LIMIT 0")
-                try db.run("SELECT source, candidate_target, raw_href FROM link_candidates LIMIT 0")
+                try db.run("SELECT source, candidate_target, raw_href, excerpts, resolved FROM link_candidates LIMIT 0")
                 try db.run("INSERT INTO content_fts(content_fts) VALUES('integrity-check')")
             } catch let error as SearchDatabaseError where (error.code & 0xFF) == SQLITE_ERROR {
                 throw SearchDatabaseError(code: SQLITE_CORRUPT, message: "Incompatible search index schema: \(error.message)")
@@ -819,13 +824,6 @@ public actor SearchIndex {
                 """
             )
             try prepareMetadata(db)
-            var hasExcerptSourceRevision = false
-            try db.run("PRAGMA table_info(documents)") { row in
-                if SearchDatabase.text(row, 1) == "excerpt_source_revision" { hasExcerptSourceRevision = true }
-            }
-            if !hasExcerptSourceRevision {
-                try db.run("ALTER TABLE documents ADD COLUMN excerpt_source_revision TEXT")
-            }
             try db.run("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(title, headings, body)")
             try db.run(
                 """
@@ -849,67 +847,14 @@ public actor SearchIndex {
                     source INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
                     candidate_target TEXT NOT NULL,
                     raw_href TEXT NOT NULL,
-                    excerpts TEXT,
+                    excerpts TEXT NOT NULL,
                     resolved INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY(source, candidate_target, raw_href)
                 ) WITHOUT ROWID
                 """
             )
-            var hasExcerpts = false
-            try db.run("PRAGMA table_info(link_candidates)") { row in
-                if SearchDatabase.text(row, 1) == "excerpts" { hasExcerpts = true }
-            }
-            if !hasExcerpts {
-                try db.run("ALTER TABLE link_candidates ADD COLUMN excerpts TEXT")
-                try db.run("ALTER TABLE link_candidates ADD COLUMN resolved INTEGER NOT NULL DEFAULT 0")
-            }
-            // Earlier builds associated links inside HTML headings with the previous
-            // section. A NULL excerpt schedules just those reports for their next sync.
-            var version: Int64 = 0
-            try db.run("PRAGMA user_version") { version = SearchDatabase.int64($0, 0) }
-            if version == 0 {
-                if hasExcerpts {
-                    try db.run(
-                        """
-                        UPDATE link_candidates SET excerpts = NULL
-                        WHERE source IN (SELECT id FROM documents WHERE path LIKE '%.html' OR path LIKE '%.htm')
-                        """
-                    )
-                }
-                try db.run("PRAGMA user_version = 1")
-            }
-            if version < 2 {
-                // A tags-only build may already have indexed unchanged notes.
-                // Refresh wiki syntax and likely rejected properties. The old
-                // YAML guard rejected headers containing both & and *. Markdown
-                // may consume one marker and parse the header as Setext text,
-                // so inspect both indexed fields for surviving punctuation.
-                try db.run("""
-                UPDATE documents SET metadata_ready = 0 WHERE id IN (
-                    SELECT rowid FROM content_fts
-                    WHERE instr(body, '[[') OR instr(headings, '[[') OR instr(title, '[[')
-                )
-                """)
-                try db.run("""
-                UPDATE documents SET metadata_ready = 0
-                WHERE metadata_ready = 1 AND path NOT LIKE '%.html' AND path NOT LIKE '%.htm'
-                AND id IN (
-                    SELECT rowid FROM content_fts
-                    WHERE content_fts MATCH '{headings body} : (aliases OR tags)'
-                      AND (instr(headings, ':') OR instr(body, ':'))
-                      AND (instr(headings, '&') OR instr(body, '&') OR instr(headings, '*') OR instr(body, '*'))
-                )
-                """)
-                try db.run("PRAGMA user_version = 2")
-            }
-            if version < 3 {
-                // Older Markdown excerpts lack the visible link label.
-                try db.run("""
-                UPDATE documents SET metadata_ready = 0
-                WHERE path NOT LIKE '%.html' AND path NOT LIKE '%.htm'
-                AND id IN (SELECT source FROM link_candidates WHERE excerpts IS NOT NULL AND excerpts != '[]' AND instr(excerpts, '"labelOffset"') = 0)
-                """)
-                try db.run("PRAGMA user_version = 3")
+            if !verifyExisting {
+                try db.run("PRAGMA user_version = \(currentVersion)")
             }
             try db.run("CREATE INDEX IF NOT EXISTS link_candidates_by_target ON link_candidates(candidate_target)")
         }

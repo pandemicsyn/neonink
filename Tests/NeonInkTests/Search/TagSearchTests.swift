@@ -36,6 +36,46 @@ struct TagSearchTests {
         }
     }
 
+    @Test(arguments: [
+        "DROP TABLE document_tags",
+        "DROP TABLE document_aliases",
+        "ALTER TABLE documents DROP COLUMN excerpt_source_revision",
+        "ALTER TABLE link_candidates DROP COLUMN resolved",
+        "ALTER TABLE link_candidates DROP COLUMN excerpts",
+        "PRAGMA user_version = 0",
+        "PRAGMA user_version = 1",
+        "PRAGMA user_version = 2",
+        "PRAGMA user_version = 3",
+        "PRAGMA user_version = 4",
+        "PRAGMA user_version = 999"
+    ])
+    func `incompatible cache requires a complete rebuild across restarts`(_ change: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let notes = root.appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: notes.path)
+        let file = notes.appendingPathComponent("Coast.md")
+        let source = Data("# Coast\n#travel".utf8)
+        try source.write(to: file)
+        let url = root.appendingPathComponent("search.sqlite")
+        let initial = try SearchIndex(databaseURL: url)
+        _ = try await initial.syncLibrary(library)
+        try SearchDatabase(url: url).run(change)
+        let interrupted = try SearchIndex(databaseURL: url)
+        #expect(interrupted.didRecoverFromCorruption)
+        #expect(try await interrupted.documentCount() == 0)
+        _ = try await interrupted.syncLibrary(library)
+        let resumed = try SearchIndex(databaseURL: url)
+        #expect(resumed.didRecoverFromCorruption)
+        _ = try await resumed.rebuild(libraries: [library])
+        let stable = try SearchIndex(databaseURL: url)
+        #expect(!stable.didRecoverFromCorruption)
+        #expect(try await stable.syncLibrary(library).unchangedCount == 1)
+        #expect(try await stable.tagCounts(in: [library]) == ["travel": 1])
+        #expect(try Data(contentsOf: file) == source)
+    }
+
     @Test func `indexed lifecycle`() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -85,15 +125,11 @@ struct TagSearchTests {
         #expect(try await index.tagCounts(in: [offline]).isEmpty)
         #expect(try await index.searchWithSnippets("tag:travel", in: [offline]).isEmpty)
 
-        // Simulate an existing cache without tag data, with unchanged revisions.
+        let reopened = try SearchIndex(databaseURL: url)
+        #expect(!reopened.didRecoverFromCorruption)
+        #expect(try await reopened.syncLibrary(library).unchangedCount == 3)
+        #expect(try await reopened.tagCounts(in: [library]) == counts)
         let db = try SearchDatabase(url: url)
-        try db.run("DROP TABLE document_tags")
-        try db.run("DROP TABLE document_aliases")
-        try db.run("ALTER TABLE documents DROP COLUMN metadata_ready")
-        let upgraded = try SearchIndex(databaseURL: url)
-        #expect(try await upgraded.syncLibrary(library).indexedCount == 3)
-        #expect(try await upgraded.syncLibrary(library).unchangedCount == 3)
-        #expect(try await upgraded.tagCounts(in: [library]) == counts)
         var plan: [String] = []
         let selection = try #require(SearchIndex.selection(.init(requiredTags: ["travel"]), scope: [library.id], limit: 100))
         try db.run("EXPLAIN QUERY PLAN SELECT d.path " + selection.sql, bindings: selection.bindings) {
@@ -101,17 +137,17 @@ struct TagSearchTests {
         }
         #expect(plan.contains { $0.contains("tags_by_name") })
         try Data("#replacement".utf8).write(to: file)
-        _ = try await upgraded.syncDocument(relativePath: "Coast.md", in: library)
-        #expect(try await upgraded.tagDocuments(in: [library])["travel/iceland"] == nil)
-        #expect(try await upgraded.aliases(in: library.id).isEmpty)
-        #expect(try await upgraded.tagCounts(in: [library])["travel"] == 1)
+        _ = try await reopened.syncDocument(relativePath: "Coast.md", in: library)
+        #expect(try await reopened.tagDocuments(in: [library])["travel/iceland"] == nil)
+        #expect(try await reopened.aliases(in: library.id).isEmpty)
+        #expect(try await reopened.tagCounts(in: [library])["travel"] == 1)
         try FileManager.default.removeItem(at: file)
-        _ = try await upgraded.syncDocument(relativePath: "Coast.md", in: library)
-        #expect(try await upgraded.search("tag:replacement", in: [library]).isEmpty)
-        _ = try await upgraded.rebuild(libraries: [library])
-        #expect(try await upgraded.tagCounts(in: [library]) == ["travel": 1, "archived": 1])
-        try await upgraded.removeLibrary(library.id)
-        #expect(try await upgraded.tagCounts(in: [library]).isEmpty)
+        _ = try await reopened.syncDocument(relativePath: "Coast.md", in: library)
+        #expect(try await reopened.search("tag:replacement", in: [library]).isEmpty)
+        _ = try await reopened.rebuild(libraries: [library])
+        #expect(try await reopened.tagCounts(in: [library]) == ["travel": 1, "archived": 1])
+        try await reopened.removeLibrary(library.id)
+        #expect(try await reopened.tagCounts(in: [library]).isEmpty)
     }
 }
 
