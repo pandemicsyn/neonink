@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Capture a Neon Ink window on macOS using CoreGraphics and screencapture."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+# Return only the metadata needed to select a window. Titles may contain private paths.
+PROBE = """
+import CoreGraphics
+import Foundation
+
+let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+let active = session?["kCGSSessionOnConsoleKey"] as? Bool == true
+    && session?["CGSSessionScreenIsLocked"] as? Bool != true
+var windows = [[String: Int]]()
+if active {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+    for item in list as? [[String: Any]] ?? [] {
+        guard let owner = item["kCGWindowOwnerName"] as? String,
+              ["NeonInk", "Neon Ink"].contains(owner),
+              item["kCGWindowLayer"] as? Int == 0,
+              let id = item["kCGWindowNumber"] as? Int,
+              let pid = item["kCGWindowOwnerPID"] as? Int,
+              let rect = item["kCGWindowBounds"] as? [String: NSNumber],
+              let x = rect["X"], let y = rect["Y"],
+              let width = rect["Width"], let height = rect["Height"],
+              width.intValue > 0, height.intValue > 0
+        else { continue }
+        windows.append(["id": id, "pid": pid, "x": x.intValue, "y": y.intValue,
+                        "width": width.intValue, "height": height.intValue])
+    }
+}
+let result: [String: Any] = ["active": active, "windows": windows]
+FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result))
+"""
+
+
+def rectangle(value):
+    try:
+        x, y, width, height = map(int, value.split(","))
+        if width > 0 and height > 0:
+            return f"{x},{y},{width},{height}"
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("expected x,y,width,height with positive dimensions")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--list", action="store_true", help="list visible Neon Ink windows as JSON")
+    modes.add_argument("--window", type=int, help="select a Neon Ink window by ID")
+    modes.add_argument("--area", type=rectangle, help="capture all visible content in x,y,width,height")
+    parser.add_argument("output", type=Path, nargs="?", help="new PNG file (default: temporary path)")
+    args = parser.parse_args(argv)
+    if args.output and (args.list or args.output.suffix.lower() != ".png"):
+        parser.error("provide a new .png path only when capturing")
+
+    state = json.loads(subprocess.check_output(["/usr/bin/swift", "-e", PROBE], timeout=30))
+    if not state["active"]:
+        parser.error("unlock the Mac and return to the desktop before capturing")
+    windows = state["windows"]
+    if args.list:
+        print(json.dumps(windows))
+        return
+    if not windows:
+        parser.error("no visible Neon Ink windows. Open a document and check screen recording access")
+    if args.area:
+        target = ["-R", args.area]
+    else:
+        matches = [w for w in windows if args.window is None or w["id"] == args.window]
+        if len(matches) != 1:
+            parser.error("choose one visible Neon Ink window with --list and --window ID")
+        target = ["-o", "-l", str(matches[0]["id"])]
+
+    # Capture privately first so a failed command cannot leave a stale screenshot.
+    with tempfile.TemporaryDirectory(dir=args.output.parent if args.output else None) as directory:
+        image = Path(directory) / "capture.png"
+        subprocess.run(["/usr/sbin/screencapture", "-x", *target, str(image)], check=True, timeout=15)
+        if not image.is_file() or not image.stat().st_size:
+            parser.error("no image captured. Check screen recording access and the selected window")
+        output = args.output or Path(tempfile.mkdtemp(prefix="neonink-")) / "reader.png"
+        os.link(image, output)
+        print(output.absolute())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"screenshot: {error.cmd[0]} failed (exit {error.returncode})")
+    except subprocess.TimeoutExpired as error:
+        sys.exit(f"screenshot: {error.cmd[0]} timed out")
+    except OSError as error:
+        sys.exit(f"screenshot: {error}")
