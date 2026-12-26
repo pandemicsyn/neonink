@@ -95,7 +95,11 @@ public struct EditorPane: View {
             }
 
             if let draftRecovery = state.draftRecovery {
-                draftRecoveryBanner(draftRecovery)
+                if draftRecovery.canRecover || draftRecovery.canDiscard {
+                    draftRecoveryBanner(draftRecovery)
+                } else {
+                    errorBanner(message: draftRecovery.summary)
+                }
                 Rectangle()
                     .fill(colors.border.swiftUIColor)
                     .frame(height: 1)

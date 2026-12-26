@@ -357,6 +357,25 @@ final class LinkImpactTests: XCTestCase {
         XCTAssertNil(row.replacement)
     }
 
+    func testEquivalentSpellingBlocksLinkRepairForCurrentAndBetaDrafts() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let path = "Journal/Résumé café.md"
+        let original = "[Brief](../West/Brief.md)"
+        try f.write(path, original)
+        let impact = try LinkImpact(plan: f.plan())
+        let row = try XCTUnwrap(impact.rows.first { $0.source == path })
+        let id = DocumentID(libraryID: f.library.id, relativePath: "Journal/Résumé cafe\u{301}.md")
+        let drafts = EditorDraftStore(stateURL: f.state)
+        try await drafts.save(EditorDraft(documentID: id, baseRawData: Data(original.utf8), editedText: "Draft"))
+        XCTAssertThrowsError(try impact.execute([row.id], stateURL: f.state))
+        let beta = drafts.draftsDirectoryURL.appendingPathComponent(EditorDraftStore.betaFileName(for: id))
+        try FileManager.default.moveItem(at: drafts.draftFileURL(for: id), to: beta)
+        XCTAssertThrowsError(try impact.execute([row.id], stateURL: f.state))
+        XCTAssertEqual(try f.read(path), original)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: f.file("West/Brief.md").path))
+    }
+
     func testLateDraftStopsSelectedRepairBeforeMove() async throws {
         let f = try Fixture()
         defer { f.cleanup() }

@@ -1739,7 +1739,7 @@ public final class AppEditorController {
 
     private func probeRecoverableDraftForReader(document: LoadedDocument) {
         guard let store,
-              eligibleEditingTarget(in: store)?.document.id == document.id else {
+              let target = eligibleEditingTarget(in: store), target.document.id == document.id else {
             draftProbeTask.cancel()
             readerDraft = nil
             return
@@ -1775,7 +1775,8 @@ public final class AppEditorController {
             let outcome = await draftStore.restoreOutcome(
                 for: targetDocID,
                 currentDiskRevision: currentRevision,
-                currentFilesystemIdentity: identity
+                currentFilesystemIdentity: identity,
+                library: target.library
             )
 
             guard !Task.isCancelled,

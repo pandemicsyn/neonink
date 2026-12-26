@@ -85,12 +85,12 @@ final class MarkdownWindowTests: XCTestCase {
         try await coordinator.openMarkdownFile(url)
         let file = try XCTUnwrap(coordinator.files.windows.values.first)
         await file.edit()
-        file.session.text = "Read this\n"
+        file.session.updateText("Read this\n")
         await file.read()
         XCTAssertFalse(file.session.isOpen)
         XCTAssertEqual(try Data(contentsOf: url), Data("Read this\r\n".utf8))
         await file.edit()
-        file.session.text += "And this\n"
+        file.session.updateText(file.session.text + "And this\n")
         XCTAssertTrue(coordinator.files.canQuit())
         XCTAssertTrue(store.needsWorkspaceDraftFlush)
         let flushed = await store.flushWorkspaceDrafts()
@@ -110,7 +110,7 @@ final class MarkdownWindowTests: XCTestCase {
         try await coordinator.openMarkdownFile(url)
         let file = try XCTUnwrap(coordinator.files.windows.values.first)
         await file.edit()
-        file.session.text = "My changes"
+        file.session.updateText("My changes")
         try Data("External edit".utf8).write(to: url, options: .atomic)
         var shown: MarkdownWindow?
         coordinator.files.present = { shown = $0 }
@@ -143,7 +143,7 @@ final class MarkdownWindowTests: XCTestCase {
         XCTAssertEqual(file.destination, .headingSlug("route"))
         XCTAssertEqual(file.revision, revisionBeforeJump + 1)
         await file.edit()
-        file.session.text += "Unsaved"
+        file.session.updateText(file.session.text + "Unsaved")
         let alias = url.deletingLastPathComponent().appendingPathComponent("Alias.md")
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: url)
         try await coordinator.openMarkdownFile(alias)
@@ -207,7 +207,7 @@ final class MarkdownWindowTests: XCTestCase {
 
         let draft = try MarkdownWindow(target: target, document: target.load(), store: store, owner: owner)
         await draft.edit()
-        draft.session.text += "A private draft"
+        draft.session.updateText(draft.session.text + "A private draft")
         let closed = await draft.session.close()
         XCTAssertTrue(closed)
         await file.edit()
@@ -258,11 +258,11 @@ final class MarkdownWindowTests: XCTestCase {
         await window.edit()
         let editor = window.session
         XCTAssertTrue(editor.isEditable, window.notice ?? "")
-        editor.text += "Snow\n"
+        editor.updateText(editor.text + "Snow\n")
         XCTAssertTrue(window.needsAttention)
         guard case .saved = await editor.save() else { return XCTFail(editor.statusMessage ?? "Save failed") }
         XCTAssertEqual(try Data(contentsOf: url), Data("# Winter\r\n\r\n## Route\r\nSnow\r\n".utf8))
-        editor.text += "Draft\n"
+        editor.updateText(editor.text + "Draft\n")
         try Data("External".utf8).write(to: url, options: .atomic)
         guard case .conflict = await editor.save() else { return XCTFail("Expected a conflict") }
         XCTAssertTrue(editor.hasActiveConflict)
@@ -313,7 +313,7 @@ final class MarkdownWindowTests: XCTestCase {
         window.follow(.init(title: "Route"))
         XCTAssertEqual(window.notice, "Switch to the reader to jump to a heading.")
 
-        window.session.text += "Unsaved\n"
+        window.session.updateText(window.session.text + "Unsaved\n")
         window.follow(.init(title: "Route"))
         XCTAssertEqual(window.notice, "Save your changes to return to the reader.")
 

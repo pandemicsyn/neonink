@@ -980,8 +980,9 @@ final class ReaderAndHTMLTests: XCTestCase {
 
         let controller = IsolatedHTMLPreviewController(
             ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { nil }),
-            loadHandler: { _, url, _ in
+            navigationLoadHandler: { _, url, _ in
                 loadedURLs.append(url)
+                return nil
             }
         )
         controller.onStateChange = { observedStates.append($0) }
@@ -1028,8 +1029,9 @@ final class ReaderAndHTMLTests: XCTestCase {
             ruleCompiler: { identifier, _, completion in
                 baseCompiler(identifier, "{not valid json", completion)
             },
-            loadHandler: { _, url, _ in
+            navigationLoadHandler: { _, url, _ in
                 loadedURLs.append(url)
+                return nil
             }
         )
         controller.onStateChange = { state in
@@ -1061,8 +1063,9 @@ final class ReaderAndHTMLTests: XCTestCase {
             ruleCompiler: { _, _, completion in
                 completion(.emptyRuleList)
             },
-            loadHandler: { _, url, _ in
+            navigationLoadHandler: { _, url, _ in
                 emptyLoadedURLs.append(url)
+                return nil
             }
         )
         emptyController.attach(webView: emptyWebView)
@@ -1102,8 +1105,9 @@ final class ReaderAndHTMLTests: XCTestCase {
                     ruleCompiler: { [unowned self] _, _, completion in
                         self.pendingCompletions.append(completion)
                     },
-                    loadHandler: { [unowned self] _, url, _ in
+                    navigationLoadHandler: { [unowned self] view, url, _ in
                         self.loadedURLs.append(url)
+                        return view.loadHTMLString("<p>Report</p>", baseURL: url)
                     }
                 )
                 controller.attach(webView: webView)
@@ -1194,8 +1198,9 @@ final class ReaderAndHTMLTests: XCTestCase {
                 ruleCompiler: { _, _, completion in
                     pendingCompletions.append(completion)
                 },
-                loadHandler: { webView, url, _ in
+                navigationLoadHandler: { webView, url, _ in
                     loadedPairs.append((ObjectIdentifier(webView), url))
+                    return webView.loadHTMLString("<p>Report</p>", baseURL: url)
                 }
             )
 

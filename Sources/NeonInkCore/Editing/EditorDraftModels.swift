@@ -204,6 +204,7 @@ public enum EditorDraftInvalidReason: Equatable, Hashable, Sendable {
     case unsupportedSchemaVersion(found: Int, supported: Int)
     case invalidDocumentID
     case documentIDMismatch
+    case ambiguousDocument
     case invalidVersion
     case baseRevisionMismatch
     case invalidBaseUTF8

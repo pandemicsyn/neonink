@@ -211,7 +211,7 @@ final class EditorDraftCleanupTests: XCTestCase {
         let libRetained = UUID()
 
         let docWarm = DocumentID(libraryID: libWarm, relativePath: "warm.md")
-        let docColdPurge = DocumentID(libraryID: libColdPurge, relativePath: "cold-purge.md")
+        let docColdPurge = DocumentID(libraryID: libColdPurge, relativePath: "cafe\u{301}.md")
         let docColdPrune = DocumentID(libraryID: libColdPrune, relativePath: "cold-prune.md")
         let docRetained = DocumentID(libraryID: libRetained, relativePath: "retained.md")
         let baseRaw = Data("# Doc\n\nBody\n".utf8)
@@ -250,6 +250,8 @@ final class EditorDraftCleanupTests: XCTestCase {
         XCTAssertFalse(pathExistsIgnoringSymlinkTarget(warmStore.draftFileURL(for: docWarm)))
 
         // Cold purge extracts lightweight version floor = 7 without SHA-256 hashing baseRawData.
+        let beta = warmStore.draftsDirectoryURL.appendingPathComponent(EditorDraftStore.betaFileName(for: docColdPurge))
+        try FileManager.default.moveItem(at: warmStore.draftFileURL(for: docColdPurge), to: beta)
         let coldPurgeStore = EditorDraftStore(stateURL: stateURL)
         let coldPurged = try await coldPurgeStore.purgeLibrary(libColdPurge)
         XCTAssertEqual(coldPurged, 1)

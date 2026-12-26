@@ -361,7 +361,7 @@ extension EditorDraftStore {
            header.version >= 1,
            Self.isValidRelativePath(header.documentID.relativePath),
            header.documentID.libraryID == slotLibraryID,
-           Self.draftFileName(for: header.documentID) == fileName {
+           Self.draftFileName(for: header.documentID) == fileName || Self.betaFileName(for: header.documentID) == fileName {
             recordHighWater(header.version, for: header.documentID)
         }
 

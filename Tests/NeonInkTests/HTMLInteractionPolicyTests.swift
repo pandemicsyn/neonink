@@ -31,12 +31,12 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         ruleStore: WKContentRuleListStore? = nil,
         ruleCompiler: ContentRuleCompiler? = nil,
         policy: HTMLPreviewJavaScriptPolicy = .enabled,
-        loadHandler: IsolatedHTMLPreviewController.DocumentLoadHandler? = nil
+        navigationLoadHandler: IsolatedHTMLPreviewController.NavigationLoadHandler? = nil
     ) -> (webView: IsolatedHTMLWebView, controller: IsolatedHTMLPreviewController) {
         let webView = IsolatedHTMLWebView(frame: CGRect(x: 0, y: 0, width: 640, height: 480), configuration: HTMLIsolation.makeIsolatedWebViewConfiguration(javaScriptPolicy: policy))
         let compiler = ruleCompiler ?? HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore })
         let controller = IsolatedHTMLPreviewController(
-            ruleListIdentifier: id, ruleCompiler: compiler, loadHandler: loadHandler, javaScriptPolicy: policy
+            ruleListIdentifier: id, ruleCompiler: compiler, navigationLoadHandler: navigationLoadHandler, javaScriptPolicy: policy
         )
         controller.attach(webView: webView)
         return (webView, controller)
@@ -892,10 +892,16 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
         let root = workspace.appendingPathComponent("Library", isDirectory: true)
         let file = try write("<p>Ready</p>", to: "page.html", in: root)
+        // Produce real navigation identities without racing the manually delivered callbacks.
+        let tokenSource = WKWebView(frame: .zero, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
+        var submittedNavigation: WKNavigation?
         let webView = FinalURLWebView(frame: .zero, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
         let controller = IsolatedHTMLPreviewController(
             ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore }),
-            loadHandler: { _, _, _ in }
+            navigationLoadHandler: { _, url, _ in
+                submittedNavigation = tokenSource.loadHTMLString("<p>Ready</p>", baseURL: url)
+                return submittedNavigation
+            }
         )
         controller.attach(webView: webView)
         defer { controller.invalidate() }
@@ -907,7 +913,8 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         let submitted = await waitUntil { controller.state == .loaded(file) }
         XCTAssertTrue(submitted)
         webView.finalURL = file.appending(queryItems: [URLQueryItem(name: "tab", value: "2")])
-        controller.webView(webView, didFinish: nil)
+        let first = try XCTUnwrap(submittedNavigation)
+        controller.webView(webView, didFinish: first)
         XCTAssertEqual(controller.state, .failed(.loadFailed))
         XCTAssertEqual(failures, 1)
         XCTAssertTrue(finished.isEmpty)
@@ -919,7 +926,16 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         let resubmitted = await waitUntil { controller.state == .loaded(file) }
         XCTAssertTrue(resubmitted)
         webView.finalURL = file
-        controller.webView(webView, didFinish: nil)
+        let retry = try XCTUnwrap(submittedNavigation)
+        XCTAssertFalse(first === retry)
+        for stale in [nil, first] {
+            controller.webView(webView, didFinish: stale)
+            controller.webView(webView, didFail: stale, withError: URLError(.cancelled))
+            controller.webView(webView, didFailProvisionalNavigation: stale, withError: URLError(.cancelled))
+        }
+        XCTAssertTrue(finished.isEmpty)
+        XCTAssertEqual(failures, 1)
+        controller.webView(webView, didFinish: retry)
         XCTAssertEqual(finished, [file])
         XCTAssertEqual(controller.state, .loaded(file))
     }
@@ -932,9 +948,9 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         let next = try write("<p>next</p>", to: "next.html", in: root)
         let outside = try write("<p>outside</p>", to: "outside.html", in: workspace)
         var submitted: [URL] = []
-        let (webView, controller) = makePreview(ruleStore: ruleStore, loadHandler: { view, file, library in
+        let (webView, controller) = makePreview(ruleStore: ruleStore, navigationLoadHandler: { view, file, library in
             submitted.append(file)
-            view.loadFileURL(file, allowingReadAccessTo: library)
+            return view.loadFileURL(file, allowingReadAccessTo: library)
         })
         defer { controller.invalidate() }
         controller.load(documentURL: first, libraryRootURL: root)
@@ -951,6 +967,42 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         let rejected = await waitUntil { controller.state == .failed(.documentOutsideAllowedRoot) }
         XCTAssertTrue(rejected)
         XCTAssertEqual(submitted, [first])
+    }
+
+    func testRefusedComparisonNavigationFailsImmediatelyAndRetriesInMemory() async throws {
+        let (workspace, ruleStore) = try makeWorkspace("RefusedComparison")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let file = workspace.appendingPathComponent("revision.html")
+        var attempts = 0
+        let (webView, controller) = makePreview(ruleStore: ruleStore, navigationLoadHandler: { view, url, _ in
+            attempts += 1
+            guard attempts > 1 else { return nil }
+            return view.loadHTMLString("<p>Revision</p>", baseURL: url)
+        })
+        defer { controller.invalidate() }
+        var failures = 0
+        var finished: [String?] = []
+        var states: [IsolatedHTMLPreviewState] = []
+        controller.onStateChange = { states.append($0) }
+        controller.onNavigationDidFail = { _ in failures += 1 }
+        controller.onDocumentNavigationDidFinish = { url, revision in
+            XCTAssertEqual(url, file)
+            finished.append(revision)
+        }
+        controller.load(documentURL: file, libraryRootURL: workspace, contentRevision: "prior")
+        let failed = await waitUntil { controller.state == .failed(.loadFailed) }
+        XCTAssertTrue(failed)
+        XCTAssertFalse(states.contains(.loaded(file)))
+        XCTAssertEqual(failures, 1)
+        XCTAssertTrue(finished.isEmpty)
+        controller.retry()
+        let recovered = await waitUntil { !finished.isEmpty }
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(finished, ["prior"])
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(failures, 1)
+        XCTAssertEqual(controller.state, .loaded(file))
+        XCTAssertEqual(webView.url, file)
     }
 
     func testRefusedFileNavigationFailsWithoutWaitingForADelegateCallbackAndCanRetry() async throws {
@@ -1092,12 +1144,18 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         let deferCompiler: ContentRuleCompiler = { _, _, completion in pending.append(completion) }
 
         // Recreating controller/webView drops invalidated compiles; replacing a pending load drops the stale revision.
-        let (oldWebView, oldController) = makePreview(ruleCompiler: deferCompiler, policy: .enabled) { _, _, _ in loaded.append("stale-enabled") }
+        let (oldWebView, oldController) = makePreview(ruleCompiler: deferCompiler, policy: .enabled) { _, _, _ in
+            loaded.append("stale-enabled")
+            return nil
+        }
         oldController.load(documentURL: report1, libraryRootURL: libraryRoot, contentRevision: "rev-1")
         oldController.invalidate()
         XCTAssertNil(oldWebView.navigationDelegate)
 
-        let (newWebView, newController) = makePreview(ruleCompiler: deferCompiler, policy: .disabled) { _, url, _ in loaded.append(url.lastPathComponent) }
+        let (newWebView, newController) = makePreview(ruleCompiler: deferCompiler, policy: .disabled) { view, url, _ in
+            loaded.append(url.lastPathComponent)
+            return view.loadHTMLString("<p>Report</p>", baseURL: url)
+        }
         defer { newController.invalidate() }
         newController.load(documentURL: report1, libraryRootURL: libraryRoot, contentRevision: "rev-1")
         newController.load(documentURL: report2, libraryRootURL: libraryRoot, contentRevision: "rev-2")
@@ -1116,7 +1174,10 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         XCTAssertFalse(newWebView.configuration.defaultWebpagePreferences.allowsContentJavaScript)
 
         let external = try write("external", to: "outside.html", in: workspace)
-        let (changedView, changedController) = makePreview(ruleCompiler: deferCompiler) { _, _, _ in loaded.append("wrong-file") }
+        let (changedView, changedController) = makePreview(ruleCompiler: deferCompiler) { _, _, _ in
+            loaded.append("wrong-file")
+            return nil
+        }
         defer { changedController.invalidate() }
         changedController.load(documentURL: report1, libraryRootURL: libraryRoot)
         try FileManager.default.removeItem(at: report1)
@@ -1127,7 +1188,10 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         XCTAssertNil(changedView.url)
 
         var failLoaded = false
-        let (failWebView, failController) = makePreview(ruleStore: nil, policy: .enabled) { _, _, _ in failLoaded = true }
+        let (failWebView, failController) = makePreview(ruleStore: nil, policy: .enabled) { _, _, _ in
+            failLoaded = true
+            return nil
+        }
         defer { failController.invalidate() }
         failController.load(documentURL: report2, libraryRootURL: libraryRoot)
         XCTAssertEqual(failController.state, .failed(.missingContentRuleStore))

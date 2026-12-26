@@ -314,26 +314,30 @@ extension EditorDraftStore {
             return nil
         }
 
+        // A beta journal must replay against its original slots before any migration.
+        let canonical = journal.entries.allSatisfy { draftFileName(for: $0.newDocumentID) == $0.targetFileName }
+        let slot = canonical ? draftFileName(for:) : betaFileName(for:)
         var seenTargets = Set<String>()
         var sources = Set<String>()
-
+        var destinations = Set<DocumentID>()
         for (index, entry) in journal.entries.enumerated() {
             guard entry.relocatedVersion >= 1,
                   isValidRelativePath(entry.oldDocumentID.relativePath),
                   isValidRelativePath(entry.newDocumentID.relativePath),
                   parseCanonicalDraftFileName(entry.targetFileName) != nil,
-                  draftFileName(for: entry.newDocumentID) == entry.targetFileName,
+                  slot(entry.newDocumentID) == entry.targetFileName,
                   entry.tempFileName == ".draft.stage.\(journal.journalID).\(index).tmp",
                   entry.backupFileName == ".draft.backup.\(journal.journalID).\(index).tmp",
+                  destinations.insert(entry.newDocumentID).inserted,
                   seenTargets.insert(entry.targetFileName).inserted,
-                  sources.insert(draftFileName(for: entry.oldDocumentID)).inserted else {
+                  sources.insert(slot(entry.oldDocumentID)).inserted else {
                 return nil
             }
         }
+        guard sources == seenTargets else { return nil }
 
         // Removing a whole disjoint cycle still leaves a permutation. Every surviving
         // stage and backup for this transaction must also belong to the manifest.
-        guard sources == seenTargets else { return nil }
         let referenced = Set(journal.entries.flatMap { [$0.tempFileName, $0.backupFileName] })
         for name in directoryEntries where name.hasPrefix(".draft.stage.\(journal.journalID).") ||
             name.hasPrefix(".draft.backup.\(journal.journalID).") {

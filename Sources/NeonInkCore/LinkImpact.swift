@@ -386,6 +386,7 @@ package struct LinkImpact: Sendable {
         let repairs = selected(ids)
         let paths = repairs.keys.sorted()
         if !paths.isEmpty {
+            try drafts.checkBetaRepairs(paths, in: plan.library.id)
             for path in paths {
                 do { _ = try edited(path, rows: repairs[path] ?? []) }
                 catch ItemOperationError.changed { throw StalePreview(path: path) }
@@ -445,14 +446,27 @@ package struct LinkImpact: Sendable {
 }
 
 package extension EditorDraftStore {
+    fileprivate nonisolated func checkBetaRepairs(_ paths: [String], in library: UUID) throws {
+        guard paths.contains(where: { !$0.utf8.allSatisfy { $0 < 128 } }),
+              case .opened(let fd) = Self.openSafeDirectory(atPath: draftsDirectoryURL.path) else { return }
+        defer { close(fd) }
+        let index = try betaSlotIndex(for: library, inDirectoryFD: fd)
+        for path in paths where index[DocumentID(libraryID: library, relativePath: path)] != nil {
+            throw RepairDraft(path: path)
+        }
+    }
+
     fileprivate nonisolated func requireNoDraft(_ id: DocumentID) throws {
         switch Self.openSafeDirectory(atPath: draftsDirectoryURL.path) {
         case .missing: return
         case .opened(let fd):
             defer { close(fd) }
             var info = stat()
-            guard fstatat(fd, Self.draftFileName(for: id), &info, AT_SYMLINK_NOFOLLOW) < 0, errno == ENOENT else {
-                throw RepairDraft(path: id.relativePath)
+            // Migration moves beta → NFC. Check the destination last to avoid missing a concurrent move.
+            for name in Array(Self.betaSlots(for: id)) + [Self.draftFileName(for: id)] {
+                guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) < 0, errno == ENOENT else {
+                    throw RepairDraft(path: id.relativePath)
+                }
             }
         default: throw RepairDraft(path: id.relativePath)
         }
