@@ -528,6 +528,14 @@ public final class AppStore {
     // Belongs to the match set, so cycling a single result keeps its styling.
     private(set) var isBacklinkHighlight = false
 
+    private struct RenderLayout: Equatable {
+        let width: CGFloat
+        let theme: ResolvedThemeSnapshot
+    }
+
+    @ObservationIgnored private var activeRenderLayout: RenderLayout?
+    @ObservationIgnored private var renderedLayout: RenderLayout?
+
     public struct RenderedDocumentBinding: Equatable, Sendable {
         public let documentID: DocumentID
         public let contentRevision: String
@@ -3600,10 +3608,24 @@ public final class AppStore {
         min(max(120, lastReaderContentWidth), activeThemeSnapshot.typography.layoutWidth)
     }
 
+    /// A reload can cancel a render and keep the previous one on screen, so
+    /// compare what was rendered rather than what was last requested.
+    private var canKeepRender: Bool {
+        // The reader doesn't watch local images. Drawing the note again on the way back to Read picks up new
+        // ones, including any replaced after a render already under way had read them.
+        if renderedDocument?.hasEmbeddedFiles == true { return false }
+        let layout = RenderLayout(width: effectiveRenderWidth, theme: activeThemeSnapshot)
+        if isRenderingDocument { return activeRenderLayout == layout }
+        guard let loadedDocument, currentRenderedDocument(for: loadedDocument) != nil else { return false }
+        return renderedLayout == layout
+    }
+
     public func reRenderPreservingAnchor(contentWidth: CGFloat? = nil) {
         if let contentWidth, contentWidth > 100 {
             lastReaderContentWidth = contentWidth
         }
+        // Every new reader view reports its width, usually the one already in use.
+        if contentWidth != nil, !isPresentingWhatsNew, canKeepRender { return }
         if isPresentingWhatsNew, let whatsNewDoc = whatsNewDocument {
             startWhatsNewRender(for: whatsNewDoc)
         }
@@ -3648,6 +3670,8 @@ public final class AppStore {
         let renderToken = activeRenderToken
         let scrollRevision = scrollRequestRevision
         isRenderingDocument = true
+        let layout = RenderLayout(width: width, theme: snapshot)
+        activeRenderLayout = layout
         let docID = currentDocumentID
         let renderDocumentID = docID ?? loadedDocument?.id
         let renderRevision = (loadedDocument?.id == renderDocumentID) ? loadedDocument?.contentRevision : nil
@@ -3691,6 +3715,7 @@ public final class AppStore {
             }
             trace?.finish(cancelled: false)
             self.renderedDocument = rendered
+            self.renderedLayout = layout
             // Scroll targets persist across revisions. Validate a requested
             // heading only on the first completed render of that navigation.
             if let request = self.pendingLinkHeading, request.token == loadToken {

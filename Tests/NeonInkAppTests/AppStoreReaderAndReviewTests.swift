@@ -804,6 +804,55 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         XCTAssertEqual(stateAfterToggle?.status, .unread)
     }
 
+    func testReturningToANoteShowsReplacedImages() async throws {
+        let workspace = try makeTempDirectory(prefix: "ReplacedImages")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Lib", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        _ = try writeUTF8("![Chart](chart.png)\n", to: "markdown.md", in: root)
+        _ = try writeUTF8("![[chart.png]]\n", to: "wiki.md", in: root)
+        let library = LibraryRecord(displayName: "Lib", rootPath: root.path)
+        let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("AppSupport"), libraries: [library])
+        defer { store.shutdownMonitoring() }
+
+        func writeChart(width: Int) throws {
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: 20, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ))
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: root.appendingPathComponent("chart.png"))
+        }
+        func shownWidth() throws -> CGFloat? {
+            let text = try XCTUnwrap(store.renderedDocument).attributedString
+            var width: CGFloat?
+            text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { value, _, _ in
+                if let attachment = value as? NSTextAttachment { width = attachment.bounds.width }
+            }
+            return width
+        }
+
+        for name in ["markdown.md", "wiki.md"] {
+            try writeChart(width: 40)
+            store.openDocument(DocumentID(libraryID: library.id, relativePath: name), userInitiated: true)
+            await flushDocumentWork(store)
+            store.reRenderPreservingAnchor(contentWidth: 680)
+            await flushDocumentWork(store)
+            XCTAssertEqual(try shownWidth(), 40, name)
+
+            try writeChart(width: 80)
+            store.reRenderPreservingAnchor(contentWidth: 680)
+            await flushDocumentWork(store)
+            XCTAssertEqual(try shownWidth(), 80, name)
+
+            // The render under way may already have read the old image.
+            store.reRenderPreservingAnchor()
+            let underWay = store.renderTask
+            store.reRenderPreservingAnchor(contentWidth: 680)
+            XCTAssertNotEqual(store.renderTask, underWay, name)
+            await flushDocumentWork(store)
+        }
+    }
+
     func testStaleCompletionsAndClearActiveDocumentNeverLeaveLoadingOrRenderingStuck() async throws {
         let workspace = try makeTempDirectory(prefix: "StaleCompletions")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -841,6 +890,27 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         await flushDocumentWork(store)
         XCTAssertFalse(store.isRenderingDocument)
         XCTAssertNotNil(store.renderedDocument)
+
+        // A new view reporting the width already in use keeps the finished render.
+        store.reRenderPreservingAnchor(contentWidth: 680)
+        XCTAssertFalse(store.isRenderingDocument)
+        store.reRenderPreservingAnchor()
+        XCTAssertTrue(store.isRenderingDocument)
+        await flushDocumentWork(store)
+
+        // A failed reload cancels the new width and keeps the old render on screen.
+        store.reRenderPreservingAnchor(contentWidth: 520)
+        XCTAssertTrue(store.isRenderingDocument)
+        try FileManager.default.removeItem(at: libRoot.appendingPathComponent("b.md"))
+        store.reloadCurrentDocumentPreservingAnchor(for: docBID, expectedRevision: nil)
+        await flushDocumentWork(store)
+        XCTAssertFalse(store.isRenderingDocument)
+        XCTAssertNotNil(store.renderedDocument)
+        store.reRenderPreservingAnchor(contentWidth: 520)
+        XCTAssertTrue(store.isRenderingDocument, "The rendered width still needs to catch up.")
+        await flushDocumentWork(store)
+        store.reRenderPreservingAnchor(contentWidth: 520)
+        XCTAssertFalse(store.isRenderingDocument)
 
         // Clearing active document mid-load resets loading/rendering flags and drops stale completions.
         store.openDocument(docAID, userInitiated: true)
