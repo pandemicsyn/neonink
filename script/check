@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from swift_work import build_flags, checkout_lock, run_swift, slot
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_TEST = ("python3", "-B", "-m", "unittest", "discover", "-s", "script")
 MANIFESTS = frozenset({"Package.swift", "Package.resolved"})
@@ -138,7 +140,7 @@ UNSAFE_TEST_RE = re.compile(r"^(?:@Test\b|extension\b)", re.MULTILINE)
 
 
 def swift_cmd(flt: str) -> tuple[str, ...]:
-    return ("swift", "test", "--skip-update", "-Xswiftc", "-warnings-as-errors", "--filter", flt)
+    return ("swift", "test", "--force-resolved-versions", *build_flags(), "-Xswiftc", "-warnings-as-errors", "--filter", flt)
 
 
 def fail(msg: str, code: int = 2) -> int:
@@ -228,29 +230,26 @@ def plan_from_git(root: Path, paths: list[str] | None) -> list[tuple[tuple[str, 
 
 def run_step(argv: tuple[str, ...], reason: str, swift_filter: str | None, root: Path) -> int:
     print(f"==> {reason}\n$ {shlex.join(argv)}", flush=True)
+    executed = False
+
+    def output(line: str) -> None:
+        nonlocal executed
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        executed = executed or bool(EXECUTED_RE.search(ANSI_RE.sub("", line)))
+
     try:
         if swift_filter is None:
             return subprocess.run(argv, cwd=root, check=False).returncode
-        proc = subprocess.Popen(
-            argv, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
-        )
+        with checkout_lock(root), slot("test" if argv[0] == "xcrun" else "build"):
+            code = run_swift(argv, root, output)
+    except KeyboardInterrupt:
+        return 130
     except OSError as exc:
         return fail(
             f"failed to run {argv[0]}: {exc.strerror or exc}",
             127 if isinstance(exc, FileNotFoundError) else 126,
         )
-    executed = False
-    assert proc.stdout is not None
-    try:
-        for line in proc.stdout:
-            sys.stdout.write(line)
-            sys.stdout.flush()
-            executed = executed or bool(EXECUTED_RE.search(ANSI_RE.sub("", line)))
-        code = proc.wait()
-    except KeyboardInterrupt:
-        proc.terminate()
-        proc.wait()
-        return 130
     if code == 0 and not executed and argv[0] == "xcrun":
         return fail(f"no XCTest matched {swift_filter!r} in the debug bundle", 1)
     return (

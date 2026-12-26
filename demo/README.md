@@ -28,4 +28,4 @@ Available previews depend on the build. If the reader shows the Mermaid source, 
 
 From the repository root, run `./demo/launch` on a Mac set up to build Neon Ink. It copies the three libraries into a new directory under `.build/` and launches the source build with a separate state file. The terminal prints the session path. Use those copies for edits or file changes.
 
-To test reopening the same session, quit Neon Ink and run `swift run NeonInk --state-path "/path/to/session/state.json"` with the printed path. Running `./demo/launch` again starts fresh. The copies are disposable and may disappear when you clean the build directory.
+To test reopening the same session, quit Neon Ink and run `.build/debug/NeonInk --state-path "/path/to/session/state.json"` with the printed path. Running `./demo/launch` again starts fresh. The copies are disposable and may disappear when you clean the build directory.

@@ -6,7 +6,8 @@ mkdir -p .build
 session=$(mktemp -d "$PWD/.build/aurora.XXXXXXXX")
 printf 'Demo session: %s\n' "$session"
 cp -R "demo/Field Notes" demo/Studio demo/Journal "$session/"
-exec swift run NeonInk --state-path "$session/state.json" \
+script/build --product NeonInk
+exec .build/debug/NeonInk --state-path "$session/state.json" \
     --add-library "$session/Field Notes" \
     --add-library "$session/Studio" \
     --add-library "$session/Journal"

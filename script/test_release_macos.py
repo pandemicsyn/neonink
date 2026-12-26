@@ -1,5 +1,6 @@
 """Offline release checks. No signing credentials, uploads or real git changes."""
 from contextlib import ExitStack, nullcontext
+import fcntl
 import os
 import plistlib
 from pathlib import Path
@@ -381,7 +382,9 @@ class BuildAppPackagingTests(unittest.TestCase):
         os.chdir(self.root)
         stack.enter_context(patch.object(release, "ROOT", self.root))
         stack.enter_context(patch.object(release.appcast, "TOOLS", sparkle_tools))
-        stack.enter_context(patch.dict(os.environ, {"SENTRY_DSN": ""}))
+        stack.enter_context(patch.dict(os.environ, {
+            "SENTRY_DSN": "", "NEONINK_TOOL_CACHE_DIR": str(self.root / "cache"), "NEONINK_BUILD_JOBS": "3"
+        }))
         self.commands = []
         stack.enter_context(patch.object(release, "run", lambda *args: self.commands.append(args)))
         stack.enter_context(patch.object(release, "read", self.fake_read))
@@ -571,6 +574,18 @@ class BuildAppPackagingTests(unittest.TestCase):
                 finally:
                     backup.rename(target)
 
+    def test_staging_holds_checkout_but_frees_the_shared_build_slot(self):
+        def check_locks(*args):
+            with (self.root / ".build/neonink.lock").open("a") as checkout:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(checkout, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with (self.root / "cache/swift-build.lock").open("a") as shared:
+                fcntl.flock(shared, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return "42"
+
+        with patch.object(release, "stage_app", side_effect=check_locks):
+            self.assertEqual(release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "-"), "42")
+
     def test_build_app_embeds_mcp_and_sentry_in_signed_release(self):
         with patch.dict(os.environ, {"SENTRY_DSN": "https://key@example.invalid/1"}):
             number = release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "Developer ID Application: Test")
@@ -585,7 +600,10 @@ class BuildAppPackagingTests(unittest.TestCase):
         self.assertEqual(info["NeonInkSentryEnvironment"], "production")
         executables = app / "Contents/MacOS"
         self.assertEqual(list(executables.iterdir()), [executables / "NeonInk"])
-        self.assertEqual([cmd[-1] for cmd in self.commands if cmd[:2] == ("swift", "build")], ["NeonInk", "NeonInkCLI"])
+        builds = [cmd for cmd in self.commands if cmd[:2] == ("swift", "build")]
+        self.assertEqual([cmd[-1] for cmd in builds], ["NeonInk", "NeonInkCLI"])
+        for cmd in builds:
+            self.assertEqual(cmd[cmd.index("--jobs") + 1], "3")
         self.assertEqual(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"], ["neonink"])
         cli = app / "Contents/Helpers/neonink"
         self.assertEqual(cli.read_bytes(), b"cli")

@@ -11,9 +11,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-BUILD_ARGS = "build --build-tests -Xswiftc -warnings-as-errors"
+BUILD_ARGS = "build --build-tests -Xswiftc -warnings-as-errors --jobs 3"
 CORE_BUNDLE = Path(".build/debug/NeonInkTests.xctest/Contents/MacOS/NeonInkTests")
 APP_BUNDLE = Path(".build/debug/NeonInkAppTests.xctest/Contents/MacOS/NeonInkAppTests")
 
@@ -35,6 +36,7 @@ case "$t:$1:$*" in
         printf '%s\\n' "$STUB_CORE_OUT"; exit "${{STUB_CORE_RC:-0}}" ;;
     esac ;;
   swift:build:*)
+    [ -n "$STUB_BUILD_READY" ] && {{ echo $$ > "$STUB_BUILD_READY"; exec sleep 30; }}
     if [ "${{STUB_BUILD_RC:-0}}${{STUB_MK_BUNDLE:-1}}" = 01 ]; then
       mkdir -p "{CORE_BUNDLE.parent}" "{APP_BUNDLE.parent}"
       : > "{CORE_BUNDLE}"
@@ -61,7 +63,8 @@ def _load_test_module():
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
+    with patch.object(sys, "path", [str(SCRIPT_DIR), *sys.path]):
+        spec.loader.exec_module(mod)
     return mod
 
 
@@ -82,7 +85,7 @@ class LocalCommandsTests(unittest.TestCase):
         )
         for d in (cls.repo / "script", cls.cwd, cls.bin, cls.xbin):
             d.mkdir(parents=True)
-        for name in ("test", "verify"):
+        for name in ("test", "verify", "build"):
             os.symlink(SCRIPT_DIR / name, cls.repo / "script" / name)
         stub = base / "_stub"
         stub.write_text(STUB, encoding="utf-8")
@@ -132,6 +135,8 @@ class LocalCommandsTests(unittest.TestCase):
         env = {
             **os.environ,
             "PATH": path,
+            "NEONINK_BUILD_JOBS": "3",
+            "NEONINK_TOOL_CACHE_DIR": str(self.repo.parent / "cache"),
             "STUB_LOG": str(self.log),
             "STUB_BARRIER": "",
             "STUB_BARRIER_COUNT": "0",
@@ -151,7 +156,7 @@ class LocalCommandsTests(unittest.TestCase):
         # Invoke script/test directly with the real interpreter when PATH puts stub python3 first.
         cmd = (
             [sys.executable, str(self.repo / "script" / name), *args]
-            if name == "test"
+            if name in ("test", "build")
             else [str(self.repo / "script" / name), *args]
         )
         return subprocess.run(
@@ -189,6 +194,58 @@ class LocalCommandsTests(unittest.TestCase):
             ),
             (2, 2, 2),
         )
+
+    def test_build_budget_and_override(self):
+        for cpus, expected in ((1, 1), (3, 2), (12, 8), (32, 8)):
+            with patch.object(os, "cpu_count", return_value=cpus), patch.dict(os.environ, NEONINK_BUILD_JOBS=""):
+                self.assertEqual(TEST_MOD.build_flags(), ("--jobs", str(expected)))
+        for bad in ("0", "-2", "many"):
+            result = self.run_cmd("build", NEONINK_BUILD_JOBS=bad)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("NEONINK_BUILD_JOBS", result.stderr)
+        self.assertFalse(self.invs())
+        result = self.run_cmd("build", "--target", "NeonInkKit", NEONINK_BUILD_JOBS=2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.invs(), [
+            (str(self.repo), "swift", "build --jobs 2 -Xswiftc -warnings-as-errors --target NeonInkKit"),
+        ])
+
+    def test_builds_queue_across_checkouts_and_cancellation_releases_both_locks(self):
+        other = self.repo.parent / "second checkout"
+        (other / "script").mkdir(parents=True)
+        os.symlink(SCRIPT_DIR / "build", other / "script/build")
+        fifo = self.repo.parent / "building.fifo"
+        os.mkfifo(fifo)
+        fd = os.open(fifo, os.O_RDWR)
+        self.addCleanup(os.close, fd)
+
+        def launch(root, *args, **env):
+            proc = subprocess.Popen(
+                [sys.executable, str(root / "script" / args[0]), *args[1:]],
+                cwd=self.cwd, env=self.make_env(**env), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            )
+            self.addCleanup(proc.stderr.close)
+            self.addCleanup(lambda: (proc.terminate(), proc.wait(timeout=5)) if proc.poll() is None else None)
+            return proc
+
+        leader = launch(self.repo, "test", STUB_BUILD_READY=fifo)
+        self.assertTrue(select.select([fd], [], [], 5)[0], "First build did not start")
+        swift_pid = int(os.read(fd, 256))
+        second = launch(other, "build")
+        same = launch(self.repo, "test", "--serial", "--skip-build")
+        for proc, label in ((second, b"build slot"), (same, b"this checkout")):
+            self.assertTrue(select.select([proc.stderr], [], [], 5)[0], "Missing wait message")
+            self.assertIn(label, proc.stderr.readline())
+        self.assertEqual(self.invs(), [(str(self.repo), "swift", BUILD_ARGS)])
+        leader.terminate()
+        self.assertEqual(leader.wait(timeout=5), 143)
+        self.assertRaises(ProcessLookupError, os.kill, swift_pid, 0)
+        for proc in (same, second):
+            self.assertEqual(proc.wait(timeout=5), 0)
+        self.assertCountEqual(self.invs()[1:], [
+            (str(other), "swift", "build --jobs 3 -Xswiftc -warnings-as-errors"),
+            (str(self.repo), "swift", "test --skip-build"),
+        ])
 
     def test_sharded_split_covers_all_suites_and_runs_swift_testing_once(self):
         self.make_test_sources()
@@ -362,10 +419,26 @@ class LocalCommandsTests(unittest.TestCase):
         while len(pids) < 5:
             self.assertTrue(select.select([fd], [], [], 5)[0], "Runners did not start")
             pids.extend(int(pid) for pid in os.read(fd, 256).splitlines())
+        # A different checkout can build while these workers run, but must
+        # wait before starting a second full suite.
+        other = self.repo.parent / "overlap"
+        (other / "script").mkdir(parents=True)
+        os.symlink(SCRIPT_DIR / "test", other / "script/test")
+        waiting = subprocess.Popen(
+            [sys.executable, str(other / "script/test"), "--serial"], cwd=self.cwd,
+            env=self.make_env(), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        self.addCleanup(waiting.stderr.close)
+        self.addCleanup(lambda: (waiting.kill(), waiting.wait()) if waiting.poll() is None else None)
+        self.assertTrue(select.select([waiting.stderr], [], [], 5)[0])
+        self.assertIn(b"test slot", waiting.stderr.readline())
+        self.assertEqual(self.invs()[-1], (str(other), "swift", BUILD_ARGS))
         proc.send_signal(signal.SIGTERM)
         self.assertEqual(proc.wait(timeout=5), 143)
         for pid in pids:
             self.assertRaises(ProcessLookupError, os.kill, pid, 0)
+        self.assertEqual(waiting.wait(timeout=5), 0)
+        self.assertEqual(self.invs()[-1], (str(other), "swift", "test --skip-build"))
 
     def test_verify_order_single_build_and_fail_fast(self):
         # Verify runs script/test (which calls swift build + concurrent runners) using real python3 for script/test.

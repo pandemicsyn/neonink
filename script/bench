@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import reader_corpus
+from swift_work import build_flags, checkout_lock, slot
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = ".build/bench"
@@ -599,21 +600,23 @@ def run_benchmark(
         **({"NEONINK_CORPUS_DIR": str(corpus_dir)} if corpus_dir else {}),
     }
     active = CORPUS_WORKLOADS if corpus_dir else DEFAULT_WORKLOADS
-    if args.skip_build:
-        if not (repo_root / BUNDLE).exists():
-            raise BenchError(f"--skip-build requested, but {repo_root / BUNDLE} is missing. Run once without --skip-build.")
-        for key in active:
-            _run_and_parse(f"{key} warmup", ["xcrun", "xctest", "-XCTest", WORKLOAD_SPECS[key][2], BUNDLE], (key,), args.frame_budget_ms, repo_root, run_env, runner, err)
-    else:
-        cmd = ["swift", "test", "--scratch-path", SCRATCH, "-c", "release", "-Xswiftc", "-warnings-as-errors", "--filter", CORPUS_WARMUP_FILTER if corpus_dir else DEFAULT_WARMUP_FILTER]
-        _run_and_parse("build + warmup", cmd, active, args.frame_budget_ms, repo_root, run_env, runner, err)
-    workloads = {
-        key: _aggregate_samples(
-            WORKLOAD_SPECS[key][0],
-            [_run_and_parse(f"{key} {i}/{args.runs}", ["xcrun", "xctest", "-XCTest", WORKLOAD_SPECS[key][2], BUNDLE], (key,), args.frame_budget_ms, repo_root, run_env, runner, err)[0] for i in range(1, args.runs + 1)],
-        )
-        for key in active
-    }
+    # Keep other local builds and full suites out of timed samples.
+    with checkout_lock(repo_root), slot("build"), slot("test"):
+        if args.skip_build:
+            if not (repo_root / BUNDLE).exists():
+                raise BenchError(f"--skip-build requested, but {repo_root / BUNDLE} is missing. Run once without --skip-build.")
+            for key in active:
+                _run_and_parse(f"{key} warmup", ["xcrun", "xctest", "-XCTest", WORKLOAD_SPECS[key][2], BUNDLE], (key,), args.frame_budget_ms, repo_root, run_env, runner, err)
+        else:
+            cmd = ["swift", "test", *build_flags(), "--scratch-path", SCRATCH, "-c", "release", "-Xswiftc", "-warnings-as-errors", "--filter", CORPUS_WARMUP_FILTER if corpus_dir else DEFAULT_WARMUP_FILTER]
+            _run_and_parse("build + warmup", cmd, active, args.frame_budget_ms, repo_root, run_env, runner, err)
+        workloads = {
+            key: _aggregate_samples(
+                WORKLOAD_SPECS[key][0],
+                [_run_and_parse(f"{key} {i}/{args.runs}", ["xcrun", "xctest", "-XCTest", WORKLOAD_SPECS[key][2], BUNDLE], (key,), args.frame_budget_ms, repo_root, run_env, runner, err)[0] for i in range(1, args.runs + 1)],
+            )
+            for key in active
+        }
     report: dict = {
         "schema_version": SCHEMA_VERSION,
         "context": _collect_context(args, corpus_source, corpus_fingerprint, repo_root, base_env, runner),

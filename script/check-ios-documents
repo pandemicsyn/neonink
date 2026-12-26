@@ -10,7 +10,7 @@ for sdk in iphoneos iphonesimulator; do
     path="$(xcrun --sdk "$sdk" --show-sdk-path)"
     args=(--target NeonInkKit --triple "$triple" --sdk "$path")
     echo "Building NeonInkKit and Markdown consumer for $triple"
-    swift build "${args[@]}" -Xswiftc -warnings-as-errors
+    script/build "${args[@]}"
     bin="$(swift build "${args[@]}" --show-bin-path)"
     xcrun swiftc -swift-version 6 -warnings-as-errors -target "$triple" -sdk "$path" \
         -I "$bin" -I "$bin/Modules" -c script/ReadMarkdown.swift -o "$tmp/$sdk.o"

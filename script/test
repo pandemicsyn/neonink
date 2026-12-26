@@ -17,6 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+from swift_work import build_flags, checkout_lock, run_swift, slot
+
 ROOT = Path(os.path.abspath(__file__)).parents[1]
 BUILD_CMD = ("swift", "build", "--build-tests", "-Xswiftc", "-warnings-as-errors")
 SERIAL_CMD = ("swift", "test", "--skip-build")
@@ -458,15 +460,23 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
     args = parse_args(argv)
 
-    if not args.skip_build:
-        print(f"==> {' '.join(BUILD_CMD)}", flush=True)
-        rc = subprocess.run(BUILD_CMD, cwd=root, check=False).returncode
-        if rc != 0:
-            return rc
+    with checkout_lock(root):
+        if not args.skip_build:
+            cmd = (*BUILD_CMD, *build_flags())
+            with slot("build"):
+                print(f"==> {' '.join(cmd)}", flush=True)
+                rc = run_swift(cmd, root)
+                if rc != 0:
+                    return rc
 
+        with slot("test"):
+            return run_tests(args, root)
+
+
+def run_tests(args: argparse.Namespace, root: Path) -> int:
     if args.serial:
         print(f"==> {' '.join(SERIAL_CMD)}", flush=True)
-        return subprocess.run(SERIAL_CMD, cwd=root, check=False).returncode
+        return run_swift(SERIAL_CMD, root)
 
     workers = args.workers if args.workers is not None else default_workers()
     jobs = build_jobs(root, workers)
@@ -475,7 +485,7 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
             "Note: sharded XCTest runner unavailable; falling back to serial swift test --skip-build.",
             file=sys.stderr,
         )
-        return subprocess.run(SERIAL_CMD, cwd=root, check=False).returncode
+        return run_swift(SERIAL_CMD, root)
 
     xctest_count = sum(1 for j in jobs if j.kind == "xctest")
     concurrent_xctest = min(xctest_count, workers)
