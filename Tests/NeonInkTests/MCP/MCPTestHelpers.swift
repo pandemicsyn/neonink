@@ -5,6 +5,11 @@ import MCP
 import Synchronization
 import XCTest
 
+func sampleSectionID() throws -> String {
+    let parsed = try MCPMarkdownSectionParser.parse(data: Data("# Sample".utf8), fallbackTitle: "")
+    return try XCTUnwrap(parsed.sections.first?.sectionID)
+}
+
 final class MCPEventRecorder: Sendable {
     private let events = Mutex<[MCPHTTPEvent]>([])
 

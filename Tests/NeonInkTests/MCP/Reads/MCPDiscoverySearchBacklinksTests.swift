@@ -605,7 +605,7 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         let range = try resolveSectionFn(rawData, outline.sections[1].sectionID)
         XCTAssertEqual(String(decoding: rawData[range], as: UTF8.self), "## Details\nBody.\n")
 
-        // Mismatched expectedRevision fails on readDocument, outline, and readSection
+        // Mismatched expectedRevision fails on readDocument and outline
         XCTAssertThrowsError(
             try MCPReadService.readDocument(library: library, path: "contract.md", expectedRevision: wrongRev)
         ) { error in
@@ -613,16 +613,6 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         }
         XCTAssertThrowsError(
             try MCPReadService.outline(library: library, path: "contract.md", expectedRevision: wrongRev)
-        ) { error in
-            XCTAssertEqual(error as? MCPReadError, .staleRevision(expectedRevision: wrongRev, actualRevision: rev))
-        }
-        XCTAssertThrowsError(
-            try MCPReadService.readSection(
-                library: library,
-                path: "contract.md",
-                sectionID: outline.sections[1].sectionID,
-                expectedRevision: wrongRev
-            )
         ) { error in
             XCTAssertEqual(error as? MCPReadError, .staleRevision(expectedRevision: wrongRev, actualRevision: rev))
         }

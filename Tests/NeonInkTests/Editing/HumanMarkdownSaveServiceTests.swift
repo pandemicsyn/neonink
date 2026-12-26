@@ -1170,7 +1170,6 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
                 MCPUpdateSectionRequest(
                     libraryID: lib.id,
                     path: "journal/sunday.md",
-                    expectedRevision: initialRev,
                     sectionID: sundaySectionID,
                     content: "## Sunday\nAgent denied.\n",
                     preview: false
@@ -1213,7 +1212,6 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
                 MCPUpdateSectionRequest(
                     libraryID: lib.id,
                     path: "journal/sunday.md",
-                    expectedRevision: res1.revision,
                     sectionID: sundaySectionID,
                     content: "## Sunday\nAgent read-only denied.\n",
                     preview: false

@@ -203,8 +203,8 @@ final class MCPDocumentMetadataTests: XCTestCase {
             }
             try await denied { try await handler.createDocument(.init(libraryID: id, path: path, content: "Test")) }
             try await denied {
-                try await handler.updateSection(.init(libraryID: id, path: path, expectedRevision: revision,
-                                                      sectionID: "private", content: "Test", preview: false))
+                try await handler.updateSection(.init(libraryID: id, path: path,
+                                                      sectionID: try sampleSectionID(), content: "Test", preview: false))
             }
             XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(path)), secret)
         }

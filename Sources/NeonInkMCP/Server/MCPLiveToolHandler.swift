@@ -379,7 +379,6 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 library: library,
                 path: request.path,
                 sectionID: request.sectionID,
-                expectedRevision: request.expectedRevision,
                 maxBytes: limits.maxContentBytes
             )
 
@@ -452,10 +451,11 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     }
 
     public func updateSection(_ request: MCPUpdateSectionRequest) async throws -> MCPWriteResponse {
-        try applyWrite(
+        let revision = try execute { try MCPMarkdownSectionParser.sectionRevision(request.sectionID) }
+        return try applyWrite(
             libraryID: request.libraryID,
             path: request.path,
-            expectedRevision: request.expectedRevision,
+            expectedRevision: revision,
             content: request.content,
             sectionID: request.sectionID,
             preview: request.preview,

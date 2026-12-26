@@ -250,7 +250,7 @@ enum NeonInkMCPTools {
         case .readSection:
             try MCPArgumentValidator.validateAllowedKeys(
                 arguments,
-                allowed: ["library_id", "path", "section_id", "expected_revision"]
+                allowed: ["library_id", "path", "section_id"]
             )
             let request = MCPReadSectionRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
@@ -264,10 +264,6 @@ enum NeonInkMCPTools {
                     "section_id",
                     in: arguments,
                     maxBytes: limits.maxSectionIDBytes
-                ),
-                expectedRevision: try MCPArgumentValidator.optionalRevision(
-                    "expected_revision",
-                    in: arguments
                 )
             )
             let response = try await handler.readSection(request)
@@ -331,7 +327,7 @@ enum NeonInkMCPTools {
         case .updateSection:
             try MCPArgumentValidator.validateAllowedKeys(
                 arguments,
-                allowed: ["library_id", "path", "expected_revision", "section_id", "content", "preview", "meta"]
+                allowed: ["library_id", "path", "section_id", "content", "preview", "meta"]
             )
             let request = MCPUpdateSectionRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
@@ -340,10 +336,6 @@ enum NeonInkMCPTools {
                     in: arguments,
                     allowedFormats: .markdownOnly,
                     maxBytes: limits.maxPathBytes
-                ),
-                expectedRevision: try MCPArgumentValidator.requiredRevision(
-                    "expected_revision",
-                    in: arguments
                 ),
                 sectionID: try MCPArgumentValidator.requiredNonEmptyString(
                     "section_id",

@@ -583,12 +583,12 @@ final class M4ReviewAcceptanceTests: XCTestCase {
                 let outline = try await harness.handler.getOutline(
                     MCPGetOutlineRequest(libraryID: harness.library.id, path: path)
                 )
+                XCTAssertEqual(outline.revision, expectedRevision)
                 let rollout = try XCTUnwrap(outline.sections.first { $0.title == "Rollout" })
                 return try await harness.handler.updateSection(
                     MCPUpdateSectionRequest(
                         libraryID: harness.library.id,
                         path: path,
-                        expectedRevision: expectedRevision,
                         sectionID: rollout.sectionID,
                         content: """
                         ## Rollout
@@ -621,12 +621,12 @@ final class M4ReviewAcceptanceTests: XCTestCase {
                 let outline = try await harness.handler.getOutline(
                     MCPGetOutlineRequest(libraryID: harness.library.id, path: path)
                 )
+                XCTAssertEqual(outline.revision, expectedRevision)
                 let verification = try XCTUnwrap(outline.sections.first { $0.title == "Verification" })
                 return try await harness.handler.updateSection(
                     MCPUpdateSectionRequest(
                         libraryID: harness.library.id,
                         path: path,
-                        expectedRevision: expectedRevision,
                         sectionID: verification.sectionID,
                         content: """
                         ## Verification
@@ -793,7 +793,6 @@ final class M4ReviewAcceptanceTests: XCTestCase {
             MCPUpdateSectionRequest(
                 libraryID: harness.library.id,
                 path: mdPath,
-                expectedRevision: mdRev1,
                 sectionID: gatesSection.sectionID,
                 content: """
                 ## Gates

@@ -796,18 +796,15 @@ public struct MCPReadSectionRequest: Equatable, Sendable {
     public let libraryID: UUID
     public let path: String
     public let sectionID: String
-    public let expectedRevision: String?
 
     public init(
         libraryID: UUID,
         path: String,
-        sectionID: String,
-        expectedRevision: String? = nil
+        sectionID: String
     ) {
         self.libraryID = libraryID
         self.path = path
         self.sectionID = sectionID
-        self.expectedRevision = expectedRevision
     }
 }
 
@@ -1057,7 +1054,6 @@ public struct MCPCreateDocumentRequest: Equatable, Sendable {
 public struct MCPUpdateSectionRequest: Equatable, Sendable {
     public let libraryID: UUID
     public let path: String
-    public let expectedRevision: String
     public let sectionID: String
     public let content: String
     /// Defaults to `true`. Callers must explicitly pass `preview: false` to commit changes.
@@ -1067,7 +1063,6 @@ public struct MCPUpdateSectionRequest: Equatable, Sendable {
     public init(
         libraryID: UUID,
         path: String,
-        expectedRevision: String,
         sectionID: String,
         content: String,
         preview: Bool = true,
@@ -1075,7 +1070,6 @@ public struct MCPUpdateSectionRequest: Equatable, Sendable {
     ) {
         self.libraryID = libraryID
         self.path = path
-        self.expectedRevision = expectedRevision
         self.sectionID = sectionID
         self.content = content
         self.preview = preview
@@ -1335,21 +1329,6 @@ public enum MCPArgumentValidator {
     ) throws -> String {
         guard let raw = arguments[key] else {
             throw MCPArgumentValidationError("Missing required argument '\(key)'.")
-        }
-        guard case .string(let value) = raw, DocumentRevisionHasher.isValidRevision(value) else {
-            throw MCPArgumentValidationError(
-                "Argument '\(key)' must be a lowercase 64-character SHA-256 hex digest."
-            )
-        }
-        return value
-    }
-
-    public static func optionalRevision(
-        _ key: String,
-        in arguments: [String: MCPJSONValue]
-    ) throws -> String? {
-        guard let raw = arguments[key], raw != .null else {
-            return nil
         }
         guard case .string(let value) = raw, DocumentRevisionHasher.isValidRevision(value) else {
             throw MCPArgumentValidationError(

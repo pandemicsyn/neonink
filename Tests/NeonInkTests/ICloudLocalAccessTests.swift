@@ -139,8 +139,8 @@ final class ICloudLocalAccessTests: XCTestCase {
                 }
                 for preview in [true, false] {
                     try await unavailable {
-                        try await handler.updateSection(.init(libraryID: id, path: name, expectedRevision: revision,
-                                                              sectionID: "trail", content: "Change", preview: preview))
+                        try await handler.updateSection(.init(libraryID: id, path: name,
+                                                              sectionID: try sampleSectionID(), content: "Change", preview: preview))
                     }
                 }
             }
@@ -177,8 +177,7 @@ final class ICloudLocalAccessTests: XCTestCase {
                 do {
                     if update {
                         _ = try await handler.updateSection(.init(libraryID: id, path: path,
-                                                                  expectedRevision: String(repeating: "0", count: 64),
-                                                                  sectionID: "trail", content: "Change"))
+                                                                  sectionID: try sampleSectionID(), content: "Change"))
                     } else {
                         _ = try await handler.readDocument(.init(libraryID: id, path: path))
                     }

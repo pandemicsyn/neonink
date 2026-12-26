@@ -115,12 +115,10 @@ final class NeonInkMCPToolsTests: XCTestCase {
         let readSecResult = try await client.callTool(name: "read_section", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md"),
-            "section_id": .string("sec:\(sampleRevision):1"),
-            "expected_revision": .string(sampleRevision)
+            "section_id": .string("sec:\(sampleRevision):1")
         ])
         let readSecPayload = try assertSuccessPayloadMatchesStructured(readSecResult)
         XCTAssertEqual(readSecPayload["section_id"]?.stringValue, "sec:\(sampleRevision):1")
-        XCTAssertEqual(fake.recordedCalls.readSection.last?.expectedRevision, sampleRevision)
 
         // get_backlinks
         let backlinksResult = try await client.callTool(name: "get_backlinks", arguments: [
@@ -159,7 +157,6 @@ final class NeonInkMCPToolsTests: XCTestCase {
         let updatePreviewResult = try await client.callTool(name: "update_section", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md"),
-            "expected_revision": .string(sampleRevision),
             "section_id": .string("sec:\(sampleRevision):1"),
             "content": .string("## Rollout\n\nUpdated.\n")
         ])
@@ -171,7 +168,6 @@ final class NeonInkMCPToolsTests: XCTestCase {
         _ = try await client.callTool(name: "update_section", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md"),
-            "expected_revision": .string(sampleRevision),
             "section_id": .string("sec:\(sampleRevision):1"),
             "content": .string("## Rollout\n\nCommitted.\n"),
             "preview": .bool(false)
@@ -320,15 +316,6 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertFalse(readDocNullMax.isError)
         XCTAssertNil(fake.recordedCalls.readDocument.last?.maxBytes)
 
-        let readSecNullRev = try await client.callTool(name: "read_section", arguments: [
-            "library_id": .string(sampleLibraryID.uuidString),
-            "path": .string("plans/migration.md"),
-            "section_id": .string("sec:1"),
-            "expected_revision": .null
-        ])
-        XCTAssertFalse(readSecNullRev.isError)
-        XCTAssertNil(fake.recordedCalls.readSection.last?.expectedRevision)
-
         let backlinksNullLimit = try await client.callTool(name: "get_backlinks", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md"),
@@ -366,7 +353,6 @@ final class NeonInkMCPToolsTests: XCTestCase {
         let updateNullPreview = try await client.callTool(name: "update_section", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md"),
-            "expected_revision": .string(sampleRevision),
             "section_id": .string("sec:1"),
             "content": .string("## Rollout\n"),
             "preview": .null
@@ -545,7 +531,6 @@ final class NeonInkMCPToolsTests: XCTestCase {
             ("update_section", [
                 "library_id": .string(sampleLibraryID.uuidString),
                 "path": .string("report.html"),
-                "expected_revision": .string(sampleRevision),
                 "section_id": .string("sec:1"),
                 "content": .string("## Heading\n")
             ], "unsupported_format"),
@@ -556,11 +541,18 @@ final class NeonInkMCPToolsTests: XCTestCase {
                 "expected_revision": .string(sampleRevision),
                 "content": .string("<html></html>")
             ], "unsupported_format"),
-            // Missing expected_revision on update_section / replace_report / request_review
+            // Section tools reject the former revision argument.
+            ("read_section", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "section_id": .string("sec:1"),
+                "expected_revision": .string(sampleRevision)
+            ], "invalid_arguments"),
             ("update_section", [
                 "library_id": .string(sampleLibraryID.uuidString),
                 "path": .string("plan.md"),
                 "section_id": .string("sec:1"),
+                "expected_revision": .string(sampleRevision),
                 "content": .string("## H\n")
             ], "invalid_arguments"),
             ("replace_report", [
@@ -1103,7 +1095,6 @@ final class NeonInkMCPToolsTests: XCTestCase {
         let updateResult = try await client.callTool(name: "update_section", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/rollout.md"),
-            "expected_revision": .string(sampleRevision),
             "section_id": .string("sec:\(sampleRevision):1"),
             "content": .string("## Rollout\n\nStep 1.\n"),
             "preview": .bool(false),
@@ -1236,7 +1227,6 @@ final class NeonInkMCPToolsTests: XCTestCase {
             ("update_section", [
                 "library_id": .string(sampleLibraryID.uuidString),
                 "path": .string("plans/migration.md"),
-                "expected_revision": .string(sampleRevision),
                 "section_id": .string("sec:1"),
                 "content": .string("## H\n"),
                 "meta": .object(["session": .object(["token": .string(secretMarker)])])

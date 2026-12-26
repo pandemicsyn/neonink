@@ -48,11 +48,11 @@ DOC="Work:plans/migration.md"
 neonink outline "$DOC" --json
 ```
 
-Set `ID` and `REV` to the section ID and document revision from the outline. Prepare `section.md` with the replacement heading and its entire contents, including any nested sections.
+Set `ID` to the section ID from the outline. It already includes the document revision. Prepare `section.md` with the replacement heading and its entire contents, including any nested sections.
 
 ```sh
-neonink section "$DOC" --id "$ID" --revision "$REV" --json
-neonink update "$DOC" --section "$ID" --revision "$REV" --stdin < section.md
+neonink section "$DOC" --id "$ID" --json
+neonink update "$DOC" --section "$ID" --stdin < section.md
 ```
 
 Review the preview. To save, repeat the update with `--apply`. The same rule applies to `create` and `replace`. The update and replace commands reject blank input to protect against an empty pipe. Replies and review requests take effect immediately. On conflict, read the new outline and prepare a new preview.
@@ -63,6 +63,8 @@ Review the preview. To save, repeat the update with `--apply`. The same rule app
 | Read and navigate | `metadata`, `outline`, `read`, `section`, `backlinks` |
 | Revise and review | `create`, `update`, `replace`, `comments`, `reply`, `review` |
 | Search the web with permission | `research` |
+
+For `read_section` and `update_section`, pass the `section_id` from the current outline. The ID identifies the section and the exact version of the file. If the file changes, get a fresh outline before trying again.
 
 For exact MCP arguments, run `neonink tools`, `neonink schema update_section` or `neonink call search --json '{"query":"rollback"}'`. The generic `call` also accepts `--stdin` for one JSON object. It forwards arguments directly, including `"preview": false` for a save.
 
@@ -170,7 +172,7 @@ All wire names and fields use `snake_case`, and every tool schema rejects unknow
 | `get_metadata` | `library_id`, `path` | None | Checks availability and returns details about the saved document without sending its body. |
 | `get_outline` | `library_id`, `path` | None | Returns the document format and current `revision`. Markdown outlines include headings, occurrence counts, byte ranges and revision-bound `section_id` values. HTML has an empty section list. |
 | `read_document` | `library_id`, `path` | `max_bytes` | Reads document text and returns its current `revision`, `byte_count` and `truncated` flag. |
-| `read_section` | `library_id`, `path`, `section_id` | `expected_revision` | Reads one Markdown section (heading through nested content up to the next same-or-higher heading). |
+| `read_section` | `library_id`, `path`, `section_id` | None | Reads one Markdown section (heading through nested content up to the next same-or-higher heading). |
 | `get_backlinks` | `library_id`, `path` | `limit` | Lists locally available documents in the shared library that link to the target document. |
 | `get_comments` | `library_id`, `path` | `include_resolved` (default `true`), `limit` (default `50`), `offset` (default `0`), `max_messages_per_thread` (default `50`) | Lists explicitly shared comment threads anchored to a Markdown or HTML document with current `revision` and bounded messages. |
 
@@ -205,7 +207,7 @@ Research leaves files alone. With **Read & Write**, use `create_document` to sav
 | Tool | Required arguments | Optional arguments | Format scope |
 | --- | --- | --- | --- |
 | `create_document` | `library_id`, `path`, `content` | `preview` (default `true`), `meta` | Markdown or HTML (create only, conflicts if file exists). Saving with `preview` set to `false` adds the document to your **Inbox** automatically. |
-| `update_section` | `library_id`, `path`, `expected_revision`, `section_id`, `content` | `preview` (default `true`), `meta` | Markdown only. Replaces the section including its heading line. Saving a changed section adds the document to your **Inbox** automatically. |
+| `update_section` | `library_id`, `path`, `section_id`, `content` | `preview` (default `true`), `meta` | Markdown only. Replaces the section including its heading line. Saving a changed section adds the document to your **Inbox** automatically. |
 | `replace_report` | `library_id`, `path`, `expected_revision`, `content` | `preview` (default `true`), `meta` | HTML only (`.html`, `.htm`). Replaces the complete file atomically. Saving a changed file adds the document to your **Inbox** automatically. |
 | `request_review` | `library_id`, `path`, `expected_revision` | `meta` | Markdown or HTML. Verifies current bytes for direct disk writes or follow-up submissions, creating or updating the document’s single pending **Inbox** entry without duplicates (`created` set to `true` or `false`). |
 | `reply_to_comment` | `library_id`, `path`, `expected_revision`, `thread_id`, `body` | None | Markdown or HTML. Appends an `agent` reply to an existing shared thread after verifying `expected_revision`. Leaves document bytes and **Inbox** unchanged. |

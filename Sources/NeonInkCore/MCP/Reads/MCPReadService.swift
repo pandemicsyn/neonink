@@ -346,19 +346,12 @@ public enum MCPReadService {
         library: LibraryRecord,
         path: String,
         sectionID: String,
-        expectedRevision: String? = nil,
         maxBytes: Int = defaultMaxFileBytes
     ) throws -> MCPSectionReadResult {
         let raw = try PinnedFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes, expectedRootIdentity: library.rootIdentity)
         guard raw.format == .markdown else {
             throw MCPReadError.unsupportedOperation(
                 "Section reads are only supported for Markdown documents."
-            )
-        }
-        if let expectedRevision, expectedRevision != raw.revision {
-            throw MCPReadError.staleRevision(
-                expectedRevision: expectedRevision,
-                actualRevision: raw.revision
             )
         }
 
