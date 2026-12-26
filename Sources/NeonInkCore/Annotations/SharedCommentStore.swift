@@ -5,10 +5,12 @@ private struct PersistedSharedCommentsFile: Codable, Equatable, Sendable {
 
     var schemaVersion: Int
     var threads: [SharedCommentThread]
+    var completedRenames: [String: UUID]?
     var tombstones: [PersistedAnnotationTombstone<SharedCommentThread>]?
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        completedRenames = try container.decodeIfPresent([String: UUID].self, forKey: .completedRenames)
         schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
         threads = try container.decode([SharedCommentThread].self, forKey: .threads)
         // Older files omit this key. An explicit null indicates malformed storage.
@@ -30,6 +32,7 @@ private struct PersistedSharedCommentsFile: Codable, Equatable, Sendable {
 
 private struct SharedCommentsPayload: Sendable {
     var threads: [SharedCommentThread]
+    var completedRenames: [String: UUID]?
     var tombstones: [PersistedAnnotationTombstone<SharedCommentThread>]
 }
 
@@ -193,7 +196,7 @@ public actor SharedCommentStore {
                 resolvedAt: nil
             )
             payload.threads.append(thread)
-            try savePayload(threads: payload.threads, tombstones: payload.tombstones)
+            try savePayload(payload)
             return thread
         }
     }
@@ -234,7 +237,7 @@ public actor SharedCommentStore {
             payload.threads[index].updatedAt = createdAt
             let updated = payload.threads[index]
             try beforePersist()
-            try savePayload(threads: payload.threads, tombstones: payload.tombstones)
+            try savePayload(payload)
             return updated
         }
     }
@@ -258,7 +261,7 @@ public actor SharedCommentStore {
                 payload.threads[index].isResolved = true
                 payload.threads[index].resolvedAt = resolvedAt
                 payload.threads[index].updatedAt = resolvedAt
-                try savePayload(threads: payload.threads, tombstones: payload.tombstones)
+                try savePayload(payload)
             }
             return payload.threads[index]
         }
@@ -283,7 +286,7 @@ public actor SharedCommentStore {
                 payload.threads[index].isResolved = false
                 payload.threads[index].resolvedAt = nil
                 payload.threads[index].updatedAt = updatedAt
-                try savePayload(threads: payload.threads, tombstones: payload.tombstones)
+                try savePayload(payload)
             }
             return payload.threads[index]
         }
@@ -309,7 +312,7 @@ public actor SharedCommentStore {
             payload.threads[index].anchor = anchor
             payload.threads[index].updatedAt = updatedAt
             let updated = payload.threads[index]
-            try savePayload(threads: payload.threads, tombstones: payload.tombstones)
+            try savePayload(payload)
             return updated
         }
     }
@@ -325,7 +328,7 @@ public actor SharedCommentStore {
             }
 
             payload.threads.remove(at: index)
-            try savePayload(threads: payload.threads, tombstones: payload.tombstones)
+            try savePayload(payload)
         }
     }
 
@@ -353,6 +356,7 @@ public actor SharedCommentStore {
         tombstones: [DocumentID: String] = [:],
         restores: [DocumentID: String] = [:],
         recreated: Set<DocumentID> = [],
+        operationID: UUID? = nil, stagedAt: Date? = nil,
         renames: [DocumentID: DocumentID] = [:],
         beforePersist: @Sendable () throws -> Void = {}
     ) throws -> AnnotationReconciliationResult {
@@ -366,7 +370,7 @@ public actor SharedCommentStore {
         guard !plan.isEmpty else {
             return .empty
         }
-        guard try readCache.storageFileExists(in: storage) else {
+        guard try operationID != nil || readCache.storageFileExists(in: storage) else {
             return .empty
         }
         if plan.isRestoreOnly {
@@ -377,17 +381,24 @@ public actor SharedCommentStore {
         }
 
         return try storage.withWriteLock {
-            let payload = try loadPayload()
+            var payload = try loadPayload()
+            if let operationID, let key = renames.keys.first?.libraryID.uuidString {
+                guard payload.completedRenames?[key] != operationID else { return .empty }
+                if payload.completedRenames == nil { payload.completedRenames = [:] }
+                payload.completedRenames?[key] = operationID
+            }
             let (updatedThreads, updatedTombstones, result) = try plan.apply(
                 activeRecords: payload.threads,
                 existingTombstones: payload.tombstones,
                 documentID: \.documentID,
-                anchoredRevision: \.anchor.anchoredRevision,
+                anchoredRevision: \.anchor.anchoredRevision, stagedAt: stagedAt,
                 maxPerDocument: maxThreadsPerDocument
             )
-            if result.didMutate {
+            if result.didMutate || operationID != nil {
                 try beforePersist()
-                try savePayload(threads: updatedThreads, tombstones: updatedTombstones)
+                payload.threads = updatedThreads
+                payload.tombstones = updatedTombstones
+                try savePayload(payload)
             }
             return result
         }
@@ -397,17 +408,17 @@ public actor SharedCommentStore {
     /// `libraryID` without accessing any library folder.
     @discardableResult
     public func purgeLibrary(_ libraryID: UUID) throws -> Int {
-        try removeRecords { $0.libraryID == libraryID }
+        try removeRecords(removingReceipts: { $0 == libraryID }) { $0.libraryID == libraryID }
     }
 
     /// Explicitly removes all active and tombstoned shared comment threads whose library ID is
     /// not in `keepIDs` under a single write lock and atomic write.
     @discardableResult
     public func pruneLibraries(keeping keepIDs: Set<UUID>) throws -> Int {
-        try removeRecords { !keepIDs.contains($0.libraryID) }
+        try removeRecords(removingReceipts: { !keepIDs.contains($0) }) { !keepIDs.contains($0.libraryID) }
     }
 
-    private func removeRecords(where shouldRemove: (DocumentID) -> Bool) throws -> Int {
+    private func removeRecords(removingReceipts: (UUID) -> Bool = { _ in false }, where shouldRemove: (DocumentID) -> Bool) throws -> Int {
         guard try readCache.storageFileExists(in: storage) else {
             return 0
         }
@@ -418,8 +429,13 @@ public actor SharedCommentStore {
             payload.threads.removeAll { shouldRemove($0.documentID) }
             payload.tombstones.removeAll { shouldRemove($0.record.documentID) }
             let removedCount = beforeCount - (payload.threads.count + payload.tombstones.count)
-            if removedCount > 0 {
-                try savePayload(threads: payload.threads, tombstones: payload.tombstones)
+            let receipts = payload.completedRenames
+            payload.completedRenames = receipts?.filter { key, _ in
+                guard let id = UUID(uuidString: key) else { return false }
+                return !removingReceipts(id)
+            }
+            if removedCount > 0 || receipts != payload.completedRenames {
+                try savePayload(payload)
             }
             return removedCount
         }
@@ -428,7 +444,7 @@ public actor SharedCommentStore {
     /// Explicitly resets shared comment storage to an empty valid file for corruption recovery.
     public func resetStorage() throws {
         try storage.withWriteLock {
-            try savePayload(threads: [], tombstones: [], resetting: true)
+            try savePayload(.init(threads: [], tombstones: []), resetting: true)
         }
     }
 
@@ -445,7 +461,7 @@ public actor SharedCommentStore {
 
     private func loadPayload() throws -> SharedCommentsPayload {
         let snapshot = try loadSnapshot()
-        return SharedCommentsPayload(threads: snapshot.records, tombstones: snapshot.tombstones)
+        return SharedCommentsPayload(threads: snapshot.records, completedRenames: snapshot.completedRenames, tombstones: snapshot.tombstones)
     }
 
     private func loadSnapshot() throws -> AnnotationReadSnapshot<SharedCommentThread> {
@@ -456,7 +472,7 @@ public actor SharedCommentStore {
                 maxMessagesPerThread: maxMessagesPerThread,
                 maxTotalThreads: maxTotalThreads
             )
-            return (payload.threads, payload.tombstones)
+            return (payload.threads, payload.tombstones, payload.completedRenames)
         }
     }
 
@@ -524,7 +540,7 @@ public actor SharedCommentStore {
             tombstoneCounts[bucketKey] = nextCount
         }
 
-        return SharedCommentsPayload(threads: decoded.threads, tombstones: tombstones)
+        return SharedCommentsPayload(threads: decoded.threads, completedRenames: decoded.completedRenames, tombstones: tombstones)
     }
 
     private static func validatePersistedThread(
@@ -558,21 +574,19 @@ public actor SharedCommentStore {
         }
     }
 
-    private func savePayload(
-        threads: [SharedCommentThread],
-        tombstones: [PersistedAnnotationTombstone<SharedCommentThread>],
-        resetting: Bool = false
-    ) throws {
-        let sorted = AnnotationRecordSorting.sortForStorage(threads)
-        let sortedTombstones = AnnotationRecordSorting.sortTombstonesForStorage(tombstones)
-        let payload = PersistedSharedCommentsFile(
+    private func savePayload(_ contents: SharedCommentsPayload, resetting: Bool = false) throws {
+        let sorted = AnnotationRecordSorting.sortForStorage(contents.threads)
+        let sortedTombstones = AnnotationRecordSorting.sortTombstonesForStorage(contents.tombstones)
+        let completedRenames = contents.completedRenames
+        var payload = PersistedSharedCommentsFile(
             schemaVersion: PersistedSharedCommentsFile.currentSchemaVersion,
             threads: sorted,
             tombstones: sortedTombstones
         )
 
+        payload.completedRenames = completedRenames
         try readCache.save(
-            payload, to: storage, resetting: resetting, records: sorted, tombstones: sortedTombstones,
+            payload, to: storage, resetting: resetting, completedRenames: completedRenames, records: sorted, tombstones: sortedTombstones,
             documentID: \.documentID, sortForDisplay: AnnotationRecordSorting.sortForDisplay
         )
     }

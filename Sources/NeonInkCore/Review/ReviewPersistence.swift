@@ -297,6 +297,7 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
 }
 
 struct PersistedLibraryRecord: Codable, Equatable, Sendable {
+    var pendingRenames: [ReviewReconcileSummary]?
     var libraryID: UUID
     var isBaselined: Bool
     var connectionState: ReviewLibraryConnectionState

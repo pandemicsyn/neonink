@@ -360,11 +360,11 @@ struct ValidatedAnnotationReconciliation: Sendable {
         )
     }
 
-    func apply<Record: Codable & Equatable & Sendable>(
+    func apply<Record: AnnotationSortableRecord & Codable & Equatable & Sendable>(
         activeRecords: [Record],
         existingTombstones: [PersistedAnnotationTombstone<Record>],
         documentID keyPath: WritableKeyPath<Record, DocumentID>,
-        anchoredRevision: (Record) -> String,
+        anchoredRevision: (Record) -> String, stagedAt: Date? = nil,
         maxPerDocument: Int
     ) throws -> (
         activeRecords: [Record],
@@ -380,6 +380,10 @@ struct ValidatedAnnotationReconciliation: Sendable {
         var tombstonedCount = 0
 
         for var record in activeRecords {
+            if let stagedAt, record.createdAt > stagedAt {
+                updatedActive.append(record)
+                continue
+            }
             let currentID = record[keyPath: keyPath]
             if let destination = renames[currentID] {
                 record[keyPath: keyPath] = destination
@@ -634,6 +638,7 @@ struct AnnotationFileStorage: Sendable {
 // MARK: - Internal Bounded Per-Actor Read Cache
 
 struct AnnotationReadSnapshot<Record: Codable & Equatable & Sendable>: Sendable {
+    var completedRenames: [String: UUID]?
     let records: [Record]
     let tombstones: [PersistedAnnotationTombstone<Record>]
     private let recordsByDocument: [DocumentID: [Record]]?
@@ -731,7 +736,7 @@ struct AnnotationReadCache<Record: Codable & Equatable & Sendable>: Sendable {
         from storage: AnnotationFileStorage,
         documentID: (Record) -> DocumentID,
         sortForDisplay: ([Record]) -> [Record],
-        decode: (Data) throws -> ([Record], [PersistedAnnotationTombstone<Record>])
+        decode: (Data) throws -> ([Record], [PersistedAnnotationTombstone<Record>], [String: UUID]?)
     ) throws -> AnnotationReadSnapshot<Record> {
         do {
             guard let data = try storage.readDataIfExists() else {
@@ -741,11 +746,11 @@ struct AnnotationReadCache<Record: Codable & Equatable & Sendable>: Sendable {
             if let cached = snapshot(matching: data) { return cached }
             clear()
             recordDecode()
-            let (records, tombstones) = try decode(data)
-            guard data.count <= maxCachedBytes else {
-                return AnnotationReadSnapshot(uncachedRecords: records, tombstones: tombstones)
-            }
-            let result = AnnotationReadSnapshot(records: records, tombstones: tombstones, documentID: documentID, sortForDisplay: sortForDisplay)
+            let (records, tombstones, completed) = try decode(data)
+            var result = data.count <= maxCachedBytes
+                ? AnnotationReadSnapshot(records: records, tombstones: tombstones, documentID: documentID, sortForDisplay: sortForDisplay)
+                : AnnotationReadSnapshot(uncachedRecords: records, tombstones: tombstones)
+            result.completedRenames = completed
             store(rawData: data, snapshot: result)
             return result
         } catch {
@@ -758,6 +763,7 @@ struct AnnotationReadCache<Record: Codable & Equatable & Sendable>: Sendable {
         _ payload: some Encodable,
         to storage: AnnotationFileStorage,
         resetting: Bool,
+        completedRenames: [String: UUID]?,
         records: [Record],
         tombstones: [PersistedAnnotationTombstone<Record>],
         documentID: (Record) -> DocumentID,
@@ -769,9 +775,10 @@ struct AnnotationReadCache<Record: Codable & Equatable & Sendable>: Sendable {
         }
         try storage.writeDataAtomically(data, resetting: resetting)
         guard data.count <= maxCachedBytes else { return }
-        let snapshot = AnnotationReadSnapshot(
+        var snapshot = AnnotationReadSnapshot(
             records: records, tombstones: tombstones, documentID: documentID, sortForDisplay: sortForDisplay
         )
+        snapshot.completedRenames = completedRenames
         store(rawData: data, snapshot: snapshot)
     }
 

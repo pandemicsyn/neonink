@@ -5,10 +5,12 @@ private struct PersistedPrivateNotesFile: Codable, Equatable, Sendable {
 
     var schemaVersion: Int
     var notes: [PrivateNote]
+    var completedRenames: [String: UUID]?
     var tombstones: [PersistedAnnotationTombstone<PrivateNote>]?
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        completedRenames = try container.decodeIfPresent([String: UUID].self, forKey: .completedRenames)
         schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
         notes = try container.decode([PrivateNote].self, forKey: .notes)
         // Older files omit this key. An explicit null indicates malformed storage.
@@ -30,6 +32,7 @@ private struct PersistedPrivateNotesFile: Codable, Equatable, Sendable {
 
 private struct PrivateNotesPayload: Sendable {
     var notes: [PrivateNote]
+    var completedRenames: [String: UUID]?
     var tombstones: [PersistedAnnotationTombstone<PrivateNote>]
 }
 
@@ -161,7 +164,7 @@ public actor PrivateNoteStore {
                 updatedAt: createdAt
             )
             payload.notes.append(note)
-            try savePayload(notes: payload.notes, tombstones: payload.tombstones)
+            try savePayload(payload)
             return note
         }
     }
@@ -187,7 +190,7 @@ public actor PrivateNoteStore {
             payload.notes[index].body = validatedBody
             payload.notes[index].updatedAt = updatedAt
             let updated = payload.notes[index]
-            try savePayload(notes: payload.notes, tombstones: payload.tombstones)
+            try savePayload(payload)
             return updated
         }
     }
@@ -212,7 +215,7 @@ public actor PrivateNoteStore {
             payload.notes[index].anchor = anchor
             payload.notes[index].updatedAt = updatedAt
             let updated = payload.notes[index]
-            try savePayload(notes: payload.notes, tombstones: payload.tombstones)
+            try savePayload(payload)
             return updated
         }
     }
@@ -228,7 +231,7 @@ public actor PrivateNoteStore {
             }
 
             payload.notes.remove(at: index)
-            try savePayload(notes: payload.notes, tombstones: payload.tombstones)
+            try savePayload(payload)
         }
     }
 
@@ -245,6 +248,7 @@ public actor PrivateNoteStore {
         tombstones: [DocumentID: String] = [:],
         restores: [DocumentID: String] = [:],
         recreated: Set<DocumentID> = [],
+        operationID: UUID? = nil, stagedAt: Date? = nil,
         renames: [DocumentID: DocumentID] = [:]
     ) throws -> AnnotationReconciliationResult {
         let plan = try ValidatedAnnotationReconciliation.validate(
@@ -257,7 +261,7 @@ public actor PrivateNoteStore {
         guard !plan.isEmpty else {
             return .empty
         }
-        guard try readCache.storageFileExists(in: storage) else {
+        guard try operationID != nil || readCache.storageFileExists(in: storage) else {
             return .empty
         }
         if plan.isRestoreOnly {
@@ -268,16 +272,23 @@ public actor PrivateNoteStore {
         }
 
         return try storage.withWriteLock {
-            let payload = try loadPayload()
+            var payload = try loadPayload()
+            if let operationID, let key = renames.keys.first?.libraryID.uuidString {
+                guard payload.completedRenames?[key] != operationID else { return .empty }
+                if payload.completedRenames == nil { payload.completedRenames = [:] }
+                payload.completedRenames?[key] = operationID
+            }
             let (updatedNotes, updatedTombstones, result) = try plan.apply(
                 activeRecords: payload.notes,
                 existingTombstones: payload.tombstones,
                 documentID: \.documentID,
-                anchoredRevision: \.anchor.anchoredRevision,
+                anchoredRevision: \.anchor.anchoredRevision, stagedAt: stagedAt,
                 maxPerDocument: maxNotesPerDocument
             )
-            if result.didMutate {
-                try savePayload(notes: updatedNotes, tombstones: updatedTombstones)
+            if result.didMutate || operationID != nil {
+                payload.notes = updatedNotes
+                payload.tombstones = updatedTombstones
+                try savePayload(payload)
             }
             return result
         }
@@ -287,17 +298,17 @@ public actor PrivateNoteStore {
     /// without accessing any library folder.
     @discardableResult
     public func purgeLibrary(_ libraryID: UUID) throws -> Int {
-        try removeRecords { $0.libraryID == libraryID }
+        try removeRecords(removingReceipts: { $0 == libraryID }) { $0.libraryID == libraryID }
     }
 
     /// Explicitly removes all active and tombstoned private notes whose library ID is not in
     /// `keepIDs` under a single write lock and atomic write.
     @discardableResult
     public func pruneLibraries(keeping keepIDs: Set<UUID>) throws -> Int {
-        try removeRecords { !keepIDs.contains($0.libraryID) }
+        try removeRecords(removingReceipts: { !keepIDs.contains($0) }) { !keepIDs.contains($0.libraryID) }
     }
 
-    private func removeRecords(where shouldRemove: (DocumentID) -> Bool) throws -> Int {
+    private func removeRecords(removingReceipts: (UUID) -> Bool = { _ in false }, where shouldRemove: (DocumentID) -> Bool) throws -> Int {
         guard try readCache.storageFileExists(in: storage) else {
             return 0
         }
@@ -308,8 +319,13 @@ public actor PrivateNoteStore {
             payload.notes.removeAll { shouldRemove($0.documentID) }
             payload.tombstones.removeAll { shouldRemove($0.record.documentID) }
             let removedCount = beforeCount - (payload.notes.count + payload.tombstones.count)
-            if removedCount > 0 {
-                try savePayload(notes: payload.notes, tombstones: payload.tombstones)
+            let receipts = payload.completedRenames
+            payload.completedRenames = receipts?.filter { key, _ in
+                guard let id = UUID(uuidString: key) else { return false }
+                return !removingReceipts(id)
+            }
+            if removedCount > 0 || receipts != payload.completedRenames {
+                try savePayload(payload)
             }
             return removedCount
         }
@@ -318,7 +334,7 @@ public actor PrivateNoteStore {
     /// Explicitly resets private note storage to an empty valid file for corruption recovery.
     public func resetStorage() throws {
         try storage.withWriteLock {
-            try savePayload(notes: [], tombstones: [], resetting: true)
+            try savePayload(.init(notes: [], tombstones: []), resetting: true)
         }
     }
 
@@ -335,7 +351,7 @@ public actor PrivateNoteStore {
 
     private func loadPayload() throws -> PrivateNotesPayload {
         let snapshot = try loadSnapshot()
-        return PrivateNotesPayload(notes: snapshot.records, tombstones: snapshot.tombstones)
+        return PrivateNotesPayload(notes: snapshot.records, completedRenames: snapshot.completedRenames, tombstones: snapshot.tombstones)
     }
 
     private func loadSnapshot() throws -> AnnotationReadSnapshot<PrivateNote> {
@@ -345,7 +361,7 @@ public actor PrivateNoteStore {
                 maxNotesPerDocument: maxNotesPerDocument,
                 maxTotalNotes: maxTotalNotes
             )
-            return (payload.notes, payload.tombstones)
+            return (payload.notes, payload.tombstones, payload.completedRenames)
         }
     }
 
@@ -401,7 +417,7 @@ public actor PrivateNoteStore {
             tombstoneCounts[bucketKey] = nextCount
         }
 
-        return PrivateNotesPayload(notes: decoded.notes, tombstones: tombstones)
+        return PrivateNotesPayload(notes: decoded.notes, completedRenames: decoded.completedRenames, tombstones: tombstones)
     }
 
     private static func validatePersistedNote(
@@ -422,21 +438,19 @@ public actor PrivateNoteStore {
         }
     }
 
-    private func savePayload(
-        notes: [PrivateNote],
-        tombstones: [PersistedAnnotationTombstone<PrivateNote>],
-        resetting: Bool = false
-    ) throws {
-        let sorted = AnnotationRecordSorting.sortForStorage(notes)
-        let sortedTombstones = AnnotationRecordSorting.sortTombstonesForStorage(tombstones)
-        let payload = PersistedPrivateNotesFile(
+    private func savePayload(_ contents: PrivateNotesPayload, resetting: Bool = false) throws {
+        let sorted = AnnotationRecordSorting.sortForStorage(contents.notes)
+        let sortedTombstones = AnnotationRecordSorting.sortTombstonesForStorage(contents.tombstones)
+        let completedRenames = contents.completedRenames
+        var payload = PersistedPrivateNotesFile(
             schemaVersion: PersistedPrivateNotesFile.currentSchemaVersion,
             notes: sorted,
             tombstones: sortedTombstones
         )
 
+        payload.completedRenames = completedRenames
         try readCache.save(
-            payload, to: storage, resetting: resetting, records: sorted, tombstones: sortedTombstones,
+            payload, to: storage, resetting: resetting, completedRenames: completedRenames, records: sorted, tombstones: sortedTombstones,
             documentID: \.documentID, sortForDisplay: AnnotationRecordSorting.sortForDisplay
         )
     }

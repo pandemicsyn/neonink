@@ -490,7 +490,7 @@ public struct ReviewInboxCounts: Equatable, Hashable, Sendable {
 
 // MARK: - Reconciliation Results & History
 
-public struct ReviewRenamedDocument: Equatable, Hashable, Sendable {
+public struct ReviewRenamedDocument: Codable, Equatable, Hashable, Sendable {
     public let from: DocumentID
     public let to: DocumentID
     public let matchedByFilesystemIdentity: Bool
@@ -512,13 +512,15 @@ public struct ReviewRenamedDocument: Equatable, Hashable, Sendable {
 /// Summary of state transitions applied during a single `reconcile(_:)` pass.
 /// Note: Documents that were renamed *and* had a content revision change appear in both
 /// `renamedDocuments` (with `contentChanged == true`) and `changedDocuments`.
-public struct ReviewReconcileSummary: Equatable, Sendable {
+public struct ReviewReconcileSummary: Codable, Equatable, Sendable {
+    public internal(set) var renameOperationID: UUID?
+    public internal(set) var renameStagedAt: Date?
     public let libraryID: UUID
     public let wasInitialBaseline: Bool
     public let reconnectedFromDisconnected: Bool
     public let baselinedDocuments: [DocumentID]
     public let addedDocuments: [DocumentID]
-    public let changedDocuments: [DocumentID]
+    public internal(set) var changedDocuments: [DocumentID]
     public let renamedDocuments: [ReviewRenamedDocument]
     public let deletedDocuments: [DocumentID]
     public let excludedDocuments: [DocumentID]

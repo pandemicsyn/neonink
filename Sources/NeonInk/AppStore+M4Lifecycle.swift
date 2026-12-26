@@ -178,6 +178,7 @@ extension AppStore {
         reviewSummary: ReviewReconcileSummary?,
         isInitialBaseline: Bool,
         activeExclusions: [String],
+        recovering: Bool = false,
         isCurrent: @MainActor () -> Bool
     ) async -> Bool {
         let libraryID = snapshot.libraryID
@@ -196,6 +197,11 @@ extension AppStore {
             return false
         }
 
+        let operationID = reviewSummary?.renameOperationID
+        if let operationID {
+            guard await reviewInboxStore?.pendingRename(for: libraryID)?.renameOperationID == operationID,
+                  isCurrent() else { return false }
+        }
         let renameSources = Set(delta.renames.keys)
         let renameDestinations = Set(delta.renames.values)
         var didMutate = false
@@ -213,15 +219,20 @@ extension AppStore {
         }
 
         // 1. RevisionReviewStore (atomic batch renames/swaps + tracked deletions/recreations/changes).
+        // Other participants can still commit when one is unavailable. In particular
+        // the editor must follow a live move even if an annotation write failed.
+        var allCommitted = revisionReviewStore != nil
         if let revisionReviewStore {
             let mutatedRevisionStore = await reconcileRevisionReviewStore(
                 revisionReviewStore,
                 delta: delta,
+                operationID: operationID, stagedAt: reviewSummary?.renameStagedAt,
                 renameDestinations: renameDestinations,
                 snapshot: snapshot,
                 isCurrent: isCurrent
             )
-            didMutate = didMutate || mutatedRevisionStore
+            if mutatedRevisionStore == nil { allCommitted = false }
+            didMutate = didMutate || mutatedRevisionStore == true
         }
         guard isCurrent() else {
             return didMutate
@@ -241,10 +252,12 @@ extension AppStore {
                     tombstones: plan.tombstones,
                     restores: plan.restores,
                     recreated: plan.recreated,
+                    operationID: operationID, stagedAt: reviewSummary?.renameStagedAt,
                     renames: plan.renames
                 )
             }
-            didMutate = didMutate || mutatedNotes
+            if mutatedNotes == nil { allCommitted = false }
+            didMutate = didMutate || mutatedNotes == true
             guard isCurrent() else {
                 return didMutate
             }
@@ -259,10 +272,12 @@ extension AppStore {
                 try await sharedCommentStore.applyReconciliation(
                     tombstones: plan.tombstones,
                     recreated: plan.recreated,
+                    operationID: operationID, stagedAt: reviewSummary?.renameStagedAt,
                     renames: plan.renames
                 )
             }
-            didMutate = didMutate || mutatedThreads
+            if mutatedThreads == nil { allCommitted = false }
+            didMutate = didMutate || mutatedThreads == true
             guard isCurrent() else {
                 return didMutate
             }
@@ -279,17 +294,26 @@ extension AppStore {
         }
         if !draftRenames.isEmpty {
             let relocatedDrafts = await sourceEditor.reconcileExternalRenames(
-                draftRenames,
+                draftRenames, operationID: operationID, recoveringSince: recovering ? reviewSummary?.renameStagedAt : nil,
                 forLibraryID: libraryID
             )
             guard isCurrent() else {
                 return didMutate
             }
+            if operationID != nil, !relocatedDrafts { return didMutate }
             if relocatedDrafts {
                 didMutate = true
             }
         }
 
+        if let operationID, allCommitted, isCurrent() {
+            do {
+                try await reviewInboxStore?.finishRename(operationID, for: libraryID)
+            } catch {
+                CrashReporting.record(error, operation: "review_store.finish_rename")
+                showBanner("Neon Ink will check this move again on the next scan.", kind: .warning)
+            }
+        }
         return didMutate
     }
 
@@ -561,10 +585,11 @@ extension AppStore {
     private func reconcileRevisionReviewStore(
         _ revisionReviewStore: RevisionReviewStore,
         delta: M4SnapshotDelta,
+        operationID: UUID?, stagedAt: Date?,
         renameDestinations: Set<DocumentID>,
         snapshot: LibrarySnapshot,
         isCurrent: @MainActor () -> Bool
-    ) async -> Bool {
+    ) async -> Bool? {
         var didMutate = false
 
         do {
@@ -588,7 +613,7 @@ extension AppStore {
                 }
                 try await revisionReviewStore.applyRenames(
                     delta.renames,
-                    updatedAuthorities: updatedAuthorities
+                    updatedAuthorities: updatedAuthorities, operationID: operationID, stagedAt: stagedAt
                 )
                 didMutate = true
             }
@@ -597,7 +622,7 @@ extension AppStore {
                 guard isCurrent() else {
                     return didMutate
                 }
-                try await revisionReviewStore.handleDocumentDeleted(docID)
+                try await revisionReviewStore.handleDocumentDeleted(docID, stagedAt: stagedAt)
                 didMutate = true
             }
 
@@ -626,7 +651,7 @@ extension AppStore {
                     _ = try await revisionReviewStore.handleDocumentRecreated(
                         docID,
                         authority: authority,
-                        format: docID.format
+                        format: docID.format, stagedAt: stagedAt
                     )
                 } else {
                     _ = try await revisionReviewStore.observeRevision(
@@ -643,6 +668,7 @@ extension AppStore {
             let message = "Could not update revision review state: \(error.localizedDescription)"
             revisionReviewStoreErrorMessage = message
             showBanner(message, kind: .warning)
+            return nil
         }
 
         return didMutate
@@ -696,7 +722,7 @@ extension AppStore {
         operation: String,
         errorPrefix: String,
         apply: (AnnotationReconciliationPlan) async throws -> AnnotationReconciliationResult
-    ) async -> Bool {
+    ) async -> Bool? {
         do {
             let result = try await apply(plan)
             return result.didMutate
@@ -704,7 +730,7 @@ extension AppStore {
             guard isCurrent() else { return false }
             CrashReporting.record(error, operation: operation)
             showBanner("\(errorPrefix): \(error.localizedDescription)", kind: .warning)
-            return false
+            return nil
         }
     }
 

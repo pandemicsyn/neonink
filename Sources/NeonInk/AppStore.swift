@@ -1005,9 +1005,11 @@ public final class AppStore {
                     currentRoot: currentRoot,
                     review: { await reconcileSnapshotReview(publication, currentRoot: currentRoot) },
                     annotations: { summary in
-                        await reconcileM4Stores(for: snapshot, reconciliation: publication.reconciliation, reviewSummary: summary,
-                                                isInitialBaseline: publication.isInitialBaseline, activeExclusions: publication.library.exclusions,
-                                                isCurrent: { currentRoot() != nil })
+                        // Never replay a monitor rename without a receipt after an Inbox write failed.
+                        guard summary != nil || reviewInboxStore == nil else { return false }
+                        return await reconcileM4Stores(for: snapshot, reconciliation: publication.reconciliation, reviewSummary: summary,
+                                                       isInitialBaseline: publication.isInitialBaseline, activeExclusions: publication.library.exclusions,
+                                                       isCurrent: { currentRoot() != nil })
                     },
                     notifyChange: { libraryStateDidChange(libraryID) },
                     consumeRequests: {
@@ -1070,7 +1072,15 @@ public final class AppStore {
             cleanReplacement: publication.cleanReplacement, activeExclusions: publication.library.exclusions
         ) {
             do {
-                let summary = try await reviewInboxStore.reconcile(reviewSnapshot)
+                let libraryID = publication.library.id
+                while let pending = await reviewInboxStore.pendingRename(for: libraryID) {
+                    _ = await reconcileM4Stores(for: publication.snapshot, reconciliation: nil, reviewSummary: pending,
+                                                isInitialBaseline: false, activeExclusions: publication.library.exclusions, recovering: true,
+                                                isCurrent: { currentRoot() != nil })
+                    if await reviewInboxStore.pendingRename(for: libraryID)?.renameOperationID == pending.renameOperationID { break }
+                }
+                guard currentRoot() != nil else { return nil }
+                let summary = try await reviewInboxStore.reconcile(reviewSnapshot, stageRenames: true)
                 guard currentRoot() != nil else { return nil }
                 if reviewStoreErrorMessage != nil {
                     reviewStoreErrorMessage = nil
