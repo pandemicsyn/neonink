@@ -1,5 +1,27 @@
 # Release notes
 
+## 1.0 beta 9
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 711
+
+Already using Neon Ink? Choose **Neon Ink → Check for Updates…**.
+
+### Start writing with ⌘N
+
+Press **⌘N** and Neon Ink creates `Untitled.md` in your folder right away. Type a title and press Return to start writing in Live Preview, or press Escape to keep the suggested name. Even a blank note stays in your folder. To finish a [new note from an earlier beta](features.md#create-and-organize-files-and-folders), choose **Resume Draft**. It stays private until you save it.
+
+### Save as you go
+
+Live Preview and Source save your edits automatically, including in files opened from Finder. Other apps, sync services and agents with access can see the saved text. If the file changes elsewhere while you’re editing, Neon Ink keeps a private copy of your edits for you to review.
+
+### Cite a bullet and keep reading
+
+In Live Preview or Source, select a whole top-level bullet with one line of plain text, including its marker. Press **⌃⌘R** to [find sources](features.md#find-sources-for-a-passage). Choose **Read** to expand an excerpt, **Cite** to add a link or **Copy** to paste it yourself. You’ll see confirmation beside the source you chose. Choose **Collect** to keep it as a separate note.
+
+### Choose where to use Exa
+
+With an Exa key, research is on by default for existing and new libraries. Turn off **Use Exa** for a library in **Settings → Research** and it stays off even if you replace your key. [Agent research](mcp.md#on-demand-web-research) still needs separate permission.
+
 ## 1.0 beta 8
 
 [Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 685
