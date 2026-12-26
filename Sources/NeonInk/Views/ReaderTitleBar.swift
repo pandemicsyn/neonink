@@ -94,7 +94,7 @@ struct ReaderTitleBar: ToolbarContent {
                 if !capabilities.isHTMLDocument {
                     ToolbarItem(placement: .primaryAction) {
                         Picker("Document mode", selection: Binding(
-                            get: { store.sourceEditor.mode },
+                            get: { store.openingMode ?? store.sourceEditor.mode },
                             set: { store.sourceEditor.selectMode($0) }
                         )) {
                             Text("Read").tag(MarkdownWorkspaceMode.read)

@@ -54,7 +54,8 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
             }
         }
 
-        static func imageKey(_ line: String) -> String { "image\0\(line)" }
+        static let imagePrefix = "image\0"
+        static func imageKey(_ line: String) -> String { imagePrefix + line }
     }
 
     private let drive = ICloudDrive.current
@@ -81,6 +82,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
     private(set) var indexCount = 0
     var onReady: ((NSRange) -> Void)?
     var isLoading: Bool { !loading.isEmpty }
+    var isLoadingImages: Bool { loading.keys.contains { $0.hasPrefix(RequestPayload.imagePrefix) } }
     var renderCount = 0
 
     convenience init(document: URL, libraryRoot: URL, theme: MermaidThemeStyle) {

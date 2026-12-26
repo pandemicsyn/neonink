@@ -150,7 +150,9 @@ public final class AppStore {
     var queryFocusRequest = 0
     private var searchDestination: SearchResultRowItem?
     @ObservationIgnored private var resumeDestination: NavigationEntry?
-    @ObservationIgnored private var pendingLivePreviewID: DocumentID?
+    private var pendingLivePreviewID: DocumentID?
+    private var openingInEditorID: DocumentID?
+    @ObservationIgnored let readerHandoff = ReaderHandoff()
     var showOnlyChangesSinceReading = false
 
     public var isReviewInboxSelected: Bool {
@@ -2164,7 +2166,33 @@ public final class AppStore {
             navigationDestination = nil
             return
         }
+        openingInEditorID = target
         sourceEditor.selectMode(navigationDestination?.mode ?? .live)
+    }
+
+    /// The editor mode a newly opened note is heading for. Read must not stand
+    /// in for it. Switching modes in an open note keeps Read up until the editor is ready.
+    var openingMode: MarkdownWorkspaceMode? {
+        guard let id = currentDocumentID, id.format == .markdown, !sourceEditor.isEditing,
+              loadedDocument != nil || isLoadingDocument else { return nil }
+        if pendingLivePreviewID == id {
+            let mode = navigationDestination?.mode ?? .live
+            return mode == .read ? nil : mode
+        }
+        return openingInEditorID == id && sourceEditor.isOpening ? sourceEditor.resumeMode : nil
+    }
+
+    /// Whether the selected note has reached the mode it opens in, with the
+    /// images in view ready. A failed load also settles, on its error page.
+    var isReaderSettled: Bool {
+        guard let id = currentDocumentID else { return true }
+        guard let loadedDocument else { return !isLoadingDocument }
+        guard loadedDocument.id == id, pendingLivePreviewID != id, !sourceEditor.isOpening else { return false }
+        if sourceEditor.mode == .live {
+            guard let preview = sourceEditor.readingPosition.view?.livePreview else { return false }
+            return !preview.isLoadingImages
+        }
+        return sourceEditor.isEditing || presentationMode != .richMarkdown || currentRenderedDocument(for: loadedDocument) != nil
     }
 
     func waitForNoteHistory() async {
@@ -2310,6 +2338,10 @@ public final class AppStore {
         }
 
         let isSwitchingDocument = (currentDocumentID != docID)
+        // Web content can't be drawn into a picture, so HTML pages skip the handoff.
+        if isSwitchingDocument, loadedDocument != nil, !presentationMode.isIsolatedHTML, isReaderSettled {
+            readerHandoff.begin { [weak self] in self?.isReaderSettled ?? true }
+        }
         if recordHistory, let old = currentDocumentID, old != docID {
             history.record(navigationEntry(old))
         }
@@ -2317,6 +2349,7 @@ public final class AppStore {
         // the full reader. Launch may supply a saved mode. Ordinary opens start in Live.
         let targetsReader = navigationDestination?.mode == .read || searchDestination != nil || targetSlug?.isEmpty == false
             || (keepMiddlePane && isReviewInboxSelected)
+        openingInEditorID = nil
         pendingLivePreviewID = !targetsReader && (isSwitchingDocument || loadedDocument == nil || navigationDestination?.mode != nil) ? docID : nil
         // A search result can target the note already open in Live. Close it
         // through the usual draft-preserving path so the match is visible.

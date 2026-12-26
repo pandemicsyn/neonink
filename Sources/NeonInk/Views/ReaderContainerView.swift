@@ -338,6 +338,10 @@ struct ReaderContainerView: View {
             }
         }
         .background(colors.readerBackground.swiftUIColor)
+        .overlay {
+            ReaderHandoffStage(handoff: store.readerHandoff, isPagePending: isReaderPending)
+                .accessibilityHidden(true)
+        }
         .disabled(store.passageResearch != nil && readerContainerWidth < 760)
         .accessibilityHidden(store.passageResearch != nil && readerContainerWidth < 760)
         .overlay {
@@ -1061,7 +1065,7 @@ struct ReaderContainerView: View {
         guard let loaded = store.loadedDocument else { return store.isLoadingDocument }
         switch store.presentationMode {
         case .richMarkdown:
-            return store.isRenderingDocument && store.currentRenderedDocument(for: loaded) == nil
+            return store.openingMode != nil || store.isRenderingDocument && store.currentRenderedDocument(for: loaded) == nil
         case .isolatedHTML:
             return isolatedHTMLState == .idle || isolatedHTMLState == .preparing
         case .source, .empty:
@@ -1108,7 +1112,11 @@ struct ReaderContainerView: View {
                     selectableReaderBody(loaded: loaded, isSourceMode: true)
                 }
             case .richMarkdown:
-                selectableReaderBody(loaded: loaded, isSourceMode: false)
+                if store.openingMode == nil {
+                    selectableReaderBody(loaded: loaded, isSourceMode: false)
+                } else {
+                    colors.readerBackground.swiftUIColor
+                }
             case .source:
                 selectableReaderBody(loaded: loaded, isSourceMode: true)
             case .empty:
