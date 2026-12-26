@@ -120,7 +120,7 @@ extension AppStore {
             if sourceEditor.isEditing {
                 if entry.revision != currentDocumentRevision, let anchor = entry.anchor {
                     let snapshot = AnchorDocumentSnapshot.markdownSource(sourceEditor.text)
-                    let offset = ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot).utf16Offset
+                    let offset = snapshot.sourceOffset(for: anchor, rendered: nil, revision: nil)
                     sourceEditor.selection = EditorSelection(location: offset)
                     sourceEditor.readingPosition.reveal(sourceEditor.selection)
                 } else if let selection = entry.selection {
@@ -136,7 +136,7 @@ extension AppStore {
                 }
             } else if let anchor = entry.anchor {
                 passageSelection.returningSelection = entry
-                pendingScrollTarget = .anchor(anchor)
+                restoreReadingPosition(anchor)
                 scrollRequestRevision &+= 1
             }
             return

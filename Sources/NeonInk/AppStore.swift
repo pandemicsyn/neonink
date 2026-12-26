@@ -337,7 +337,7 @@ public final class AppStore {
                 guard !isPresentingWhatsNew, let origin = focusOrigin, let anchor = origin.anchor, currentDocumentID == origin.documentID,
                       !sourceEditor.isEditing else { return }
                 currentLiveAnchor = anchor
-                pendingScrollTarget = .anchor(anchor)
+                restoreReadingPosition(anchor)
                 scrollRequestRevision &+= 1
             }
         }
@@ -2163,8 +2163,7 @@ public final class AppStore {
         // Older releases recorded positions in the saved, rendered document.
         // Keep matches inside the original section, even for repeated prose.
         let snapshot = AnchorDocumentSnapshot.markdownSource(source)
-        let remapped = ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot)
-        return EditorSelection(location: remapped.utf16Offset)
+        return EditorSelection(location: snapshot.sourceOffset(for: anchor, rendered: pipeline.rendering.current(for: document), revision: document.contentRevision))
     }
 
     public func openDocument(
@@ -2684,9 +2683,9 @@ public final class AppStore {
                     }
                     self.activeHeadingID = rendered.activeHeading(atCharacterOffset: remapped.utf16Offset)?.id
                     self.pendingScrollTarget = .characterOffset(remapped.utf16Offset)
-                } else if case .anchor(let anchor) = self.pendingScrollTarget {
-                    let resolvedOffset = rendered.resolveCharacterOffset(for: anchor)
-                    self.activeHeadingID = rendered.activeHeading(atCharacterOffset: resolvedOffset)?.id
+                }
+                if case .anchor(let anchor) = self.pendingScrollTarget {
+                    self.restoreReadingPosition(anchor)
                 }
                 self.find.advanceScrollRevision(preservingFind: keepFind)
                 self.revealSearchDestination(in: rendered)
@@ -2709,6 +2708,16 @@ public final class AppStore {
     }
 
     // MARK: - Reading Anchor & Outline
+
+    func restoreReadingPosition(_ anchor: ReadingAnchor) {
+        guard !showSourceView, let loaded = loadedDocument, let rendered = pipeline.rendering.current(for: loaded) else {
+            pendingScrollTarget = .anchor(anchor)
+            return
+        }
+        let position = rendered.readingPosition(for: anchor, revision: loaded.contentRevision, source: loaded.sourceText)
+        activeHeadingID = rendered.activeHeading(atCharacterOffset: position.offset)?.id
+        pendingScrollTarget = position.exact ? .anchor(anchor) : .characterOffset(position.offset)
+    }
 
     /// Live and Source use UTF-16 source coordinates. Record a bounded snippet
     /// only for the saved revision. Draft text belongs in the recovery store.

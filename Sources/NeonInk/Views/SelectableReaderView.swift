@@ -282,7 +282,11 @@ struct SelectableReaderView: NSViewRepresentable {
     }
 
     var effectiveRenderedDocument: RenderedMarkdownDocument? {
-        guard !isSourceMode, let renderedDocument else { return nil }
+        isSourceMode ? nil : currentRender
+    }
+
+    private var currentRender: RenderedMarkdownDocument? {
+        guard let renderedDocument else { return nil }
         if let renderedDocumentBinding {
             guard renderedDocumentBinding.matches(
                 documentID: documentID,
@@ -1077,17 +1081,17 @@ struct SelectableReaderView: NSViewRepresentable {
             case .characterOffset(let offset):
                 targetOffset = min(max(0, offset), max(0, totalLength - 1))
             case .anchor(let anchor):
-                if !parent.isSourceMode, let position = anchor.viewport, position.revision == parent.sourceRevision,
-                   position.length == totalLength, (0..<totalLength).contains(anchor.characterOffset), viewport == nil {
-                    restoredAnchor = anchor
-                    targetOffset = anchor.characterOffset
-                } else if !parent.isSourceMode, let rendered = parent.effectiveRenderedDocument {
-                    targetOffset = rendered.resolveCharacterOffset(for: anchor)
+                if !parent.isSourceMode, let rendered = parent.effectiveRenderedDocument {
+                    let position = rendered.readingPosition(for: anchor, revision: parent.sourceRevision, source: parent.sourceText)
+                    targetOffset = position.offset
+                    if position.exact, viewport == nil, rendered.attributedString.length == totalLength {
+                        restoredAnchor = anchor
+                    }
                 } else if parent.isSourceMode,
                           let sourceText = parent.sourceText,
                           !anchor.snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !anchor.headingPath.isEmpty {
                     let sourceSnapshot = AnchorDocumentSnapshot.source(text: sourceText, format: parent.documentFormat)
-                    targetOffset = ReadingAnchorRemapper.remap(anchor: anchor, to: sourceSnapshot).utf16Offset
+                    targetOffset = sourceSnapshot.sourceOffset(for: anchor, rendered: parent.currentRender, revision: parent.sourceRevision)
                 } else {
                     targetOffset = min(max(0, anchor.characterOffset), max(0, totalLength - 1))
                 }

@@ -1414,6 +1414,73 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(ids.map { labels.location($0) }, regions)
     }
 
+    func testSavedViewportAndOutlineRestoreTheSameRepeatedSection() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let note = DocumentID(libraryID: library.id, relativePath: "Tides.md")
+        let section = "## Survey\n\n🪸 Low tide\n\n"
+        let source = "# Coast\n\n" + section + section
+        _ = try writeUTF8(source, to: note.relativePath, in: root)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        defer { store.shutdownMonitoring() }
+        await openAndLoad(note, in: store)
+        let rendered = try XCTUnwrap(store.renderedDocument)
+        let revision = try XCTUnwrap(store.loadedDocument?.contentRevision)
+        let length = rendered.attributedString.length
+        let offset = (rendered.attributedString.string as NSString).range(of: "Low tide", options: .backwards).location
+        var anchor = rendered.makeReadingAnchor(atCharacterOffset: offset, scrollFraction: 0)
+        anchor.snippet = "Coast"
+        anchor.viewport = .init(revision: revision, length: length, lineY: 18)
+        let (restored, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Reopened"), libraries: [library])
+        defer { restored.shutdownMonitoring() }
+        restored.openDocument(note, targetAnchor: anchor)
+        await flushDocumentWork(restored)
+        XCTAssertEqual(restored.pendingScrollTarget, .anchor(anchor))
+        XCTAssertEqual(restored.activeHeadingID, try XCTUnwrap(restored.renderedDocument?.headings.last).id)
+
+        restored.activeHeadingID = nil
+        restored.restoreNavigation(.init(documentID: note, anchor: anchor, mode: .read))
+        XCTAssertEqual(restored.activeHeadingID, try XCTUnwrap(restored.renderedDocument?.headings.last).id)
+
+        anchor.viewport = .init(revision: revision, length: length + 1, lineY: 18)
+        XCTAssertFalse(rendered.readingPosition(for: anchor, revision: revision, source: source).exact)
+        anchor.viewport = .init(revision: revision, length: length, lineY: 18)
+        anchor.characterOffset = length
+        XCTAssertFalse(rendered.readingPosition(for: anchor, revision: revision, source: source).exact)
+    }
+
+    func testEditorPositionUsesNormalizedSourceBeforeRendering() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let note = DocumentID(libraryID: library.id, relativePath: "Tides.md")
+        let source = "# Coast\n\n" + String(repeating: "**Wind**\n\n", count: 30)
+            + "## Survey\n\n🪸 Low tide\n\n## Survey\n\n🪸 Low tide\n\n## End\n\nDone"
+        _ = try writeUTF8(source.replacingOccurrences(of: "\n", with: "\r\n"), to: note.relativePath, in: root)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        defer { store.shutdownMonitoring() }
+        var anchor = ReadingAnchor(characterOffset: (source as NSString).range(of: "🪸", options: .backwards).location)
+        anchor.coordinateSpace = .editor
+        store.openDocument(note, targetAnchor: anchor)
+        await flushDocumentWork(store)
+        let rendered = try XCTUnwrap(store.renderedDocument)
+        let offset = (rendered.attributedString.string as NSString).range(of: "🪸", options: .backwards).location
+        XCTAssertEqual(store.pendingScrollTarget, .characterOffset(offset))
+        XCTAssertEqual(store.activeHeadingID, rendered.headings[2].id)
+
+        let loaded = try XCTUnwrap(store.loadedDocument)
+        var reader = rendered.makeReadingAnchor(atCharacterOffset: offset, scrollFraction: 0)
+        reader.viewport = .init(revision: loaded.contentRevision, length: rendered.attributedString.length, lineY: 20)
+        store.currentLiveAnchor = reader
+        XCTAssertEqual(store.initialEditorSelection(for: loaded)?.location, anchor.characterOffset)
+
+        let removed = ReadingAnchor(snippet: "Vanished", characterOffset: offset, scrollFraction: 1)
+        XCTAssertEqual(rendered.resolveCharacterOffset(for: removed), offset)
+    }
+
     func testLaunchResumesOnlyTheCurrentMarkdownModeAndPosition() async throws {
         for mode in [MarkdownWorkspaceMode.read, .live, .source] {
             let workspace = try makeTempDirectory()
@@ -1451,7 +1518,10 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertTrue(resumed, "Expected \(mode)")
             XCTAssertEqual(reopened.currentDocumentID, first)
             XCTAssertEqual(reopened.currentLiveAnchor, expected)
-            if mode == .read { XCTAssertEqual(reopened.pendingScrollTarget, .anchor(expected)) }
+            if mode == .read {
+                let rendered = try XCTUnwrap(reopened.renderedDocument)
+                XCTAssertEqual(reopened.pendingScrollTarget, .characterOffset(rendered.resolveCharacterOffset(for: expected)))
+            }
             await openAndLoad(second, in: reopened)
             await reopened.presentDefaultMarkdownMode()
             let live = await waitUntil { reopened.sourceEditor.mode == .live }

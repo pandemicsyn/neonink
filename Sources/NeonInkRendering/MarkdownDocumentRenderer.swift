@@ -215,81 +215,12 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
     }
 
     public func resolveCharacterOffset(for anchor: ReadingAnchor) -> Int {
-        let totalLength = attributedString.length
-        guard totalLength > 0 else { return 0 }
-
-        let nsString = attributedString.string as NSString
-        let trimmedSnippet = anchor.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        // 1. Match heading by headingPath (exact path first, then last heading title)
-        if let matchedIndex = findMatchingHeadingIndex(for: anchor.headingPath) {
-            let matchedHeading = headings[matchedIndex]
-
-            if !trimmedSnippet.isEmpty {
-                // Search within immediate section (up to the next heading)
-                let immediateEnd = matchedIndex + 1 < headings.count
-                    ? headings[matchedIndex + 1].range.location
-                    : totalLength
-                let immediateRange = clampedNSRange(
-                    location: matchedHeading.range.location,
-                    end: immediateEnd,
-                    totalLength: totalLength
-                )
-                if let location = searchSnippet(trimmedSnippet, in: nsString, range: immediateRange) {
-                    return location
-                }
-
-                // Widen search to the full parent section (up to next heading of same or higher level)
-                let sectionEnd = findSectionEnd(afterHeadingAt: matchedIndex, totalLength: totalLength)
-                let sectionRange = clampedNSRange(
-                    location: matchedHeading.range.location,
-                    end: sectionEnd,
-                    totalLength: totalLength
-                )
-                if sectionRange.length > immediateRange.length,
-                   let location = searchSnippet(trimmedSnippet, in: nsString, range: sectionRange) {
-                    return location
-                }
-
-                // Fallback: snippet may have moved elsewhere in the document
-                let fullRange = NSRange(location: 0, length: totalLength)
-                if let location = searchSnippet(trimmedSnippet, in: nsString, range: fullRange) {
-                    return location
-                }
-            }
-
-            return min(max(0, matchedHeading.range.location), totalLength - 1)
+        let result = ReadingAnchorRemapper.remap(anchor: anchor, to: .renderedMarkdown(self))
+        if result.strategy == .scrollFractionFallback, anchor.characterOffset > 0, anchor.characterOffset < attributedString.length {
+            return UTF16TextUtilities.snapToCharacterBoundary(anchor.characterOffset, in: attributedString.string as NSString)
         }
-
-        // 2. No heading matched: search nearby characterOffset first, then anywhere in document
-        if !trimmedSnippet.isEmpty {
-            let clampedHint = min(max(0, anchor.characterOffset), totalLength - 1)
-            let nearbyRadius = 4_000
-            let nearbyStart = max(0, clampedHint - nearbyRadius)
-            let nearbyEnd = min(totalLength, clampedHint + nearbyRadius)
-            let nearbyRange = NSRange(location: nearbyStart, length: max(0, nearbyEnd - nearbyStart))
-            if let location = searchSnippet(trimmedSnippet, in: nsString, range: nearbyRange) {
-                return location
-            }
-
-            let fullRange = NSRange(location: 0, length: totalLength)
-            if let location = searchSnippet(trimmedSnippet, in: nsString, range: fullRange) {
-                return location
-            }
-        }
-
-        // 3. Fallback: clamped characterOffset or scrollFraction
-        if anchor.characterOffset > 0 && anchor.characterOffset < totalLength {
-            return anchor.characterOffset
-        }
-        if anchor.scrollFraction > 0 {
-            let estimated = Int((Double(totalLength - 1) * anchor.scrollFraction).rounded())
-            return min(max(0, estimated), totalLength - 1)
-        }
-        return min(max(0, anchor.characterOffset), totalLength - 1)
+        return result.utf16Offset
     }
-
-    // MARK: - Anchor Helpers
 
     private func extractAnchorSnippet(at offset: Int) -> String {
         let nsString = attributedString.string as NSString
@@ -318,74 +249,6 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
             return String(block.plainTextSnippet.prefix(96))
         }
         return ""
-    }
-
-    private func findMatchingHeadingIndex(for headingPath: [String]) -> Int? {
-        guard !headingPath.isEmpty, !headings.isEmpty else { return nil }
-
-        // Exact full heading path match
-        if let exact = headings.firstIndex(where: { $0.outline.headingPath == headingPath }) {
-            return exact
-        }
-
-        // Case-insensitive full heading path match
-        let lowerPath = headingPath.map { $0.lowercased() }
-        if let caseInsensitive = headings.firstIndex(where: {
-            $0.outline.headingPath.map { $0.lowercased() } == lowerPath
-        }) {
-            return caseInsensitive
-        }
-
-        // Match by last heading title (exact, then case-insensitive)
-        guard let lastTitle = headingPath.last else { return nil }
-        if let exactTitle = headings.firstIndex(where: { $0.outline.title == lastTitle }) {
-            return exactTitle
-        }
-        let lowerTitle = lastTitle.lowercased()
-        return headings.firstIndex(where: { $0.outline.title.lowercased() == lowerTitle })
-    }
-
-    private func findSectionEnd(afterHeadingAt index: Int, totalLength: Int) -> Int {
-        let level = headings[index].outline.level
-        if index + 1 < headings.count {
-            for candidate in headings[(index + 1)...] {
-                if candidate.outline.level <= level {
-                    return candidate.range.location
-                }
-            }
-        }
-        return totalLength
-    }
-
-    private func clampedNSRange(location: Int, end: Int, totalLength: Int) -> NSRange {
-        let safeStart = min(max(0, location), totalLength)
-        let safeEnd = min(max(safeStart, end), totalLength)
-        return NSRange(location: safeStart, length: safeEnd - safeStart)
-    }
-
-    private func searchSnippet(_ snippet: String, in nsString: NSString, range: NSRange) -> Int? {
-        guard !snippet.isEmpty, range.length > 0 else { return nil }
-
-        let exact = nsString.range(of: snippet, options: [], range: range)
-        if exact.location != NSNotFound {
-            return exact.location
-        }
-
-        let caseInsensitive = nsString.range(of: snippet, options: [.caseInsensitive], range: range)
-        if caseInsensitive.location != NSNotFound {
-            return caseInsensitive.location
-        }
-
-        // Try shorter prefix if the tail of the snippet was edited
-        if snippet.count > 32 {
-            let prefix = String(snippet.prefix(32))
-            let prefixMatch = nsString.range(of: prefix, options: [.caseInsensitive], range: range)
-            if prefixMatch.location != NSNotFound {
-                return prefixMatch.location
-            }
-        }
-
-        return nil
     }
 }
 
