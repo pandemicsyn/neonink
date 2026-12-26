@@ -36,8 +36,8 @@ To repeat an XCTest without rebuilding, run `script/check --rerun-xctest NeonInk
 
 Full debug test run from a single warnings-as-errors build.
 
-- `script/test` builds debug tests once, then shards XCTest suites from all test targets across concurrent `xcrun xctest` workers alongside a single Swift Testing pass (`swift test --skip-build --disable-xctest`).
-- `script/test --workers N` (or `NEONINK_TEST_WORKERS=N`) overrides the total XCTest shard count (defaults to `min(max(2, CPUs - 1), 6)`).
+- `script/test` builds debug tests once, then runs XCTest suites across concurrent `xcrun xctest` workers alongside a single Swift Testing pass (`swift test --skip-build --disable-xctest`). Even a one-shard bundle gets explicit XCTest selectors to avoid running Swift Testing twice. If a bundle has no safely discoverable XCTest suites, the runner falls back to one standard SwiftPM pass.
+- `script/test --workers N` (or `NEONINK_TEST_WORKERS=N`) caps the number of active XCTest workers (defaults to `min(max(2, CPUs - 1), 6)`). The runner splits longer bundles first and can queue a short bundle as an extra job. Swift Testing runs once alongside XCTest.
 - `script/test --serial` runs the canonical serial `swift test --skip-build` pass after building.
 - `script/test --skip-build` reuses prebuilt debug test products. Only use it when your current edits are already compiled.
 

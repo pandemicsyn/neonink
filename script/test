@@ -38,23 +38,29 @@ XCTEST_SUMMARY_RE = re.compile(
 )
 ST_SUMMARY_RE = re.compile(r"Test run with\s+(\d+)\s+tests?\b")
 
-# Empirical weights (seconds) for the heaviest suites so greedy LPT bin-packing
-# spreads them across separate shards even on the first run.
+# Approximate seconds from the XCTest suite summaries on a Mac mini.
+# These only affect scheduling. New suites still use their method counts.
 HEAVY_SUITE_WEIGHTS: dict[str, float] = {
-    "NeonInkAppTests.HTMLPassageActiveScriptBridgeTests": 2.48,
-    "NeonInkAppTests.ReviewVisibilityTests": 2.01,
-    "NeonInkTests.LibraryChangeMonitorTests": 1.91,
-    "NeonInkTests.HTMLInteractionPolicyTests": 1.90,
-    "NeonInkTests.MermaidWebViewRendererTests": 1.52,
-    "NeonInkTests.EditorDraftStoreTests": 1.39,
-    "NeonInkTests.STLAssetWatcherTests": 1.30,
-    "NeonInkAppTests.AppStoreMCPReviewTests": 1.08,
-    "NeonInkAppTests.MCPEmbeddedHTTPJourneyTests": 1.06,
-    "NeonInkAppTests.HTMLPassageLifecycleTests": 1.02,
-    "NeonInkAppTests.AccessibilityAndKeyboardTests": 0.96,
-    "NeonInkAppTests.AppStoreM4LifecycleTests": 0.95,
-    "NeonInkAppTests.EditorRenameLifecycleTests": 0.90,
-    "NeonInkAppTests.STLPreviewTests": 0.70,
+    "NeonInkAppTests.NewNoteTests": 9.4,
+    "NeonInkAppTests.AppEditorControllerTests": 4.8,
+    "NeonInkTests.HTMLInteractionPolicyTests": 3.0,
+    "NeonInkAppTests.ReviewVisibilityTests": 2.8,
+    "NeonInkAppTests.TagCompletionCaretTests": 2.6,
+    "NeonInkAppTests.HTMLPassageActiveScriptBridgeTests": 2.5,
+    "NeonInkAppTests.ICloudDocumentOpenTests": 2.2,
+    "NeonInkAppTests.AccessibilityAndKeyboardTests": 1.9,
+    "NeonInkAppTests.LibraryCreationTests": 1.8,
+    "NeonInkAppTests.MCPEmbeddedHTTPJourneyTests": 1.8,
+    "NeonInkAppTests.ReportComparisonTests": 1.7,
+    "NeonInkTests.EditorDraftStoreTests": 1.7,
+    "NeonInkTests.LibraryChangeMonitorTests": 1.6,
+    "NeonInkTests.STLAssetWatcherTests": 1.6,
+    "NeonInkAppTests.EditorRenameLifecycleTests": 1.4,
+    "NeonInkAppTests.AppStoreReaderAndReviewTests": 1.4,
+    "NeonInkTests.MermaidWebViewRendererTests": 1.4,
+    "NeonInkAppTests.AppStoreM4LifecycleTests": 1.2,
+    "NeonInkAppTests.HTMLPassageLifecycleTests": 1.2,
+    "NeonInkAppTests.AppStoreMCPReviewTests": 1.1,
 }
 
 
@@ -182,20 +188,20 @@ def pack_shards(weighted_suites: list[tuple[str, float]], shard_count: int) -> l
 
 
 def allocate_shards(bundle_weights: list[tuple[str, float]], total_workers: int) -> dict[str, int]:
-    """Distribute total_workers across bundles proportionally to weight (min 1 each)."""
+    """Split the expensive bundles first. Queue small bundles as whole jobs."""
     if not bundle_weights:
         return {}
-    workers = max(len(bundle_weights), total_workers)
-    counts = {name: 1 for name, _ in bundle_weights}
-    remaining = workers - len(bundle_weights)
-    for _ in range(remaining):
-        # Give the next worker to the bundle with the highest estimated load per shard.
+    counts = {name: 0 for name, _ in bundle_weights}
+    for _ in range(total_workers):
+        # Compare the estimated duration after giving each bundle one more shard.
         target = max(
             bundle_weights,
-            key=lambda item: (item[1] / counts[item[0]], item[0]),
+            key=lambda item: (item[1] / (counts[item[0]] + 1), item[0]),
         )[0]
         counts[target] += 1
-    return counts
+    # Every bundle must run. The semaphore in run_jobs limits active workers,
+    # so a small job need not reserve a worker for the entire run.
+    return {name: max(1, count) for name, count in counts.items()}
 
 
 def build_jobs(root: Path, workers: int) -> list[Job] | None:
@@ -213,37 +219,29 @@ def build_jobs(root: Path, workers: int) -> list[Job] | None:
             if child.is_dir() and any(child.rglob("*.swift")) and child.name not in bundle_names:
                 return None
 
-    discovered: dict[str, list[tuple[str, float]] | None] = {}
+    discovered: dict[str, list[tuple[str, float]]] = {}
     bundle_totals: list[tuple[str, float]] = []
     for name, _ in bundles:
         suites = discover_xctest_suites(tests_dir, name)
+        if not suites:
+            # SwiftPM handles Swift Testing-only or ambiguous bundles safely.
+            return None
         discovered[name] = suites
-        total_weight = sum(w for _, w in suites) if suites else 1.0
-        bundle_totals.append((name, total_weight))
+        bundle_totals.append((name, sum(w for _, w in suites)))
 
     shard_plan = allocate_shards(bundle_totals, workers)
     jobs: list[Job] = []
     for name, bundle_path in bundles:
         rel_bundle = os.path.relpath(bundle_path, root)
-        suites = discovered[name]
-        desired = shard_plan.get(name, 1)
-        if suites and desired > 1 and len(suites) > 1:
-            shards = pack_shards(suites, desired)
-            for idx, shard in enumerate(shards, start=1):
-                jobs.append(
-                    Job(
-                        group=name,
-                        label=f"{name}[{idx}/{len(shards)}]",
-                        cmd=("xcrun", "xctest", "-XCTest", ",".join(shard), rel_bundle),
-                        kind="xctest",
-                    )
-                )
-        else:
+        # An unfiltered xctest can also launch Swift Testing. Use explicit
+        # XCTest selectors even for one shard, then run Swift Testing once.
+        shards = pack_shards(discovered[name], shard_plan[name])
+        for idx, shard in enumerate(shards, start=1):
             jobs.append(
                 Job(
                     group=name,
-                    label=name,
-                    cmd=("xcrun", "xctest", rel_bundle),
+                    label=f"{name}[{idx}/{len(shards)}]" if len(shards) > 1 else name,
+                    cmd=("xcrun", "xctest", "-XCTest", ",".join(shard), rel_bundle),
                     kind="xctest",
                 )
             )
@@ -373,20 +371,16 @@ def run_jobs(jobs: list[Job], root: Path, xctest_workers: int) -> int:
                 if group_results[0].job.kind == "xctest":
                     total_exec = 0
                     total_skip = 0
-                    parsed_all = True
                     empty_shard = False
                     for res in group_results:
                         text = res.log_path.read_text(encoding="utf-8", errors="replace")
                         totals = parse_xctest_totals(text)
                         if totals is None:
-                            parsed_all = False
-                            if "-XCTest" in res.job.cmd:
-                                print(f"FAIL {res.job.label} missing XCTest summary", file=sys.stderr)
-                                empty_shard = True
+                            print(f"FAIL {res.job.label} missing XCTest summary", file=sys.stderr)
+                            empty_shard = True
                             continue
                         # XCTest exits successfully for an unmatched suite filter.
-                        # Unfiltered bundles may legitimately contain only Swift Testing.
-                        if totals[0] == 0 and "-XCTest" in res.job.cmd:
+                        if totals[0] == 0:
                             suites = res.job.cmd[res.job.cmd.index("-XCTest") + 1]
                             print(f"FAIL {res.job.label} selected no tests: {suites}", file=sys.stderr)
                             empty_shard = True
@@ -396,15 +390,8 @@ def run_jobs(jobs: list[Job], root: Path, xctest_workers: int) -> int:
                         exit_code = exit_code or 1
                         continue
                     shard_note = f" across {len(group_results)} shards" if len(group_results) > 1 else ""
-                    if parsed_all:
-                        skip_note = f", {total_skip} skipped" if total_skip else ""
-                        print(f"PASS {group} ({total_exec} tests{skip_note}{shard_note} in {max_dur:.2f}s)")
-                    else:
-                        print(f"PASS {group}{shard_note} ({max_dur:.2f}s)")
-                        for res in group_results:
-                            text = res.log_path.read_text(encoding="utf-8", errors="replace")
-                            if text.strip():
-                                sys.stdout.write(text)
+                    skip_note = f", {total_skip} skipped" if total_skip else ""
+                    print(f"PASS {group} ({total_exec} tests{skip_note}{shard_note} in {max_dur:.2f}s)")
                 else:
                     text = group_results[0].log_path.read_text(encoding="utf-8", errors="replace")
                     total_st = parse_swift_testing_totals(text)
