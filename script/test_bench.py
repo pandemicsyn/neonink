@@ -117,6 +117,13 @@ def ctx_stub(cmd: list[str], commit: str = "deadbee") -> subprocess.CompletedPro
 
 
 class BenchTests(unittest.TestCase):
+    def setUp(self):
+        cache = tempfile.TemporaryDirectory()
+        self.addCleanup(cache.cleanup)
+        env = mock.patch.dict(os.environ, {"NEONINK_TOOL_CACHE_DIR": cache.name, "NEONINK_BUILD_JOBS": "3"})
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_parse_validation_metadata_and_subms_precision(self):
         doc = bench.parse_sample(
             "log\n" + doc_line(
@@ -372,6 +379,7 @@ class BenchTests(unittest.TestCase):
 
             out = io.StringIO()
             self.assertEqual(bench.main(["--runs", "3"], env={}, runner=runner, repo_root=repo, out=out, err=io.StringIO()), 0)
+            self.assertEqual(calls[0][0][2:4], ["--jobs", "3"])
             self.assertEqual(calls[0][0][-1], bench.DEFAULT_WARMUP_FILTER)
             self.assertEqual(calls[0][1]["NEONINK_RUN_BENCHMARKS"], "1")
             xctest_cmds = [c for c, _ in calls if c[:2] == ["xcrun", "xctest"]]

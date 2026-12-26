@@ -25,6 +25,8 @@ Host screenshots on the `pr-assets` branch. Keep screenshots, recordings and syn
 ## General Repository Conventions
 
 - Treat user library directories as read-only unless a feature explicitly writes documents by design (never store app metadata, caches, or state inside user library folders).
+- Use `script/check <area>` or `script/check --filter 'SuiteA|SuiteB'` while editing and `script/build --product NeonInk` for a build alone. These helpers coordinate Swift work across worktrees. Direct `swift build`, `swift test` and `swift run` bypass the queue. If a helper is waiting, let it finish without starting a second copy.
+- When several agents share a Mac, keep static reviews build-free. Give implementation agents focused checks and run `script/verify` on the integrated change before the PR. Keep benchmark runs separate from other heavy work.
 - Keep commits focused. Choose checks from the full PR diff against the base branch. For changes confined to root Markdown, `docs/`, `demo/` or `.agents/skills/`, skip Swift formatting, builds and tests. Run `git diff --check` and verify what changed (links, sample files, skill validation or a helper run). Check the site build for published docs. Report those results in the PR.
 - For app, Swift package or test changes, including mixed PRs, run `script/verify` before opening or updating the PR. It runs SwiftFormat lint, builds with warnings as errors, runs Swift tests and checks Python release scripts. Use `script/format.sh` to fix formatting. Fix warnings instead of suppressing them. For tooling-only changes, test the affected tools.
 - See [local helpers](script/README.md) for the pre-commit hook (`script/setup-hooks`), targeted checks, full verification and renderer benchmarks.

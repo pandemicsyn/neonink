@@ -6,6 +6,7 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,8 @@ spec = importlib.util.spec_from_loader(
 assert spec and spec.loader
 check = importlib.util.module_from_spec(spec)
 sys.modules["neonink_check"] = check
-spec.loader.exec_module(check)
+with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+    spec.loader.exec_module(check)
 
 
 def fake_popen(lines: list[str], code: int = 0):
@@ -33,6 +35,9 @@ class CheckTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        env = patch.dict(os.environ, {"NEONINK_TOOL_CACHE_DIR": str(self.root / "cache"), "NEONINK_BUILD_JOBS": "3"})
+        env.start()
+        self.addCleanup(env.stop)
         self._write(
             "Tests/NeonInkTests/ReaderAndHTMLTests.swift", "final class ReaderAndHTMLTests: XCTestCase {}\n"
         )
@@ -84,6 +89,9 @@ class CheckTests(unittest.TestCase):
             self.assertEqual((code, calls, bool(err.strip())), (2, [], True))
 
     def test_swiftpm_output_and_exit_guards(self) -> None:
+        cmd = self._run(["reader"])[3][0][0]
+        self.assertEqual(cmd[cmd.index("--jobs") + 1], "3")
+        self.assertIn("-warnings-as-errors", cmd)
         zero = fake_popen(
             ["Executed 0 tests, with 0 failures\n", "Test run with 0 tests in 0 suites passed.\n"], 0
         )

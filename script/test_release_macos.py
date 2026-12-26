@@ -381,7 +381,9 @@ class BuildAppPackagingTests(unittest.TestCase):
         os.chdir(self.root)
         stack.enter_context(patch.object(release, "ROOT", self.root))
         stack.enter_context(patch.object(release.appcast, "TOOLS", sparkle_tools))
-        stack.enter_context(patch.dict(os.environ, {"SENTRY_DSN": ""}))
+        stack.enter_context(patch.dict(os.environ, {
+            "SENTRY_DSN": "", "NEONINK_TOOL_CACHE_DIR": str(self.root / "cache"), "NEONINK_BUILD_JOBS": "3"
+        }))
         self.commands = []
         stack.enter_context(patch.object(release, "run", lambda *args: self.commands.append(args)))
         stack.enter_context(patch.object(release, "read", self.fake_read))
@@ -585,7 +587,10 @@ class BuildAppPackagingTests(unittest.TestCase):
         self.assertEqual(info["NeonInkSentryEnvironment"], "production")
         executables = app / "Contents/MacOS"
         self.assertEqual(list(executables.iterdir()), [executables / "NeonInk"])
-        self.assertEqual([cmd[-1] for cmd in self.commands if cmd[:2] == ("swift", "build")], ["NeonInk", "NeonInkCLI"])
+        builds = [cmd for cmd in self.commands if cmd[:2] == ("swift", "build")]
+        self.assertEqual([cmd[-1] for cmd in builds], ["NeonInk", "NeonInkCLI"])
+        for cmd in builds:
+            self.assertEqual(cmd[cmd.index("--jobs") + 1], "3")
         self.assertEqual(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"], ["neonink"])
         cli = app / "Contents/Helpers/neonink"
         self.assertEqual(cli.read_bytes(), b"cli")

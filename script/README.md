@@ -9,10 +9,19 @@ On macOS 27 or later, open Xcode 27 or later once to finish setup. Then run thes
 ```sh
 git clone https://github.com/pandemicsyn/neonink.git
 cd neonink
-swift run NeonInk
+script/build --product NeonInk
+.build/debug/NeonInk
 ```
 
-For a local build, run `"/path/to/Neon Ink.app/Contents/Helpers/neonink" open ./plan.md` directly from the unpacked app. From a checkout, `swift run NeonInkCLI open ./plan.md --heading "Implementation"` looks up Neon Ink through macOS. Open the matching app bundle first.
+For a local build, run `"/path/to/Neon Ink.app/Contents/Helpers/neonink" open ./plan.md` directly from the unpacked app. From a checkout, build with `script/build --product NeonInkCLI`. Then `.build/debug/NeonInkCLI open ./plan.md --heading "Implementation"` looks up Neon Ink through macOS. Open the matching app bundle first.
+
+## Sharing a Mac
+
+Use `script/build` for a warnings-as-errors build without tests. It forwards SwiftPM arguments such as `--target NeonInkKit` and `--build-tests`. Local builds default to two thirds of the logical CPUs, rounded down, with a minimum of one and a maximum of eight. Set `NEONINK_BUILD_JOBS=4` to use four build jobs. `NEONINK_TEST_WORKERS` controls XCTest separately.
+
+The helpers share one build slot and one full-suite slot per user in the [tool cache](#local-development-scripts). A focused `script/check` holds the build slot for its single SwiftPM command. `script/test` releases it before taking the test slot, so another worktree can compile while tests run. The same checkout stays locked through both phases. Each worktree keeps its own binaries. The demo, iOS compile check and release builds use the build slot. `script/bench` takes both slots for live runs, including warmups. Comparing existing reports needs neither.
+
+Wait messages go to standard error. The OS releases file locks when their owners exit. Leave the lock files in place. All participating checkouts need the same tool cache. Commands that invoke SwiftPM directly and older checkouts bypass this coordination.
 
 ## `script/check`
 
@@ -69,7 +78,7 @@ From the repository root, generate the two synthetic libraries once and validate
 ```sh
 python3 -B script/reader_corpus.py generate
 python3 -B script/reader_corpus.py validate
-NEONINK_CORPUS_DIR="$PWD/.build/reader-corpus" swift test --filter CorpusWalkthroughTests
+NEONINK_CORPUS_DIR="$PWD/.build/reader-corpus" script/check --filter CorpusWalkthroughTests
 ```
 
 Harbor and Ridge contain prose, lists, tables, code, Mermaid diagrams, local PNGs, links and HTML. Harbor also has multibyte Markdown documents at 1 MiB, 1 MiB plus one byte, 2 MiB and 2 MiB plus one byte. The walkthrough checks both rendered content and the over-limit fallback.
