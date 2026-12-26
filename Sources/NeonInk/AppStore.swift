@@ -1198,11 +1198,12 @@ public final class AppStore {
         }
 
         guard registrationIsCurrent() else { return }
+        let previousTree = folderTreesByLibrary[libraryID]
         let projection = await LibrarySnapshotProjection.prepare(
             snapshot,
             reconciliation: reconciliation,
             includeReview: reviewInboxStore != nil,
-            previousItems: folderTreesByLibrary[libraryID] == nil ? nil : documentsByLibrary[libraryID],
+            previousItems: previousTree == nil ? nil : documentsByLibrary[libraryID],
             previousFolders: latestSnapshotsByLibrary[libraryID]?.folders
         )
         guard registrationIsCurrent() else { return }
@@ -1254,6 +1255,9 @@ public final class AppStore {
         documentsByLibrary[libraryID] = items
         if let tree = projection.replacementTree {
             folderTreesByLibrary[libraryID] = tree
+        } else if folderTreesByLibrary[libraryID] == nil {
+            // A temporary block can clear the cache before the same root is verified again.
+            folderTreesByLibrary[libraryID] = previousTree
         }
         if case .folder(libraryID, let path) = selectedSidebar,
            previousFolders?.contains(path) != false, !snapshot.folders.contains(path),
