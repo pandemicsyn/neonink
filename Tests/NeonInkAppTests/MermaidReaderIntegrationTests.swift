@@ -7,6 +7,113 @@ import XCTest
 
 @MainActor
 final class MermaidReaderIntegrationTests: XCTestCase, BoolWaitUntilTestSupport {
+    func testJumpToMatchInLongDocumentShowsTheRequestedLine() async throws {
+        let manual = (1...4200).map { number in
+            "## Sequence \(number)\n\nThe sea mist rolled in at dawn. Frame \(String(format: "%04d", number)) shows the light returning over the bay.\n\n"
+        }.joined()
+        var position: Int?
+        let (_, _, rendered, coordinator, scroll) = try await openReader(
+            markdown: "# Field manual\n\n\(manual)## Golden hour\n\nThe last violet afterglow.",
+            frame: NSRect(x: 0, y: 0, width: 760, height: 800),
+            onPosition: { offset, _ in position = offset }, service: makeService(renderer: FakeRenderer())
+        )
+        let layout = try XCTUnwrap(coordinator.layoutManager)
+        let view = try XCTUnwrap(coordinator.textView)
+        let container = try XCTUnwrap(view.textContainer)
+        XCTAssertTrue(layout.allowsNonContiguousLayout)
+        for phrase in ["violet afterglow", "Frame 3600 shows"] {
+            let match = (rendered.attributedString.string as NSString).range(of: phrase)
+            XCTAssertNotEqual(match.location, NSNotFound)
+            position = nil
+            coordinator.applyScrollTarget(.range(match))
+            let settled = await waitUntil { position != nil }
+            XCTAssertTrue(settled)
+            for width in [760, 647, 932] {
+                scroll.frame.size.width = CGFloat(width)
+                scroll.layoutSubtreeIfNeeded()
+                coordinator.flushReadingPosition()
+                let visible = scroll.contentView.bounds.offsetBy(dx: -view.textContainerOrigin.x, dy: -view.textContainerOrigin.y)
+                let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
+                let characters = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+                XCTAssertEqual(NSIntersectionRange(match, characters), match, "\(phrase) outside \(characters) at width \(width)")
+                XCTAssertEqual(position, match.location)
+            }
+        }
+    }
+
+    func testHeadingJumpFollowsLateDiagramEvenWhenInitiallyClamped() async throws {
+        let renderer = FakeRenderer()
+        var position: Int?
+        let (_, _, rendered, coordinator, scroll) = try await openReader(
+            markdown: "# Plan\n\n## Exposure\n\n```mermaid\nflowchart TD\n    A --> B\n```\n\n## Compare the frames\n\nFrame 17.",
+            onPosition: { offset, _ in position = offset }, service: makeService(renderer: renderer)
+        )
+        let heading = try XCTUnwrap(rendered.headings.last)
+        coordinator.applyScrollTarget(.headingID(heading.id))
+        let jumped = await waitUntil { position != nil }
+        XCTAssertTrue(jumped)
+        let started = await waitUntil { await renderer.requests.count == 1 }
+        XCTAssertTrue(started)
+        let request = await renderer.requests.first
+        await renderer.complete(try XCTUnwrap(request).id, with: .success(try makeSnapshot(width: 440, height: 600)))
+        let expanded = await waitUntil { coordinator.mermaidController?.slot(for: "mermaid-0")?.isShowingDiagram == true }
+        XCTAssertTrue(expanded)
+        coordinator.flushReadingPosition()
+        let view = try XCTUnwrap(coordinator.textView)
+        let layout = try XCTUnwrap(coordinator.layoutManager)
+        let line = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: heading.range.location), effectiveRange: nil)
+        XCTAssertGreaterThanOrEqual(line.minY + view.textContainerOrigin.y, scroll.contentView.bounds.minY)
+        XCTAssertLessThanOrEqual(line.maxY + view.textContainerOrigin.y, scroll.contentView.bounds.maxY)
+        XCTAssertEqual(rendered.activeHeading(atCharacterOffset: try XCTUnwrap(position))?.id, heading.id)
+    }
+
+    func testChangingInspectorWidthKeepsTheSelectedHeadingUntilScrolling() async throws {
+        let prose = String(repeating: "Along the shore.\n\n", count: 35)
+        var position: Int?
+        let (_, _, rendered, coordinator, scroll) = try await openReader(
+            markdown: "# Log\n\n\(prose)## Setup\n\nFirst visit.\n\n## Setup\n\nSecond visit.",
+            onPosition: { offset, _ in position = offset }, service: makeService(renderer: FakeRenderer())
+        )
+        let second = try XCTUnwrap(rendered.headings.last)
+        coordinator.applyScrollTarget(.headingID(second.id))
+        let arrived = await waitUntil { position == second.range.location }
+        XCTAssertTrue(arrived)
+        scroll.frame.size.width -= 200
+        scroll.layoutSubtreeIfNeeded()
+        coordinator.flushReadingPosition()
+        XCTAssertEqual(position, second.range.location)
+        // Simulate AppKit snapping the clip origin to the pixel grid.
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.minY - 0.25))
+        coordinator.flushReadingPosition()
+        XCTAssertEqual(position, second.range.location)
+        scroll.contentView.scroll(to: .zero)
+        coordinator.flushReadingPosition()
+        XCTAssertEqual(rendered.activeHeading(atCharacterOffset: try XCTUnwrap(position))?.id, rendered.headings.first?.id)
+    }
+
+    func testManualScrollBeforeThePositionReportCancelsTheDiagramJump() async throws {
+        let renderer = FakeRenderer()
+        let prose = String(repeating: "Along the shore.\n\n", count: 10)
+        var position: Int?
+        let (_, _, rendered, coordinator, scroll) = try await openReader(
+            markdown: "# Plan\n\n\(prose)```mermaid\nflowchart TD\n    A --> B\n```\n\n## Compare the frames\n\nFrame 17.",
+            onPosition: { offset, _ in position = offset }, service: makeService(renderer: renderer)
+        )
+        let started = await waitUntil { await renderer.requests.count == 1 }
+        XCTAssertTrue(started)
+        let request = await renderer.requests.first
+        coordinator.applyScrollTarget(.headingSlug("compare-the-frames"))
+        let jumped = await waitUntil { coordinator.hasPendingPositionReport && scroll.contentView.bounds.minY > 0 }
+        XCTAssertTrue(jumped)
+        scroll.contentView.scroll(to: .zero)
+        await renderer.complete(try XCTUnwrap(request).id, with: .success(try makeSnapshot(width: 440, height: 600)))
+        let expanded = await waitUntil { coordinator.mermaidController?.slot(for: "mermaid-0")?.isShowingDiagram == true }
+        XCTAssertTrue(expanded)
+        coordinator.flushReadingPosition()
+        XCTAssertEqual(scroll.contentView.bounds.minY, 0)
+        XCTAssertEqual(rendered.activeHeading(atCharacterOffset: try XCTUnwrap(position))?.id, rendered.headings.first?.id)
+    }
+
     func testOutlineJumpReportsSelectedNumberedHeading() async throws {
         let prose = String(repeating: "Along the shore.\n\n", count: 35)
         var position = 0
@@ -20,18 +127,18 @@ final class MermaidReaderIntegrationTests: XCTestCase, BoolWaitUntilTestSupport 
         XCTAssertTrue(arrived)
     }
 
-    func testFlushCancelsBothDeferredPositionReports() async throws {
+    func testFlushCancelsDeferredJumpAndScrollReports() async throws {
         var reports = 0
         let (_, _, rendered, coordinator, scroll) = try await openReader(
             markdown: String(repeating: "Along the shore.\n\n", count: 80),
             onPosition: { _, _ in reports += 1 }, service: makeService(renderer: FakeRenderer())
         )
         coordinator.applyScrollTarget(.characterOffset(rendered.attributedString.length - 1))
-        let scheduled = await waitUntil { coordinator.hasPendingProgrammaticScrollReset }
+        let scheduled = await waitUntil { coordinator.hasPendingPositionReport }
         XCTAssertTrue(scheduled)
         reports = 0
         coordinator.flushReadingPosition()
-        XCTAssertFalse(coordinator.hasPendingProgrammaticScrollReset)
+        XCTAssertFalse(coordinator.hasPendingPositionReport)
         XCTAssertEqual(reports, 1)
         scroll.contentView.scroll(to: .zero)
         coordinator.flushReadingPosition()

@@ -348,8 +348,8 @@ struct SelectableReaderView: NSViewRepresentable {
         var lastReportedWidth: CGFloat = 0
         var isApplyingProgrammaticUpdate = false
         var isApplyingTextStorageUpdate = false
-        var hasPendingProgrammaticScrollReset: Bool {
-            programmaticScrollResetWorkItem != nil
+        var hasPendingPositionReport: Bool {
+            scrollReportWorkItem != nil
         }
 
         var currentThemeColors: ThemePaletteColors
@@ -367,9 +367,15 @@ struct SelectableReaderView: NSViewRepresentable {
         private var boundsObserver: NSObjectProtocol?
         private var frameObserver: NSObjectProtocol?
         private var scrollGeneration = 0
-        private var restoredAnchor: ReadingAnchor?
+        private var viewportSize = NSSize.zero
+
+        private enum LineTarget {
+            case jump(offset: Int, heading: Bool = false)
+            case restore(ReadingAnchor)
+        }
+
+        private var placement: (line: LineTarget, y: CGFloat)?
         private var scrollReportWorkItem: DispatchWorkItem?
-        private var programmaticScrollResetWorkItem: DispatchWorkItem?
         private(set) var mermaidController: MermaidReaderController?
 
         var surfaceKind: PassageSurfaceKind {
@@ -539,8 +545,9 @@ struct SelectableReaderView: NSViewRepresentable {
                 isApplyingTextStorageUpdate = true
                 defer {
                     isApplyingTextStorageUpdate = false
+                    let generation = scrollGeneration
                     DispatchQueue.main.async { [weak self] in
-                        guard let self, !self.hasPendingProgrammaticScrollReset else { return }
+                        guard let self, self.scrollGeneration == generation else { return }
                         self.isApplyingProgrammaticUpdate = false
                     }
                 }
@@ -658,8 +665,8 @@ struct SelectableReaderView: NSViewRepresentable {
             mermaidController = controller
             controller.diagramViewer = view.diagramViewer
             controller.onHeightChange = { [weak self] in
-                guard let self, let anchor = restoredAnchor else { return }
-                restoreLine(anchor)
+                guard let self, let placement else { return }
+                placeLine(placement.line)
             }
 
             let width = lastReportedWidth > 0 ? lastReportedWidth : view.themeSnapshot.typography.layoutWidth
@@ -706,15 +713,9 @@ struct SelectableReaderView: NSViewRepresentable {
 
         private func cancelPendingScroll() {
             scrollGeneration &+= 1
-            restoredAnchor = nil
-            cancelPositionReports()
-        }
-
-        private func cancelPositionReports() {
+            placement = nil
             scrollReportWorkItem?.cancel()
             scrollReportWorkItem = nil
-            programmaticScrollResetWorkItem?.cancel()
-            programmaticScrollResetWorkItem = nil
             isApplyingProgrammaticUpdate = false
         }
 
@@ -967,6 +968,9 @@ struct SelectableReaderView: NSViewRepresentable {
 
         func updateColumnInsets() {
             guard let scrollView, let textView else { return }
+            // Resizing can move the clip view more than once before its frame
+            // notification. Keep the old size until the new column is in place.
+            defer { viewportSize = scrollView.contentView.bounds.size }
             let viewportWidth = scrollView.contentSize.width
             guard viewportWidth > 80 else { return }
 
@@ -988,7 +992,12 @@ struct SelectableReaderView: NSViewRepresentable {
                     self.parent.onContentWidthChange(effectiveTextWidth)
                 }
             }
-            if !isApplyingTextStorageUpdate { mermaidController?.handleViewportChanged() }
+            guard !isApplyingTextStorageUpdate else { return }
+            if viewportSize != scrollView.contentView.bounds.size, !isApplyingProgrammaticUpdate, let placement {
+                placeLine(placement.line)
+            } else {
+                mermaidController?.handleViewportChanged()
+            }
         }
 
         private func findColor(active: Bool) -> NSColor {
@@ -1076,25 +1085,26 @@ struct SelectableReaderView: NSViewRepresentable {
                 return
             }
 
-            let targetOffset: Int
-            var alignHeading = false
+            let line: LineTarget
             switch target {
             case .characterOffset(let offset):
-                targetOffset = min(max(0, offset), max(0, totalLength - 1))
+                line = .jump(offset: offset)
             case .anchor(let anchor):
                 if !parent.isSourceMode, let rendered = parent.effectiveRenderedDocument {
                     let position = rendered.readingPosition(for: anchor, revision: parent.sourceRevision, source: parent.sourceText)
-                    targetOffset = position.offset
                     if position.exact, viewport == nil, rendered.attributedString.length == totalLength {
-                        restoredAnchor = anchor
+                        line = .restore(anchor)
+                    } else {
+                        line = .jump(offset: position.offset)
                     }
                 } else if parent.isSourceMode,
                           let sourceText = parent.sourceText,
                           !anchor.snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !anchor.headingPath.isEmpty {
                     let sourceSnapshot = AnchorDocumentSnapshot.source(text: sourceText, format: parent.documentFormat)
-                    targetOffset = sourceSnapshot.sourceOffset(for: anchor, rendered: parent.currentRender, revision: parent.sourceRevision)
+                    let offset = sourceSnapshot.sourceOffset(for: anchor, rendered: parent.currentRender, revision: parent.sourceRevision)
+                    line = .jump(offset: offset)
                 } else {
-                    targetOffset = min(max(0, anchor.characterOffset), max(0, totalLength - 1))
+                    line = .jump(offset: anchor.characterOffset)
                 }
             case .diagram(let id):
                 guard let diagram = parent.effectiveRenderedDocument?.mermaidDiagrams.first(where: { $0.id == id }) else { return }
@@ -1107,116 +1117,90 @@ struct SelectableReaderView: NSViewRepresentable {
                 return
             case .headingID(let id):
                 guard let heading = parent.effectiveRenderedDocument?.headings.first(where: { $0.id == id }) else { return }
-                alignHeading = true
-                targetOffset = heading.range.location
+                line = .jump(offset: heading.range.location, heading: true)
             case .headingSlug(let slug):
-                if let heading = parent.effectiveRenderedDocument?.heading(forSlug: slug) {
-                    alignHeading = true
-                    targetOffset = min(max(0, heading.range.location), max(0, totalLength - 1))
-                } else {
-                    targetOffset = 0
-                }
+                let heading = parent.effectiveRenderedDocument?.heading(forSlug: slug)
+                line = .jump(offset: heading?.range.location ?? 0, heading: true)
             case .range(let range):
-                targetOffset = min(max(0, range.location), max(0, totalLength - 1))
+                line = .jump(offset: range.location)
             }
 
             isApplyingProgrammaticUpdate = true
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.scrollGeneration == generation else { return }
-                if let anchor = self.restoredAnchor {
-                    self.restoreLine(anchor)
-                    self.mermaidController?.handleViewportChanged()
-                    // The initial viewport can be clamped while a diagram is
-                    // still a placeholder. Keep the saved anchor until input.
-                    self.isApplyingProgrammaticUpdate = false
-                    return
-                }
-                let length = self.textView?.textStorage?.length ?? 0
-                guard length > 0 else {
-                    self.isApplyingProgrammaticUpdate = false
-                    return
-                }
-                let clamped = min(max(0, targetOffset), max(0, length - 1))
-                _ = self.scrollToCharacterRange(NSRange(location: clamped, length: 1), alignHeading: alignHeading)
+                defer { self.isApplyingProgrammaticUpdate = false }
+                self.placeLine(line)
                 if let viewport, let view = self.textView, view.visibleRect.width == viewport.width {
+                    self.placement = nil
                     view.scroll(viewport.origin)
                 }
             }
         }
 
-        /// A diagram may grow after the first scroll was clamped to the
-        /// placeholder height. Repeat the alignment only until the reader moves.
-        private func restoreLine(_ anchor: ReadingAnchor) {
-            guard let position = anchor.viewport, let textView, let scrollView, let layoutManager,
-                  let container = textView.textContainer else { return }
+        private func scrollToCharacterRange(_ range: NSRange) -> Bool {
+            cancelPendingScroll()
+            return placeLine(.jump(offset: range.location))
+        }
+
+        /// Keep the requested line through diagram layout, even when the initial
+        /// scroll was clamped to the bottom of a shorter placeholder.
+        @discardableResult
+        private func placeLine(_ target: LineTarget) -> Bool {
+            guard let textView, let scrollView, let layoutManager,
+                  let container = textView.textContainer,
+                  let storage = textView.textStorage, storage.length > 0 else { return false }
+
+            let offset: Int
+            let margin: CGFloat
+            let atEnd: Bool
+            switch target {
+            case .restore(let anchor):
+                guard let viewport = anchor.viewport else { return false }
+                offset = anchor.characterOffset
+                margin = viewport.lineY
+                atEnd = anchor.scrollFraction == 1
+            case .jump(let location, let heading):
+                offset = min(max(0, location), storage.length - 1)
+                margin = heading ? 16 : max(24, floor(scrollView.contentSize.height * 0.20))
+                atEnd = false
+            }
+
             let wasApplying = isApplyingProgrammaticUpdate
             isApplyingProgrammaticUpdate = true
             defer { isApplyingProgrammaticUpdate = wasApplying }
-            if !layoutManager.allowsNonContiguousLayout {
+            let range = NSRange(location: offset, length: 1)
+            if layoutManager.allowsNonContiguousLayout {
+                // TextKit estimates distances across gaps. Let AppKit lay out
+                // the destination viewport before measuring the line within it.
+                textView.scrollRangeToVisible(range)
+            } else {
                 layoutManager.ensureLayout(for: container)
             }
-            layoutManager.ensureLayout(forCharacterRange: NSRange(location: anchor.characterOffset, length: 1))
-            let glyph = layoutManager.glyphIndexForCharacter(at: anchor.characterOffset)
+            layoutManager.ensureLayout(forCharacterRange: range)
+            let glyph = layoutManager.glyphIndexForCharacter(at: offset)
             let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-            let y = line.minY + textView.textContainerOrigin.y - position.lineY
+            let y = line.minY + textView.textContainerOrigin.y - margin
             let limit = max(0, textView.frame.height - scrollView.contentSize.height)
-            let target = anchor.scrollFraction == 1 ? limit : min(max(0, y), limit)
-            scrollView.contentView.scroll(to: NSPoint(x: 0, y: target))
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: atEnd ? limit : min(max(0, y), limit)))
             scrollView.reflectScrolledClipView(scrollView.contentView)
-        }
-
-        @discardableResult
-        private func scrollToCharacterRange(_ charRange: NSRange, alignHeading: Bool = false) -> Bool {
-            guard let textView,
-                  let layoutManager,
-                  let textContainer = textView.textContainer,
-                  let scrollView,
-                  let storage = textView.textStorage,
-                  storage.length > 0 else {
-                return false
-            }
-
-            cancelPendingScroll()
-            let clampedLocation = min(max(0, charRange.location), max(0, storage.length - 1))
-            let measureLength = max(1, min(max(1, charRange.length), storage.length - clampedLocation))
-            let layoutRange = NSRange(location: clampedLocation, length: measureLength)
-
-            isApplyingProgrammaticUpdate = true
-            layoutManager.ensureLayout(forCharacterRange: layoutRange)
-            let glyphRange = layoutManager.glyphRange(forCharacterRange: layoutRange, actualCharacterRange: nil)
-            let rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
-            let viewportHeight = scrollView.contentSize.height
-            // Keep the selected heading under the reading position sample 24 points from the top.
-            let topMargin = alignHeading ? 16 : max(24, floor(viewportHeight * 0.20))
-            let targetY = max(0, rect.origin.y + textView.textContainerInset.height - topMargin)
-            let maxScrollY = max(0, textView.frame.height - viewportHeight)
-            let clampedY = min(targetY, maxScrollY)
-
-            scrollView.contentView.scroll(to: NSPoint(x: 0, y: clampedY))
-            scrollView.reflectScrolledClipView(scrollView.contentView)
+            placement = (target, scrollView.contentView.bounds.minY)
             mermaidController?.handleViewportChanged()
-
-            schedulePositionReport()
+            if case .jump = target { schedulePositionReport() }
             return true
         }
 
-        private func schedulePositionReport() {
-            programmaticScrollResetWorkItem?.cancel()
-            let resetWork = DispatchWorkItem { [weak self] in
-                MainActor.assumeIsolated {
-                    self?.programmaticScrollResetWorkItem = nil
-                    self?.isApplyingProgrammaticUpdate = false
-                    self?.reportVisibleReadingPosition()
-                }
-            }
-            programmaticScrollResetWorkItem = resetWork
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: resetWork)
+        private func handleScrollBoundsChange() {
+            defer { mermaidController?.handleViewportChanged() }
+            guard !isApplyingProgrammaticUpdate, let bounds = scrollView?.contentView.bounds,
+                  bounds.size == viewportSize else { return }
+            // AppKit can snap a fractional origin to a pixel after layout.
+            // Compare to the placed line so small real scrolls still add up.
+            if let placement, abs(bounds.minY - placement.y) < 1 { return }
+            placement = nil
+            schedulePositionReport()
         }
 
-        private func handleScrollBoundsChange() {
-            if !isApplyingProgrammaticUpdate { restoredAnchor = nil }
-            mermaidController?.handleViewportChanged()
-            guard !isApplyingProgrammaticUpdate else { return }
+        private func schedulePositionReport() {
             scrollReportWorkItem?.cancel()
             let work = DispatchWorkItem { [weak self] in
                 MainActor.assumeIsolated {
@@ -1228,14 +1212,14 @@ struct SelectableReaderView: NSViewRepresentable {
         }
 
         func flushReadingPosition() {
-            guard scrollReportWorkItem != nil || programmaticScrollResetWorkItem != nil else { return }
-            cancelPositionReports()
+            guard let scrollReportWorkItem else { return }
+            scrollReportWorkItem.cancel()
             reportVisibleReadingPosition()
         }
 
         private func reportVisibleReadingPosition() {
             scrollReportWorkItem = nil
-            guard !isApplyingProgrammaticUpdate, restoredAnchor == nil,
+            guard !isApplyingProgrammaticUpdate,
                   let scrollView, let textView, let layoutManager,
                   let textContainer = textView.textContainer,
                   let storage = textView.textStorage, storage.length > 0 else { return }
@@ -1243,6 +1227,18 @@ struct SelectableReaderView: NSViewRepresentable {
             let visibleRect = scrollView.contentView.bounds
             let maxScrollY = max(1, textView.frame.height - visibleRect.height)
             let fraction = min(max(0, Double(visibleRect.origin.y / maxScrollY)), 1)
+
+            switch placement?.line {
+            case .restore:
+                // A clamped placeholder must never replace a saved viewport.
+                return
+            case .jump(let offset, _):
+                // Near the end of a note the top line can belong to a previous section.
+                parent.onReadingPositionChange(min(max(0, offset), storage.length - 1), fraction)
+                return
+            case nil:
+                break
+            }
 
             let samplePoint = NSPoint(
                 x: 8,

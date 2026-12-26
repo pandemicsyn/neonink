@@ -2677,10 +2677,10 @@ public final class AppStore {
             // heading only on the first completed render of that navigation.
             if let request = self.pendingLinkHeading, request.token == loadToken {
                 self.pendingLinkHeading = nil
-                if let offset = self.resolveLinkHeading(request.heading, in: rendered) {
-                    self.seedNavigationAnchor(at: offset, in: rendered)
-                    self.pendingScrollTarget = .characterOffset(offset)
-                    self.activeHeadingID = rendered.activeHeading(atCharacterOffset: offset)?.id
+                if let heading = self.resolveLinkHeading(request.heading, in: rendered) {
+                    self.seedNavigationAnchor(at: heading.range.location, in: rendered)
+                    self.pendingScrollTarget = .headingID(heading.id)
+                    self.activeHeadingID = heading.id
                 }
             }
             if let check = self.pendingHeadingCheck, check.loadToken == loadToken {
