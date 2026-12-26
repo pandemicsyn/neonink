@@ -283,13 +283,29 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
     }
 
     func testSaveNowDuringFolderCheckStillSavesIfAnotherDraftTakesFocus() async throws {
+        try await checkSaveDuringFolderCheck(recovered: false)
+    }
+
+    func testSaveNowOnRecoveredDraftSurvivesNavigationDuringFolderCheck() async throws {
+        try await checkSaveDuringFolderCheck(recovered: true)
+    }
+
+    private func checkSaveDuringFolderCheck(recovered: Bool) async throws {
         let (store, library) = try await fixture()
         defer { store.shutdownMonitoring() }
         store.startAutosaving(newNoteDelay: .seconds(30))
-        store.beginNote(at: .library(library.id))
+        if recovered {
+            let restored = NoteDraft(NoteBuffer(id: UUID(), location: NoteLocation(library), text: "# Right away"))
+            restored.owner = store.noteDrafts
+            store.noteDrafts.items.append(restored)
+            store.showNote(restored)
+        } else {
+            store.beginNote(at: .library(library.id))
+            store.noteDrafts.active?.buffer.text = "# Right away"
+        }
         let draft = try XCTUnwrap(store.noteDrafts.active)
         await draft.probe?.value
-        draft.buffer.text = "# Right away"
+        XCTAssertEqual(draft.wantsAutosave, !recovered)
         draft.probe = Task { @MainActor in
             draft.probe = nil
             store.beginNote(at: .library(library.id))
@@ -336,6 +352,42 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
             XCTAssertEqual(store.loadedDocument?.id.relativePath, name)
         }
         XCTAssertFalse(store.canGoForward)
+    }
+
+    func testBackFromDraftSkipsAMissingFileWithoutLosingEarlierNotes() async throws {
+        try await checkBackBeforeOpenCompletes(missing: true)
+    }
+
+    func testDoubleBackFromDraftKeepsTheSkippedNoteInForwardHistory() async throws {
+        try await checkBackBeforeOpenCompletes(missing: false)
+    }
+
+    private func checkBackBeforeOpenCompletes(missing: Bool) async throws {
+        let (store, library) = try await fixture()
+        defer { store.shutdownMonitoring() }
+        store.startAutosaving(newNoteDelay: .seconds(30))
+        for title in ["Blue", "Golden"] {
+            store.beginNote(at: .library(library.id))
+            store.noteDrafts.active?.buffer.text = "# \(title)"
+        }
+        store.beginNote(at: .library(library.id))
+        await store.noteDrafts.autosave?.flush()
+        let draft = try XCTUnwrap(store.noteDrafts.active)
+        XCTAssertEqual(store.noteDrafts.savedHistory.map(\.documentID.relativePath), ["Blue.md", "Golden.md"])
+        if missing { try FileManager.default.removeItem(at: root.appendingPathComponent("Golden.md")) }
+        store.goBack()
+        if missing { await store.loadTask?.value }
+        XCTAssertTrue(store.noteDrafts.active === draft)
+        store.goBack()
+        await store.loadTask?.value
+        XCTAssertEqual(store.loadedDocument?.id.relativePath, "Blue.md")
+        XCTAssertFalse(store.canGoBack)
+        XCTAssertEqual(store.forwardHistory.map(\.documentID.relativePath), missing ? [] : ["Golden.md"])
+        if !missing {
+            store.goForward()
+            await store.loadTask?.value
+            XCTAssertEqual(store.loadedDocument?.id.relativePath, "Golden.md")
+        }
     }
 
     func testOpeningADocumentIncludesTheNoteStillSavingBehindABlankDraft() async throws {

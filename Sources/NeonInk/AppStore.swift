@@ -627,6 +627,11 @@ public final class AppStore {
     private var pendingOpen: DocumentOpenRequest?
     private var pendingOpenID: DocumentID? { pendingOpen?.id }
     var hasPendingReaderOpen: Bool { pendingOpenID != nil }
+    var pendingDraftReturn: NavigationEntry? {
+        guard let request = pendingOpen ?? documentDownload?.request, request.returningFromDraft else { return nil }
+        return request.navigation
+    }
+
     private var openPreflightTask: Task<Void, Never>?
     private var documentLoadTask: Task<Void, Never>?
     var loadTask: Task<Void, Never>? { openPreflightTask ?? documentLoadTask }
@@ -2944,13 +2949,10 @@ public final class AppStore {
 
     /// Hold the existing draft view across authorization, loading and editor
     /// startup. Navigating away cancels the handoff without undoing the save.
-    func openSavedNote(
-        _ draft: NoteDraft, at destination: NavigationEntry, savedText: String,
-        automatically: Bool = false, precedingNotes: [NavigationEntry] = []
-    ) async -> Bool {
+    func openSavedNote(_ draft: NoteDraft, at destination: NavigationEntry, savedText: String, automatically: Bool = false) async -> Bool {
         let id = destination.documentID
         let deferredDownload = automatically ? documentDownload : nil
-        startDocumentOpen(DocumentOpenRequest(id: id, navigation: destination), precedingNotes: precedingNotes)
+        openDocument(id, navigation: destination)
         guard pendingOpenID == id, let openPreflightTask else { return false }
         noteDrafts.opening = draft
         defer {
@@ -2996,7 +2998,7 @@ public final class AppStore {
         ))
     }
 
-    func startDocumentOpen(_ request: DocumentOpenRequest, precedingNotes: [NavigationEntry] = []) {
+    func startDocumentOpen(_ request: DocumentOpenRequest) {
         let docID = request.id
         if request.userInitiated {
             leaveItemContext()
@@ -3025,18 +3027,24 @@ public final class AppStore {
             }
             // A click can beat a previous note's first write. Keep the
             // writer on screen until those visits have their final paths.
-            var visits = precedingNotes
             if ready, request.userInitiated, request.recordHistory, self.noteDrafts.active != nil {
                 for task in self.noteDrafts.autosave?.precedingWrites ?? [] { await task.value }
-                visits += self.noteDrafts.savedHistory
             }
             guard !Task.isCancelled else { return }
             self.pendingOpen = nil
             self.openPreflightTask = nil
-            guard ready, stillCurrent() else { return }
+            guard ready, stillCurrent() else {
+                // Keep retryable downloads on the stack. A missing file
+                // shouldn't make every subsequent Back target the same path.
+                if request.returningFromDraft, self.documentDownload == nil, let entry = request.navigation {
+                    self.noteDrafts.history.removeAll { $0 == .file(entry) }
+                }
+                return
+            }
             if let direction = request.direction, let entry = request.navigation {
                 guard self.commitHistory(direction, entry: entry, steps: request.steps) else { return }
             }
+            let visits = request.userInitiated && request.recordHistory ? self.noteDrafts.savedHistory : []
             if request.userInitiated {
                 noteDrafts.park()
                 isPresentingWhatsNew = false
@@ -3055,8 +3063,13 @@ public final class AppStore {
                 userInitiated: request.userInitiated
             )
             if !visits.isEmpty {
-                self.backHistory.append(contentsOf: visits.filter { $0.documentID != docID && self.library(for: $0.documentID.libraryID) != nil })
-                self.forwardHistory.removeAll()
+                if request.returningFromDraft, let index = visits.lastIndex(where: { $0.documentID == docID }) {
+                    self.backHistory.append(contentsOf: visits[..<index])
+                    self.forwardHistory = Array(visits.suffix(from: index + 1).reversed())
+                } else {
+                    self.backHistory.append(contentsOf: visits.filter { $0.documentID != docID })
+                    self.forwardHistory.removeAll()
+                }
             }
             await self.documentLoadTask?.value
         }
@@ -3970,22 +3983,23 @@ public final class AppStore {
         noteDrafts.updateSavedHistory { $0.documentID.libraryID == libraryID ? nil : $0 }
     }
 
-    public var canGoBack: Bool { noteDrafts.presented != nil || !backHistory.isEmpty }
-    public var canGoForward: Bool { noteDrafts.presented == nil && !forwardHistory.isEmpty }
+    private var hasDraftNavigation: Bool { noteDrafts.presented != nil || !noteDrafts.history.isEmpty }
+    public var canGoBack: Bool { hasDraftNavigation || !backHistory.isEmpty }
+    public var canGoForward: Bool { !hasDraftNavigation && !forwardHistory.isEmpty }
 
     public func goBack() {
         if noteDrafts.opening != nil {
             let alreadyNavigated = pendingOpen == nil
             cancelPendingOpen()
             // The previous note is still on screen until preflight commits.
-            if !alreadyNavigated { return }
+            if !alreadyNavigated, noteDrafts.history.isEmpty { return }
         }
-        if noteDrafts.active != nil { returnFromDraft(); return }
+        if hasDraftNavigation { returnFromDraft(); return }
         navigateHistory(.back)
     }
 
     public func goForward() {
-        guard noteDrafts.presented == nil else { return }
+        guard !hasDraftNavigation else { return }
         navigateHistory(.forward)
     }
 

@@ -447,14 +447,14 @@ final class NoteDrafts {
         }
     }
 
-    func park() {
+    func park(keepingHistory: Bool = false) {
+        defer { if !keepingHistory { history.removeAll() } }
         guard let current = active else { return }
         current.scrollOrigin = current.editor?.enclosingScrollView?.contentView.bounds.origin
         current.editingPath = false
         autosave?.finishEditing(current)
         if current.buffer.untouched && !current.saving { items.removeAll { $0 === current } }
         active = nil
-        history.removeAll()
         persist()
     }
 

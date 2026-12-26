@@ -14,6 +14,7 @@ struct DocumentOpenRequest {
     var userInitiated = true
     var passage: SearchResultRowItem?
     var navigation: NavigationEntry?
+    var returningFromDraft = false
     var direction: Direction?
     var steps = 1
     var adjacent = false

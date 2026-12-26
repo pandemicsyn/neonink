@@ -126,14 +126,19 @@ extension AppStore {
     }
 
     func returnFromDraft() {
-        let previous = noteDrafts.history.popLast()
-        let history = noteDrafts.history
-        let preceding = noteDrafts.savedHistory
-        noteDrafts.park()
+        // A second Back can step past a slow target. Leave the chain in
+        // place until the selected file actually opens.
+        var history = noteDrafts.history
+        if let entry = pendingDraftReturn, let index = history.lastIndex(of: .file(entry)) {
+            history.removeSubrange(index...)
+        }
+        let previous = history.popLast()
         if case .file(let entry) = previous {
-            startDocumentOpen(DocumentOpenRequest(id: entry.documentID, navigation: entry), precedingNotes: preceding)
+            startDocumentOpen(DocumentOpenRequest(id: entry.documentID, navigation: entry, returningFromDraft: true))
             return
         }
+        cancelPendingOpen()
+        noteDrafts.park()
         if case .draft(let id) = previous, let last = noteDrafts.items.first(where: { $0.id == id }) {
             noteDrafts.history = history
             noteDrafts.active = last
@@ -411,8 +416,10 @@ extension AppStore {
         noteDrafts.recent.insert(location, at: 0)
         noteDrafts.recent = Array(noteDrafts.recent.prefix(5))
         let wasActive = noteDrafts.active === draft
-        let preceding = wasActive ? noteDrafts.savedHistory : []
-        if wasActive { noteDrafts.park() }
+        if wasActive {
+            noteDrafts.park(keepingHistory: true)
+            if hasPendingReaderOpen, !permit.isRevoked { noteDrafts.history.append(.file(destination)) }
+        }
         var transferred = false
         if !permit.isRevoked {
             scanLibrary(id: saved.id.libraryID, forceFullHash: false)
@@ -424,7 +431,7 @@ extension AppStore {
                     selectedSidebar = location.directory.isEmpty ? .library(saved.id.libraryID) : .folder(libraryID: saved.id.libraryID, relativePath: location.directory)
                 }
                 if !automatically { listFilterQuery = "" }
-                transferred = await openSavedNote(draft, at: destination, savedText: saved.text, automatically: automatically, precedingNotes: preceding)
+                transferred = await openSavedNote(draft, at: destination, savedText: saved.text, automatically: automatically)
             }
         }
         if !transferred, !SourceTextCodec.utf8BytesEqual(draft.buffer.text, saved.text) {

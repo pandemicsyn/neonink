@@ -61,13 +61,12 @@ final class NewNoteAutosave {
     }
 
     func saveNow(_ draft: NoteDraft) async {
-        // Explicit saves must leave the writer in place just like the timer
-        // when a pending open still needs its original navigation request.
-        if store?.noteDrafts.active === draft, store?.hasPendingReaderOpen == true, draft.canSaveToCurrentFolder {
-            // ⌘S is also an explicit decision to publish a recovered draft.
+        // An explicit save also authorizes a recovered draft if the writer
+        // leaves during the folder check. Never infer a missing destination.
+        if store?.noteDrafts.active === draft, draft.canSaveToCurrentFolder {
             draft.editingPath = false
             draft.requestAutosave()
-            return
+            if store?.hasPendingReaderOpen == true { return }
         }
         cancel(draft)
         begin(draft, automatically: false)
