@@ -251,6 +251,8 @@ def run_step(argv: tuple[str, ...], reason: str, swift_filter: str | None, root:
         proc.terminate()
         proc.wait()
         return 130
+    if code == 0 and not executed and argv[0] == "xcrun":
+        return fail(f"no XCTest matched {swift_filter!r} in the debug bundle", 1)
     return (
         fail(f"no tests matched --filter {swift_filter!r} (swift test ran 0 tests)", 1)
         if code == 0 and not executed
@@ -272,7 +274,27 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
     parser.add_argument(
         "--filter", metavar="REGEX", help="Run incremental swift test with a custom --filter regex."
     )
+    parser.add_argument(
+        "--rerun-xctest", metavar="TARGET.CLASS[/METHOD]",
+        help="Run an already built debug XCTest directly. Rebuild after edits.",
+    )
     args = parser.parse_args(argv)
+
+    if args.rerun_xctest is not None:
+        if args.area is not None or args.filter is not None:
+            return fail("--rerun-xctest cannot be combined with an area or --filter")
+        selector = args.rerun_xctest
+        if not re.fullmatch(r"[A-Za-z_]\w*\.[A-Za-z_]\w*(?:/[A-Za-z_]\w*)?", selector):
+            return fail("expected TARGET.CLASS or TARGET.CLASS/METHOD")
+        target = selector.split(".")[0]
+        bundle = Path(".build/debug") / f"{target}.xctest"
+        if not (root / bundle / "Contents/MacOS" / target).is_file():
+            return fail(f"missing {bundle}. Build the tests with script/check --filter {target} first.", 1)
+        return run_step(
+            ("xcrun", "xctest", "-XCTest", selector, str(bundle)),
+            "Reusing the debug XCTest bundle. Changes since the last build are excluded.",
+            selector, root,
+        )
 
     if args.area is not None and args.filter is not None:
         return fail("cannot combine an area with --filter")
