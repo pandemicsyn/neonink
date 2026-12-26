@@ -9,16 +9,18 @@ enum ReviewPresentationMapper {
 
     // MARK: - Presentation State Mapping
 
-    static func evaluateDocumentAvailability(
-        diskVerification: LiveDiskVerificationResult,
-        loadedRevision: String,
-        reviewState: ReviewDocumentState?
-    ) -> (
+    typealias Verification = (
         availability: ReviewDocumentAvailability,
         authoritySynced: Bool,
         revisionToken: ReviewRevisionToken,
         authority: DocumentRevisionAuthority?
-    ) {
+    )
+
+    static func evaluateDocumentAvailability(
+        diskVerification: LiveDiskVerificationResult,
+        loadedRevision: String,
+        reviewState: ReviewDocumentState?
+    ) -> Verification {
         switch diskVerification {
         case .unavailable(let reason):
             let generation = reviewState?.revisionGeneration ?? 0
@@ -81,12 +83,8 @@ enum ReviewPresentationMapper {
 
     static func buildDocumentContext(
         store: AppStore,
-        docID: DocumentID,
-        docKey: String,
         loaded: LoadedDocument,
-        availability: ReviewDocumentAvailability,
-        authoritySynced: Bool,
-        revisionToken: ReviewRevisionToken,
+        verification: Verification,
         reviewState: ReviewDocumentState?,
         revisionSnapshot: DocumentRevisionReviewSnapshot?,
         privateNotes: [PrivateNote],
@@ -95,6 +93,8 @@ enum ReviewPresentationMapper {
         isSurfacePending: Bool,
         anchorSurface: AnchorSurfaceKind?
     ) -> ReviewDocumentContext {
+        let docID = loaded.id
+        let (availability, authoritySynced, revisionToken, _) = verification
         let now = Date()
         let title = (reviewState?.title.isEmpty == false ? reviewState?.title : nil)
             ?? loaded.outline.first?.title
@@ -135,7 +135,7 @@ enum ReviewPresentationMapper {
         )
 
         return ReviewDocumentContext(
-            documentID: docKey,
+            documentID: DocumentReviewFormatting.documentKey(for: docID),
             title: title,
             format: loaded.format,
             availability: availability,

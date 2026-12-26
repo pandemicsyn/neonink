@@ -10,7 +10,7 @@ final class DocumentReviewControllerTests: XCTestCase {
     // MARK: - Test Surface Adapter (Deterministic Isolated HTML Bridge)
 
     @MainActor
-    private final class StubHTMLPassageAdapter: PassageSurfaceAdapter {
+    final class StubHTMLPassageAdapter: PassageSurfaceAdapter {
         let surfaceKind: PassageSurfaceKind = .isolatedHTML
         var currentDocumentIdentity: PassageDocumentIdentity?
 
