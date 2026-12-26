@@ -152,7 +152,7 @@ Select a claim in a migration plan, find the original documentation and cite it 
 
 **Native Collect in the source build** passed `script/verify`. The [article tests](Tests/NeonInkKitTests/NativeArticleTests.swift) cover static HTML and safe Markdown. The [Collect tests](Tests/NeonInkAppTests/CollectTests.swift) cover excerpts, bookmarks, retries, name conflicts and preserving an open draft.
 
-**Exa previews and spending controls in the source build** passed `script/verify`. [Provider tests](Tests/NeonInkKitTests/ExaResearchTests.swift) use sample responses and a test key store. A live paid request remains unverified.
+**Exa previews and spending controls in the source build** passed `script/verify`. [Provider tests](Tests/NeonInkKitTests/ExaResearchTests.swift) use sample responses and a test key store. In a separate live check, the Swift client returned ten sources with excerpts for an aurora search and previewed a NASA page. Exa reported $0.007 for the search and $0.001 for the preview.
 
 **Research Selection in the source build** passed `script/verify`. [Inspector tests](Tests/NeonInkAppTests/ResearchInspectorTests.swift) cover query edits, cancellation and placement. Use **Copy Citation** when a passage can’t be matched safely.
 
