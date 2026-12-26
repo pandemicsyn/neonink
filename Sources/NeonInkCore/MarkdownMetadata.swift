@@ -162,8 +162,7 @@ public struct MarkdownMetadata: Sendable, Equatable {
     )
 
     private static func inlineTags(in body: String, add: (String) -> Void) {
-        guard body.utf8.contains(35),
-              body.range(of: #"#([\p{L}\p{N}_-])"#, options: .regularExpression) != nil else { return }
+        guard MarkdownPrefilter.hasTagCandidate(body) else { return }
         let protected = literalHash.stringByReplacingMatches(in: body, range: NSRange(body.startIndex..., in: body), withTemplate: "＃")
         func visit(_ node: any Markup, depth: Int) {
             guard depth < 128, !(node is Link), !(node is Image) else { return }

@@ -172,6 +172,9 @@ extension MarkdownDocumentRenderer {
     }
 
     static func prepareAttachments(_ document: DocumentNode, context: WikiLibrary?, markers: inout [String: LocalImage]) -> DocumentNode {
+        /// Most notes have no images. Skip rewriting the whole tree for them.
+        func hasImage(_ node: MarkdownNode) -> Bool { node is ImageNode || node.children.contains(where: hasImage) }
+        guard hasImage(document) else { return document }
         // A unique temporary destination keeps adjacent copies separate. Preserve
         // enclosing links so a local [![map](map.png)](Trip.md) still opens Trip.
         var destinations = [UUID: URL]()
@@ -200,7 +203,8 @@ extension MarkdownDocumentRenderer {
         return DocumentNode(range: document.range, children: children)
     }
 
-    static func embedImages(in text: NSMutableAttributedString, using images: WikiImages, markers: [String: LocalImage], width: CGFloat) async {
+    /// Returns whether the text refers to files whose contents or availability shaped the result.
+    static func embedImages(in text: NSMutableAttributedString, using images: WikiImages, markers: [String: LocalImage], width: CGFloat) async -> Bool {
         var links: [(NSRange, String)] = []
         text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
             guard let url = value as? URL else { return }
@@ -218,7 +222,7 @@ extension MarkdownDocumentRenderer {
         for (range, marker) in links.reversed() {
             let original = markers[marker]
             let href = original?.href ?? marker
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return true }
             guard let display = await images.display(href) else { continue }
             var attrs = text.attributes(at: range.location, effectiveRange: nil)
             attrs[.link] = URL(string: display.href)
@@ -254,5 +258,6 @@ extension MarkdownDocumentRenderer {
             attrs[.attachment] = attachment
             text.replaceCharacters(in: range, with: NSAttributedString(string: "\u{fffc}", attributes: attrs))
         }
+        return !links.isEmpty
     }
 }

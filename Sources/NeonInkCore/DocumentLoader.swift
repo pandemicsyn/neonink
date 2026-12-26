@@ -303,8 +303,8 @@ public enum DocumentLoader {
 
         let body = MarkdownMetadata.body(from: source.sourceText)
         var parser = MarkdownSource.parser(maxBytes: maxRenderBytes)
-        let hasTags = body.range(of: #"#([\p{L}\p{N}_-])"#, options: .regularExpression) != nil
-        if hasTags || body.utf8.contains("[[".utf8) { parser.plugins.append(WikiPlugin(body, includeTags: hasTags)) }
+        let hasTags = MarkdownPrefilter.hasTagCandidate(body)
+        if hasTags || MarkdownPrefilter.hasWikiMarker(body) { parser.plugins.append(WikiPlugin(body, includeTags: hasTags)) }
         // Both inline and reference Markdown images start with ![.
         // Skip a full AST rewrite pass when that
         // marker is absent, especially on large prose-only notes.
@@ -314,7 +314,7 @@ public enum DocumentLoader {
                 libraryRootURL: library.rootURL, allowAssets: allowAssets
             ))
         }
-        if body.utf8.contains(47), body.range(of: "neonink://open?", options: .caseInsensitive) != nil {
+        if MarkdownPrefilter.mayHaveNoteLink(body), body.range(of: "neonink://open?", options: .caseInsensitive) != nil {
             parser.plugins.append(ReaderNoteLinks(source: body))
         }
         let outcome = parser.parseOutcome(body)

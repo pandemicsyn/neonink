@@ -133,6 +133,8 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
     public let codeBlockRanges: [NSRange]
     public let blockquoteRanges: [NSRange]
     public let mermaidDiagrams: [RenderedMermaidDiagram]
+    /// An embedded file can change while the Markdown stays the same.
+    public let hasEmbeddedFiles: Bool
 
     public init(
         attributedString: NSAttributedString,
@@ -140,7 +142,8 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
         headings: [RenderedHeading],
         codeBlockRanges: [NSRange],
         blockquoteRanges: [NSRange],
-        mermaidDiagrams: [RenderedMermaidDiagram] = []
+        mermaidDiagrams: [RenderedMermaidDiagram] = [],
+        hasEmbeddedFiles: Bool = false
     ) {
         self.attributedString = attributedString
         self.blocks = blocks
@@ -148,6 +151,7 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
         self.codeBlockRanges = codeBlockRanges
         self.blockquoteRanges = blockquoteRanges
         self.mermaidDiagrams = mermaidDiagrams
+        self.hasEmbeddedFiles = hasEmbeddedFiles
     }
 
     public func heading(forSlug slug: String) -> RenderedHeading? {
@@ -538,6 +542,7 @@ public enum MarkdownDocumentRenderer {
             appearance: mkAppearance
         )
         var markers = [String: LocalImage]()
+        var hasEmbeddedFiles = false
         let prepared = prepareAttachments(document, context: images?.context, markers: &markers)
         let rootLayout = await solver.solve(node: prepared, constrainedToWidth: effectiveWidth)
 
@@ -665,7 +670,9 @@ public enum MarkdownDocumentRenderer {
                 }
             }
 
-            if let images { await embedImages(in: blockAttr, using: images, markers: markers, width: contentWidth - 2 * proseInset) }
+            if let images, await embedImages(in: blockAttr, using: images, markers: markers, width: contentWidth - 2 * proseInset) {
+                hasEmbeddedFiles = true
+            }
 
             // Ensure comfortable breathing room when a non-table block follows a table.
             if previousWasTable && !isTable {
@@ -745,7 +752,8 @@ public enum MarkdownDocumentRenderer {
             headings: headings,
             codeBlockRanges: codeBlockRanges,
             blockquoteRanges: blockquoteRanges,
-            mermaidDiagrams: mermaidDiagrams
+            mermaidDiagrams: mermaidDiagrams,
+            hasEmbeddedFiles: hasEmbeddedFiles || !markers.isEmpty
         )
     }
 
@@ -1297,15 +1305,34 @@ public enum MarkdownDocumentRenderer {
         return NSRange(location: blockStart + found.location, length: found.length)
     }
 
-    private static func makePlainTextSnippet(from text: String) -> String {
-        let collapsed = text
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        if collapsed.count <= 140 {
-            return collapsed
+    /// Collapses whitespace and keeps the first 140 characters. Stops reading a
+    /// long block once later text can no longer change them.
+    static func makePlainTextSnippet(from text: String) -> String {
+        var result = ""
+        var count = 0
+        var pendingSpace = false
+        // Counting characters walks the whole result. Double the interval so
+        // long runs of combining marks stay linear.
+        var nextCheck = 160
+        for scalar in text.unicodeScalars {
+            if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                pendingSpace = count > 0
+                continue
+            }
+            if pendingSpace {
+                result.unicodeScalars.append(" ")
+                count += 1
+                pendingSpace = false
+            }
+            result.unicodeScalars.append(scalar)
+            count += 1
+            // One spare character proves that the last one kept is complete.
+            if count >= nextCheck {
+                if result.count > 141 { break }
+                nextCheck = count * 2
+            }
         }
-        return String(collapsed.prefix(140))
+        return result.count <= 140 ? result : String(result.prefix(140))
     }
 
     // MARK: - Color Helpers
