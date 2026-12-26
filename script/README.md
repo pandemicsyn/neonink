@@ -45,7 +45,7 @@ To repeat an XCTest without rebuilding, run `script/check --rerun-xctest NeonInk
 
 ## Portability
 
-`script/verify` and the pre-commit hook check SwiftPM dependencies and direct imports for Documents, Core and Kit. Run just these checks with `python3 -B -m unittest script/test_portability.py` from the repository root.
+`script/verify` and the pre-commit hook check SwiftPM dependencies and direct imports for Documents, Core and Kit. Run just these checks with `python3 -B -m unittest script/test_portability.py` from the repository root. These checks and the appcast tests read the package manifest once per Python run in a separate scratch directory, so they can run during an app build.
 
 `script/check-ios-documents` is manual only. With both iOS SDKs installed, it compiles NeonInkKit and a [Documents client](ReadMarkdown.swift) for arm64 iOS 18.4 device and simulator. It does not link or run an app.
 

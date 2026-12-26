@@ -5,6 +5,12 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+if __package__:
+    from .swift_package import package_manifest
+else:
+    from swift_package import package_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 # Check both product and package identity, including conditional dependencies.
@@ -22,10 +28,6 @@ SYSTEM_MODULES = set("""
     CoreFoundation CoreGraphics CoreServices CryptoKit Darwin Dispatch Foundation
     ImageIO Observation SQLite3 Swift UniformTypeIdentifiers os simd
 """.split())
-
-
-def package_manifest(directory):
-    return json.loads(subprocess.check_output(["swift", "package", "dump-package"], cwd=directory))
 
 
 def dependency_id(dependency):
@@ -46,6 +48,18 @@ def imported_modules(paths):
 
 
 class PortabilityTests(unittest.TestCase):
+    def test_manifest_reads_share_a_result_without_using_the_build_directory(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(subprocess, "check_output") as dump:
+            dump.return_value = b'{"targets": []}'
+            for _ in range(2):
+                self.assertEqual(package_manifest(directory), {"targets": []})
+            dump.assert_called_once()
+            command = dump.call_args.args[0]
+            self.assertEqual(command[:3], ["swift", "package", "--scratch-path"])
+            self.assertFalse(Path(command[3]).exists())
+            self.assertEqual(command[-1], "dump-package")
+            self.assertEqual(dump.call_args.kwargs["cwd"], directory)
+
     def test_package_boundaries(self):
         package = package_manifest(ROOT)
         targets = {target["name"]: target for target in package["targets"]}
