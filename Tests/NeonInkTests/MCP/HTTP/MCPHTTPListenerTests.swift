@@ -1147,7 +1147,7 @@ final class MCPHTTPListenerTests: XCTestCase {
         XCTAssertTrue(twoActive)
 
         // A 3rd connection must be closed immediately by the listener without being admitted.
-        let thirdRejected = await Task.detached { () -> Bool in
+        let thirdRejected = try await Task.detached { () -> Bool in
             do {
                 let third = try RawLoopbackSocket(port: port, timeoutSeconds: 2)
                 defer { third.close() }
@@ -1158,8 +1158,8 @@ final class MCPHTTPListenerTests: XCTestCase {
                         "Content-Length: 0\r\n\r\n"
                 )
                 let response = try third.readAllUntilEOF()
-                return !String(decoding: response, as: UTF8.self).contains("admitted")
-            } catch {
+                return response.isEmpty
+            } catch let error as POSIXError where [.EPIPE, .ECONNRESET, .ENOTCONN].contains(error.code) {
                 return true
             }
         }.value

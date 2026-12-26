@@ -454,7 +454,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
             // The file scan can publish the document before the queued review request is applied.
             let submitted = await waitUntil {
                 guard let state = await workspace.reviewStore.documentState(for: createdID) else { return false }
-                return state.currentRevision == current && state.isPendingInInbox
+                return state.currentRevision == current && state.isPendingInInbox && state.submissionMetadata != nil
             }
             XCTAssertTrue(submitted, "The created revision never reached the Inbox.")
             let state = try await requireDocumentState(in: workspace.reviewStore, for: createdID)

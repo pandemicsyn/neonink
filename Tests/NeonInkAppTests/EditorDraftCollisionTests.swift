@@ -628,14 +628,22 @@ final class EditorDraftCollisionTests: XCTestCase {
 
         try FileManager.default.moveItem(at: urlA, to: urlB)
 
-        // Launch rename and concurrently type edits and attempt close while rename is running.
+        // Pause after the outgoing flush, while edits must not schedule writes to A.
+        let (gate, release) = AsyncStream.makeStream(of: Void.self)
+        var enteredRename = false
+        session.beforeDraftRenameForTesting = {
+            enteredRename = true
+            var iterator = gate.makeAsyncIterator()
+            _ = await iterator.next()
+        }
         let renameTask = Task { @MainActor in
             await session.handleExternalRenames([docA: docB])
         }
+        let paused = await waitUntil { enteredRename }
+        XCTAssertTrue(paused)
         session.updateText("# Alpha\n\nTyped concurrently during rename.\n")
-        let closeTask = Task { @MainActor in
-            await session.close()
-        }
+        let closeTask = Task.immediate { await session.close() }
+        release.finish()
 
         let renameResult = await renameTask.value
         let closeResult = await closeTask.value
@@ -651,6 +659,8 @@ final class EditorDraftCollisionTests: XCTestCase {
         let preservedB = await workspace.draftStore.loadDraft(for: docB)
         XCTAssertEqual(preservedB?.editedText, draftBText)
         XCTAssertEqual(preservedB?.version, 1)
+        let staleDraft = await workspace.draftStore.loadDraft(for: docA)
+        XCTAssertNil(staleDraft)
     }
 
     // MARK: - 6. Objection 2: Blocked Drafts Conflict + Use Disk Version Preserves Hidden Prior Draft
@@ -1118,17 +1128,19 @@ final class EditorDraftCollisionTests: XCTestCase {
         let unsavedV4 = "# Tracked\n\nUnsaved edit across rename.\n"
         editor.text = unsavedV4
         try FileManager.default.moveItem(at: urlA, to: urlB)
-        let renameTask = Task { @MainActor in
+        // Run through registration synchronously. The queued reconciliation cannot
+        // start on MainActor until flushPendingDraft reaches its first suspension.
+        let renameTask = Task.immediate {
             await editor.reconcileExternalRenames([docA: docB], forLibraryID: workspace.library.id)
         }
         let flushedAfterRename = await editor.flushPendingDraft()
-        _ = await renameTask.value
-
         XCTAssertTrue(flushedAfterRename)
         XCTAssertEqual(editor.session.documentID, docB)
         XCTAssertEqual(editor.text, unsavedV4)
         let relocatedDraft = await store.editorDraftStore.loadDraft(for: docB)
         XCTAssertEqual(relocatedDraft?.editedText, unsavedV4)
         XCTAssertFalse(editor.needsDraftFlush)
+        let renamed = await renameTask.value
+        XCTAssertTrue(renamed)
     }
 }
