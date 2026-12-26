@@ -33,7 +33,14 @@ final class CollectDraft: Identifiable {
     var authorization: LibraryCreationPermit?
     var saving: Bool { authorization != nil }
     var error: String?
-    var title = "" { didSet { error = nil } }
+    private var editedTitle = false
+    var title = "" {
+        didSet {
+            editedTitle = true
+            error = nil
+        }
+    }
+
     var tags = ""
     var excerpt = ""
     var kind = Kind.article {
@@ -43,8 +50,8 @@ final class CollectDraft: Identifiable {
     var link: String {
         didSet {
             guard !link.utf8.elementsEqual(oldValue.utf8) else { return }
+            editedTitle = false
             resetPreview()
-            title = ""
             updateProvider()
         }
     }
@@ -82,7 +89,7 @@ final class CollectDraft: Identifiable {
             override = nil
         }
         location = destination
-        if source == nil && request == nil { updateProvider() }
+        if source == nil && request == nil && notice == nil { updateProvider() }
         error = nil
         folderError = nil
         parent = nil
@@ -104,7 +111,13 @@ final class CollectDraft: Identifiable {
         guard let location, !libraries.contains(where: location.matches) else { return }
         authorization?.revoke()
         if !saving { choose(nil) }
+        parent = nil
         folderError = "This library changed. Choose a folder again."
+    }
+
+    func invalidateFolder(_ message: String) {
+        parent = nil
+        folderError = message
     }
 
     func cancel() {
@@ -117,6 +130,10 @@ final class CollectDraft: Identifiable {
         request?.cancel()
         request = nil
         source = nil
+        if !editedTitle {
+            title = ""
+            editedTitle = false
+        }
         excerpt = ""
         notice = nil
         error = nil
@@ -129,12 +146,13 @@ final class CollectDraft: Identifiable {
         override = value
     }
 
-    var canPreview: Bool { url != nil && parent != nil && !saving && request == nil }
+    var offersPreview: Bool { source == nil || previewText.isEmpty }
+    var canPreview: Bool { offersPreview && url != nil && parent != nil && !saving && request == nil }
 
     func preview() {
         guard canPreview, let url, let libraryID = location?.library.id else { return }
         if provider == .exa, availability != .available {
-            selectProvider(.native)
+            provider = .native
             notice = "Exa is unavailable. Preview on your Mac or save a bookmark."
             return
         }
@@ -162,7 +180,6 @@ final class CollectDraft: Identifiable {
                 guard !Task.isCancelled else { return }
                 if chosen == .exa {
                     provider = .native
-                    override = .native
                     notice = "Exa couldn’t get this page. Preview on your Mac or save a bookmark."
                 } else {
                     bookmark()
@@ -174,8 +191,9 @@ final class CollectDraft: Identifiable {
 
     /// Reuse a preview from Research only within the library that requested it.
     func reusePreview(_ result: ResearchSource, libraryID: UUID) {
-        guard provider == .exa, availability == .available, location?.library.id == libraryID,
+        guard availability == .available || availability == .budgetReached, override != .native, location?.library.id == libraryID,
               url == result.url, !result.excerpts.isEmpty, request == nil, source == nil else { return }
+        provider = .exa
         show(result)
     }
 
@@ -187,9 +205,12 @@ final class CollectDraft: Identifiable {
 
     private func show(_ result: ResearchSource) {
         source = result
-        if title.isEmpty {
-            title = result.title.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        if !editedTitle {
+            // Exa titles are display-only, including for bookmarks.
+            let suggested = provider == .exa ? result.url.host() ?? "Bookmark" : result.title
+            title = suggested.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
             if title.isEmpty { title = result.url.host() ?? "Bookmark" }
+            editedTitle = false
         }
         kind = provider == .exa || previewText.isEmpty ? .bookmark : article != nil ? .article : .excerpt
     }

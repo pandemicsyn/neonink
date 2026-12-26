@@ -8,7 +8,8 @@ import XCTest
 private actor CollectFixture: ArticleExtracting, WorkspaceResearch {
     var paid: [UUID] = []
     var native: [URL] = []
-    let fail: Bool
+    var fail: Bool
+    func recover() { fail = false }
     let pause: Bool
     var pending: CheckedContinuation<Void, Never>?
 
@@ -104,6 +105,7 @@ final class CollectTests: XCTestCase {
         let paid = await service.paid
         XCTAssertEqual(paid, [try XCTUnwrap(draft.location?.library.id)])
         XCTAssertEqual(draft.previewText, "Preview only")
+        XCTAssertFalse(try XCTUnwrap(draft.markdown).contains("Aurora"))
         XCTAssertEqual(draft.kind, .bookmark)
         XCTAssertFalse(try XCTUnwrap(draft.markdown).contains("Preview only"))
         draft.kind = .article
@@ -115,6 +117,7 @@ final class CollectTests: XCTestCase {
         draft.preview()
         await draft.request?.value
         XCTAssertEqual(draft.kind, .article)
+        XCTAssertEqual(draft.title, "Field / Notes")
         draft.link += "/changed"
         XCTAssertNil(draft.source)
         XCTAssertFalse(draft.canSave)
@@ -135,6 +138,99 @@ final class CollectTests: XCTestCase {
         await draft.request?.value
         XCTAssertEqual(draft.kind, .bookmark)
         XCTAssertTrue(try XCTUnwrap(draft.markdown).contains(link.absoluteString))
+    }
+
+    func testRetryAfterFailureAndBookmarkPreservesEdits() async throws {
+        let service = CollectFixture(fail: true)
+        let (store, draft) = try fixture(service, exa: true)
+        defer { store.shutdownMonitoring() }
+        await draft.probe?.value
+        draft.preview()
+        await draft.request?.value
+        XCTAssertEqual(draft.provider, .native)
+        draft.link += "/next"
+        XCTAssertEqual(draft.provider, .exa)
+        draft.selectProvider(.native)
+        draft.link += "/last"
+        XCTAssertEqual(draft.provider, .native)
+        draft.bookmark()
+        XCTAssertTrue(draft.canPreview)
+        draft.title = "My title"
+        draft.tags = "summer"
+        draft.preview()
+        await draft.request?.value
+        XCTAssertTrue(draft.canPreview)
+        await service.recover()
+        draft.preview()
+        await draft.request?.value
+        XCTAssertEqual(draft.title, "My title")
+        XCTAssertEqual(draft.tags, "summer")
+        XCTAssertEqual(draft.kind, .article)
+        XCTAssertFalse(draft.offersPreview)
+    }
+
+    func testSheetExcludesCreationAndQuickOpenInBothDirections() throws {
+        let (store, draft) = try fixture(CollectFixture())
+        defer { store.shutdownMonitoring() }
+        let note = store.noteDrafts.active
+        store.beginCreation(.note)
+        store.beginCreation(.folder)
+        store.quickOpen()
+        XCTAssertTrue(store.noteDrafts.active === note)
+        XCTAssertNil(store.creation)
+        XCTAssertFalse(store.isQuickOpenPresented)
+        XCTAssertTrue(store.collectDraft === draft)
+        store.collectDraft = nil
+        store.quickOpen()
+        store.presentCollect()
+        XCTAssertNil(store.collectDraft)
+        store.isQuickOpenPresented = false
+        store.showsTagBrowser = true
+        XCTAssertFalse(store.canCollect)
+        store.showsTagBrowser = false
+        XCTAssertTrue(store.canCollect)
+    }
+
+    func testPublishedNoteStillReportedAfterRevocation() async throws {
+        let (store, draft) = try fixture(CollectFixture())
+        defer { store.shutdownMonitoring() }
+        await draft.probe?.value
+        let location = try XCTUnwrap(draft.location)
+        let permit = LibraryCreationPermit(location.library)
+        draft.bookmark()
+        let text = try XCTUnwrap(draft.markdown)
+        draft.authorization = permit
+        _ = try LibraryCreation.note.create(name: draft.filename, in: location.directory, library: location.library,
+                                            stateURL: store.persistence.fileURL, markdown: text, expectedParent: draft.parent) {
+            try permit.authorize()
+        }
+        draft.validate([])
+        XCTAssertTrue(permit.isRevoked)
+        store.finishCollect(draft, location: location, filename: draft.filename, permit: permit)
+        XCTAssertNil(store.collectDraft)
+        XCTAssertTrue(try XCTUnwrap(store.statusBanner?.message).contains("Saved " + draft.filename))
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent(draft.filename), encoding: .utf8), text)
+    }
+
+    func testReuseAfterLastCreditUsesSearchLibrary() async throws {
+        let service = CollectFixture()
+        let (store, draft) = try fixture(service)
+        defer { store.shutdownMonitoring() }
+        let id = try XCTUnwrap(draft.location?.library.id)
+        store.collectDraft = nil
+        let other = base.appendingPathComponent("Other")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let otherLibrary = try XCTUnwrap(store.addLibrary(url: other))
+        store.selectSidebar(.library(otherLibrary.id))
+        store.collectDependencies.availability = { $0 == id ? .budgetReached : .off }
+        let source = ResearchSource(url: link, title: "Exa title", excerpts: ["From search"])
+        store.presentCollect(source: source, libraryID: id)
+        let reused = try XCTUnwrap(store.collectDraft)
+        XCTAssertEqual(reused.location?.library.id, id)
+        XCTAssertEqual(reused.previewText, "From search")
+        XCTAssertEqual(reused.provider, .exa)
+        let paid = await service.paid
+        XCTAssertTrue(paid.isEmpty)
     }
 
     func testSwitchingLibrariesDiscardsLateResponse() async throws {
@@ -251,7 +347,9 @@ final class CollectTests: XCTestCase {
         try FileManager.default.moveItem(at: folder, to: root.appendingPathComponent("Original"))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         await store.saveCollect(draft)
-        XCTAssertNotNil(draft.error)
+        XCTAssertNotNil(draft.folderError)
+        XCTAssertNil(draft.parent)
+        XCTAssertFalse(draft.canSave)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
         let paid = await service.paid
         XCTAssertTrue(paid.isEmpty)

@@ -113,7 +113,7 @@ extension AppStore {
     }
 
     func beginCreation(_ kind: LibraryCreation, at destination: SidebarSelection? = nil) {
-        guard creation == nil, !organizingItem else { return }
+        guard collectDraft == nil, creation == nil, !organizingItem else { return }
         if kind == .note {
             beginNote(at: destination)
             return

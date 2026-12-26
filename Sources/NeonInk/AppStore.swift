@@ -439,6 +439,7 @@ public final class AppStore {
     var requestsPrivacySettings = false
 
     func quickOpen() {
+        guard collectDraft == nil else { return }
         isQuickOpenPresented = true
     }
 

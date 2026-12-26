@@ -24,6 +24,8 @@ struct CollectSheet: View {
                             Image(systemName: "chevron.up.chevron.down").font(.caption)
                         }
                     }
+                    .accessibilityLabel("Save in")
+                    .accessibilityValue(store.notePath(draft.location))
                     .popover(isPresented: $choosingFolder) {
                         CollectFolderPicker(store: store, draft: draft, presented: $choosingFolder)
                     }
@@ -52,7 +54,7 @@ struct CollectSheet: View {
                     TextField("Separate tags with commas", text: $draft.tags).accessibilityLabel("Tags")
                 }
             }
-            if let message = draft.folderError ?? draft.error ?? draft.notice {
+            if let message {
                 Label(message, systemImage: "info.circle").font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -61,6 +63,18 @@ struct CollectSheet: View {
         .padding(22).frame(width: 500)
         .disabled(draft.saving).interactiveDismissDisabled()
         .onAppear { editingLink = draft.link.isEmpty }
+        .onChange(of: message) { _, text in
+            if let text { AccessibilityNotification.Announcement(text).post() }
+        }
+        .onChange(of: draft.source) { _, source in
+            guard let source, message == nil else { return }
+            let status = draft.previewText.isEmpty ? "Bookmark ready" : "Preview ready"
+            AccessibilityNotification.Announcement("\(status). \(source.title)").post()
+        }
+    }
+
+    private var message: String? {
+        draft.folderError ?? draft.error ?? draft.notice
     }
 
     private var disclosure: String {
@@ -68,7 +82,12 @@ struct CollectSheet: View {
             return draft.link.isEmpty ? "Paste a public web link to preview it or save a bookmark." : "Use a public web link without sign-in details."
         }
         guard draft.location != nil else { return "Choose a folder to see how this link will open." }
-        if draft.source != nil && draft.previewText.isEmpty { return "Only the link and note details will be saved." }
+
+        if draft.source != nil && draft.offersPreview {
+            return draft.provider == .exa
+                ? "Preview sends this link to Exa and uses your Exa credits. Saving the bookmark won’t open it."
+                : "Preview opens \(host) directly on your Mac. Saving the bookmark won’t open it."
+        }
         if draft.provider == .exa {
             if draft.source != nil { return "Exa’s preview is for reading only. To save text, choose On My Mac and preview again." }
             return "Preview sends this link to Exa and uses your Exa credits."
@@ -96,6 +115,16 @@ struct CollectSheet: View {
             VStack(alignment: .leading, spacing: 7) {
                 Text([source.publisher ?? source.url.host(), source.author, source.publishedDate].compactMap { $0 }.joined(separator: " · "))
                     .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                if draft.provider == .exa && !draft.previewText.isEmpty {
+                    Text(verbatim: source.title).font(.headline).lineLimit(2)
+                }
+                if draft.url != source.url {
+                    Label("This page redirected. The note will use this address.", systemImage: "arrow.turn.down.right")
+                        .font(.callout)
+                }
+                ScrollView(.horizontal) {
+                    Text(verbatim: source.url.absoluteString).font(.callout).fixedSize().textSelection(.enabled)
+                }.fixedSize(horizontal: false, vertical: true)
                 TextField("Note title", text: $draft.title).font(.title3.bold()).accessibilityLabel("Note title")
                 Text("Saves as \(draft.filename)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 if draft.kind == .excerpt {
@@ -104,8 +133,6 @@ struct CollectSheet: View {
                 }
                 if draft.kind != .bookmark || (draft.provider == .exa && !draft.previewText.isEmpty) {
                     CollectText(text: draft.previewText, draft: draft).frame(height: 145)
-                } else {
-                    Text(verbatim: source.url.absoluteString).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
                 }
             }
             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
@@ -121,6 +148,10 @@ struct CollectSheet: View {
             } else if draft.source == nil {
                 Button("Keep Link Only") { draft.bookmark() }
                     .disabled(!draft.canPreview).help("Keep the link without opening it")
+            }
+            if draft.source != nil && draft.offersPreview && !draft.saving {
+                Button(draft.provider == .exa ? "Preview with Exa" : "Preview on My Mac") { draft.preview() }
+                    .disabled(!draft.canPreview)
             }
             Spacer()
             Button("Cancel") { store.collectDraft = nil }.keyboardShortcut(.cancelAction)
@@ -160,6 +191,7 @@ private struct CollectFolderPicker: View {
                                 if folder == draft.location { Image(systemName: "checkmark") }
                             }.padding(4).contentShape(Rectangle())
                         }.buttonStyle(.plain)
+                            .accessibilityAddTraits(folder == draft.location ? .isSelected : [])
                     }
                 }
             }
