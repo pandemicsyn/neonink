@@ -384,7 +384,7 @@ public enum MCPToolCatalog {
     private static func getCommentsTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.getComments.rawValue,
-            description: "Read explicitly shared comment threads anchored to a Markdown or HTML document in a shared library. Private notes, drafts, implicit anchor context, and approval state are never returned.",
+            description: "Read explicitly shared comment threads anchored to a Markdown or HTML document in a shared library. Private notes, unsaved changes, implicit anchor context, and approval state are never returned.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of an explicitly shared library."),

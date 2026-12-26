@@ -197,7 +197,7 @@ final class NewNoteTests: XCTestCase {
         }
         try Data().write(to: path)
         store.beginCreation(.note)
-        try await waitFor { store.statusBanner?.detail?.contains("drafts") == true }
+        try await waitFor { store.statusBanner?.detail?.contains("unsaved changes") == true }
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
         XCTAssertNil(store.newNoteTitle)
     }

@@ -84,7 +84,7 @@ final class LibraryItemLifecycleTests: XCTestCase {
         do {
             try await store.checkHistory(trash)
             XCTFail("A saved draft must block Trash")
-        } catch { XCTAssertTrue(error.localizedDescription.contains("draft")) }
+        } catch { XCTAssertTrue(error.localizedDescription.contains("unsaved changes")) }
         let copy = try LibraryItemPlan(library: library, source: "Field", action: .copy, destination: "Copy")
         try await store.checkHistory(copy)
         _ = try copy.execute(stateURL: persistence.fileURL)

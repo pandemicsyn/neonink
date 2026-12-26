@@ -223,7 +223,7 @@ final class NoteDrafts {
     var recent: [NoteLocation] = []
 
     private var restoring = false
-    private static let copyUnavailable = "We can’t keep a copy of your drafts. Save each note or copy its text before quitting."
+    private static let copyUnavailable = "We can’t keep a copy of your unsaved notes. Save each note or copy its text before quitting."
     private var protectedFile = false
     private var recoveryRead: Task<Recovery, Never>?
     private var cleanupWarningShown = false
@@ -286,16 +286,16 @@ final class NoteDrafts {
             protectedFile = false
             let verifiedURL = Self.isVerifiedRegularFile(backup) ? backup : nil
             launchNotice = RecoveryNotice(
-                title: "Draft recovery",
-                message: "We couldn’t reopen your drafts. We kept the original file.",
+                title: "Note recovery",
+                message: "We couldn’t reopen your unsaved notes. We kept the original file.",
                 detailPath: backup.path,
                 revealURL: verifiedURL
             )
         case .unavailable:
             if !protectedFile {
                 launchNotice = RecoveryNotice(
-                    title: "Draft recovery",
-                    message: "We can’t open your saved drafts right now. Before you quit, save each note to a folder or copy its text somewhere safe.",
+                    title: "Note recovery",
+                    message: "We can’t open your unsaved notes right now. Before you quit, save each note to a folder or copy its text somewhere safe.",
                     detailPath: file.path,
                     revealURL: nil
                 )
@@ -395,15 +395,15 @@ final class NoteDrafts {
         dirty = !success
         if !success, !needsFlush, !protectedFile, !cleanupWarningShown, launchNotice == nil {
             launchNotice = RecoveryNotice(
-                title: "Draft cleanup",
-                message: "We couldn’t remove an old draft. You might see it again the next time you open Neon Ink, even if you saved or discarded it."
+                title: "Note cleanup",
+                message: "We couldn’t remove an old recovery copy. You might see it again the next time you open Neon Ink, even if you saved or discarded it."
             )
             cleanupWarningShown = true
         }
         if protectedFile {
             recoveryError = Self.copyUnavailable
         } else {
-            recoveryError = needsFlush ? "We couldn’t keep a copy of your latest edits. Save your drafts or choose Retry before quitting." : nil
+            recoveryError = needsFlush ? "We couldn’t keep a copy of your latest edits. Save your notes or choose Retry before quitting." : nil
         }
     }
 

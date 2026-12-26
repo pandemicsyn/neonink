@@ -1135,7 +1135,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
                 guard textView.applyExternalTextChangeUndoably(
                     to: normalizedIncoming,
                     selection: incomingSelection,
-                    actionName: "Update Draft"
+                    actionName: "Edit Text"
                 ) else { return }
                 undoController.recordSynchronizedText(normalizedIncoming)
                 return
@@ -1331,7 +1331,7 @@ struct EditorReadOnlySourceView: NSViewRepresentable {
         textView.isEditable = false
         textView.allowsUndo = false
         textView.textContainerInset = NSSize(width: 16, height: 16)
-        textView.setAccessibilityHelp("Saved file, read-only. Select text to copy into your draft.")
+        textView.setAccessibilityHelp("Saved file, read-only. Select text to copy into your version.")
         textView.applyThemeSnapshot(themeSnapshot, restyleStorage: false)
 
         scrollView.documentView = textView

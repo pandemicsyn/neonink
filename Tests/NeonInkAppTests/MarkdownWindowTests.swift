@@ -288,15 +288,15 @@ final class MarkdownWindowTests: XCTestCase {
     func testStandaloneCloseQuitAndReaderNoticesMatchAvailableActions() async throws {
         XCTAssertEqual(
             MarkdownWindow.closePromptMessage,
-            "Keep Draft leaves the file unchanged and keeps your edits in Neon Ink. Reopen the file and choose Review Draft to see them."
+            "Keep a Copy saves your edits in Neon Ink and leaves the file unchanged. Reopen the file and choose Review Changes to see them."
         )
         XCTAssertEqual(
             MarkdownWindows.quitNotice(canSave: true),
-            "Save your changes, or close this window and choose Keep Draft before quitting."
+            "Save your changes, or close this window and choose Keep a Copy before quitting."
         )
         XCTAssertEqual(
             MarkdownWindows.quitNotice(canSave: false),
-            "Close this window and choose Keep Draft before quitting."
+            "Close this window and choose Keep a Copy before quitting."
         )
 
         let url = try fixture()
@@ -322,18 +322,18 @@ final class MarkdownWindowTests: XCTestCase {
         XCTAssertFalse(owner.canQuit())
         XCTAssertEqual(
             window.notice,
-            "Save your changes, or close this window and choose Keep Draft before quitting."
+            "Save your changes, or close this window and choose Keep a Copy before quitting."
         )
 
         try Data("External\n".utf8).write(to: url, options: .atomic)
         guard case .conflict = await window.session.save() else { return XCTFail("Expected a conflict") }
         XCTAssertFalse(window.paneState.isStandardSaveEnabled)
         window.follow(.init(title: "Route"))
-        XCTAssertEqual(window.notice, "Compare your draft with the saved file before returning to the reader.")
+        XCTAssertEqual(window.notice, "Compare your changes with the saved file before returning to the reader.")
         await window.read()
-        XCTAssertEqual(window.notice, "Compare your draft with the saved file before returning to the reader.")
+        XCTAssertEqual(window.notice, "Compare your changes with the saved file before returning to the reader.")
         XCTAssertFalse(owner.canQuit())
-        XCTAssertEqual(window.notice, "Close this window and choose Keep Draft before quitting.")
+        XCTAssertEqual(window.notice, "Close this window and choose Keep a Copy before quitting.")
 
         _ = await window.session.close()
         owner.windows.removeAll()

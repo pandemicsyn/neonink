@@ -20,7 +20,7 @@ public final class MarkdownEditorSession {
     public static let defaultDraftDebounceNanoseconds: UInt64 = 300_000_000 // 300 ms
     public static let defaultMaxEditableBytes: Int = DocumentLoader.defaultMaxRenderBytes
 
-    private static let pausedDraftWarning = "Draft saving paused. Your latest edits are only in this window. Save or copy them before closing."
+    private static let pausedDraftWarning = "Recovery paused. Your latest edits are only in this window. Save or copy them before closing."
 
     // MARK: - Observable State
 
@@ -180,7 +180,7 @@ public final class MarkdownEditorSession {
             var st = stat()
             if lstat(draftsDirectoryURL.path, &st) == 0 {
                 guard (st.st_mode & S_IFMT) == S_IFDIR else {
-                    return .blocked("drafts storage path is not a safe directory")
+                    return .blocked("recovery storage path is not a safe directory")
                 }
                 if Darwin.access(draftsDirectoryURL.path, R_OK | X_OK) != 0 {
                     return .blocked(MarkdownEditorFormatting.posixMessage(errno))
@@ -194,7 +194,7 @@ public final class MarkdownEditorSession {
                 var parentStat = stat()
                 if lstat(parentURL.path, &parentStat) == 0 {
                     if (parentStat.st_mode & S_IFMT) != S_IFDIR {
-                        return .blocked("drafts storage parent path is not a directory")
+                        return .blocked("recovery storage parent path is not a directory")
                     }
                     if Darwin.access(parentURL.path, R_OK | X_OK) != 0 {
                         return .blocked(MarkdownEditorFormatting.posixMessage(errno))
@@ -337,7 +337,7 @@ public final class MarkdownEditorSession {
             return .superseded
         case .failed:
             let message = lastDraftPersistenceError
-                ?? "Could not save recovery draft before switching documents. Your current edits were kept safely."
+                ?? "Could not save a recovery copy before switching documents. Your current edits were kept safely."
             showDraftError(message)
             return .rejected(.outgoingDraftNotPersisted(message))
         case .flushed:
@@ -512,7 +512,7 @@ public final class MarkdownEditorSession {
         case .failed:
             if activeDocument != nil && (hasUnsavedChanges || needsDraftPersistence) {
                 let message = lastDraftPersistenceError
-                    ?? "Could not save recovery draft before closing. Your current edits were kept safely."
+                    ?? "Could not save a recovery copy before closing. Your current edits were kept safely."
                 showDraftError(message)
                 return false
             }
@@ -768,7 +768,7 @@ public final class MarkdownEditorSession {
         case .success(let snapshot):
             diskSnapshot = snapshot
         case .failure(let rejection):
-            saveState = .failed("Couldn’t reopen the saved file. \(rejection.userFacingMessage) Your draft was kept safely.")
+            saveState = .failed("Couldn’t reopen the saved file. \(rejection.userFacingMessage) We kept your changes.")
             return false
         }
 
@@ -784,10 +784,10 @@ public final class MarkdownEditorSession {
                 diskText: diskSnapshot.editorText,
                 diskRevisionLabel: Self.shortRevision(diskSnapshot.revision),
                 diskModifiedAt: diskSnapshot.modifiedAt,
-                reason: "The saved file changed again. Compare the latest version with your draft before discarding it."
+                reason: "The saved file changed again. Compare the latest version with your changes before discarding them."
             )
             saveState = .conflict
-            statusMessage = "Your draft is still open. Check the latest changes before discarding it."
+            statusMessage = "Your changes are still here. Check the latest version before discarding them."
             activeStatusBannerIsDraftError = false
             return false
         }
@@ -811,9 +811,9 @@ public final class MarkdownEditorSession {
                           activeDocument?.documentID == targetDocID else {
                         return false
                     }
-                    let message = Self.userFacingDraftError(error, action: "discard draft")
+                    let message = Self.userFacingDraftError(error, action: "discard changes")
                     lastDraftPersistenceError = message
-                    saveState = .failed("\(message) Your draft was kept safely.")
+                    saveState = .failed("\(message) We kept your changes.")
                     return false
                 }
             }
@@ -899,7 +899,7 @@ public final class MarkdownEditorSession {
         }
 
         guard case .valid(let draft, let sourceDocumentID, let relocatedFrom, _) = pending else {
-            return .failed("The saved draft is unreadable and cannot be recovered. You can discard it safely.")
+            return .failed("The recovery copy is unreadable and cannot be recovered. You can discard it safely.")
         }
 
         let myGeneration = sessionGeneration
@@ -916,7 +916,7 @@ public final class MarkdownEditorSession {
             return .superseded
         }
         guard let decodedBase else {
-            let message = "Neon Ink can’t recover this draft because its original text isn’t valid UTF-8."
+            let message = "Neon Ink can’t recover these changes because the original text isn’t valid UTF-8."
             statusMessage = message
             activeStatusBannerIsDraftError = false
             return .failed(message)
@@ -945,9 +945,9 @@ public final class MarkdownEditorSession {
                     // Keep the user's chosen draft from sourceDocumentID in the editor while
                     // protecting the pre-existing destination draft at targetDocID from overwrite.
                     ownsTargetDraftSlot = false
-                    destinationCollisionDetail = "Recovered draft from “\(sourceDocumentID.relativePath)”, keeping the existing saved draft for “\(targetDocID.relativePath)” untouched. \(Self.pausedDraftWarning)"
+                    destinationCollisionDetail = "Restored changes from “\(sourceDocumentID.relativePath)”, keeping the existing recovery copy for “\(targetDocID.relativePath)” untouched. \(Self.pausedDraftWarning)"
                 case .sourceNotFound:
-                    return .failed("The saved draft is no longer present on disk.")
+                    return .failed("The recovery copy is no longer present on disk.")
                 case .invalidSourceRecord(let reason):
                     return .failed(Self.invalidDraftSummary(reason))
                 }
@@ -968,14 +968,14 @@ public final class MarkdownEditorSession {
                         return .superseded
                     }
                     if case .blocked = storageHealth {
-                        let message = Self.userFacingDraftError(draftError, action: "relocate draft")
+                        let message = Self.userFacingDraftError(draftError, action: "move the recovery copy")
                         showDraftError(message)
                         return .failed(message)
                     }
                     ownsTargetDraftSlot = false
-                    destinationCollisionDetail = "Recovered draft from “\(sourceDocumentID.relativePath)”, keeping the unreadable saved draft for “\(targetDocID.relativePath)” untouched (\(Self.invalidDraftSummary(reason))). \(Self.pausedDraftWarning)"
+                    destinationCollisionDetail = "Restored changes from “\(sourceDocumentID.relativePath)”, keeping the unreadable recovery copy for “\(targetDocID.relativePath)” untouched (\(Self.invalidDraftSummary(reason))). \(Self.pausedDraftWarning)"
                 } else {
-                    let message = Self.userFacingDraftError(draftError, action: "relocate draft")
+                    let message = Self.userFacingDraftError(draftError, action: "move the recovery copy")
                     showDraftError(message)
                     return .failed(message)
                 }
@@ -985,7 +985,7 @@ public final class MarkdownEditorSession {
                       activeDocument?.documentID == targetDocID else {
                     return .superseded
                 }
-                let message = Self.userFacingDraftError(error, action: "relocate draft")
+                let message = Self.userFacingDraftError(error, action: "move the recovery copy")
                 showDraftError(message)
                 return .failed(message)
             }
@@ -1074,7 +1074,7 @@ public final class MarkdownEditorSession {
                     diskText: disk.editorText,
                     diskRevisionLabel: Self.shortRevision(disk.revision),
                     diskModifiedAt: disk.modifiedAt,
-                    reason: "The saved file has changed since you kept your draft. Compare it with your draft before saving."
+                    reason: "The file changed since your last edit. Compare it with your changes before saving."
                 )
                 saveState = .conflict
                 statusMessage = ownsTargetDraftSlot ? nil : destinationCollisionDetail
@@ -1086,8 +1086,8 @@ public final class MarkdownEditorSession {
                 saveState = hasUnsavedChanges ? .dirty : .clean
                 statusMessage = ownsTargetDraftSlot
                     ? (savesAutomatically
-                        ? "Draft recovered. Your next edit or ⌘S will save it to the file."
-                        : "Recovered your saved draft. Save when ready to update the file on disk.")
+                        ? "Changes restored. Your next edit or ⌘S will save them to the file."
+                        : "Restored your changes. Save when ready to update the file on disk.")
                     : destinationCollisionDetail
                 return .recovered(hasConflict: false)
             }
@@ -1095,7 +1095,7 @@ public final class MarkdownEditorSession {
             comparedDiskState = nil
             comparedDiskRevision = nil
             conflict = nil
-            saveState = .failed("Recovered your draft, but the file on disk could not be read: \(failure.userFacingMessage)")
+            saveState = .failed("Recovered your changes, but the file on disk could not be read: \(failure.userFacingMessage)")
             statusMessage = ownsTargetDraftSlot ? nil : destinationCollisionDetail
             return .recovered(hasConflict: false)
         }
@@ -1144,7 +1144,7 @@ public final class MarkdownEditorSession {
                   activeDocument?.documentID == targetDocID else {
                 return .superseded
             }
-            let message = Self.userFacingDraftError(error, action: "discard draft")
+            let message = Self.userFacingDraftError(error, action: "discard changes")
             showDraftError(message)
             return .failed(message)
         }
@@ -1161,7 +1161,7 @@ public final class MarkdownEditorSession {
         isEditable = !isDiskFileMissing
         lastDraftPersistenceError = nil
         activeStatusBannerIsDraftError = false
-        statusMessage = "Saved draft discarded."
+        statusMessage = "Unsaved changes discarded."
 
         if let upToVersion, discardTargetID == targetDocID {
             draftQueue.advanceVersion(to: upToVersion)
@@ -1315,7 +1315,7 @@ public final class MarkdownEditorSession {
                     draftQueue.cancelDebounce()
                     enqueueCurrentDraftSave()
                 }
-                saveState = .failed("This file was removed on disk. Your unsaved draft was kept safely.")
+                saveState = .failed("This file was removed on disk. We kept your unsaved changes.")
             } else {
                 isEditable = false
                 saveState = .failed("This file was removed on disk.")
@@ -1372,9 +1372,9 @@ public final class MarkdownEditorSession {
                 }
                 let reason: String
                 if conflict != nil {
-                    reason = "The saved file changed again while you were comparing. Compare the latest version with your draft before saving."
+                    reason = "The saved file changed again while you were comparing. Compare the latest version with your changes before saving."
                 } else {
-                    reason = "The saved file changed while you were editing. Compare it with your draft before saving."
+                    reason = "The saved file changed while you were editing. Compare it with your changes before saving."
                 }
                 comparedDiskState = disk
                 comparedDiskRevision = disk.revision
@@ -1532,7 +1532,7 @@ public final class MarkdownEditorSession {
               let oldID = activeOldID,
               currentActive.documentID == oldID else {
             if let applyRenamesError, sessionGeneration == myGeneration {
-                let message = Self.userFacingDraftError(applyRenamesError, action: "relocate renamed draft")
+                let message = Self.userFacingDraftError(applyRenamesError, action: "move the recovery copy")
                 showDraftError(message)
                 return false
             }
@@ -1541,7 +1541,7 @@ public final class MarkdownEditorSession {
 
         guard let newID = renames[oldID] else {
             if let applyRenamesError {
-                let message = Self.userFacingDraftError(applyRenamesError, action: "relocate renamed draft")
+                let message = Self.userFacingDraftError(applyRenamesError, action: "move the recovery copy")
                 showDraftError(message)
                 return false
             }
@@ -1585,7 +1585,7 @@ public final class MarkdownEditorSession {
 
         if newID == oldID {
             if let applyRenamesError {
-                let message = Self.userFacingDraftError(applyRenamesError, action: "relocate renamed draft")
+                let message = Self.userFacingDraftError(applyRenamesError, action: "move the recovery copy")
                 showDraftError(message)
                 return false
             }
@@ -1698,11 +1698,11 @@ public final class MarkdownEditorSession {
                 requiresPriorDraftCheckBeforePersist = true
                 let detail: String
                 if case .blocked(let reason) = storageHealth {
-                    detail = "File moved to \(newID.relativePath), but recovery drafts storage is unavailable (\(reason))."
+                    detail = "File moved to \(newID.relativePath), but recovery storage is unavailable (\(reason))."
                 } else if case .some(.loaded) = destinationLoadResult {
-                    detail = "File moved to \(newID.relativePath), which also has a saved recovery draft. Both drafts were kept safely — recover or discard the current draft first to review the other."
+                    detail = "File moved to \(newID.relativePath), which also has a recovery copy. Both copies were kept safely — recover or discard the current copy first to review the other."
                 } else {
-                    detail = "File moved to \(newID.relativePath), which also has an unreadable saved draft record. Both draft slots were kept safely."
+                    detail = "File moved to \(newID.relativePath), which also has an unreadable recovery copy. Both recovery copies were kept safely."
                 }
                 showDraftError(detail)
                 return false
@@ -1716,7 +1716,7 @@ public final class MarkdownEditorSession {
         if case .blocked(let reason) = storageHealth {
             requiresPriorDraftCheckBeforePersist = true
             isEditable = true
-            let detail = "File moved to \(newID.relativePath), but recovery drafts storage is unavailable (\(reason)). Your edits stay in memory until draft storage is available."
+            let detail = "File moved to \(newID.relativePath), but recovery storage is unavailable (\(reason)). Your edits stay in memory until recovery storage is available."
             showDraftError(detail)
             return false
         }
@@ -1726,7 +1726,7 @@ public final class MarkdownEditorSession {
             if let applyRenamesError {
                 requiresPriorDraftCheckBeforePersist = true
                 isEditable = true
-                let message = Self.userFacingDraftError(applyRenamesError, action: "relocate renamed draft")
+                let message = Self.userFacingDraftError(applyRenamesError, action: "move the recovery copy")
                 showDraftError(message)
                 return false
             }
@@ -1781,9 +1781,9 @@ public final class MarkdownEditorSession {
             isEditable = true
             let message: String
             if hasPreservedSourceDraft {
-                message = "File moved to \(newID.relativePath), which already has an earlier saved draft. Both earlier drafts are safe. \(Self.pausedDraftWarning)"
+                message = "File moved to \(newID.relativePath), which already has an earlier recovery copy. Both earlier copies are safe. \(Self.pausedDraftWarning)"
             } else {
-                message = "File moved to \(newID.relativePath), which already has an earlier saved draft. The earlier draft is safe. \(Self.pausedDraftWarning)"
+                message = "File moved to \(newID.relativePath), which already has an earlier recovery copy. The earlier copy is safe. \(Self.pausedDraftWarning)"
             }
             showDraftError(message)
             return false
@@ -1806,7 +1806,7 @@ public final class MarkdownEditorSession {
             }
 
             isEditable = true
-            let message = "File moved to \(newID.relativePath), which has an unreadable saved draft (\(Self.invalidDraftSummary(reason))). \(Self.pausedDraftWarning)"
+            let message = "File moved to \(newID.relativePath), which has an unreadable recovery copy (\(Self.invalidDraftSummary(reason))). \(Self.pausedDraftWarning)"
             showDraftError(message)
             return false
         }
@@ -1862,7 +1862,7 @@ public final class MarkdownEditorSession {
             return true
         }
         isEditable = true
-        let message = "File moved to \(newID.relativePath), where an earlier saved draft also exists. The earlier draft is safe. \(Self.pausedDraftWarning)"
+        let message = "File moved to \(newID.relativePath), where an earlier recovery copy also exists. The earlier copy is safe. \(Self.pausedDraftWarning)"
         showDraftError(message)
         return false
     }
@@ -2100,8 +2100,8 @@ public final class MarkdownEditorSession {
             switch latestDiskRead {
             case .success(let disk):
                 let reason = isConflictReviewSave
-                    ? "The saved file changed again before we could save. Compare the latest version with your draft before saving."
-                    : "The saved file changed while you were editing. Compare it with your draft before saving."
+                    ? "The saved file changed again before we could save. Compare the latest version with your changes before saving."
+                    : "The saved file changed while you were editing. Compare it with your changes before saving."
                 comparedDiskState = disk
                 comparedDiskRevision = disk.revision
                 conflict = EditorConflictState(
@@ -2112,13 +2112,13 @@ public final class MarkdownEditorSession {
                 )
                 saveState = .conflict
                 if isConflictReviewSave {
-                    statusMessage = "The saved file changed again before we could save. Compare the latest version with your draft before saving."
+                    statusMessage = "The saved file changed again before we could save. Compare the latest version with your changes before saving."
                     activeStatusBannerIsDraftError = false
                 }
                 return .conflict(currentDiskRevision: disk.revision)
 
             case .failure(let rejection):
-                let message = "The file changed on disk and could not be reloaded (\(rejection.userFacingMessage)). Your draft was kept safely."
+                let message = "The file changed on disk and could not be reloaded (\(rejection.userFacingMessage)). We kept your changes."
                 saveState = .failed(message)
                 return .conflict(currentDiskRevision: writeConflict.currentRevision)
             }
@@ -2398,7 +2398,7 @@ public final class MarkdownEditorSession {
                     draftQueue.recordFailure()
                     if generation == sessionGeneration && activeDocument?.documentID == draft.documentID {
                         draftQueue.allowRetry(for: draft.documentID, sequence: draftSequence)
-                        let message = "Could not save recovery draft (\(detail)). Your edits stay in memory until draft storage is available."
+                        let message = "Could not save a recovery copy (\(detail)). Your edits stay in memory until recovery storage is available."
                         showDraftError(message)
                     }
                     return
@@ -2441,7 +2441,7 @@ public final class MarkdownEditorSession {
                         draftQueue.allowRetry(for: draft.documentID, sequence: draftSequence)
                         if bufferNeedsRecovery, draftSequence == draftQueue.sequence {
                             draftQueue.recordFailure()
-                            let message = "“\(draft.documentID.relativePath)” already has a saved draft. \(Self.pausedDraftWarning)"
+                            let message = "“\(draft.documentID.relativePath)” already has a recovery copy. \(Self.pausedDraftWarning)"
                             showDraftError(message)
                         }
                     }
@@ -2454,7 +2454,7 @@ public final class MarkdownEditorSession {
                     if draftQueue.persistedVersion == nil {
                         requiresPriorDraftCheckBeforePersist = true
                     }
-                    let message = Self.userFacingDraftError(error, action: "save recovery draft")
+                    let message = Self.userFacingDraftError(error, action: "save a recovery copy")
                     showDraftError(message)
                 }
             }
@@ -2477,7 +2477,7 @@ public final class MarkdownEditorSession {
             } catch {
                 draftQueue.recordFailure()
                 if generation == sessionGeneration && activeDocument?.documentID == targetDocID {
-                    let message = Self.userFacingDraftError(error, action: "clean up draft")
+                    let message = Self.userFacingDraftError(error, action: "remove the recovery copy")
                     showDraftError(message)
                 }
             }
@@ -2571,8 +2571,8 @@ public final class MarkdownEditorSession {
             requiresPriorDraftCheckBeforePersist = true
             lastDraftPersistenceError = nil
             statusMessage = isAfterRename
-                ? "File moved to \(targetDocID.relativePath), which already has a saved recovery draft. Recover or discard it before editing."
-                : "An earlier saved recovery draft for “\(targetDocID.relativePath)” is available. Recover or discard it before editing."
+                ? "File moved to \(targetDocID.relativePath), which already has a recovery copy. Restore or discard it before editing."
+                : "An earlier recovery copy for “\(targetDocID.relativePath)” is available. Restore or discard it before editing."
             activeStatusBannerIsDraftError = false
 
         case .invalid(let reason):
@@ -2590,7 +2590,7 @@ public final class MarkdownEditorSession {
             requiresPriorDraftCheckBeforePersist = true
             lastDraftPersistenceError = nil
             statusMessage = isAfterRename && reason != .ambiguousDocument
-                ? "File moved to \(targetDocID.relativePath), which has an unreadable saved draft. Discard it before editing."
+                ? "File moved to \(targetDocID.relativePath), which has an unreadable recovery copy. Discard it before editing."
                 : Self.invalidDraftSummary(reason)
             activeStatusBannerIsDraftError = false
 
@@ -2689,7 +2689,7 @@ public final class MarkdownEditorSession {
             pendingRecoverableDraft = nil
             draftRecovery = nil
             if case .blocked(let detail) = storageHealth {
-                let message = "Could not access recovery drafts storage (\(detail)). Edits stay in memory until draft storage is available."
+                let message = "Could not access recovery storage (\(detail)). Edits stay in memory until recovery storage is available."
                 showDraftError(message)
             }
             return false
@@ -2707,7 +2707,7 @@ public final class MarkdownEditorSession {
                 diskRelation: diskRelation
             )
             if case .blocked(let detail) = storageHealth {
-                let message = "Could not verify recovery drafts storage (\(detail))."
+                let message = "Could not verify recovery storage (\(detail))."
                 showDraftError(message)
             }
             return true
@@ -2725,7 +2725,7 @@ public final class MarkdownEditorSession {
                 diskRelation: diskRelation
             )
             if case .blocked(let detail) = storageHealth {
-                let message = "Could not verify recovery drafts storage (\(detail))."
+                let message = "Could not verify recovery storage (\(detail))."
                 showDraftError(message)
             }
             return true
@@ -2734,7 +2734,7 @@ public final class MarkdownEditorSession {
             if case .blocked(let detail) = storageHealth {
                 pendingRecoverableDraft = nil
                 draftRecovery = nil
-                let message = "Could not access recovery drafts storage (\(detail)). Edits stay in memory until draft storage is available."
+                let message = "Could not access recovery storage (\(detail)). Edits stay in memory until recovery storage is available."
                 showDraftError(message)
                 return false
             }
@@ -2756,9 +2756,9 @@ public final class MarkdownEditorSession {
         if draftRecovery?.canDiscard == false { return nil }
         switch pending {
         case .valid:
-            return "Recover or discard the saved draft before editing this document."
+            return "Restore or discard your unsaved changes before editing this document."
         case .invalid:
-            return "Discard the unreadable saved draft before editing this document."
+            return "Discard the unreadable recovery copy before editing this document."
         }
     }
 
@@ -2769,9 +2769,9 @@ public final class MarkdownEditorSession {
     ) -> EditorDraftRecoveryState {
         let baseSummary: String
         if let relocatedFrom {
-            baseSummary = "An unsaved draft from “\(relocatedFrom.relativePath)” was kept safely."
+            baseSummary = "You have unsaved changes from “\(relocatedFrom.relativePath)”."
         } else {
-            baseSummary = "An unsaved draft from an earlier edit was kept safely."
+            baseSummary = "You have unsaved changes from an earlier edit."
         }
 
         let summary: String
@@ -2779,7 +2779,7 @@ public final class MarkdownEditorSession {
         case .matchesBase:
             summary = baseSummary
         case .externallyModified:
-            summary = "\(baseSummary) The file also changed on disk — recover to compare both versions."
+            summary = "\(baseSummary) The file also changed on disk. Restore your changes to compare both versions."
         case .missingOnDisk:
             summary = "\(baseSummary) The file is no longer on disk."
         }
@@ -2795,17 +2795,17 @@ public final class MarkdownEditorSession {
     private static func invalidDraftSummary(_ reason: EditorDraftInvalidReason) -> String {
         switch reason {
         case .nonRegularFile:
-            return "A saved draft file could not be loaded because it is not a regular file."
+            return "A recovery copy could not be loaded because it is not a regular file."
         case .fileTooLarge:
-            return "A saved draft file exceeded the safe recovery size limit and cannot be loaded."
+            return "A recovery copy exceeded the safe recovery size limit and cannot be loaded."
         case .unsupportedSchemaVersion:
-            return "A saved draft uses a newer format and cannot be recovered in this version."
+            return "A recovery copy uses a newer format and cannot be recovered in this version."
         case .unreadableFile(let detail):
-            return "A saved draft file could not be read (\(detail)). Discard it before editing, or restore access and reopen."
+            return "A recovery copy could not be read (\(detail)). Discard it before editing, or restore access and reopen."
         case .ambiguousDocument:
-            return "We can’t match a draft to this file safely. Back up ~/Library/Application Support/NeonInk/Drafts before contacting support."
+            return "We can’t match a recovery copy to this file safely. Back up ~/Library/Application Support/NeonInk/Drafts before contacting support."
         case .corruptedJSON, .invalidDocumentID, .documentIDMismatch, .invalidVersion, .baseRevisionMismatch, .invalidBaseUTF8:
-            return "A saved draft file was corrupted and could not be recovered. You can discard it safely."
+            return "A recovery copy was corrupted and could not be recovered. You can discard it safely."
         }
     }
 
@@ -2813,13 +2813,13 @@ public final class MarkdownEditorSession {
         if let draftError = error as? EditorDraftStoreError {
             switch draftError {
             case .invalidDraft:
-                return "Could not \(action): draft data failed integrity validation."
+                return "Could not \(action): recovery data failed integrity validation."
             case .unsafeStorageDirectory:
-                return "Could not \(action): drafts storage directory is not a safe directory."
+                return "Could not \(action): recovery storage directory is not a safe directory."
             case .unsafeTargetFile:
-                return "Could not \(action): draft file slot is not a regular file."
-            case .persistenceFailed(let operation, let detail):
-                return "Could not \(action) (\(operation): \(detail))."
+                return "Could not \(action): recovery file is not a regular file."
+            case .persistenceFailed(_, let detail):
+                return "Could not \(action) (\(detail))."
             }
         }
         return "Could not \(action): \(error.localizedDescription)"

@@ -152,7 +152,7 @@ extension AppStore {
                 guard !permit.isRevoked else { return }
                 let message = switch error {
                 case ItemOperationError.unavailable:
-                    "We couldn’t check for earlier drafts or reviews. Try again when they’re available."
+                    "We couldn’t check for unsaved changes or reviews. Try again when they’re available."
                 case DocumentWriteError.excludedPath:
                     LibraryCreationMessage.excludedPath(directory: location.directory, library: library, kind: .note).message
                 case DocumentWriteError.invalidPath:

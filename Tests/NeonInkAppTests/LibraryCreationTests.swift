@@ -1011,7 +1011,7 @@ final class LibraryCreationTests: XCTestCase {
         await blockedStore.saveNote(blockedDraft)
         XCTAssertEqual(
             blockedDraft.accessError,
-            "Your note is still a draft. We couldn’t check for earlier reviews under this name. Try saving again once reviews are available."
+            "Your note hasn’t been saved. We couldn’t check for earlier reviews under this name. Try saving again once reviews are available."
         )
         XCTAssertEqual(blockedDraft.buffer.text, "# Keep me")
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Keep me.md").path))
@@ -1027,7 +1027,7 @@ final class LibraryCreationTests: XCTestCase {
         try Data("corrupt".utf8).write(to: corruptState.appendingPathExtension("notes"))
         let corruptDrafts = NoteDrafts(state: corruptState)
         let preservedNotice = try XCTUnwrap(corruptDrafts.launchNotice)
-        XCTAssertEqual(preservedNotice.message, "We couldn’t reopen your drafts. We kept the original file.")
+        XCTAssertEqual(preservedNotice.message, "We couldn’t reopen your unsaved notes. We kept the original file.")
         let revealURL = try XCTUnwrap(preservedNotice.revealURL)
         XCTAssertEqual(preservedNotice.detailPath, revealURL.path)
         XCTAssertTrue(NoteDrafts.isVerifiedRegularFile(revealURL))
@@ -1042,7 +1042,7 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertEqual(blockedNotice.detailPath, blockedNotes.path)
         XCTAssertEqual(
             blockedDrafts.recoveryError,
-            "We can’t keep a copy of your drafts. Save each note or copy its text before quitting."
+            "We can’t keep a copy of your unsaved notes. Save each note or copy its text before quitting."
         )
         XCTAssertEqual(blockedDrafts.recoveryDetailPath, blockedNotes.path)
         let first = NoteDraft(NoteBuffer(id: UUID(), text: "First"))
@@ -1053,13 +1053,13 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertFalse(blockedDrafts.flush())
         XCTAssertEqual(
             blockedDrafts.recoveryError,
-            "We can’t keep a copy of your drafts. Save each note or copy its text before quitting."
+            "We can’t keep a copy of your unsaved notes. Save each note or copy its text before quitting."
         )
         await blockedDrafts.retryRecovery()
         XCTAssertTrue(fm.fileExists(atPath: blockedNotes.path))
         XCTAssertEqual(
             blockedDrafts.recoveryError,
-            "We can’t keep a copy of your drafts. Save each note or copy its text before quitting."
+            "We can’t keep a copy of your unsaved notes. Save each note or copy its text before quitting."
         )
 
         // Normal write failure and once-only cleanup warning after discard.
@@ -1077,13 +1077,13 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertFalse(writeDrafts.flush())
         XCTAssertEqual(
             writeDrafts.recoveryError,
-            "We couldn’t keep a copy of your latest edits. Save your drafts or choose Retry before quitting."
+            "We couldn’t keep a copy of your latest edits. Save your notes or choose Retry before quitting."
         )
         writeDrafts.items.removeAll()
         XCTAssertTrue(writeDrafts.flush())
         XCTAssertEqual(
             writeDrafts.launchNotice?.message,
-            "We couldn’t remove an old draft. You might see it again the next time you open Neon Ink, even if you saved or discarded it."
+            "We couldn’t remove an old recovery copy. You might see it again the next time you open Neon Ink, even if you saved or discarded it."
         )
         writeDrafts.launchNotice = nil
         writeDrafts.schedule()

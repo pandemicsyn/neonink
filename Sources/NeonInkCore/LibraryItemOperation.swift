@@ -538,7 +538,7 @@ extension EditorDraftStore {
 
     private struct DraftConflict: LocalizedError {
         let path: String
-        var errorDescription: String? { "Resolve the draft at \(path) or choose another destination." }
+        var errorDescription: String? { "Resolve unsaved changes at \(path) or choose another destination." }
     }
 }
 

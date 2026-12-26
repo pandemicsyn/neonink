@@ -199,7 +199,7 @@ final class EditorUndoLifecycleTests: XCTestCase {
         host.rootView = makePane(conflict: conflict)
         host.layoutSubtreeIfNeeded()
 
-        // Diff is the initial conflict view. It keeps the editor detached until Edit Draft.
+        // Diff is the initial conflict view. It keeps the editor detached until Edit Text.
         XCTAssertNil(findEditableSourceTextView(in: host))
         XCTAssertNotNil(normalTextView.textLayoutManager)
         XCTAssertTrue(undoManager.canUndo)

@@ -73,7 +73,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
     }
 
     static let closePromptMessage =
-        "Keep Draft leaves the file unchanged and keeps your edits in Neon Ink. Reopen the file and choose Review Draft to see them."
+        "Keep a Copy saves your edits in Neon Ink and leaves the file unchanged. Reopen the file and choose Review Changes to see them."
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard !busy, endEditing() else { return false }
@@ -98,7 +98,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         alert.informativeText = Self.closePromptMessage
         let canSave = paneState.isStandardSaveEnabled
         if canSave { alert.addButton(withTitle: "Save") }
-        alert.addButton(withTitle: "Keep Draft")
+        alert.addButton(withTitle: "Keep a Copy")
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         let response = alert.runModal()
         let saveFirst = canSave && response == .alertFirstButtonReturn
@@ -153,12 +153,12 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
 
     private var returnToReaderMessage: String {
         if session.hasActiveConflict {
-            return "Compare your draft with the saved file before returning to the reader."
+            return "Compare your changes with the saved file before returning to the reader."
         }
         if session.hasUnsavedChanges {
             return session.paneState.isStandardSaveEnabled
                 ? "Save your changes to return to the reader."
-                : "Finish editing or keep your draft before returning to the reader."
+                : "Finish editing or keep your changes before returning to the reader."
         }
         return "Switch to the reader to jump to a heading."
     }
@@ -284,7 +284,7 @@ struct MarkdownFileView: View {
                             }
                         }.fixedSize()
                     }
-                    Button(file.hasPrivateDraft ? "Review Draft" : "Edit", systemImage: "pencil") { Task { await file.edit() } }
+                    Button(file.hasPrivateDraft ? "Review Changes" : "Edit", systemImage: "pencil") { Task { await file.edit() } }
                         .disabled(document.isTruncatedExcerpt || document.fallbackReason == .invalidUTF8)
                 }.padding(.horizontal).padding(.vertical, 10)
                 Divider()

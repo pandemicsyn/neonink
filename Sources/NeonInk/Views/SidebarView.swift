@@ -170,7 +170,7 @@ struct SidebarView: View {
         for libraryName: String,
         hasActiveEdits: Bool = false
     ) -> String {
-        let base = "Removing “\(libraryName)” permanently deletes its local data in Neon Ink, including drafts, private notes, shared comments and approvals. Your files and folders stay unchanged."
+        let base = "Removing “\(libraryName)” permanently deletes its local data in Neon Ink, including unsaved changes, private notes, shared comments and approvals. Your files and folders stay unchanged."
         guard hasActiveEdits else { return base }
         return "\(base) Save or discard your edits and let any save in progress finish before removing this library."
     }

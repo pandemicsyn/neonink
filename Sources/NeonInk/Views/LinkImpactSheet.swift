@@ -153,10 +153,10 @@ enum LinkImpactPresentation {
         let selectedRows = impact.rows.filter { repairs.contains($0.id) && $0.replacement != nil }
         if selectedRows.isEmpty {
             if impact.rows.contains(where: { $0.replacement != nil }) {
-                return "No links selected. Updating links clears any approvals on the notes you change. Check your drafts too."
+                return "No links selected. Updating links clears any approvals on the notes you change. Check your unsaved changes too."
             }
             if affectedCount > 0, impact.skippedItems.isEmpty {
-                return "Check these links and any drafts. We’ll leave them as they are."
+                return "Check these links and any unsaved changes. We’ll leave them as they are."
             }
             return nil
         }
@@ -178,9 +178,9 @@ enum LinkImpactPresentation {
         }
         let unselectedAffected = max(0, affectedCount - selectedCount)
         let manualSentence = switch unselectedAffected {
-        case 0: "Check your drafts too."
-        case 1: "Check the other link and your drafts."
-        default: "Check the other \(unselectedAffected) links and your drafts."
+        case 0: "Check your unsaved changes too."
+        case 1: "Check the other link and your unsaved changes."
+        default: "Check the other \(unselectedAffected) links and your unsaved changes."
         }
         return "\(updateSentence) \(approvalSentence) \(manualSentence)"
     }

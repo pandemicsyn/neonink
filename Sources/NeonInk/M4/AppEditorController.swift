@@ -46,9 +46,9 @@ public final class AppEditorController {
             case .saveInFlight:
                 return "Could not remove “\(libraryName)” while “\(fileName)” is still saving. Wait for the save to finish, then try again."
             case .pendingClose:
-                return "Neon Ink is still saving a draft of “\(fileName)”. Wait for it to finish, then try removing “\(libraryName)” again."
+                return "Neon Ink is still saving a recovery copy of “\(fileName)”. Wait for it to finish, then try removing “\(libraryName)” again."
             case .unpersistedClosedBuffer:
-                return "Could not remove “\(libraryName)” because unsaved edits for “\(fileName)” could not be saved as a recovery draft and are only held in memory. Reopen “\(fileName)” to save or copy them first."
+                return "Could not remove “\(libraryName)” because unsaved edits for “\(fileName)” could not be saved as a recovery copy and are only held in memory. Reopen “\(fileName)” to save or copy them first."
             case .editorOperationInFlight:
                 return "Could not remove “\(libraryName)” while an editor action for “\(fileName)” is still in progress. Try again once it finishes."
             }
@@ -494,7 +494,7 @@ public final class AppEditorController {
                 }
                 if !retainingUnpersisted {
                     let closedBanner = hadUnsaved
-                        ? "Closed editor because “\(activeEditingID.relativePath)” is now excluded by library settings. Your unsaved draft was kept safely."
+                        ? "Closed editor because “\(activeEditingID.relativePath)” is now excluded by library settings. We kept your unsaved changes."
                         : "Closed editor because “\(activeEditingID.relativePath)” is now excluded by library settings."
                     closeEditorPreservingDraft(cancelReturnTask: true, onClosedBanner: closedBanner)
                 }
@@ -755,7 +755,7 @@ public final class AppEditorController {
                     controller.openingDocumentID = nil
                     controller.isEditing = false
                     store.showBanner(
-                        "Cannot edit “\(loadedDocument.id.fileName)” while unsaved edits in “\(stillBlockingID.fileName)” cannot be saved as a recovery draft: \(detail) Return to “\(stillBlockingID.fileName)” to save or copy your edits first.",
+                        "Cannot edit “\(loadedDocument.id.fileName)” while unsaved edits in “\(stillBlockingID.fileName)” cannot be saved as a recovery copy: \(detail) Return to “\(stillBlockingID.fileName)” to save or copy your edits first.",
                         kind: .warning
                     )
                     return
@@ -1116,7 +1116,7 @@ public final class AppEditorController {
             store.documentReview.comparison = ReviewBaselineSheet(
                 pair: .draft, title: disk.id.fileName, relativePath: disk.id.relativePath, format: disk.format,
                 priorText: controller.session.text, currentText: disk.sourceText,
-                priorLabel: "Draft", currentLabel: "Saved file (\(disk.contentRevision.prefix(8)))"
+                priorLabel: "Your changes", currentLabel: "Saved file (\(disk.contentRevision.prefix(8)))"
             )
         }
     }
@@ -1165,7 +1165,7 @@ public final class AppEditorController {
     private func failureDetail(for documentID: DocumentID) -> String {
         session.lastDraftPersistenceError
             ?? session.statusMessage
-            ?? "Could not save recovery draft for “\(documentID.fileName)”."
+            ?? "Could not save a recovery copy for “\(documentID.fileName)”."
     }
 
     private func restoreUnpersistedEditor(
@@ -1289,12 +1289,12 @@ public final class AppEditorController {
             if store.currentDocumentID == retainedID {
                 restoreUnpersistedEditor(for: retainedID, in: store, notifyBanner: false)
                 store.showBanner(
-                    "Kept editor open for “\(retainedID.fileName)” because its recovery draft could not be saved: \(detail)",
+                    "Kept editor open for “\(retainedID.fileName)” because its recovery copy could not be saved: \(detail)",
                     kind: .warning
                 )
             } else {
                 store.showBanner(
-                    "Could not save recovery draft for “\(retainedID.fileName)”: \(detail) Your edits are still kept in memory — return to “\(retainedID.fileName)” to recover or save them.",
+                    "Could not save a recovery copy for “\(retainedID.fileName)”: \(detail) Your edits are still kept in memory — return to “\(retainedID.fileName)” to recover or save them.",
                     kind: .warning
                 )
             }
@@ -1305,7 +1305,7 @@ public final class AppEditorController {
         let fallbackName = closingDocumentID?.fileName ?? "document"
         let detail = session.lastDraftPersistenceError
             ?? session.statusMessage
-            ?? "Could not finish draft cleanup for “\(fallbackName)”."
+            ?? "Could not finish removing the recovery copy for “\(fallbackName)”."
         store?.showBanner(detail, kind: .warning)
     }
 
@@ -1553,7 +1553,7 @@ public final class AppEditorController {
         if !succeeded {
             let detail = session.lastDraftPersistenceError
                 ?? session.statusMessage
-                ?? "Could not relocate editor drafts after rename."
+                ?? "Could not relocate recovery copies after rename."
             store.showBanner(detail, kind: .warning)
             return didRelocateActiveSession
         }
@@ -1577,7 +1577,7 @@ public final class AppEditorController {
         } catch {
             CrashReporting.record(error, operation: "editor_draft_store.reconcile")
             store.showBanner(
-                "Could not relocate editor drafts after rename: \(error.localizedDescription)",
+                "Could not relocate recovery copies after rename: \(error.localizedDescription)",
                 kind: .warning
             )
             return false

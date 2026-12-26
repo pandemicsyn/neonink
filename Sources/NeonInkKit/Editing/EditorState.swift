@@ -92,7 +92,7 @@ public struct EditorDraftRecoveryState: Equatable, Sendable {
     public var canDiscard: Bool
 
     public init(
-        summary: String = "An unsaved draft from an earlier edit was kept safely.",
+        summary: String = "You have unsaved changes from an earlier edit.",
         draftSavedAt: Date? = nil,
         canRecover: Bool = true,
         canDiscard: Bool = true
@@ -115,7 +115,7 @@ public struct EditorConflictState: Equatable, Sendable {
         diskText: String,
         diskRevisionLabel: String? = nil,
         diskModifiedAt: Date? = nil,
-        reason: String = "The saved file changed while you were editing. Compare it with your draft before saving."
+        reason: String = "The saved file changed while you were editing. Compare it with your changes before saving."
     ) {
         self.diskText = EditorSourceNormalizer.normalizeToLF(diskText)
         self.diskRevisionLabel = diskRevisionLabel

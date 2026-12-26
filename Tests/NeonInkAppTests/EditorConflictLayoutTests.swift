@@ -78,7 +78,7 @@ final class EditorConflictLayoutTests: XCTestCase {
         XCTAssertTrue(layout.showsPaneLineMetrics)
         XCTAssertFalse(layout.usesCompactCursorMetric)
         XCTAssertFalse(layout.usesIconOnlyPaneCopyButtons)
-        XCTAssertEqual(layout.draftCopyButtonTitle, "Copy Draft")
+        XCTAssertEqual(layout.draftCopyButtonTitle, "Copy My Text")
         XCTAssertEqual(layout.diskCopyButtonTitle, "Copy Saved Text")
         XCTAssertEqual(layout.diffCardCopyButtonTitle, "Copy Saved Text")
         XCTAssertFalse(layout.stacksIncompleteDiffBanner)
@@ -99,7 +99,7 @@ final class EditorConflictLayoutTests: XCTestCase {
     }
 
     func testDisplayModePreservesFullTitles() {
-        XCTAssertEqual(EditorConflictDisplayMode.sideBySideMerge.title, "Edit Draft")
+        XCTAssertEqual(EditorConflictDisplayMode.sideBySideMerge.title, "Edit Text")
         XCTAssertEqual(EditorConflictDisplayMode.sideBySideDiff.title, "Diff")
     }
 
@@ -215,7 +215,7 @@ final class EditorConflictLayoutTests: XCTestCase {
         let defaultConflict = EditorConflictState(diskText: "Updated")
         XCTAssertEqual(
             defaultConflict.reason,
-            "The saved file changed while you were editing. Compare it with your draft before saving."
+            "The saved file changed while you were editing. Compare it with your changes before saving."
         )
     }
 }

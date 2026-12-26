@@ -138,7 +138,7 @@ struct LibrarySharingSettingsView: View {
                     Divider()
                     VStack(alignment: .leading, spacing: 5) {
                         Label("Always private", systemImage: "lock").font(.headline)
-                        Text("Private notes, highlights, drafts and approvals stay on this Mac. Only you can approve revisions or resolve threads. These permissions apply only to Neon Ink. Other tools may still have access to your files.")
+                        Text("Private notes, highlights, unsaved changes and approvals stay on this Mac. Only you can approve revisions or resolve threads. These permissions apply only to Neon Ink. Other tools may still have access to your files.")
                             .fixedSize(horizontal: false, vertical: true)
                             .foregroundStyle(.secondary)
                     }

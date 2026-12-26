@@ -65,7 +65,7 @@ public struct EditorConflictDiffSnapshot: Equatable, Sendable {
     }
 }
 
-/// Deterministic helpers for comparing and merging "Your draft" with "On disk" in `EditorConflictView`.
+/// Deterministic helpers for comparing and merging "Your changes" with "On disk" in `EditorConflictView`.
 public enum EditorConflictMerger {
     /// Evaluates authoritative `DocumentDiffResult` flags, summary totals, and hunk bounds in O(hunks)
     /// without rescanning full document text.

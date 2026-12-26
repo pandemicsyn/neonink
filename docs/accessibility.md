@@ -28,11 +28,11 @@ Opening Research sends nothing. Check the search text before pressing **⌘Retur
 
 ## Organize files
 
-Press **⌘N** to create a Markdown file in the selected folder. The title is selected. Type a name and press Return to write in Live Preview, or press Escape to keep the current name. Use **⌥⌘U** to switch between Live and Source. Both save automatically. Press **⌘S** to save immediately. Use **⌘[** to go back. To finish a private note from an earlier version, choose **Resume Draft**.
+Press **⌘N** to create a Markdown file in the selected folder. The title is selected. Type a name and press Return to write in Live Preview, or press Escape to keep the current name. Use **⌥⌘U** to switch between Live and Source. Both save automatically. Press **⌘S** to save immediately. Use **⌘[** to go back. To finish a private note from an earlier version, choose **Resume Note**.
 
 For a new folder, press **⇧⌘N**, type the name in the sidebar and press Return to create it or Escape to cancel.
 
-The outlined row is the keyboard target. After creating, renaming or moving a selected folder, you can use its file commands immediately. Creating a folder while writing a private draft returns focus to the editor. The filled row marked **Open** identifies the document in the reader. With the reader empty, check the path and press Return from the filter or list to open the highlighted document. After following a link or going Back, focus a row again to use file shortcuts. From an empty document filter, press **↑** or **↓** to move focus into the list. To paste, choose a destination within the same library. Copy and Paste still act on text in the editor.
+The outlined row is the keyboard target. After creating, renaming or moving a selected folder, you can use its file commands immediately. Creating a folder while writing an unsaved note returns focus to the editor. The filled row marked **Open** identifies the document in the reader. With the reader empty, check the path and press Return from the filter or list to open the highlighted document. After following a link or going Back, focus a row again to use file shortcuts. From an empty document filter, press **↑** or **↓** to move focus into the list. To paste, choose a destination within the same library. Copy and Paste still act on text in the editor.
 
 | To do this | Press |
 | --- | --- |
@@ -62,7 +62,7 @@ Use **Undo Move to Trash** on the receipt, or press **⌘Z** while its parent ro
 | Previous or next change in a comparison | ⌥⌘[ or ⌥⌘] |
 | Save a private highlight | ⇧⌘H |
 | Start a private note on the selection | ⌥⌘N |
-| Submit the focused review draft | ⇧⌘Return |
+| Submit the current note or comment | ⇧⌘Return |
 | Compare changes since last read, when available | ⇧⌘D |
 | Enter or exit Focus | ⇧⌘F |
 
@@ -76,7 +76,7 @@ In Inbox and Recently Changed, use **↑** and **↓** to select a row and **Ret
 
 **Mark Reviewed** keeps the current document open. Use **Undo** in the reader to return it to the queue, or open the named next request. If you mark an unopened submission reviewed from its context menu or VoiceOver actions, **Undo** appears at the bottom of the Inbox. VoiceOver names the reviewed file. If Return would open another request, VoiceOver names it too. Tab to **Undo** and press Space to restore the submission. It stays unread, and keyboard focus returns to the Inbox list.
 
-To annotate Markdown, choose **Read**. In the reader or an HTML preview, select text and press **⌥⌘N**. Check the quoted passage before submitting. A private note stays on this Mac. Choose **Comment** to draft a shared discussion. Escape dismisses an open confirmation or collapses a typed note or comment. **Resume** restores the draft, audience and quote. Choose **Keep Original Quote** or **Use New Selection** to resolve a changed selection. Reading a document, reviewing an Inbox entry, resolving a comment and approving a revision are separate actions.
+To annotate Markdown, choose **Read**. In the reader or an HTML preview, select text and press **⌥⌘N**. Check the quoted passage before submitting. A private note stays on this Mac. Choose **Comment** to start a shared discussion. Escape dismisses an open confirmation or collapses a typed note or comment. **Resume** restores your text, audience and quote. Choose **Keep Original Quote** or **Use New Selection** to resolve a changed selection. Reading a document, reviewing an Inbox entry, resolving a comment and approving a revision are separate actions.
 
 ## Check a release build
 
@@ -85,7 +85,7 @@ Open **Field Notes** from the [installation guide](install.md#open-a-folder). Yo
 ### Keyboard and VoiceOver
 
 1. With macOS Keyboard navigation enabled, open **Iceland → Shoot-Plan.md**. Use Tab and Shift-Tab to move in both directions. Check that the focused control stays visible and has a descriptive name. Press **⇧⌘L** and move to another document with the arrow keys. Verify that VoiceOver identifies just the highlighted row as selected and still identifies the open document. Press Return to open the highlighted row, then return to the plan.
-2. Choose **Read**. With VoiceOver, read the passage under **Scout the shore**. Check the document name and distinguish the reader, source view and Markdown editor. In Review, use the shared question from your first review or share one now. Select another sentence, start a private note and confirm the quote and audience. Type a draft. On the shared thread, try an empty reply and an unsent reply. Press Escape in each and check that the private draft stays intact.
+2. Choose **Read**. With VoiceOver, read the passage under **Scout the shore**. Check the document name and distinguish the reader, source view and Markdown editor. In Review, use the shared question from your first review or share one now. Select another sentence, start a private note and confirm the quote and audience. Enter some text. On the shared thread, try an empty reply and an unsent reply. Press Escape in each and check that the private note stays intact.
 3. Under **Choose an exposure**, find the diagram’s Source, Copy and Zoom controls. Check the Actions menu on the reader. Open Zoom, then try **+**, **−**, **0** for Fit, **1** for actual size and the arrow keys to pan. Switch to Source and copy selected text. Switch back and check that the canvas regains focus. Check other image attachments independently.
 4. Open **Night-Watch.html**. Check the preview name and script setting, then navigate into the page’s headings and time controls. With JavaScript off in Settings, verify that the midnight view remains readable. Restore the previous preference.
 5. Open **Lagoon.stl** from the shooting plan. Check the thumbnail and interactive view. Listen for the loading status, then check that the arrow keys and VoiceOver rotation actions change the reported yaw and pitch. Zoom in, press **0** and verify the original orientation and 100% zoom return.
@@ -99,4 +99,4 @@ Open **Field Notes** from the [installation guide](install.md#open-a-folder). Yo
 - Resize the diagram window to 480 × 340. Check zoom and source controls, full-screen entry and exit, then trackpad scrolling and panning.
 - On a high-refresh display, record the **active** refresh rate and logical resolution. Scroll normally and quickly, then jump into unseen paragraphs in a long document. Watch for delayed text, diagrams and highlights. If another display is available, move the window between scales and check sharpness.
 
-Automated tests exercise AppKit accessibility attributes, focus transitions, draft handling and hosted layouts. Record actual VoiceOver speech, keyboard traversal and perceived motion separately before signing off on release accessibility.
+Automated tests exercise AppKit accessibility attributes, focus transitions, recovery of unsaved changes and hosted layouts. Record actual VoiceOver speech, keyboard traversal and perceived motion separately before signing off on release accessibility.

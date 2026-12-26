@@ -211,11 +211,11 @@ public struct EditorPane: View {
             pendingCommand = nil
         }
         .confirmationDialog(
-            "Recover saved draft?",
+            "Restore unsaved changes?",
             isPresented: $isRecoverDraftConfirmationPresented,
             titleVisibility: .visible
         ) {
-            Button("Recover Draft") {
+            Button("Restore Changes") {
                 actions.onRecoverDraft?()
             }
             Button("Cancel", role: .cancel) {}
@@ -223,16 +223,16 @@ public struct EditorPane: View {
             Text("This replaces the text in the editor. Your file stays unchanged until you make another edit or choose Save.")
         }
         .confirmationDialog(
-            "Discard saved draft?",
+            "Discard unsaved changes?",
             isPresented: $isDiscardDraftConfirmationPresented,
             titleVisibility: .visible
         ) {
-            Button("Discard Draft", role: .destructive) {
+            Button("Discard Changes", role: .destructive) {
                 actions.onDiscardDraft?()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The saved draft will be permanently removed. Your file on disk will stay unchanged.")
+            Text("Your unsaved changes will be permanently deleted. Your file on disk will stay unchanged.")
         }
     }
 
@@ -599,7 +599,7 @@ extension EditorPane {
                         Button(role: .destructive) {
                             isDiscardDraftConfirmationPresented = true
                         } label: {
-                            Text("Discard Draft…")
+                            Text("Discard Changes…")
                                 .font(.system(size: 11.5, weight: .medium))
                                 .lineLimit(1)
                         }
@@ -608,14 +608,14 @@ extension EditorPane {
                         .tint(.red)
                         .fixedSize()
                         .accessibilityIdentifier("editor.recovery.discardButton")
-                        .accessibilityHint("Asks for confirmation before permanently discarding the saved draft")
+                        .accessibilityHint("Asks for confirmation before permanently discarding your unsaved changes")
                     }
 
                     if showsRecover {
                         Button {
                             isRecoverDraftConfirmationPresented = true
                         } label: {
-                            Text("Recover Draft…")
+                            Text("Restore Changes…")
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .lineLimit(1)
                         }
@@ -624,7 +624,7 @@ extension EditorPane {
                         .tint(colors.accent.swiftUIColor)
                         .fixedSize()
                         .accessibilityIdentifier("editor.recovery.recoverButton")
-                        .accessibilityHint("Asks for confirmation before loading the saved draft into the editor")
+                        .accessibilityHint("Asks for confirmation before loading your unsaved changes into the editor")
                     }
                 }
             }
@@ -641,7 +641,7 @@ extension EditorPane {
         if let savedAt = recovery.draftSavedAt {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
-                    Text("Recoverable draft available")
+                    Text("Unsaved changes")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(colors.text.swiftUIColor)
                         .lineLimit(1)
@@ -659,7 +659,7 @@ extension EditorPane {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Recoverable draft available")
+                    Text("Unsaved changes")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(colors.text.swiftUIColor)
                         .fixedSize(horizontal: false, vertical: true)
@@ -671,7 +671,7 @@ extension EditorPane {
                 }
             }
         } else {
-            Text("Recoverable draft available")
+            Text("Unsaved changes")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(colors.text.swiftUIColor)
                 .fixedSize(horizontal: false, vertical: true)

@@ -140,7 +140,7 @@ extension EditorDraftStore {
         recoverPendingCycleJournals(inDirectoryFD: dirFD, sweepStaleTemps: true)
         guard hasCompletedStartupRecovery else {
             throw EditorDraftStoreError.persistenceFailed(
-                operation: "recover editor drafts", underlyingDescription: "Draft storage could not be verified."
+                operation: "recover editor drafts", underlyingDescription: "Recovery storage could not be verified."
             )
         }
     }

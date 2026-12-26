@@ -195,8 +195,8 @@ final class MarkdownWindows {
 
     static func quitNotice(canSave: Bool) -> String {
         canSave
-            ? "Save your changes, or close this window and choose Keep Draft before quitting."
-            : "Close this window and choose Keep Draft before quitting."
+            ? "Save your changes, or close this window and choose Keep a Copy before quitting."
+            : "Close this window and choose Keep a Copy before quitting."
     }
 
     func canQuit() -> Bool {

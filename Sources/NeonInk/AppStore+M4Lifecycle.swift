@@ -339,7 +339,7 @@ extension AppStore {
             succeeded = false
             CrashReporting.record(error, operation: "editor_draft_store.remove_library")
             showBanner(
-                "Could not clear editor drafts for removed library: \(error.localizedDescription)",
+                "Could not clear recovery copies for removed library: \(error.localizedDescription)",
                 kind: .warning
             )
         }

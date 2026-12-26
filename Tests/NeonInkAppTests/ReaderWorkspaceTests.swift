@@ -111,10 +111,12 @@ final class ReaderWorkspaceTests: XCTestCase {
 
         XCTAssertTrue(readerWithSelectionAndClosedReview.canStartEditing)
         XCTAssertTrue(readerWithSelectionAndClosedReview.showsRecoverableDraftCue)
+        XCTAssertEqual(ReaderWorkspaceCopy.recoverableDraftTitle, "You have unsaved changes")
+        XCTAssertEqual(ReaderWorkspaceCopy.recoverableDraftActionTitle, "Review Changes")
         XCTAssertTrue(readerWithSelectionAndClosedReview.showsPassageCaptureBar)
         XCTAssertTrue(
             ReaderWorkspaceCopy.documentModeHelp(capabilities: readerWithSelectionAndClosedReview)
-                .contains("Unsaved draft available")
+                .contains("You have unsaved changes")
         )
 
         let readerWithVisibleReviewAndSyncedSelection = ReaderWorkspaceCapabilities(

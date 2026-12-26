@@ -107,7 +107,7 @@ public struct ReviewInspectorView: View {
                     Label("Saved version · \(document.version.currentRevision.displayLabel)", systemImage: "doc")
                         .font(.callout)
                     Button("Preview Saved Version", action: previewSaved)
-                        .help("Return to the saved version before making a review decision. Your draft is preserved.")
+                        .help("Return to the saved version before making a review decision. Your changes are preserved.")
                 }
             } else { Text("Review").font(.headline) }
         }
@@ -257,7 +257,7 @@ public struct ReviewInspectorView: View {
 
         if !bucket.composer.isExpanded, bucket.discardedComposer != nil, !bucket.composer.hasUnsentText {
             HStack {
-                Text("Draft discarded")
+                Text("Changes discarded")
                 Spacer()
                 Button("Undo Discard") {
                     draftStore.undoDiscard(for: document.documentID)
@@ -287,7 +287,7 @@ public struct ReviewInspectorView: View {
             }
         } else if bucket.composer.hasUnsentText {
             VStack(alignment: .leading, spacing: 6) {
-                Label(bucket.composer.audience == .privateNote ? "Private draft" : "Comment draft",
+                Label(bucket.composer.audience == .privateNote ? "Unsaved private note" : "Unsent comment",
                       systemImage: bucket.composer.audience == .privateNote ? "lock" : "person.2")
                     .font(.callout.weight(.medium))
                 Text(bucket.composer.capturedQuote ?? "").lineLimit(1).font(.caption)
@@ -297,7 +297,7 @@ public struct ReviewInspectorView: View {
                         activeEditor = .composer
                     }
                     Spacer()
-                    Button("Discard Draft", role: .destructive) { draftStore.discardComposer(for: document.documentID) }
+                    Button("Discard", role: .destructive) { draftStore.discardComposer(for: document.documentID) }
                 }.controlSize(.small)
             }.padding(12)
         } else if let selection = activeSelection {
@@ -422,8 +422,8 @@ public struct ReviewInspectorView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isInFlight)
-                .help("Collapse draft")
-                .accessibilityLabel("Collapse draft")
+                .help("Collapse editor")
+                .accessibilityLabel("Collapse editor")
             }
 
             // Explicit Audience Clarity Caption
@@ -484,7 +484,7 @@ public struct ReviewInspectorView: View {
                     .foregroundStyle(colors.text.swiftUIColor)
                 HStack {
                     if draft.hasUnsentText {
-                        Button("Discard Draft", role: .destructive) {
+                        Button("Discard", role: .destructive) {
                             draftStore.discardComposer(for: document.documentID)
                             activeEditor = nil
                             if let failure { onAction(.dismissError(failureID: failure.id)) }
@@ -509,18 +509,18 @@ public struct ReviewInspectorView: View {
     private func reviewConversion(_ draft: ReviewComposerDraft, for document: ReviewDocumentContext) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Label("Review before sharing", systemImage: "lock.open").font(.headline)
-            Text("Agents with access to this library can read saved comments. Changing who can see this draft won’t send it.")
+            Text("Agents with access to this library can read saved comments. Changing visibility won’t share anything until you save.")
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Quoted passage").font(.caption.weight(.semibold))
                     if let anchor = draft.anchor {
                         Text(anchor.quote)
                     } else {
-                        Text("The full passage is unavailable. Keep this draft private and select the passage again.")
+                        Text("The full passage is unavailable. Keep this private and select the passage again.")
                             .foregroundStyle(.secondary)
                     }
                     Divider()
-                    Text("Private draft").font(.caption.weight(.semibold))
+                    Text("Unsaved private note").font(.caption.weight(.semibold))
                     Text(draft.body)
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
             }.frame(maxHeight: 240)
@@ -551,7 +551,7 @@ public struct ReviewInspectorView: View {
                     excerpt("New selection", text: selection.quote, attached: false)
                 }
                 if !canKeep {
-                    Text("Select the passage again to attach this draft.").font(.caption).foregroundStyle(palette.warning)
+                    Text("Select the passage again to attach your text.").font(.caption).foregroundStyle(palette.warning)
                 }
                 if !draft.keepOriginal || !canKeep {
                     Button("Keep Original Quote") { draftStore.keepOriginalQuote(in: state) }.disabled(!canKeep)
