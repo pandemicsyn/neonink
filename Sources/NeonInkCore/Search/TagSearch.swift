@@ -54,19 +54,6 @@ extension MarkdownMetadata {
 
 extension SearchIndex {
     static func prepareMetadata(_ db: SearchDatabase) throws {
-        var hasMetadata = false
-        try db.run("PRAGMA table_info(documents)") { row in
-            if SearchDatabase.text(row, 1) == "metadata_ready" { hasMetadata = true }
-        }
-        if !hasMetadata {
-            try db.run("ALTER TABLE documents ADD COLUMN metadata_ready INTEGER NOT NULL DEFAULT 0")
-        } else {
-            var tables: Int64 = 0
-            try db.run("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('document_tags', 'document_aliases')") {
-                tables = SearchDatabase.int64($0, 0)
-            }
-            if tables != 2 { try db.run("UPDATE documents SET metadata_ready = 0") }
-        }
         try db.run("""
         CREATE TABLE IF NOT EXISTS document_tags (
             source INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -133,7 +120,7 @@ extension SearchIndex {
             var current: DocumentID?
             try database.run("""
             SELECT d.id, d.path, t.tag FROM documents d JOIN document_tags t ON t.source = d.id
-            WHERE d.library = ? AND d.metadata_ready = 1 ORDER BY d.path
+            WHERE d.library = ? ORDER BY d.path
             """, [library.id.uuidString]) { row in
                 let id = SearchDatabase.int64(row, 0)
                 if id != lastRow {
@@ -201,7 +188,6 @@ extension SearchIndex {
             bindings.append(.text(phrase))
             order = "bm25(content_fts, 8, 4, 1), " + order
         }
-        if count > 0 || query.untagged { clauses.append("d.metadata_ready = 1") }
         if query.untagged {
             clauses.append("NOT EXISTS (SELECT 1 FROM document_tags t WHERE t.source = d.id)")
         }

@@ -2,7 +2,6 @@ import AppKit
 import MarkdownKit
 @testable import NeonInkCore
 @testable import NeonInkRendering
-import SQLite3
 import XCTest
 
 @MainActor
@@ -229,80 +228,6 @@ final class WikiTests: XCTestCase {
         let paragraph = try XCTUnwrap(markup.paragraph(line, range: NSRange(location: 0, length: storage.length), storage: storage, reveal: false))
         XCTAssertEqual(paragraph.attributedString.length, storage.length)
         XCTAssertEqual(storage.string, line)
-    }
-
-    func testUpgradeRefreshesRejectedMetadataWithoutOutgoingLinks() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-        let url = root.appendingPathComponent(".search.sqlite")
-        let original = try SearchIndex(databaseURL: url)
-        let files = [
-            "Lab.md": "---\ntitle: R&D * Lab\naliases: [Workshop]\ntags: [science]\n---\n# Lab",
-            "Field.md": "---\ntitle: R&D * Field\ntags: [outside]\n...\n# Field",
-            "Plain.md": "Read about aliases and tags.",
-            "Other.md": "R&D * Lab"
-        ]
-        // The tags-only parser rejected the entire header. Cache its actual
-        // Markdown projection (including Setext headings), not raw YAML.
-        for (name, text) in files {
-            try text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
-            let old = MarkdownRecordExtractor.extract(source: text, fallbackTitle: name) { _ in }
-            try await original.upsert(SearchRecord(libraryID: library.id, relativePath: name, revision: DocumentRevisionHasher.sha256Hex(data: Data(text.utf8)), title: old.title, headings: old.headings, body: old.body, outboundLinks: []))
-        }
-        let prior = try await original.syncLibrary(library)
-        XCTAssertEqual(prior.unchangedCount, files.count)
-        let priorAliases = try await original.aliases(in: library.id)
-        let priorTags = try await original.tagCounts(in: [library])
-        XCTAssertTrue(priorAliases.isEmpty)
-        XCTAssertTrue(priorTags.isEmpty)
-        var db: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
-        defer { sqlite3_close(db) }
-        XCTAssertEqual(sqlite3_exec(db, "PRAGMA user_version = 1", nil, nil, nil), SQLITE_OK)
-
-        let upgraded = try SearchIndex(databaseURL: url)
-        let pending = try await upgraded.needsExtraction(in: library.id)
-        XCTAssertEqual(pending, ["Lab.md", "Field.md"])
-        let sync = try await upgraded.syncLibrary(library)
-        XCTAssertEqual(sync.indexedCount, 2)
-        XCTAssertEqual(sync.unchangedCount, 2)
-        let aliases = try await upgraded.aliases(in: library.id)
-        let tags = try await upgraded.tagCounts(in: [library])
-        XCTAssertEqual(aliases, ["Lab.md": ["Workshop"]])
-        XCTAssertEqual(tags, ["science": 1, "outside": 1])
-        let reopened = try SearchIndex(databaseURL: url)
-        let stable = try await reopened.syncLibrary(library)
-        XCTAssertEqual(stable.indexedCount, 0)
-        XCTAssertEqual(stable.unchangedCount, files.count)
-        for (name, text) in files {
-            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(name)), Data(text.utf8))
-        }
-    }
-
-    func testUpgradeBackfillsUnchangedNotes() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-        let url = root.appendingPathComponent(".search.sqlite")
-        let original = try SearchIndex(databaseURL: url)
-        for (name, text) in ["Map.md": "# Map", "Source.md": "---\r\ntags: [travel]\r\n---\r\nSee [[Map]]"] {
-            try text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
-            try await original.upsert(SearchRecord(libraryID: library.id, relativePath: name, revision: DocumentRevisionHasher.sha256Hex(data: Data(text.utf8)), title: name, headings: [], body: text, outboundLinks: []))
-        }
-        var db: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
-        defer { sqlite3_close(db) }
-        XCTAssertEqual(sqlite3_exec(db, "PRAGMA user_version = 1", nil, nil, nil), SQLITE_OK)
-        let upgraded = try SearchIndex(databaseURL: url)
-        let sync = try await upgraded.syncLibrary(library)
-        XCTAssertEqual(sync.indexedCount, 1)
-        let matches = try await upgraded.backlinks(libraryID: library.id, relativePath: "Map.md", allowedLibraryIDs: [library.id])
-        XCTAssertEqual(matches.map(\.relativePath), ["Source.md"])
-        let stable = try await upgraded.syncLibrary(library)
-        XCTAssertEqual(stable.unchangedCount, 2)
     }
 
     func testReaderAndBacklinks() async throws {

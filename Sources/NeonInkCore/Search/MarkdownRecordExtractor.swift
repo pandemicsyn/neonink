@@ -85,11 +85,10 @@ enum MarkdownRecordExtractor {
             if let header = node as? HeaderNode {
                 let rawHeading = collectInlineText(header)
                 let heading = WhitespaceNormalizer.inline(rawHeading)
-                if !heading.isEmpty {
-                    headings.append(heading)
-                    if header.level == 1, firstH1 == nil {
-                        firstH1 = heading
-                    }
+                // Empty headings reserve a slug without adding synthetic words to full-text search.
+                headings.append(heading)
+                if !heading.isEmpty, header.level == 1, firstH1 == nil {
+                    firstH1 = heading
                 }
                 return
             }
@@ -221,13 +220,11 @@ enum MarkdownRecordExtractor {
                         let headingText = WhitespaceNormalizer.inline(
                             String(afterHashes).trimmingCharacters(in: CharacterSet(charactersIn: " \t#"))
                         )
-                        if !headingText.isEmpty {
-                            headings.append(headingText)
-                            if hashes.count == 1, firstH1 == nil {
-                                firstH1 = headingText
-                            }
-                            continue
+                        headings.append(headingText)
+                        if !headingText.isEmpty, hashes.count == 1, firstH1 == nil {
+                            firstH1 = headingText
                         }
+                        continue
                     }
                 }
             }

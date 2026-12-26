@@ -7,6 +7,7 @@ import Observation
         case anchor(ReadingAnchor)
         case characterOffset(Int)
         case headingSlug(String)
+        case headingID(String)
         case diagram(String)
         case range(NSRange)
     }

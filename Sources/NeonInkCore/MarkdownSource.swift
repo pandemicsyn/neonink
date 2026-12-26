@@ -7,13 +7,20 @@ enum MarkdownSource {
     }
 
     struct HeadingSlugs {
-        private var counts: [String: Int] = [:]
+        /// Each key is already in use, including generated suffixes.
+        private var nextSuffix: [String: Int] = [:]
 
         mutating func next(for title: String) -> String {
             let base = OutlineHeading.makeSlug(from: title.isEmpty ? "Untitled Heading" : title)
-            let count = counts[base, default: 0]
-            counts[base] = count + 1
-            return count == 0 ? base : "\(base)-\(count)"
+            guard var suffix = nextSuffix[base] else {
+                nextSuffix[base] = 1
+                return base
+            }
+            while nextSuffix["\(base)-\(suffix)"] != nil { suffix += 1 }
+            nextSuffix[base] = suffix + 1
+            let slug = "\(base)-\(suffix)"
+            nextSuffix[slug] = 1
+            return slug
         }
     }
 }

@@ -140,7 +140,7 @@ final class MarkdownWindowTests: XCTestCase {
         file.notice = nil
         let revisionBeforeJump = file.revision
         file.jump("route")
-        XCTAssertEqual(file.destination, .headingSlug("route"))
+        XCTAssertEqual(file.destination, .headingID(try XCTUnwrap(file.document.outline.last).id))
         XCTAssertEqual(file.revision, revisionBeforeJump + 1)
         await file.edit()
         file.session.updateText(file.session.text + "Unsaved")
@@ -240,6 +240,24 @@ final class MarkdownWindowTests: XCTestCase {
         XCTAssertThrowsError(try target.load())
     }
 
+    func testHeadingJumpSurvivesInsertingAnEarlierHeading() async throws {
+        let url = try fixture()
+        let state = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Profile/state.json")
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let owner = MarkdownWindows()
+        let target = try MarkdownTarget.resolve(url, libraries: [])
+        let window = try MarkdownWindow(target: target, document: target.load(), store: store, owner: owner)
+        window.jump("route")
+        XCTAssertEqual(window.destination, .headingID("1-route"))
+        await window.edit()
+        window.session.updateText("# Preface\n\n" + window.session.text)
+        guard case .saved = await window.session.save() else { return XCTFail("Save failed") }
+        await window.read()
+        XCTAssertFalse(window.session.isOpen)
+        XCTAssertEqual(window.destination, .headingID("2-route"))
+    }
+
     func testLooseReadSaveConflictAndRecovery() async throws {
         let url = try fixture()
         let sibling = url.deletingLastPathComponent().appendingPathComponent("Private.md")
@@ -251,7 +269,7 @@ final class MarkdownWindowTests: XCTestCase {
         let target = try MarkdownTarget.resolve(url, libraries: [])
         let window = try MarkdownWindow(target: target, document: target.load(), store: store, owner: owner)
         window.follow(.init(title: "Route"))
-        XCTAssertEqual(window.destination, .headingSlug("route"))
+        XCTAssertEqual(window.destination, .headingID(try XCTUnwrap(window.document.outline.last).id))
         window.follow(.init(title: "Unknown"))
         XCTAssertNotNil(window.notice)
         window.notice = nil

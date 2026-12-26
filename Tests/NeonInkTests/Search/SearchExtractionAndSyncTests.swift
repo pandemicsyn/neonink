@@ -67,7 +67,7 @@ struct SearchExtractionAndSyncTests {
         }
     }
 
-    @Test func `backlink excerpts follow real links and upgrade old rows`() async throws {
+    @Test func `backlink excerpts follow real links and survive a cache rebuild`() async throws {
         try await withTempWorkspace { workspace in
             let folder = workspace.appendingPathComponent("Field Notes")
             let library = LibraryRecord(displayName: "Field Notes", rootPath: folder.path)
@@ -105,58 +105,54 @@ struct SearchExtractionAndSyncTests {
             #expect(snippets[1].unicodeScalars.count <= 86)
             #expect(snippets[2] == "Check blue hour & the tide.")
             #expect(BacklinksPresentation.filter(rows, query: "tripod").count == 1)
-            // Simulate a pre-excerpt schema without invalidating unrelated FTS data.
-            var connection: OpaquePointer?
-            try #require(sqlite3_open(database.path, &connection) == SQLITE_OK)
-            defer { sqlite3_close(connection) }
-            try #require(sqlite3_exec(connection, "ALTER TABLE link_candidates DROP COLUMN resolved", nil, nil, nil) == SQLITE_OK)
-            try #require(sqlite3_exec(connection, "ALTER TABLE link_candidates DROP COLUMN excerpts", nil, nil, nil) == SQLITE_OK)
-            try #require(sqlite3_exec(connection, "ALTER TABLE documents DROP COLUMN excerpt_source_revision", nil, nil, nil) == SQLITE_OK)
+            try SearchDatabase(url: database).run("PRAGMA user_version = 3")
             let reopened = try SearchIndex(databaseURL: database)
-            let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
-            let refreshed = try await reopened.syncLibrary(library, snapshot: snapshot)
-            #expect(refreshed.indexedCount == 2)
-            #expect(refreshed.unchangedCount == 1)
-            let upgraded = try await references(reopened)
-            #expect(upgraded == rows)
+            #expect(reopened.didRecoverFromCorruption)
+            _ = try await reopened.rebuild(libraries: [library])
+            #expect(try await references(reopened) == rows)
             let stable = try await reopened.syncLibrary(library)
             #expect(stable.unchangedCount == 3)
         }
     }
 
-    @Test func `upgrading cached HTML excerpts refreshes only referring reports once`() async throws {
+    @Test func `empty headings reserve outline slugs in search results`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            try writeUTF8("# Untitled Heading\n#\n# Untitled Heading 1", to: "Plan.md", in: root)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            _ = try await index.syncLibrary(library)
+            let hits = try await index.searchWithSnippets("1", allowedLibraryIDs: [library.id])
+            #expect(hits.first?.matchedHeadingSlug == "untitled-heading-1-1")
+        }
+    }
+
+    @Test func `numbered heading search and upgraded backlinks agree after reopening`() async throws {
         try await withTempWorkspace { workspace in
             let root = workspace.appendingPathComponent("Notes")
             let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
             let database = workspace.appendingPathComponent("search.sqlite")
             try writeUTF8("# Lagoon", to: "Lagoon.md", in: root)
-            try writeUTF8("[Timing](Lagoon.md)", to: "Notes.md", in: root)
-            try writeUTF8("<p>No links</p>", to: "Summary.html", in: root)
-            try writeUTF8(#"<h1>See <a href="Lagoon.md">dawn</a></h1>"#, to: "Timing.HTM", in: root)
+            try writeUTF8("# Foo\n# Foo\n# Foo-1\n[Water](Lagoon.md)", to: "Plan.md", in: root)
+            try writeUTF8("# Foo\n# Foo-1\n# Foo\n[Water](Lagoon.md)", to: "Route.md", in: root)
             let original = try SearchIndex(databaseURL: database)
             _ = try await original.syncLibrary(library)
-
-            // Earlier source builds cached incorrect excerpts at the same file revision.
-            var connection: OpaquePointer?
-            try #require(sqlite3_open(database.path, &connection) == SQLITE_OK)
-            defer { sqlite3_close(connection) }
-            let stale = """
-            PRAGMA user_version = 0;
-            UPDATE link_candidates SET excerpts = '[]' WHERE source IN (SELECT id FROM documents WHERE path = 'Timing.HTM');
-            """
-            try #require(sqlite3_exec(connection, stale, nil, nil, nil) == SQLITE_OK)
+            try SearchDatabase(url: database).run("PRAGMA user_version = 4")
             let upgraded = try SearchIndex(databaseURL: database)
-            let refreshed = try await upgraded.syncLibrary(library)
-            #expect(refreshed.indexedCount == 1)
-            #expect(refreshed.unchangedCount == 3)
-            let sources = try await upgraded.backlinks(libraryID: library.id, relativePath: "Lagoon.md", in: [library])
+            #expect(upgraded.didRecoverFromCorruption)
+            let refreshed = try await upgraded.rebuild(libraries: [library])
+            #expect(refreshed.totalIndexedDocuments == 3)
+            let reopened = try SearchIndex(databaseURL: database)
+            let stable = try await reopened.syncLibrary(library)
+            #expect(stable.unchangedCount == 3)
+            let hits = try await reopened.searchWithSnippets("1", allowedLibraryIDs: [library.id])
+            #expect(hits.first { $0.result.relativePath == "Plan.md" }?.matchedHeadingSlug == "foo-1-1")
+            #expect(hits.first { $0.result.relativePath == "Route.md" }?.matchedHeadingSlug == "foo-1")
+            let sources = try await reopened.backlinks(libraryID: library.id, relativePath: "Lagoon.md", in: [library])
             let rows = SearchPresentationAdapter.makeBacklinkRowItems(
                 from: sources, libraryNamesByID: [:], targetLibraryID: library.id
             )
-            #expect(rows.compactMap(\.contextSnippet) == ["Timing", "See dawn"])
-            let reopened = try SearchIndex(databaseURL: database)
-            let stable = try await reopened.syncLibrary(library)
-            #expect(stable.unchangedCount == 4)
+            #expect(rows.map(\.sourceHeadingSlug) == ["foo-1-1", "foo-2"])
         }
     }
 

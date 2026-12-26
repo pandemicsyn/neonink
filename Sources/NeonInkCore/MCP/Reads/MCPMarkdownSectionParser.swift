@@ -712,7 +712,7 @@ package enum MCPMarkdownSectionParser {
         sections.reserveCapacity(rawHeadings.count)
 
         var stack: [(level: Int, title: String, sectionID: String)] = []
-        var slugCounts: [String: Int] = [:]
+        var slugs = MarkdownSource.HeadingSlugs()
         var pathCounts: [[String]: Int] = [:]
 
         for index in 0..<rawHeadings.count {
@@ -751,11 +751,6 @@ package enum MCPMarkdownSectionParser {
             let occurrenceIndex = pathCounts[normalizedPath, default: 0]
             pathCounts[normalizedPath] = occurrenceIndex + 1
 
-            let baseSlug = OutlineHeading.makeSlug(from: current.title)
-            let slugCount = slugCounts[baseSlug, default: 0]
-            slugCounts[baseSlug] = slugCount + 1
-            let uniqueSlug = slugCount == 0 ? baseSlug : "\(baseSlug)-\(slugCount)"
-
             // Preview scans immediate body lines before the next heading of any level.
             let immediateBodyEndLine: Int
             if index + 1 < rawHeadings.count {
@@ -775,7 +770,7 @@ package enum MCPMarkdownSectionParser {
                     index: index,
                     level: current.level,
                     title: current.title,
-                    slug: uniqueSlug,
+                    slug: slugs.next(for: current.title),
                     headingPath: headingPath,
                     occurrenceIndex: occurrenceIndex,
                     parentSectionID: parentSectionID,
