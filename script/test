@@ -265,7 +265,8 @@ def parse_swift_testing_totals(text: str) -> int | None:
 
 
 def run_jobs(jobs: list[Job], root: Path, xctest_workers: int) -> int:
-    lock = threading.Lock()
+    # A second signal can interrupt stop_children while it holds this lock.
+    lock = threading.RLock()
     active: list[subprocess.Popen[bytes]] = []
     interrupted_code: list[int] = []
     xctest_gate = threading.Semaphore(max(1, xctest_workers))
@@ -273,8 +274,9 @@ def run_jobs(jobs: list[Job], root: Path, xctest_workers: int) -> int:
     def stop_children(signum: int, _frame: object) -> None:
         code = 130 if signum == signal.SIGINT else 143
         with lock:
-            if not interrupted_code:
-                interrupted_code.append(code)
+            if interrupted_code:
+                return
+            interrupted_code.append(code)
             running = list(active)
         for proc in running:
             if proc.poll() is None:
@@ -329,9 +331,8 @@ def run_jobs(jobs: list[Job], root: Path, xctest_workers: int) -> int:
             with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
                 results = list(pool.map(execute, enumerate(jobs)))
 
-            with lock:
-                if interrupted_code:
-                    return interrupted_code[0]
+            if interrupted_code:
+                return interrupted_code[0]
 
             groups: list[str] = []
             by_group: dict[str, list[JobResult]] = {}

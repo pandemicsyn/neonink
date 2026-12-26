@@ -670,6 +670,31 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         res = self.run_cmd("test", "--skip-build")
         self.assertEqual((res.returncode, "falling back" in res.stderr, self.invs()), (0, True, [serial]))
 
+    def test_nested_signal_during_child_snapshot_preserves_first_exit_code(self):
+        # Bound the test even if the handler deadlocks. Interrupt list(active)
+        # while the main thread still owns the child registry lock.
+        probe = """
+import signal
+from unittest.mock import patch
+from test_local_commands import TEST_MOD
+
+def snapshot(items):
+    del TEST_MOD.list
+    signal.raise_signal(signal.SIGTERM)
+    return list(items)
+
+def interrupt(*args):
+    TEST_MOD.list = snapshot
+    signal.raise_signal(signal.SIGINT)
+    return []
+
+with patch.object(TEST_MOD, "ThreadPoolExecutor") as pool:
+    pool.return_value.__enter__.return_value.map.side_effect = interrupt
+    raise SystemExit(TEST_MOD.run_jobs([None], None, 1))
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", probe], cwd=SCRIPT_DIR, timeout=5)
+        self.assertEqual(result.returncode, 130)
+
     def test_sigterm_stops_concurrent_runners(self):
         fifo = self.log.parent / "ready.fifo"
         os.mkfifo(fifo)

@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkCore
+import NeonInkRendering
 
 @MainActor
 final class PreviewTextView: NSTextView {
