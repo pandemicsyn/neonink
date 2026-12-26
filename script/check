@@ -15,12 +15,27 @@ from swift_work import build_flags, checkout_lock, run_swift, slot
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_TEST = ("python3", "-B", "-m", "unittest", "discover", "-s", "script")
 MANIFESTS = frozenset({"Package.swift", "Package.resolved"})
+TEST_PRODUCTS = ("NeonInkAppTests", "NeonInkKitTests", "NeonInkTests")
+AREA_PRODUCTS = {"smoke": "NeonInkAppTests", "kit": "NeonInkKitTests"}
 SMOKE_SUITES = ("ReaderRenderFreshnessTests", "HumanSaveRescanTests", "M4ReviewAcceptanceTests")
 SMOKE_FILTER = rf"NeonInkAppTests\.({'|'.join(SMOKE_SUITES)})/"
 PASSED_CASE = re.compile(r"^Test Case '-\[NeonInkAppTests\.(\w+) .+\]' passed\b")
 
 AREAS = {
     "smoke": (SMOKE_FILTER, "Reader freshness, save reconciliation and review journeys"),
+    "kit": ("NeonInkKitTests", "Portable workspace, document access and research services"),
+    "research": ("Research|Citation|CollectTests|NativeArticleTests", "Research, citations and collected articles"),
+    "imports": ("BearImportTests|BearConversionPlanTests|ObsidianVaultTests", "Bear and Obsidian imports"),
+    "updates": (
+        "BetaUpdateSchedulePolicyTests|GentleUpdateReminderTests|WhatsNewTests|AppVersionDisplayTests|CrashReportingTests",
+        "Updates, release notes and crash reporting",
+    ),
+    "links": ("Wiki|NoteLink|LinkImpact|Backlink|TagLink|ObsidianVaultTests", "Note links, renames and backlinks"),
+    "notes": ("NewNote|LibraryCreationTests|WorkspaceCreationJourneyTests|FeatureStoreTests", "Note creation and naming"),
+    "inbox": (
+        "Inbox|ReviewVisibilityTests|AppStoreReaderAndReviewTests|AppStoreMCPReviewTests|MCPReviewQueueTests|M4ReviewAcceptanceTests",
+        "Review inbox, refresh and read state",
+    ),
     "reader": (
         "ReaderAndHTMLTests|ReaderRenderFreshnessTests|ReaderSidebarAndPassageActionTests|ReaderAuroraTests|ReadingSettingsTests|AppearanceSettingsViewTests|ReportComparisonTests|ThemeAndCodecTests|ThemeAppKitTests|HTMLPassageLifecycleTests|HTMLPassageActiveScriptBridgeTests|HTMLPassageNativeOverlayTests|HTMLInteractionPolicyTests|HTMLPreview",
         "Markdown reader, appearance/themes, and isolated HTML preview",
@@ -47,6 +62,42 @@ AREAS = {
 }
 
 SOURCE_AREAS = {
+    "research": (
+        "Sources/NeonInk/Research/",
+        "Sources/NeonInkKit/Research/",
+        "Sources/NeonInkCore/CitationPlacement.swift",
+        "Sources/NeonInk/AppStore+Research.swift",
+        "Sources/NeonInk/AppStore+Collect.swift",
+        "Sources/NeonInk/CollectDraft.swift",
+        "Sources/NeonInk/Views/CollectSheet.swift",
+        "Sources/NeonInk/Views/ResearchSettingsView.swift",
+    ),
+    "imports": (
+        "Sources/NeonInkCore/BearImport/",
+        "Sources/NeonInk/BearConversionPlan.swift",
+        "Sources/NeonInk/BearImportView.swift",
+        "Sources/NeonInk/ObsidianVault.swift",
+        "Sources/NeonInk/ObsidianVaultImportView.swift",
+    ),
+    "updates": (
+        "Sources/NeonInk/AppStore+WhatsNew.swift",
+        "Sources/NeonInk/AppUpdater.swift",
+        "Sources/NeonInk/CrashReporting.swift",
+    ),
+    "links": (
+        "Sources/NeonInk/AppStore+NoteLinks.swift",
+        "Sources/NeonInk/AppStore+Wiki.swift",
+        "Sources/NeonInk/Views/LinkFeedback.swift",
+        "Sources/NeonInk/Views/LinkImpactSheet.swift",
+        "Sources/NeonInkCore/LinkImpact.swift",
+        "Sources/NeonInkCore/ReaderNoteLinks.swift",
+        "Sources/NeonInkCore/WikiIndex.swift",
+        "Sources/NeonInkCore/WikiLink.swift",
+        "Sources/NeonInkRendering/RenderedBacklinks.swift",
+        "Sources/NeonInkRendering/WikiImages.swift",
+    ),
+    "notes": ("Sources/NeonInk/AppStore+NewNote.swift", "Sources/NeonInk/Views/NewNoteNameView.swift"),
+    "inbox": ("Sources/NeonInk/ReviewInbox/",),
     "mcp": (
         "Sources/NeonInkCore/MCP/",
         "Sources/NeonInkMCP/",
@@ -95,7 +146,11 @@ SOURCE_AREAS = {
     ),
     "search": (
         "Sources/NeonInkCore/Search/",
+        "Sources/NeonInkKit/WorkspaceSearch.swift",
         "Sources/NeonInk/Views/M2/FullTextSearchView.swift",
+        "Sources/NeonInk/Views/M2/FullTextSearchResultRow.swift",
+        "Sources/NeonInk/Views/M2/IndexingProgressView.swift",
+        "Sources/NeonInk/Views/M2/SearchNavigation.swift",
         "Sources/NeonInk/Views/M2/BacklinksPanelView.swift",
     ),
     "reader": (
@@ -143,11 +198,11 @@ ST_ATTR_RE = re.compile(r"^\s*@(?:Test|Suite)\b", re.MULTILINE)
 UNSAFE_TEST_RE = re.compile(r"^(?:@Test\b|extension\b)", re.MULTILINE)
 
 
-def swift_cmd(flt: str) -> tuple[str, ...]:
-    product = ("--test-product", "NeonInkAppTests") if flt == SMOKE_FILTER else ()
+def swift_cmd(flt: str, product: str | None = None) -> tuple[str, ...]:
+    product_flags = ("--test-product", product) if product else ()
     return (
         "swift", "test", "--force-resolved-versions", *build_flags(), "-Xswiftc", "-warnings-as-errors",
-        *product, "--filter", flt,
+        *product_flags, "--filter", flt,
     )
 
 
@@ -193,11 +248,9 @@ def plan_from_git(root: Path, paths: list[str] | None) -> list[tuple[tuple[str, 
     full = (str(root / "script" / "test"),)
     if paths is None:
         return [(full, "Could not read git status; falling back to script/test", None)]
-    if not paths:
-        return [(swift_cmd(SMOKE_FILTER), "Working tree is clean. Running smoke checks", SMOKE_FILTER)]
 
     # Match the content-only exclusions in .github/workflows/ci.yml.
-    if all(
+    if paths and all(
         path.startswith(("docs/", "demo/", ".agents/skills/"))
         or ("/" not in path and path.endswith(".md"))
         for path in paths
@@ -205,6 +258,7 @@ def plan_from_git(root: Path, paths: list[str] | None) -> list[tuple[tuple[str, 
         return [(("git", "diff", "--check", "HEAD"), "Content only. Check tracked changes for whitespace errors", None)]
 
     scripts, areas, suites, fallback = [], [], [], []
+    products = set()
     for path in (p.replace("\\", "/") for p in paths):
         if path in MANIFESTS:
             fallback.append(path)
@@ -213,6 +267,7 @@ def plan_from_git(root: Path, paths: list[str] | None) -> list[tuple[tuple[str, 
         elif path.startswith("Tests/"):
             suite = suite_for_test_file(root / path)
             (suites if suite else fallback).append(suite or path)
+            products.add(path.split("/")[1])
         elif path.startswith("Sources/"):
             area = next((a for a, ps in SOURCE_AREAS.items() if path.startswith(ps)), None)
             (areas if area else fallback).append(area or path)
@@ -232,8 +287,15 @@ def plan_from_git(root: Path, paths: list[str] | None) -> list[tuple[tuple[str, 
         area_rxs = [re.compile(AREAS[a][0]) for a in areas]
         extra = [re.escape(s) for s in suites if not any(rx.search(s) for rx in area_rxs)]
         flt = "|".join([AREAS[a][0] for a in areas] + extra)
-        return steps + [(swift_cmd(flt), f"Inferred from git ({', '.join(areas + suites)})", flt)]
-    return steps or [(swift_cmd(SMOKE_FILTER), "Only non-code files changed. Running smoke checks", SMOKE_FILTER)]
+        # A suite edit has a known test product. Source areas and mixed
+        # products can span several targets, so keep SwiftPM's full scope.
+        product = next(iter(products)) if not areas and len(products) == 1 else None
+        cmd = swift_cmd(flt, product if product in TEST_PRODUCTS else None)
+        return steps + [(cmd, f"Inferred from git ({', '.join(areas + suites)})", flt)]
+    if steps:
+        return steps
+    reason = "Only non-code files changed" if paths else "Working tree is clean"
+    return [(swift_cmd(SMOKE_FILTER, AREA_PRODUCTS["smoke"]), f"{reason}. Running smoke checks", SMOKE_FILTER)]
 
 
 def run_step(argv: tuple[str, ...], reason: str, swift_filter: str | None, root: Path) -> int:
@@ -288,11 +350,16 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
         "--filter", metavar="REGEX", help="Run incremental swift test with a custom --filter regex."
     )
     parser.add_argument(
+        "--test-product", choices=TEST_PRODUCTS, help="Build only this test product for a custom --filter."
+    )
+    parser.add_argument(
         "--rerun-xctest", metavar="TARGET.CLASS[/METHOD]",
         help="Run an already built debug XCTest directly. Rebuild after edits.",
     )
     args = parser.parse_args(argv)
 
+    if args.test_product and args.filter is None:
+        return fail("--test-product requires --filter")
     if args.rerun_xctest is not None:
         if args.area is not None or args.filter is not None:
             return fail("--rerun-xctest cannot be combined with an area or --filter")
@@ -314,12 +381,12 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
     if args.filter is not None:
         if not args.filter.strip():
             return fail("--filter requires a non-empty regular expression")
-        steps = [(swift_cmd(args.filter), f"Custom --filter {args.filter!r}", args.filter)]
+        steps = [(swift_cmd(args.filter, args.test_product), f"Custom --filter {args.filter!r}", args.filter)]
     elif args.area in (None, "auto"):
         steps = plan_from_git(root, git_changed_paths(root))
     elif args.area in AREAS:
         flt, desc = AREAS[args.area]
-        steps = [(swift_cmd(flt), f"Area '{args.area}': {desc}", flt)]
+        steps = [(swift_cmd(flt, AREA_PRODUCTS.get(args.area)), f"Area '{args.area}': {desc}", flt)]
     else:
         return fail(f"unknown area {args.area!r}. Valid areas: auto, {', '.join(AREAS)}")
 

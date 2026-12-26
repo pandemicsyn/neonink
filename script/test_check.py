@@ -95,15 +95,36 @@ class CheckTests(unittest.TestCase):
         return code, out.getvalue(), err.getvalue(), calls
 
     def test_areas_filter_and_cli_errors(self) -> None:
-        for area in ("reader", "editor", "review", "mcp", "stl", "mermaid", "search", "library"):
+        for area in check.AREAS.keys() - {"smoke", "kit"}:
             code, _, err, calls = self._run([area])
             self.assertEqual((code, calls), (0, [(check.swift_cmd(check.AREAS[area][0]), self.root)]), err)
         self.assertEqual(
             self._run(["--filter", "UncheckedByParser[Regex"])[3][0][0][-1], "UncheckedByParser[Regex"
         )
-        for bad in (["typo"], ["reader", "--filter", "X"], ["--filter", "   "]):
+        for bad in (["typo"], ["reader", "--filter", "X"], ["--filter", "   "],
+                    ["--test-product", "NeonInkTests"]):
             code, _, err, calls = self._run(bad)
             self.assertEqual((code, calls, bool(err.strip())), (2, [], True))
+
+    def test_narrow_build_scope_only_for_one_known_product(self) -> None:
+        kit = "Tests/NeonInkKitTests/NativeArticleTests.swift"
+        self._write(kit, "final class NativeArticleTests: XCTestCase {}\n")
+        core = "Tests/NeonInkTests/Search/SearchIndexTests.swift"
+        for argv, paths, product in (
+            (["kit"], [], "NeonInkKitTests"),
+            (["--filter", "NativeArticleTests", "--test-product", "NeonInkKitTests"], [], "NeonInkKitTests"),
+            ([], [kit], "NeonInkKitTests"),
+            ([], [core, "Tests/NeonInkTests/ReaderAndHTMLTests.swift"], "NeonInkTests"),
+        ):
+            cmd = self._run(argv, git_paths=paths)[3][0][0]
+            self.assertEqual(cmd[cmd.index("--test-product") + 1], product)
+            self.assertNotIn("--skip-build", cmd)
+        for argv, paths in (
+            ([], [kit, core]),
+            ([], [kit, "Sources/NeonInkKit/Research/ExaClient.swift"]),
+            (["--filter", "NativeArticleTests"], []),
+        ):
+            self.assertNotIn("--test-product", self._run(argv, git_paths=paths)[3][0][0])
 
     def test_swiftpm_output_and_exit_guards(self) -> None:
         cmd = self._run(["reader"])[3][0][0]
@@ -165,6 +186,17 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(calls[0][0][-1], check.AREAS["reader"][0] + "|CorpusWalkthroughTests")
         self.assertIn("HTMLPassageLifecycleTests", calls[0][0][-1])
         for path, expected in (
+            ("NeonInkKit/Research/ExaClient.swift", "ExaResearchTests"),
+            ("NeonInkKit/Research/NativeArticleExtractor.swift", "NativeArticleTests"),
+            ("NeonInk/Views/CollectSheet.swift", "CollectTests"),
+            ("NeonInkCore/BearImport/BearZIP.swift", "BearImportTests"),
+            ("NeonInk/ObsidianVault.swift", "ObsidianVaultTests"),
+            ("NeonInk/AppUpdater.swift", "BetaUpdateSchedulePolicyTests"),
+            ("NeonInk/CrashReporting.swift", "CrashReportingTests"),
+            ("NeonInkCore/WikiLink.swift", "WikiTests"),
+            ("NeonInk/Views/NewNoteNameView.swift", "NewNoteTests"),
+            ("NeonInk/ReviewInbox/InboxReadState.swift", "ReviewInboxControllerTests"),
+            ("NeonInkKit/WorkspaceSearch.swift", "WorkspaceLibrarySearchTests"),
             ("NeonInk/Views/M4/SharedCommentRecovery.swift", "SharedCommentRecoveryTests"),
             ("NeonInk/AppStore+M4Reconnect.swift", "M4ReplacedRootTests"),
             ("NeonInkCore/Changes/LibraryChangeMonitor.swift", "LibraryChangeMonitorTests"),
