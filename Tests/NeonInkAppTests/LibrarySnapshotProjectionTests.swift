@@ -72,7 +72,8 @@ final class LibrarySnapshotProjectionTests: XCTestCase {
         try profile.save(AppStateSnapshot(libraries: [library]))
         let store = AppStore(persistence: profile, autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
-        let url = root.appending(path: "Note.md")
+        let url = root.appending(path: "Field/Notes/Note.md")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let scanner = LibrarySnapshotScanner()
         try Data("First".utf8).write(to: url)
         let first = try await scanner.scanSnapshot(for: library).get()
@@ -85,6 +86,21 @@ final class LibrarySnapshotProjectionTests: XCTestCase {
         await applying.value
         XCTAssertEqual(store.documentsByLibrary[library.id], next.snapshot.sortedItems)
         XCTAssertEqual(store.libraryBaselines[library.id], next.snapshot.baseline)
+        let tree = try XCTUnwrap(store.folderTreesByLibrary[library.id])
+        XCTAssertEqual(tree.first?.children.first?.relativePath, "Field/Notes")
+        XCTAssertEqual(tree.first?.documentCount, 1)
+        let note = try XCTUnwrap(first.documents.values.first)
+        let state = await store.reviewInboxStore?.documentState(for: note.id)
+        XCTAssertEqual(state?.revisionGeneration, 1)
+        XCTAssertEqual(state?.previousRevision, note.revision)
+
+        let cancelled = Task { @MainActor in
+            await store.applySuccessfulSnapshot(first, reconciliation: nil, isInitialBaseline: false)
+        }
+        cancelled.cancel()
+        await cancelled.value
+        XCTAssertEqual(store.latestSnapshotsByLibrary[library.id], next.snapshot)
+
         let redirected = Task.immediate {
             await store.applySuccessfulSnapshot(first, reconciliation: nil, isInitialBaseline: false)
         }
@@ -99,5 +115,33 @@ final class LibrarySnapshotProjectionTests: XCTestCase {
         store.shutdownMonitoring()
         await invalidated.value
         XCTAssertEqual(store.latestSnapshotsByLibrary[library.id], next.snapshot)
+    }
+
+    func testUnpinnedSnapshotCannotFollowSamePathReplacementWhileQueued() async throws {
+        let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let root = base.appending(path: "Library")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
+        let profile = PersistenceStore(fileURL: base.appending(path: "Profile/state.json"))
+        try profile.save(AppStateSnapshot(libraries: [library]))
+        let store = AppStore(persistence: profile, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let first = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+        let unpinned = LibrarySnapshot(libraryID: library.id, rootPath: root.path, documents: [:])
+        let applying = Task.immediate {
+            await store.applySuccessfulSnapshot(first, reconciliation: nil, isInitialBaseline: true)
+        }
+        let queued = Task.immediate {
+            await store.applySuccessfulSnapshot(unpinned, reconciliation: nil, isInitialBaseline: true)
+        }
+        try FileManager.default.moveItem(at: root, to: base.appending(path: "Original"))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        store.libraries[0].rootIdentity = try XCTUnwrap(LibraryRootIdentity.capture(at: root))
+        await applying.value
+        await queued.value
+        XCTAssertNil(store.latestSnapshotsByLibrary[library.id])
+        XCTAssertNil(store.libraryBaselines[library.id])
+        XCTAssertNil(store.folderTreesByLibrary[library.id])
     }
 }

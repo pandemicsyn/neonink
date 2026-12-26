@@ -1136,6 +1136,7 @@ public final class AppStore {
     ) async {
         let generation = monitoringGeneration
         let libraryID = snapshot.libraryID
+        guard !Task.isCancelled, let registered = library(for: libraryID) else { return }
         // Each reconciliation builds on its predecessor. Preserve arrival order
         // even if two monitor subscriptions overlap during a restart.
         if snapshotWaiters[libraryID] != nil {
@@ -1150,17 +1151,6 @@ public final class AppStore {
                 snapshotWaiters[libraryID]?.removeFirst().resume()
             }
         }
-        guard !Task.isCancelled, monitoringGeneration == generation,
-              let registered = library(for: libraryID) else { return }
-
-        let previousTree = folderTreesByLibrary[libraryID]
-        let projection = await LibrarySnapshotProjection.prepare(
-            snapshot,
-            reconciliation: reconciliation,
-            includeReview: reviewInboxStore != nil,
-            previousItems: previousTree == nil ? nil : documentsByLibrary[libraryID],
-            previousFolders: latestSnapshotsByLibrary[libraryID]?.folders
-        )
         guard !Task.isCancelled, monitoringGeneration == generation else { return }
         await revisionOpenTask?.value
         // FSEvents can see an early repair while a folder move is still
@@ -1169,12 +1159,10 @@ public final class AppStore {
             _ = await pendingMove.task.result
         }
         guard !Task.isCancelled, monitoringGeneration == generation else { return }
-        guard let initialLibIndex = libraries.firstIndex(where: { $0.id == libraryID }),
-              libraries[initialLibIndex].rootPath == registered.rootPath else {
-            return
-        }
+        guard let current = library(for: libraryID), current.rootPath == registered.rootPath,
+              snapshot.scannedRootIdentity != nil || current.rootIdentity == registered.rootIdentity else { return }
 
-        let canonicalLibraryRoot = LibraryFileSystem.canonicalDirectoryURL(for: libraries[initialLibIndex].rootURL)
+        let canonicalLibraryRoot = LibraryFileSystem.canonicalDirectoryURL(for: current.rootURL)
         let canonicalSnapshotRoot = LibraryFileSystem.canonicalDirectoryURL(
             for: URL(fileURLWithPath: snapshot.rootPath, isDirectory: true)
         )
@@ -1193,30 +1181,38 @@ public final class AppStore {
             return
         }
 
-        let waitingForReset = cleanReplacementResetState[libraryID] == .needsReviewResetAndBaseline
-        if waitingForReset {
+        guard let bound = library(for: libraryID), bound.rootPath == registered.rootPath,
+              let identity = bound.rootIdentity else { return }
+        if cleanReplacementResetState[libraryID] == .needsReviewResetAndBaseline {
             await cleanReplacementResetTasks[libraryID]?.value
-            guard !Task.isCancelled, cleanReplacementResetState[libraryID] != .needsReviewResetAndBaseline,
-                  blockedMismatchedRootByLibrary[libraryID] == nil else { return }
         }
 
-        // Either callback can have suspended for the reset while the path changed again.
-        if didReplaceRoot || waitingForReset, let scannedRoot = snapshot.scannedRootIdentity {
-            guard let bound = library(for: libraryID) else { return }
-            let live = await Task.detached(priority: .userInitiated) {
-                LibraryRootIdentity.capture(at: bound.rootURL)
-            }.value
-            guard !Task.isCancelled, let live, live.filesystemIdentity == scannedRoot,
-                  bound.rootIdentity?.matches(live) == true,
-                  library(for: libraryID)?.rootIdentity == bound.rootIdentity,
-                  blockedMismatchedRootByLibrary[libraryID] == nil else { return }
+        func registrationIsCurrent() -> Bool {
+            guard !Task.isCancelled, monitoringGeneration == generation,
+                  let live = library(for: libraryID), live.rootPath == bound.rootPath,
+                  live.rootIdentity == identity, blockedMismatchedRootByLibrary[libraryID] == nil,
+                  cleanReplacementResetState[libraryID] != .needsReviewResetAndBaseline else { return false }
+            // Synthetic snapshots have no pinned identity to prove they belong
+            // to a replacement. Leave its baseline for a verified scan.
+            return snapshot.scannedRootIdentity != nil || (!didReplaceRoot && cleanReplacementResetState[libraryID] == nil)
         }
 
-        guard !Task.isCancelled, monitoringGeneration == generation,
-              let libIndex = libraries.firstIndex(where: { $0.id == libraryID }),
-              libraries[libIndex].rootPath == registered.rootPath else {
-            return
-        }
+        guard registrationIsCurrent() else { return }
+        let projection = await LibrarySnapshotProjection.prepare(
+            snapshot,
+            reconciliation: reconciliation,
+            includeReview: reviewInboxStore != nil,
+            previousItems: folderTreesByLibrary[libraryID] == nil ? nil : documentsByLibrary[libraryID],
+            previousFolders: latestSnapshotsByLibrary[libraryID]?.folders
+        )
+        guard registrationIsCurrent() else { return }
+        // The directory itself can change during preparation without a callback.
+        let live = await Task.detached(priority: .userInitiated) {
+            LibraryRootIdentity.capture(at: bound.rootURL)
+        }.value
+        guard registrationIsCurrent(), let live, identity.matches(live),
+              snapshot.scannedRootIdentity == nil || snapshot.scannedRootIdentity == live.filesystemIdentity,
+              let libIndex = libraries.firstIndex(where: { $0.id == libraryID }) else { return }
 
         let liveCanonicalLibraryRoot = LibraryFileSystem.canonicalDirectoryURL(for: libraries[libIndex].rootURL)
         guard canonicalSnapshotRoot.path == liveCanonicalLibraryRoot.path else {
@@ -1258,9 +1254,6 @@ public final class AppStore {
         documentsByLibrary[libraryID] = items
         if let tree = projection.replacementTree {
             folderTreesByLibrary[libraryID] = tree
-        } else if folderTreesByLibrary[libraryID] == nil {
-            // A clean root reset can clear an otherwise reusable tree.
-            folderTreesByLibrary[libraryID] = previousTree
         }
         if case .folder(libraryID, let path) = selectedSidebar,
            previousFolders?.contains(path) != false, !snapshot.folders.contains(path),
