@@ -1,7 +1,7 @@
 import Foundation
 import Markdown
 
-/// Restrict edits to literal text directly inside a top-level paragraph.
+/// Restrict edits to literal text directly inside a top-level paragraph or simple bullet.
 /// Positions from cmark are one-based UTF-8 columns, unlike AppKit selections.
 package enum CitationPlacement {
     package static func allows(_ selection: NSRange, in source: String) -> Bool {
@@ -17,19 +17,50 @@ package enum CitationPlacement {
         let column = source[lineStart..<bounds.lowerBound].utf8.count + 1
         let end = column + source[bounds].utf8.count
         let raw = source[lineStart...].prefix { !$0.isNewline }
-        guard !raw.contains("[["), !raw.contains("]]"), !raw.contains("<"), !raw.contains("|") else { return false }
+        guard !raw.contains("[["), !raw.contains("]]"), !hasStructuralDelimiter(raw) else { return false }
 
         for block in Document(parsing: body, options: [.disableSmartOpts]).children {
             guard let range = block.range, range.lowerBound.line <= line, range.upperBound.line >= line else { continue }
-            guard let paragraph = block as? Paragraph else { return false }
+            let paragraph: Paragraph
+            let textColumn: Int
+            if let prose = block as? Paragraph {
+                paragraph = prose
+                textColumn = column
+            } else {
+                // Live draws a bullet over the original marker. Skip only a complete
+                // marker at the start of this selection, keeping its end unchanged.
+                guard let list = block as? UnorderedList,
+                      let item = list.listItems.first(where: { $0.range?.lowerBound.line == line }),
+                      item.checkbox == nil, item.childCount == 1,
+                      let prose = item.child(at: 0) as? Paragraph,
+                      prose.range?.lowerBound.line == line, prose.range?.upperBound.line == line,
+                      let marker = raw.prefixMatch(of: #/^ {0,3}[-*+] +/#),
+                      !raw[marker.range.upperBound...].hasPrefix("[") else { return false }
+                let content = marker.output.utf8.count + 1
+                let markerColumn = raw.prefix(while: { $0 == " " }).count + 1
+                textColumn = column == markerColumn ? content : column
+                guard textColumn >= content, end > textColumn else { return false }
+                paragraph = prose
+            }
             for child in paragraph.children {
                 guard let text = child as? Markdown.Text, let span = child.range,
                       span.lowerBound.line == line, span.upperBound.line == line,
-                      span.lowerBound.column <= column, span.upperBound.column >= end else { continue }
+                      span.lowerBound.column <= textColumn, span.upperBound.column >= end else { continue }
                 let literal = raw.utf8.dropFirst(span.lowerBound.column - 1)
                     .prefix(span.upperBound.column - span.lowerBound.column)
                 return literal.elementsEqual(text.string.utf8)
             }
+        }
+        return false
+    }
+
+    /// Citation titles escape literal pipes and angle brackets. An even number
+    /// of preceding backslashes still leaves an active Markdown delimiter.
+    private static func hasStructuralDelimiter(_ line: Substring) -> Bool {
+        var escaped = false
+        for byte in line.utf8 {
+            if !escaped, byte == UInt8(ascii: "<") || byte == UInt8(ascii: "|") { return true }
+            escaped = !escaped && byte == UInt8(ascii: "\\")
         }
         return false
     }

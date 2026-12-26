@@ -708,6 +708,63 @@ final class AppEditorControllerTests: XCTestCase {
         }
     }
 
+    func testResearchCitationFromWholeLiveBullet() async throws {
+        let bullet = "- Aurora’s are green?"
+        let disk = "# Sky 🌌\n\n" + bullet + "\n- Next"
+        try await withLiveWorkspace(disk) { store, view, _, url in
+            let range = (view.string as NSString).range(of: bullet + "\n")
+            view.setSelectedRange(range)
+            store.researchSelection()
+            let research = try XCTUnwrap(store.passageResearch)
+            XCTAssertEqual(research.selection, range)
+            XCTAssertEqual(research.query, bullet)
+            let source = ResearchSource(url: URL(string: "https://sky.example")!, title: "Sky")
+            research.results = [source, source]
+            store.cite(source, at: 1)
+            let finished = await waitUntil { research.pending == nil }
+            XCTAssertTrue(finished)
+            XCTAssertEqual(research.resultIndex, 1)
+            XCTAssertEqual(research.citationResult, .added)
+            XCTAssertEqual((view.string as NSString).substring(with: view.selectedRange()), " [Sky](https://sky.example)")
+            XCTAssertEqual(view.string, disk.replacingOccurrences(of: bullet, with: bullet + " [Sky](https://sky.example)"))
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), disk)
+            store.cite(source, at: 0)
+            XCTAssertEqual(research.resultIndex, 0)
+            XCTAssertEqual(research.citationResult, .alreadyLinked)
+            let event = try XCTUnwrap(research.feedbackID)
+            store.cite(source, at: 0)
+            XCTAssertNotEqual(research.feedbackID, event)
+            view.undoManager?.undo()
+            XCTAssertNil(research.citationResult)
+            XCTAssertEqual(view.string, disk)
+            store.closeResearch()
+        }
+    }
+
+    func testResearchCitationRefusesUnsafeBulletAndMovedSelection() async throws {
+        let disk = "- [ ] Check the sky\n- Green light"
+        try await withLiveWorkspace(disk) { store, view, _, _ in
+            let source = ResearchSource(url: URL(string: "https://sky.example")!, title: "Sky")
+            view.setSelectedRange((disk as NSString).range(of: "- [ ] Check the sky"))
+            store.researchSelection()
+            let research = try XCTUnwrap(store.passageResearch)
+            research.results = [source]
+            store.cite(source)
+            XCTAssertEqual(research.resultIndex, 0)
+            guard case .failed = research.citationResult else { return XCTFail("Expected a copy option") }
+            XCTAssertNil(research.pending)
+            view.setSelectedRange((disk as NSString).range(of: "- Green light"))
+            store.cite(source)
+            guard case .failed = research.citationResult else { return XCTFail("Selection moved") }
+            XCTAssertNil(research.pending)
+            view.setSelectedRange((disk as NSString).range(of: "- [ ] Check the sky"))
+            store.researchSelection()
+            XCTAssertTrue(store.passageResearch?.message?.contains("can’t add") == true)
+            XCTAssertEqual(view.string, disk)
+            store.closeResearch()
+        }
+    }
+
     func testResearchCitationReusesSearchAndProtectsCoveredDraft() async throws {
         let disk = "Green light."
         try await withLiveWorkspace(disk) { store, view, panel, _ in
@@ -732,11 +789,11 @@ final class AppEditorControllerTests: XCTestCase {
             store.cite(first)
             let inserted = await waitUntil { research.pending == nil }
             XCTAssertTrue(inserted)
-            XCTAssertTrue(view.string.contains("[One]"), research.message ?? "")
+            XCTAssertTrue(view.string.contains("[One]"), research.citationResult?.text ?? "")
             store.cite(second)
             let added = await waitUntil { research.pending == nil }
             XCTAssertTrue(added)
-            XCTAssertTrue(view.string.contains("[Two]"), research.message ?? "")
+            XCTAssertTrue(view.string.contains("[Two]"), research.citationResult?.text ?? "")
             XCTAssertEqual(store.passageResearch?.results, [first, second])
             store.cite(first)
             XCTAssertNil(research.pending)
@@ -805,7 +862,7 @@ final class AppEditorControllerTests: XCTestCase {
             XCTAssertTrue(reopened)
             store.cite(ResearchSource(url: URL(string: "https://example.org")!, title: "Sky"))
             let inserted = await waitUntil { store.sourceEditor.text == disk + " [Sky](https://example.org)" }
-            XCTAssertTrue(inserted, store.passageResearch?.message ?? "Draft did not open")
+            XCTAssertTrue(inserted, store.passageResearch?.citationResult?.text ?? "Draft did not open")
             XCTAssertEqual(store.sourceEditor.mode, .source)
             XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), disk)
         }
@@ -833,12 +890,13 @@ final class AppEditorControllerTests: XCTestCase {
             XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), disk)
             view.undoManager?.undo()
             XCTAssertEqual(view.string, draft)
+            XCTAssertNil(store.passageResearch?.citationResult)
 
             view.setSelectedRange((draft as NSString).range(of: disk))
             store.researchSelection()
             try "Changed externally".write(to: url, atomically: true, encoding: .utf8)
             store.cite(source)
-            let refused = await waitUntil { store.passageResearch?.message != nil }
+            let refused = await waitUntil { store.passageResearch?.citationResult != nil }
             XCTAssertTrue(refused)
             XCTAssertEqual(view.string, draft)
             store.closeResearch()

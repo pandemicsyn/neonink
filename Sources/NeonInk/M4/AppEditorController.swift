@@ -161,6 +161,7 @@ public final class AppEditorController {
                 recentDraftQueueLibraryIDs.insert(libraryID)
             }
             session.updateText(newValue)
+            store?.passageResearch?.draftChanged(to: session.text)
         }
     }
 

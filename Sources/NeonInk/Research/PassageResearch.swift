@@ -21,6 +21,57 @@ final class PassageResearch {
 
     var results: [ResearchSource]?
     var message: String?
+    enum CitationResult: Equatable {
+        case added, alreadyLinked, copied, copyFailed, failed(String)
+
+        var text: String {
+            switch self {
+            case .added: "Link added after your selection. Press ⌘Z in the draft to undo."
+            case .alreadyLinked: "This passage already links to this source."
+            case .copied: "Citation copied"
+            case .copyFailed: "Couldn’t copy the citation. Try again."
+            case let .failed(reason): "No link was added. " + reason
+            }
+        }
+    }
+
+    var resultIndex: Int?
+    private(set) var feedbackID: UUID?
+    var citationResult: CitationResult? {
+        didSet {
+            copyTimer?.cancel()
+            copyTimer = nil
+            feedbackID = citationResult == nil ? nil : UUID()
+        }
+    }
+
+    @ObservationIgnored private var copyTimer: Task<Void, Never>?
+
+    func copyCitation(_ source: ResearchSource, at index: Int, write: (String) -> Bool = { link in
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(link, forType: .string)
+    }) {
+        guard pending == nil else { return }
+        resultIndex = index
+        message = nil
+        guard let link = ResearchCitation.link(for: source), write(link) else {
+            citationResult = .copyFailed
+            return
+        }
+        citationResult = .copied
+        copyTimer = Task { [weak self, feedbackID] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, self.feedbackID == feedbackID else { return }
+            citationResult = nil
+        }
+    }
+
+    func draftChanged(to text: String) {
+        guard citationResult == .added || citationResult == .alreadyLinked,
+              !text.utf8.elementsEqual(markdown.utf8) else { return }
+        citationResult = nil
+    }
+
     struct Pending: Equatable {
         let id = UUID()
         let edit: EditorTextEdit
@@ -30,7 +81,7 @@ final class PassageResearch {
     func cancelCitation() {
         guard pending != nil else { return }
         pending = nil
-        message = "Citation cancelled. Choose Cite to try again."
+        citationResult = .failed("Choose Cite to try again.")
     }
 
     private(set) var searching = false
@@ -48,12 +99,17 @@ final class PassageResearch {
         query = (visible as NSString).substring(with: selection).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    isolated deinit { request?.cancel() }
+    isolated deinit {
+        request?.cancel()
+        copyTimer?.cancel()
+    }
 
     func cancel() {
         request?.cancel()
         request = nil
         searching = false
+        resultIndex = nil
+        citationResult = nil
         results = nil
         message = nil
         pending = nil
@@ -91,7 +147,11 @@ extension AppStore {
         if let previous = passageResearch, previous.documentID == next.documentID, let results = previous.results {
             next.query = previous.query
             next.results = results
-            next.message = "Citations will go after the new selection."
+            if let target = next.target, CitationPlacement.allows(target, in: next.markdown) {
+                next.message = "Choose Cite to add a link after the new selection."
+            } else {
+                next.message = "We can’t add a link there. Select plain text in your draft and choose Use Selection."
+            }
         }
         passageResearch?.cancel()
         passageResearch = next
@@ -160,38 +220,41 @@ extension AppStore {
 }
 
 extension AppStore {
-    func cite(_ source: ResearchSource) {
+    func cite(_ source: ResearchSource, at index: Int? = nil) {
         guard let research = passageResearch, research.pending == nil else { return }
-        guard let target = research.target else {
-            research.message = "Copy the citation, or select plain text and choose Use Selection."
-            return
-        }
-        guard let edit = ResearchCitation.edit(in: research.markdown, range: target, source: source) else {
-            research.message = CitationPlacement.allows(target, in: research.markdown)
-                ? "This passage already links to that source."
-                : "Copy the citation, or select plain text and choose Use Selection."
-            return
-        }
+        research.resultIndex = index ?? research.results?.firstIndex(of: source)
+        research.citationResult = nil
+        research.message = nil
         guard noteDrafts.active == nil, currentDocumentID == research.documentID, loadedDocument?.contentRevision == research.revision,
               research.documentID.format == .markdown else {
-            research.message = "The note changed. Select the passage again."
+            research.citationResult = .failed("The note changed. Select the passage again and choose Use Selection.")
             return
         }
         if let generation = research.generation {
             guard !sourceEditor.isEditing, generation == passageSelection.documentGeneration,
                   passageSelection.selectionSummary.utf16Range == research.selection else {
-                research.message = "Select the passage again before adding a citation."
+                research.citationResult = .failed("Select the passage again and choose Use Selection.")
                 return
             }
             guard sourceEditor.canBeginEditing, !sourceEditor.hasRecoverableDraft, !sourceEditor.hasUnpersistedBuffer else {
-                research.message = "Open your draft and select the passage there to keep your edits."
+                research.citationResult = .failed("Open your draft, select the passage and choose Use Selection.")
                 return
             }
-        } else if !sourceEditor.isEditing || sourceEditor.selection.nsRange != research.selection {
-            research.message = "Select the passage again before adding a citation."
+        } else if !sourceEditor.isEditing || sourceEditor.selection.nsRange != research.selection ||
+            !sourceEditor.text.utf8.elementsEqual(research.markdown.utf8) {
+            research.citationResult = .failed("Select the passage again and choose Use Selection.")
             return
         }
-        research.message = nil
+        guard let target = research.target, ResearchCitation.isWebSource(source) else {
+            research.citationResult = .failed("Copy the citation and paste it where you want it.")
+            return
+        }
+        guard let edit = ResearchCitation.edit(in: research.markdown, range: target, source: source) else {
+            research.citationResult = CitationPlacement.allows(target, in: research.markdown)
+                ? .alreadyLinked
+                : .failed("Copy the citation and paste it where you want it.")
+            return
+        }
         research.pending = PassageResearch.Pending(edit: edit)
         if !sourceEditor.isEditing {
             sourceEditor.selectMode(.source)
@@ -199,7 +262,7 @@ extension AppStore {
                 await sourceEditor.waitForResearchEditor()
                 guard passageResearch === research, research.pending != nil, !sourceEditor.isEditing else { return }
                 research.pending = nil
-                research.message = "Couldn’t open the draft. Open Source and select the passage again."
+                research.citationResult = .failed("Open Source, select the passage and choose Use Selection.")
             }
         }
     }
@@ -240,14 +303,14 @@ extension AppStore {
               research.generation != nil || view.selectedRange() == research.selection,
               let undo = view.undoManager, undo.isUndoRegistrationEnabled, !undo.isUndoing, !undo.isRedoing,
               view.applyUndoableEdit(edit) else {
-            research.message = "Check your draft and select the passage again. No link was added."
+            research.citationResult = .failed("Check your draft, select the passage and choose Use Selection.")
             return
         }
         research.markdown = view.string
         research.selection = view.selectedRange()
         research.generation = nil
         research.viewport = view.visibleRect
-        research.message = "Citation added to your draft. Press ⌘Z in the draft to undo."
+        research.citationResult = .added
         if !view.researchCovered { view.window?.makeFirstResponder(view) }
     }
 }

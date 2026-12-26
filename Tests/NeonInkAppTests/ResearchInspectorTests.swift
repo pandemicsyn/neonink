@@ -28,6 +28,72 @@ private actor SearchSpy: WorkspaceResearch {
 
 @MainActor
 final class ResearchInspectorTests: XCTestCase {
+    func testCopyCitationFeedbackTracksWritesAndExpiresOnlyCurrentConfirmation() async throws {
+        let text = "Private note. Project Aurora glows."
+        let document = LoadedDocument(id: DocumentID(libraryID: UUID(), relativePath: "sky.md"),
+                                      fileURL: URL(fileURLWithPath: "/tmp/sky.md"), format: .markdown,
+                                      fileSizeBytes: Int64(text.utf8.count), sourceText: text, isTruncatedExcerpt: false,
+                                      parsedDocument: nil, outline: [], fallbackReason: nil, parseDiagnostics: [])
+        let research = PassageResearch(document: document, visible: text, selection: (text as NSString).range(of: "Project Aurora"),
+                                       generation: 1, viewport: nil)
+        let source = ResearchSource(url: URL(string: "https://sky.example")!, title: "Sky")
+        research.results = [source, source]
+        research.message = "Previous placement guidance"
+        research.copyCitation(source, at: 0) { link in
+            XCTAssertEqual(link, "[Sky](https://sky.example)")
+            return true
+        }
+        XCTAssertEqual(research.citationResult, .copied)
+        XCTAssertNil(research.message)
+        let first = try XCTUnwrap(research.feedbackID)
+        research.copyCitation(source, at: 1) { _ in true }
+        XCTAssertEqual(research.resultIndex, 1)
+        XCTAssertNotEqual(research.feedbackID, first)
+        let second = try XCTUnwrap(research.feedbackID)
+        research.copyCitation(source, at: 1) { _ in true }
+        XCTAssertNotEqual(research.feedbackID, second)
+        await Task.yield()
+        XCTAssertEqual(research.citationResult, .copied)
+        research.message = "Previous placement guidance"
+        research.copyCitation(source, at: 0) { _ in false }
+        XCTAssertNil(research.message)
+        let failure = try XCTUnwrap(research.feedbackID)
+        research.copyCitation(source, at: 0) { _ in false }
+        XCTAssertNotEqual(research.feedbackID, failure)
+        XCTAssertEqual(research.citationResult, .copyFailed)
+        XCTAssertEqual(research.resultIndex, 0)
+        let expiring = PassageResearch(document: document, visible: text, selection: research.selection,
+                                       generation: 1, viewport: nil)
+        expiring.copyCitation(source, at: 0) { _ in true }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while expiring.citationResult != nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertNil(expiring.citationResult)
+        XCTAssertEqual(research.citationResult, .copyFailed)
+        research.copyCitation(source, at: 0) { _ in true }
+        research.query = "Another search"
+        XCTAssertNil(research.feedbackID)
+        XCTAssertNil(research.citationResult)
+    }
+
+    func testEscapedCitationTitlesAllowDuplicatesAndAdditionalSources() throws {
+        let second = ResearchSource(url: URL(string: "https://second.example")!, title: "Second")
+        for text in ["Green", "- Green"] {
+            let range = NSRange(location: 0, length: text.utf16.count)
+            for title in ["Aurora | NASA", "Aurora < 100 km"] {
+                let source = ResearchSource(url: URL(string: "https://sky.example")!, title: title)
+                let cited = try XCTUnwrap(ResearchCitation.edit(in: text, range: range, source: source)).applying(to: text)
+                XCTAssertTrue(CitationPlacement.allows(range, in: cited))
+                XCTAssertNil(ResearchCitation.edit(in: cited, range: range, source: source))
+                XCTAssertNotNil(ResearchCitation.edit(in: cited, range: range, source: second))
+            }
+            for suffix in [" | column", " <span>", #" [a\\|b](url)"#, #" [a\\<b](url)"#] {
+                XCTAssertFalse(CitationPlacement.allows(range, in: text + suffix))
+            }
+        }
+    }
+
     func testEditedQueryOnlyAndLateCancellation() async throws {
         let spy = SearchSpy()
         let text = "Private note. Project Aurora glows."
@@ -86,6 +152,28 @@ final class ResearchInspectorTests: XCTestCase {
         XCTAssertTrue(menu.performKeyEquivalent(with: key))
         XCTAssertEqual(searches, 1)
         XCTAssertEqual(returns, 0)
+    }
+
+    func testBulletPlacementRequiresLiteralSingleLineText() throws {
+        let source = ResearchSource(url: URL(string: "https://sky.example")!, title: "Sky")
+        for marker in ["-", "*", "+"] {
+            let bullet = marker + "  Green 🌌"
+            for selection in [bullet, "Green 🌌"] {
+                let range = (bullet as NSString).range(of: selection)
+                let edit = try XCTUnwrap(ResearchCitation.edit(in: bullet, range: range, source: source))
+                XCTAssertEqual(edit.applying(to: bullet), bullet + " [Sky](https://sky.example)")
+            }
+        }
+        for text in ["- [ ] Green", "- [x] Green", "- **Green**", "- `Green`", "- [Green](url)",
+                     "- [[Green]]", "- Green | Blue", "- Green\n  continued", "- Parent\n  - Green",
+                     "> - Green", "1. Green", "    - Green", "~~~\n- Green\n~~~", "- Green\n- Blue"] {
+            let range = (text as NSString).range(of: text)
+            XCTAssertNil(ResearchCitation.edit(in: text, range: range, source: source), text)
+            if !text.hasSuffix("- Blue") {
+                XCTAssertNil(ResearchCitation.edit(in: text, range: (text as NSString).range(of: "Green"), source: source), text)
+            }
+        }
+        XCTAssertNil(ResearchCitation.edit(in: "- Green", range: NSRange(location: 0, length: 2), source: source))
     }
 
     func testUnsafeTargetsAndAdjacentDuplicates() throws {

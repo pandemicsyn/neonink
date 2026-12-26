@@ -11,7 +11,7 @@ final class ResearchPresentationTests: XCTestCase {
         let colors = ThemeCatalog.baseColors(for: "paper", fallbackAppearance: .light)
         func actions(checkingDraft: Bool) -> ResearchResultActions {
             ResearchResultActions(
-                colors: colors, title: "Aurora", expanded: false, checkingDraft: checkingDraft,
+                colors: colors, title: "Aurora", expanded: false, checkingDraft: checkingDraft, copied: false,
                 read: {}, cite: {}, copy: {}, collect: {}
             )
         }
