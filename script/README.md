@@ -22,6 +22,8 @@ Fast incremental checks with `-warnings-as-errors` during active work.
 - `script/check <area>` targets one area (`reader`, `editor`, `review`, `mcp`, `stl`, `mermaid`, `search` or `library`).
 - `script/check --filter REGEX` runs an incremental `swift test` with a custom filter regex.
 
+To repeat an XCTest without rebuilding, run `script/check --rerun-xctest NeonInkTests.DocumentSourceTests`. Append `/testMethodName` to run one method. This uses the existing debug bundle even if sources changed. Run `script/check --filter DocumentSourceTests` first and again after edits. Use the regular filter for Swift Testing or regex matches. Full PR verification stays the same.
+
 ## Portability
 
 `script/verify` and the pre-commit hook check SwiftPM dependencies and direct imports for Documents, Core and Kit. Run just these checks with `python3 -B -m unittest script/test_portability.py` from the repository root.
