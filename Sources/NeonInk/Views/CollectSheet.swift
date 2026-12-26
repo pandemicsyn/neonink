@@ -1,0 +1,205 @@
+import AppKit
+import NeonInkKit
+import SwiftUI
+
+struct CollectSheet: View {
+    let store: AppStore
+    @Bindable var draft: CollectDraft
+    @FocusState private var editingLink: Bool
+    @State private var choosingFolder = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Collect").font(.title2.bold())
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
+                GridRow {
+                    Text("Save in")
+                    Button {
+                        choosingFolder = true
+                    } label: {
+                        HStack {
+                            Label(store.notePath(draft.location), systemImage: "folder")
+                                .lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Image(systemName: "chevron.up.chevron.down").font(.caption)
+                        }
+                    }
+                    .popover(isPresented: $choosingFolder) {
+                        CollectFolderPicker(store: store, draft: draft, presented: $choosingFolder)
+                    }
+                }
+                GridRow {
+                    Text("Link")
+                    TextField("https://example.com/article", text: $draft.link)
+                        .accessibilityLabel("Link").focused($editingLink)
+                }
+                GridRow {
+                    Text("Preview with")
+                    Picker("Preview with", selection: Binding(get: { draft.provider }, set: draft.selectProvider)) {
+                        Text("On My Mac").tag(CollectDraft.Provider.native)
+                        Text("Exa").tag(CollectDraft.Provider.exa).disabled(draft.availability != .available)
+                    }.labelsHidden().pickerStyle(.segmented)
+                }
+            }
+            Text(disclosure).font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let source = draft.source {
+                preview(source)
+                HStack {
+                    Text("Tags")
+                    TextField("Separate tags with commas", text: $draft.tags).accessibilityLabel("Tags")
+                }
+            }
+            if let message = draft.folderError ?? draft.error ?? draft.notice {
+                Label(message, systemImage: "info.circle").font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            actions
+        }
+        .padding(22).frame(width: 500)
+        .disabled(draft.saving).interactiveDismissDisabled()
+        .onAppear { editingLink = draft.link.isEmpty }
+    }
+
+    private var disclosure: String {
+        guard let host = draft.url?.host() else {
+            return draft.link.isEmpty ? "Paste a public web link to preview it or save a bookmark." : "Use a public web link without sign-in details."
+        }
+        guard draft.location != nil else { return "Choose a folder to see how this link will open." }
+        if draft.source != nil && draft.previewText.isEmpty { return "Only the link and note details will be saved." }
+        if draft.provider == .exa {
+            if draft.source != nil { return "Exa’s preview is for reading only. To save text, choose On My Mac and preview again." }
+            return "Preview sends this link to Exa and uses your Exa credits."
+        }
+        if draft.source != nil { return "Preview from \(draft.source?.url.host() ?? host)" }
+        let reason = switch draft.availability {
+        case .budgetReached: "You’ve reached your Exa budget. "
+        case .unavailable: draft.nativeOnly ? "This link includes extra details, so it stays out of Exa. " : "Exa is unavailable. "
+        case .off: "Exa is off for this library. "
+        case .available: ""
+        }
+        return reason + "Your Mac will open \(host) directly. The link won’t go to Exa."
+    }
+
+    private func preview(_ source: ResearchSource) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if draft.provider == .native && !draft.previewText.isEmpty {
+                Picker("Save as", selection: $draft.kind) {
+                    if draft.article != nil { Text("Article").tag(CollectDraft.Kind.article) }
+                    Text("Excerpt").tag(CollectDraft.Kind.excerpt)
+                    Text("Bookmark").tag(CollectDraft.Kind.bookmark)
+                }.labelsHidden().pickerStyle(.segmented)
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                Text([source.publisher ?? source.url.host(), source.author, source.publishedDate].compactMap { $0 }.joined(separator: " · "))
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                TextField("Note title", text: $draft.title).font(.title3.bold()).accessibilityLabel("Note title")
+                Text("Saves as \(draft.filename)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if draft.kind == .excerpt {
+                    Text(draft.excerpt.isEmpty ? "Select the passage you want to save." : "Only the selected passage will be saved.")
+                        .font(.callout)
+                }
+                if draft.kind != .bookmark || (draft.provider == .exa && !draft.previewText.isEmpty) {
+                    CollectText(text: draft.previewText, draft: draft).frame(height: 145)
+                } else {
+                    Text(verbatim: source.url.absoluteString).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                }
+            }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private var actions: some View {
+        HStack {
+            if draft.request != nil || draft.saving {
+                ProgressView().controlSize(.small)
+                Text(draft.saving ? "Saving…" : "Loading preview…").foregroundStyle(.secondary)
+            } else if draft.source == nil {
+                Button("Bookmark Only") { draft.bookmark() }
+                    .disabled(!draft.canPreview).help("Keep the link without opening it")
+            }
+            Spacer()
+            Button("Cancel") { store.collectDraft = nil }.keyboardShortcut(.cancelAction)
+            if draft.source == nil {
+                Button(draft.provider == .exa ? "Preview with Exa" : "Preview on My Mac") { draft.preview() }
+                    .keyboardShortcut(.defaultAction).disabled(!draft.canPreview)
+            } else {
+                Button("Save \(draft.kind.rawValue)") { Task { await store.saveCollect(draft) } }
+                    .keyboardShortcut(.defaultAction).disabled(!draft.canSave)
+            }
+        }
+    }
+}
+
+private struct CollectFolderPicker: View {
+    let store: AppStore
+    let draft: CollectDraft
+    @Binding var presented: Bool
+    @State private var query = ""
+    @State private var folders: [NoteLocation] = []
+
+    var body: some View {
+        let request = NoteFolderQuery(store: store, query: query)
+        VStack {
+            TextField("Filter libraries and folders", text: $query)
+            ScrollView {
+                LazyVStack(alignment: .leading) {
+                    ForEach(folders, id: \.self) { folder in
+                        Button {
+                            draft.choose(folder)
+                            presented = false
+                        } label: {
+                            HStack {
+                                Label(store.notePath(folder), systemImage: folder.directory.isEmpty ? "books.vertical" : "folder")
+                                    .lineLimit(2).truncationMode(.middle)
+                                Spacer()
+                                if folder == draft.location { Image(systemName: "checkmark") }
+                            }.padding(4).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+        }.padding(14).frame(width: 350, height: 240)
+            .task(id: request) {
+                let result = await Task.detached { request.results() }.value
+                if !Task.isCancelled { folders = result }
+            }
+    }
+}
+
+/// Keep imported Markdown inert. Selection in this read-only view is the excerpt.
+private struct CollectText: NSViewRepresentable {
+    let text: String
+    let draft: CollectDraft
+
+    func makeCoordinator() -> Coordinator { Coordinator(draft: draft) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        guard let view = scroll.documentView as? NSTextView else { return scroll }
+        view.isEditable = false
+        view.isSelectable = true
+        view.isRichText = false
+        view.drawsBackground = false
+        scroll.drawsBackground = false
+        view.font = .systemFont(ofSize: NSFont.systemFontSize)
+        view.textColor = .labelColor
+        view.string = text
+        view.setAccessibilityLabel("Article preview")
+        view.delegate = context.coordinator
+        return scroll
+    }
+
+    func updateNSView(_ nsView: NSScrollView, context: Context) {}
+
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
+        let draft: CollectDraft
+        init(draft: CollectDraft) { self.draft = draft }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let view = notification.object as? NSTextView, draft.provider == .native else { return }
+            draft.excerpt = view.selectedRanges.map { (view.string as NSString).substring(with: $0.rangeValue) }.joined(separator: "\n\n")
+        }
+    }
+}

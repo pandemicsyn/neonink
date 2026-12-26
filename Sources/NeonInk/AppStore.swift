@@ -114,6 +114,11 @@ public final class AppStore {
 
     var choosingFolderParent = false
     let noteDrafts: NoteDrafts
+    var collectDependencies = CollectDependencies()
+    var collectDraft: CollectDraft? {
+        didSet { if oldValue !== collectDraft { oldValue?.cancel() } }
+    }
+
     var creation: FolderCreationDraft?
     public var folderTreesByLibrary: [UUID: [FolderNode]] = [:]
     public var offlineLibraryIDs: Set<UUID> = [] { didSet { validateNoteLocations() } }

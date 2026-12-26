@@ -1,0 +1,256 @@
+import Foundation
+@testable import NeonInk
+import NeonInkCore
+import NeonInkKit
+import SwiftUI
+import XCTest
+
+private actor CollectFixture: ArticleExtracting, WorkspaceResearch {
+    var paid: [UUID] = []
+    var native: [URL] = []
+    let fail: Bool
+    let pause: Bool
+    var pending: CheckedContinuation<Void, Never>?
+
+    init(fail: Bool = false, pause: Bool = false) {
+        self.fail = fail
+        self.pause = pause
+    }
+
+    func resume() {
+        pending?.resume()
+        pending = nil
+    }
+
+    func extract(url: URL) async throws -> ResearchSource {
+        native.append(url)
+        if fail { throw URLError(.timedOut) }
+        return ResearchSource(url: url, title: "Field / Notes", author: "Ava", markdown: "First paragraph.\n\nSecond paragraph.")
+    }
+
+    func search(query: String, libraryID: UUID, requester: ResearchRequester) async throws -> [ResearchSource] { [] }
+
+    func preview(url: URL, libraryID: UUID) async throws -> ResearchSource {
+        paid.append(libraryID)
+        if pause { await withCheckedContinuation { pending = $0 } }
+        if fail { throw URLError(.timedOut) }
+        return ResearchSource(url: url, title: "Aurora", excerpts: ["Preview only"], markdown: "Restricted")
+    }
+}
+
+@MainActor
+final class CollectTests: XCTestCase {
+    let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+    var root: URL { base.appendingPathComponent("Journal") }
+    var folder: URL { root.appendingPathComponent("Trips") }
+    let link = URL(string: "https://example.com/aurora")!
+
+    private func fixture(_ service: CollectFixture, exa: Bool = false) throws -> (AppStore, CollectDraft) {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { [base] in try? FileManager.default.removeItem(at: base) }
+        let store = AppStore(persistence: PersistenceStore(fileURL: base.appendingPathComponent("Profile/state.json")), autoLaunchRestore: false)
+        let library = try XCTUnwrap(store.addLibrary(url: root))
+        store.collectDependencies = CollectDependencies(native: service, research: service) { id in
+            exa && id == library.id ? .available : .off
+        }
+        store.beginCreation(.note, at: .folder(libraryID: library.id, relativePath: "Trips"))
+        store.noteDrafts.active?.buffer.text = "Keep my draft"
+        store.presentCollect(url: link)
+        return try (store, XCTUnwrap(store.collectDraft))
+    }
+
+    func testSaveExcerptLeavesDraftAndDuplicateUntouched() async throws {
+        let (store, draft) = try fixture(CollectFixture())
+        defer { store.shutdownMonitoring() }
+        await draft.probe?.value
+        XCTAssertEqual(draft.location?.directory, "Trips")
+        draft.preview()
+        await draft.request?.value
+        XCTAssertEqual(draft.kind, .article)
+        XCTAssertTrue(try XCTUnwrap(draft.markdown).contains("Second paragraph."))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        draft.kind = .excerpt
+        XCTAssertFalse(draft.canSave)
+        draft.excerpt = "First paragraph."
+        draft.tags = "travel, optics"
+        let existing = folder.appendingPathComponent("Field Notes.md")
+        try "Existing note".write(to: existing, atomically: true, encoding: .utf8)
+        await store.saveCollect(draft)
+        XCTAssertNotNil(draft.error)
+        XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "Existing note")
+        XCTAssertTrue(store.collectDraft === draft)
+        draft.title = "Northern lights"
+        await store.saveCollect(draft)
+        XCTAssertNil(store.collectDraft)
+        XCTAssertEqual(store.noteDrafts.active?.buffer.text, "Keep my draft")
+        let saved = try String(contentsOf: folder.appendingPathComponent("Northern lights.md"), encoding: .utf8)
+        for value in ["travel", "optics", "Ava", link.absoluteString, "> First paragraph."] { XCTAssertTrue(saved.contains(value)) }
+        XCTAssertFalse(saved.contains("Second paragraph"))
+    }
+
+    func testExaIsPreviewOnlyAndNativeNeedsConfirmation() async throws {
+        let service = CollectFixture()
+        let (store, draft) = try fixture(service, exa: true)
+        defer { store.shutdownMonitoring() }
+        await draft.probe?.value
+        XCTAssertEqual(draft.provider, .exa)
+        let before = await service.paid
+        XCTAssertTrue(before.isEmpty)
+        draft.preview()
+        await draft.request?.value
+        let paid = await service.paid
+        XCTAssertEqual(paid, [try XCTUnwrap(draft.location?.library.id)])
+        XCTAssertEqual(draft.previewText, "Preview only")
+        XCTAssertEqual(draft.kind, .bookmark)
+        XCTAssertFalse(try XCTUnwrap(draft.markdown).contains("Preview only"))
+        draft.kind = .article
+        XCTAssertNil(draft.markdown)
+        draft.selectProvider(.native)
+        XCTAssertNil(draft.source)
+        let native = await service.native
+        XCTAssertTrue(native.isEmpty)
+        draft.preview()
+        await draft.request?.value
+        XCTAssertEqual(draft.kind, .article)
+        draft.link += "/changed"
+        XCTAssertNil(draft.source)
+        XCTAssertFalse(draft.canSave)
+    }
+
+    func testExaFailureDoesNotContactSiteAndNativeFailureOffersBookmark() async throws {
+        let service = CollectFixture(fail: true)
+        let (store, draft) = try fixture(service, exa: true)
+        defer { store.shutdownMonitoring() }
+        await draft.probe?.value
+        draft.preview()
+        await draft.request?.value
+        XCTAssertEqual(draft.provider, .native)
+        XCTAssertNil(draft.source)
+        let native = await service.native
+        XCTAssertTrue(native.isEmpty)
+        draft.preview()
+        await draft.request?.value
+        XCTAssertEqual(draft.kind, .bookmark)
+        XCTAssertTrue(try XCTUnwrap(draft.markdown).contains(link.absoluteString))
+    }
+
+    func testSwitchingLibrariesDiscardsLateResponse() async throws {
+        let service = CollectFixture(pause: true)
+        let (store, draft) = try fixture(service, exa: true)
+        defer { store.shutdownMonitoring() }
+        let other = base.appendingPathComponent("Personal")
+        try FileManager.default.createDirectory(at: other.appendingPathComponent("Trips"), withIntermediateDirectories: true)
+        let library = try XCTUnwrap(store.addLibrary(url: other))
+        await draft.probe?.value
+        draft.preview()
+        let request = try XCTUnwrap(draft.request)
+        for _ in 0..<200 {
+            if await service.pending != nil { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        draft.choose(NoteLocation(library, "Trips"))
+        await service.resume()
+        await request.value
+        XCTAssertTrue(request.isCancelled)
+        XCTAssertNil(draft.source)
+        XCTAssertEqual(draft.provider, .native)
+        XCTAssertEqual(draft.location?.library.id, library.id)
+    }
+
+    func testPreviewReuseAndBudgetDoNotSendLinks() async throws {
+        let service = CollectFixture()
+        let (store, draft) = try fixture(service, exa: true)
+        defer { store.shutdownMonitoring() }
+        let location = try XCTUnwrap(draft.location)
+        let source = ResearchSource(url: link, title: "Lights", excerpts: ["Already fetched"])
+        draft.reusePreview(source, libraryID: UUID())
+        XCTAssertNil(draft.source)
+        draft.reusePreview(source, libraryID: location.library.id)
+        XCTAssertEqual(draft.previewText, "Already fetched")
+        draft.link += "?token=private"
+        XCTAssertEqual(draft.provider, .native)
+        draft.selectProvider(.exa)
+        XCTAssertEqual(draft.provider, .native)
+        store.collectDraft = nil
+        store.collectDependencies.availability = { _ in .budgetReached }
+        store.presentCollect(url: link)
+        let limited = try XCTUnwrap(store.collectDraft)
+        await limited.probe?.value
+        XCTAssertEqual(limited.provider, .native)
+        let before = await service.native
+        XCTAssertTrue(before.isEmpty)
+        limited.preview()
+        await limited.request?.value
+        let native = await service.native
+        XCTAssertEqual(native, [link])
+        let paid = await service.paid
+        XCTAssertTrue(paid.isEmpty)
+    }
+
+    func testCollectRespectsDeletedNoteHistory() async throws {
+        let (store, draft) = try fixture(CollectFixture())
+        defer { store.shutdownMonitoring() }
+        await draft.probe?.value
+        let id = try XCTUnwrap(draft.location?.library.id)
+        let target = DocumentID(libraryID: id, relativePath: "Trips/Old.md")
+        _ = try await store.editorDraftStore.save(
+            EditorDraft(documentID: target, baseRawData: Data("Prior".utf8), editedText: "Unsaved edit")
+        )
+        draft.bookmark()
+        draft.title = "Old"
+        await store.saveCollect(draft)
+        XCTAssertTrue(try XCTUnwrap(draft.error).contains("history"))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        XCTAssertTrue(store.collectDraft === draft)
+    }
+
+    func testReadOnlyPreviewSelectionInBothAppearances() async throws {
+        let (store, draft) = try fixture(CollectFixture())
+        defer { store.shutdownMonitoring() }
+        await draft.probe?.value
+        draft.preview()
+        await draft.request?.value
+        draft.kind = .excerpt
+        func preview(in view: NSView) -> NSTextView? {
+            if let text = view as? NSTextView, text.string == draft.previewText { return text }
+            for child in view.subviews {
+                if let text = preview(in: child) { return text }
+            }
+            return nil
+        }
+        for scheme in [ColorScheme.light, .dark] {
+            let host = NSHostingView(rootView: CollectSheet(store: store, draft: draft).preferredColorScheme(scheme))
+            host.setFrameSize(host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            let text = try XCTUnwrap(preview(in: host))
+            XCTAssertFalse(text.isEditable)
+            XCTAssertTrue(text.isSelectable)
+            text.setSelectedRange(NSRange(location: 0, length: 5))
+            XCTAssertEqual(draft.excerpt, "First")
+            text.setSelectedRange(NSRange(location: 0, length: 0))
+            XCTAssertFalse(draft.canSave)
+        }
+    }
+
+    func testRejectsPrivateLinksAndReplacementFolders() async throws {
+        let service = CollectFixture()
+        let (store, draft) = try fixture(service, exa: true)
+        defer { store.shutdownMonitoring() }
+        await draft.probe?.value
+        for value in ["file:///tmp/a", "https://localhost/x", "https://user:pw@example.com", "http://127.0.0.1"] {
+            draft.link = value
+            draft.preview()
+            XCTAssertFalse(draft.canPreview)
+            XCTAssertNil(draft.request)
+        }
+        draft.link = link.absoluteString
+        draft.bookmark()
+        try FileManager.default.moveItem(at: folder, to: root.appendingPathComponent("Original"))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        await store.saveCollect(draft)
+        XCTAssertNotNil(draft.error)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        let paid = await service.paid
+        XCTAssertTrue(paid.isEmpty)
+    }
+}

@@ -59,6 +59,10 @@ struct ReaderTitleBar: ToolbarContent {
                     .labelStyle(.titleAndIcon).help("Exit Focus (⇧⌘F)")
                 }
             } else {
+                ToolbarItem(placement: .automatic) {
+                    Button("Collect", systemImage: "bookmark.badge.plus") { store.presentCollect() }
+                        .disabled(!store.canCollect).help("Collect a web page (⌥⌘L)")
+                }
                 if let previewStatus {
                     ToolbarItem(placement: .automatic) {
                         Button(previewStatus, systemImage: "lock.shield") { showsPreviewDetails = true }
@@ -246,7 +250,7 @@ struct KeyboardHelp: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Keyboard Shortcuts").font(.title2.bold())
             ForEach([
-                ("New Note", "⌘N"), ("New Folder", "⇧⌘N"),
+                ("New Note", "⌘N"), ("New Folder", "⇧⌘N"), ("Collect", "⌥⌘L"),
                 ("Quick Open", "⌘K"), ("Search text", "⌥⌘F"), ("Inbox", "⇧⌘I"),
                 ("Find in Document", "⌘F"), ("Live Preview or Read", "⌥⌘E"), ("Toggle Source", "⌥⌘U"),
                 ("Toggle Task in Live", "⌥⌘↩"), ("Show or Hide Inspector", "⌥⌘O"),

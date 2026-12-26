@@ -42,6 +42,7 @@ extension AppStore {
     }
 
     func validateNoteLocations() {
+        collectDraft?.validate(creationLibraries)
         noteDrafts.validate(libraries, offline: offlineLibraryIDs)
         if let draft = noteDrafts.active, draft.disconnected, !draft.saving,
            let location = draft.buffer.location, creationLibraries.contains(where: location.matches) {
@@ -203,7 +204,7 @@ extension AppStore {
         }
     }
 
-    private func hasNoteHistory(_ target: DocumentID, library: LibraryRecord) async throws -> Bool {
+    func hasNoteHistory(_ target: DocumentID, library: LibraryRecord) async throws -> Bool {
         await waitForNoteHistory()
         guard let revisionReviewStore, let reviewInboxStore else { throw ItemOperationError.unavailable }
         if library.readingPositions[target.relativePath] != nil || currentDocumentID == target { return true }

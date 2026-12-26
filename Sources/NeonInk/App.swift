@@ -460,6 +460,9 @@ struct NeonInkCommands: Commands {
             Group {
                 Button("New Note") { openMainReaderWindow(); store.beginCreation(.note) }
                     .keyboardShortcut("n")
+                Button("Collect…") { openMainReaderWindow(); store.presentCollect() }
+                    .keyboardShortcut("l", modifiers: [.command, .option])
+                    .disabled(!store.canCollect)
                 Button("New Folder") { openMainReaderWindow(); store.beginCreation(.folder) }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                     .disabled(!store.canBeginCreation)
@@ -1114,6 +1117,10 @@ struct MainContentView: View {
     var body: some View {
         workspace.sheet(isPresented: $store.showsVaultImport) {
             ObsidianVaultImportView(store: store)
+                .preferredColorScheme(store.preferredSwiftUIColorScheme)
+        }
+        .sheet(item: $store.collectDraft) { draft in
+            CollectSheet(store: store, draft: draft)
                 .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(isPresented: $store.showsBearImport) {
