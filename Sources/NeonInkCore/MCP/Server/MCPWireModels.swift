@@ -5,6 +5,7 @@ public enum MCPToolName: String, CaseIterable, Codable, Equatable, Hashable, Sen
     case listDocuments = "list_documents"
     case listTags = "list_tags"
     case search
+    case researchWeb = "research_web"
     case getMetadata = "get_metadata"
     case getOutline = "get_outline"
     case readDocument = "read_document"

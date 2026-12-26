@@ -1,6 +1,7 @@
 import Foundation
 import NeonInkCore
 import struct NeonInkKit.AgentDocumentSubmissions
+import struct NeonInkKit.ResearchSource
 import NeonInkLinks
 
 /// Maps MCP requests and responses to authorized reads, agent submissions and shared feedback.
@@ -9,12 +10,15 @@ import NeonInkLinks
 /// returning sensitive results), keeps all storage derived from `stateURL` outside user
 /// libraries, and exposes only sanitized metadata and error messages.
 public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
+    public typealias AgentSearch = @Sendable (_ query: String, _ objective: String, _ libraryID: UUID) async throws -> [ResearchSource]
+
     public let stateURL: URL
     public let limits: MCPInputLimits
 
     private let accessStore: MCPAccessStore
     private let reviewQueue: MCPReviewQueue
     private let commentStore: SharedCommentStore
+    private let agentSearch: AgentSearch?
     private let writeLimits: MCPWriteLimits
     private let feedbackLimits: MCPFeedbackLimits
     private let onFeedbackChange: (@Sendable (DocumentID) -> Void)?
@@ -28,12 +32,14 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         accessStore: MCPAccessStore,
         reviewQueue: MCPReviewQueue,
         commentStore: SharedCommentStore? = nil,
+        agentSearch: AgentSearch? = nil,
         limits: MCPInputLimits = .default,
         onFeedbackChange: (@Sendable (DocumentID) -> Void)? = nil
     ) {
         let standardizedStateURL = accessStore.stateURL.standardizedFileURL
         self.stateURL = standardizedStateURL
         self.limits = limits
+        self.agentSearch = agentSearch
         self.accessStore = accessStore
         self.reviewQueue = reviewQueue
         self.commentStore = commentStore ?? SharedCommentStore(stateURL: standardizedStateURL)
@@ -48,6 +54,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     public init(
         stateURL: URL,
         commentStore: SharedCommentStore? = nil,
+        agentSearch: AgentSearch? = nil,
         limits: MCPInputLimits = .default,
         onFeedbackChange: (@Sendable (DocumentID) -> Void)? = nil
     ) {
@@ -56,6 +63,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             accessStore: MCPAccessStore(stateURL: standardized),
             reviewQueue: MCPReviewQueue(stateURL: standardized),
             commentStore: commentStore,
+            agentSearch: agentSearch,
             limits: limits,
             onFeedbackChange: onFeedbackChange
         )
@@ -249,6 +257,33 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             truncated: result.truncated,
             incomplete: result.incomplete
         )
+    }
+
+    public func researchWeb(libraryID: UUID, query: String, objective: String) async throws -> MCPResearchResponse {
+        let library = try execute { try accessStore.authorizeRead(libraryID: libraryID) }
+        try Task.checkCancellation()
+        // The shared service checks the separate agent spending grant and budget on each call.
+        // Never forward provider errors, even if they happen to be MCP errors.
+        let response: MCPResearchResponse?
+        do {
+            let results = try await agentSearch?(query, objective, libraryID)
+            response = results.map(MCPResearchResponse.init)
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            response = nil
+        }
+        return try execute {
+            try Task.checkCancellation()
+            _ = try refreshedReadLibrary(library)
+            guard let response else {
+                throw MCPToolExecutionError(
+                    code: .serviceUnavailable,
+                    message: "Web research unavailable. Ask the user to check Exa, agent spending permission and budget. Do not retry automatically."
+                )
+            }
+            return response
+        }
     }
 
     public func getMetadata(_ request: MCPGetMetadataRequest) async throws -> MCPGetMetadataResponse {

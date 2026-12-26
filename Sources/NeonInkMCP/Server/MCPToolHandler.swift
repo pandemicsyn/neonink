@@ -11,6 +11,7 @@ public protocol MCPToolHandler: Sendable {
     func listDocuments(_ request: MCPListDocumentsRequest) async throws -> MCPListDocumentsResponse
     func listTags(_ request: MCPListTagsRequest) async throws -> MCPListTagsResponse
     func search(_ request: MCPSearchRequest) async throws -> MCPSearchResponse
+    func researchWeb(libraryID: UUID, query: String, objective: String) async throws -> MCPResearchResponse
     func getMetadata(_ request: MCPGetMetadataRequest) async throws -> MCPGetMetadataResponse
     func getOutline(_ request: MCPGetOutlineRequest) async throws -> MCPGetOutlineResponse
     func readDocument(_ request: MCPReadDocumentRequest) async throws -> MCPReadDocumentResponse
@@ -22,4 +23,10 @@ public protocol MCPToolHandler: Sendable {
     func requestReview(_ request: MCPRequestReviewRequest) async throws -> MCPRequestReviewResponse
     func getComments(_ request: MCPGetCommentsRequest) async throws -> MCPGetCommentsResponse
     func replyToComment(_ request: MCPReplyToCommentRequest) async throws -> MCPReplyToCommentResponse
+}
+
+public extension MCPToolHandler {
+    func researchWeb(libraryID: UUID, query: String, objective: String) async throws -> MCPResearchResponse {
+        throw MCPToolExecutionError(code: .serviceUnavailable, message: "Web research is unavailable.")
+    }
 }

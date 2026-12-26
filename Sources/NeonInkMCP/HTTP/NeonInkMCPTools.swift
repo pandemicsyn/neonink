@@ -201,6 +201,15 @@ enum NeonInkMCPTools {
             let response = try await handler.search(request)
             return try makeToolSuccessResult(response)
 
+        case .researchWeb:
+            guard arguments.keys.allSatisfy({ $0 == "library_id" || $0 == "query" || $0 == "objective" }) else {
+                throw MCPArgumentValidationError("Web research accepts only library_id, query and objective.")
+            }
+            let libraryID = try MCPArgumentValidator.requiredUUID("library_id", in: arguments)
+            let query = try MCPArgumentValidator.requiredNonEmptyString("query", in: arguments, maxBytes: limits.maxQueryBytes)
+            let objective = try MCPArgumentValidator.requiredNonEmptyString("objective", in: arguments, maxBytes: 4096)
+            return try await makeToolSuccessResult(handler.researchWeb(libraryID: libraryID, query: query, objective: objective))
+
         case .getMetadata, .getOutline:
             try MCPArgumentValidator.validateAllowedKeys(
                 arguments,

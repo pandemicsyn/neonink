@@ -46,6 +46,48 @@ final class MCPReadScopeTests: XCTestCase {
         }
     }
 
+    func testResearchChecksEndpointBeforeSearchAndScopeAndLifetimeBeforeDisclosure() async throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.workspace) }
+        let id = fixture.primary.id
+        let lifetime = MCPServiceLifetime()
+        var handler = MCPLiveToolHandler(stateURL: fixture.store.stateURL, agentSearch: { _, _, _ in
+            // The retired handler must never reach this closure a second time.
+            XCTAssertNoThrow(try lifetime.check())
+            lifetime.invalidate()
+            return []
+        })
+        handler.lifetime = lifetime
+        for _ in 0..<2 {
+            do {
+                _ = try await handler.researchWeb(libraryID: id, query: "Question", objective: "Goal")
+                XCTFail("Retired endpoint disclosed a result")
+            } catch is CancellationError {}
+        }
+
+        let cancelled = MCPLiveToolHandler(stateURL: fixture.store.stateURL, agentSearch: { _, _, _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return []
+        })
+        do {
+            _ = try await Task { try await cancelled.researchWeb(libraryID: id, query: "Question", objective: "Goal") }.value
+            XCTFail("Cancelled search disclosed a result")
+        } catch is CancellationError {}
+
+        let changed = MCPLiveToolHandler(stateURL: fixture.store.stateURL, agentSearch: { _, _, _ in
+            var updated = fixture.primary
+            updated.exclusions.append("private")
+            try fixture.save(updated)
+            return []
+        })
+        do {
+            _ = try await changed.researchWeb(libraryID: id, query: "Question", objective: "Goal")
+            XCTFail("Changed scope disclosed a result")
+        } catch let error as MCPToolExecutionError {
+            XCTAssertEqual(error.code, .accessDenied)
+        }
+    }
+
     func testExclusionSuppressesContentMetadataAndConflictRevision() async throws {
         let fixture = try Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.workspace) }

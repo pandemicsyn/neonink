@@ -288,6 +288,7 @@ final class MCPServerProtocolTests: XCTestCase {
             "list_documents",
             "list_tags",
             "search",
+            "research_web",
             "get_metadata",
             "get_outline",
             "read_document",
@@ -325,7 +326,7 @@ final class MCPServerProtocolTests: XCTestCase {
             let annotations = try XCTUnwrap(obj["annotations"]?.objectValue)
             XCTAssertEqual(
                 annotations["readOnlyHint"]?.boolValue,
-                !writeTools.contains(name),
+                !writeTools.contains(name) && name != "research_web",
                 "Unexpected readOnlyHint for tool '\(name)'"
             )
             if name == "replace_report" || name == "request_review" {
@@ -338,7 +339,15 @@ final class MCPServerProtocolTests: XCTestCase {
                 expectedDestructive,
                 "Unexpected destructiveHint for tool '\(name)'"
             )
-            XCTAssertEqual(annotations["openWorldHint"]?.boolValue, false)
+            XCTAssertEqual(annotations["openWorldHint"]?.boolValue, name == "research_web")
+            if name == "research_web" {
+                XCTAssertEqual(annotations["idempotentHint"]?.boolValue, false)
+                XCTAssertTrue(schema["required"]?.arrayValue?.contains(.string("objective")) == true)
+                XCTAssertEqual(
+                    schema["properties"]?.objectValue?["objective"]?.objectValue?["description"]?.stringValue,
+                    "Goal for this search turn; say which documents should rank first, which should be excluded, and what specific facts or figures to pull from them."
+                )
+            }
 
             let properties = try XCTUnwrap(schema["properties"]?.objectValue)
             for (propName, propValue) in properties {

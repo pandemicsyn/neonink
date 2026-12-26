@@ -15,6 +15,7 @@ final class MCPFeedbackJourneyTests: XCTestCase {
         "list_documents",
         "list_tags",
         "search",
+        "research_web",
         "get_metadata",
         "get_outline",
         "read_document",

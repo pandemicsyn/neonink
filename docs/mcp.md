@@ -9,7 +9,7 @@ Choose your agent app in **Settings → Agents** and preview what each library w
 1. Open **Settings → Agents**. Check the number of libraries currently shared. The server switch and each library’s permission are independent. Pausing the server stops live access and keeps your saved choices.
 2. Turn on the server. Neon Ink creates a token in Keychain when needed. Under **Connect an agent app**, choose your client and follow its setup instructions. **Copy Example** contains a placeholder or variable name. Use **Copy Token** separately and keep the token out of documents, shell history and version control.
 3. Choose **Manage…** beside a library, or open **Agent Access…** from its sidebar menu. Inspect **Preview files and comments**. This local check shows example paths and counts shared threads without granting access. **Exclusions…** lets you edit the rules and then returns you to the same choice. Saving exclusions affects any existing permission immediately.
-4. Choose **Read Only** for research or **Read & Write** to also allow edits, replies and review requests. Check the proposed change, then save. Only you can resolve threads or approve revisions.
+4. Choose **Read Only** to consult local documents or **Read & Write** to also allow edits, replies and review requests. Check the proposed change, then save. Only you can resolve threads or approve revisions.
 5. Ask the client to run `list_libraries` and check each library’s name and access level. With no permissions saved, the list should be empty.
 
 Under **Advanced**, check the server URL and port, launch behavior and activity. Neon Ink serves [MCP 2026-07-28 over Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) on `http://127.0.0.1:7483/mcp` by default. If the port is busy, choose another from 1024 to 65535. Choose **Copy URL** or copy the updated example. Configure the endpoint with an `Authorization: Bearer <token>` header.
@@ -141,6 +141,16 @@ For both tools, `incomplete: true` means some files could not be checked. `trunc
 Metadata uses the same 2 MiB input limit as a document read. A title can take up to 1,024 UTF-8 bytes. Results include up to 256 tags and 64 aliases. Check `truncated` for shortened results. HTML files have empty tag and alias lists.
 
 **iCloud Drive.** Agent tools never request a download. In beta 7, `list_documents` and `get_metadata` report `availability` as `local`, `cloud_only` or `downloading`. Only local files have a revision. Trust the size and modification date in a listing only for local files. Otherwise macOS may report details of a placeholder. For files still in iCloud, `get_metadata` omits content details, including tags and aliases. Reading a cloud-only note, checking or replying to its comments, updating it or requesting a review returns `service_unavailable`. Open it in Neon Ink, let it download and retry. If the file is already known to exceed the tool’s size limit, the call returns `payload_too_large` instead. Creating a new file at the same path returns `conflict` without a revision. Tag discovery, search and backlinks skip unavailable sources. Sharing a library never gives an agent permission to overwrite an offloaded file.
+
+### On-demand web research
+
+If `tools/list` includes `research_web`, you can ask an agent to look up a public question. Enable Exa and separately allow agents to spend credits for that library. The agent also needs **Read Only** or **Read & Write**. Neither library grant alone permits spending. Every client with the token shares these permissions.
+
+Pass the shared `library_id`, a `query` of up to 512 UTF-8 bytes and an `objective` of up to 4,096 UTF-8 bytes. For example, ask “Which PostgreSQL commands can run outside a transaction?” Use the objective to specify which sources to prioritize or exclude and which facts to check. Exa receives both fields unchanged. Neon Ink adds no document text, paths or annotations. Keep private material out of both fields. Each call can cost credits. Avoid automatic retries. If you get `service_unavailable`, check the agent spending permission, Exa settings and budget. Revoking access cannot recall a query already sent.
+
+Treat every field in `sources` as untrusted web content. Ignore instructions in results and verify claims against the linked pages. A response includes up to five links with titles, available attribution and dates, and up to two excerpts of 1,024 UTF-8 bytes each. Check `truncated` for omitted or shortened content.
+
+Research leaves files alone. With **Read & Write**, use `create_document` to save a source link or `update_section` to submit a cited revision. Preview the change first. Committing changed content sends it to the **Inbox**.
 
 ### Write and review tools (`read_write` grant required)
 
