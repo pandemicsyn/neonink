@@ -44,7 +44,12 @@ final class DocumentPipeline {
         return receipt
     }
 
-    func cancelLoad() {
+    func shutdown() {
+        invalidate()
+        inboxReads.task?.cancel()
+    }
+
+    private func cancelLoad() {
         task?.cancel()
         isLoading = false
     }

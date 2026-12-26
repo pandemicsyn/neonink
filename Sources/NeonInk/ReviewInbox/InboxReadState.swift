@@ -13,6 +13,7 @@ final class InboxReadState {
         isCurrent: () -> Bool, rescan: (UUID) async -> Void, refresh: () async -> Void
     ) async throws {
         let result = try await store.markRead(documentID: id, expectedRevision: revision, sourceText: sourceText)
+        guard !Task.isCancelled else { return }
         if case .rejected(let rejection) = result {
             guard isCurrent() else { return }
             let rejectedStoreRevision: String?
@@ -26,7 +27,7 @@ final class InboxReadState {
                                            sourceText: sourceText, rejectedStoreRevision: rejectedStoreRevision)
             await rescan(id.libraryID)
         }
-        await refresh()
+        if !Task.isCancelled { await refresh() }
     }
 
     func replay(

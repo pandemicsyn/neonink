@@ -804,7 +804,7 @@ public final class AppStore {
         noteDrafts.flush()
         monitoringGeneration &+= 1
         cancelPendingOpen()
-        pipeline.cancelLoad()
+        pipeline.shutdown()
         // A committed removal must still purge the durable store during termination.
         if activeRemoveLibraryTasks.isEmpty {
             revisionOpenTask?.cancel()
@@ -1155,7 +1155,8 @@ public final class AppStore {
     private func replayDeferredReadReceipt(in snapshot: LibrarySnapshot) async {
         guard let id = currentDocumentID, id.libraryID == snapshot.libraryID else { return }
         await inboxReads.replay(in: reviewInboxStore, token: activeLoadToken, id: id, revision: currentDocumentRevision,
-                                scannedRevision: snapshot.documents[id]?.revision, rescan: rescanForInbox, onError: reportReadError)
+                                scannedRevision: snapshot.documents[id]?.revision,
+                                rescan: { [weak self] in await self?.rescanForInbox($0) }, onError: reportReadError)
     }
 
     private var currentMarkdownMode: MarkdownWorkspaceMode? {
@@ -2519,9 +2520,12 @@ public final class AppStore {
 
     private func recordRead(id: DocumentID, revision: String, sourceText: String?, token: UInt64, automatic: Bool) {
         guard let reviewInboxStore else { return }
-        inboxReads.task = Task { [weak self] in
-            guard let self else { return }
+        inboxReads.task = Task { [weak self, generation = monitoringGeneration] in
+            guard let self, !Task.isCancelled, self.monitoringGeneration == generation,
+                  self.library(for: id.libraryID) != nil else { return }
             let isCurrent = { self.activeLoadToken == token && self.currentDocumentID == id && self.currentDocumentRevision == revision }
+            // Manual actions follow the requested revision even if the reader has moved on.
+            guard !automatic || isCurrent() else { return }
             // Reading a recovery prompt is not acceptance of either version.
             if automatic, self.loadedDocument?.format == .markdown {
                 await self.sourceEditor.waitForDraftProbe()

@@ -90,6 +90,29 @@ final class DocumentPipelineTests: XCTestCase {
         XCTAssertNil(pipeline.receipt)
     }
 
+    func testShutdownCancelsOutstandingWorkAndDiscardsReceipts() async throws {
+        let (library, id, _) = try fixture()
+        let pipeline = DocumentPipeline()
+        pipeline.load(id, in: library, intent: .open(userInitiated: true), reviewStore: nil,
+                      selection: { id }, prepare: { _ in true }, validate: { true }) { _, _ in }
+        await pipeline.task?.value
+        let loaded = try XCTUnwrap(pipeline.document)
+        XCTAssertNotNil(pipeline.receipt)
+        pipeline.inboxReads.deferred = DeferredReadReceipt(token: pipeline.token, documentID: id,
+                                                           revision: loaded.contentRevision, sourceText: nil, rejectedStoreRevision: nil)
+        pipeline.inboxReads.task = Task { XCTAssertTrue(Task.isCancelled) }
+        pipeline.render(loaded, selection: { id }, layout: .init(width: 500, theme: AppearanceStore().activeThemeSnapshot),
+                        wiki: nil, imagesChanged: { _ in }) { _, _ in XCTFail("Published after shutdown") }
+        let render = try XCTUnwrap(pipeline.rendering.task)
+        pipeline.shutdown()
+        await render.value
+        await pipeline.inboxReads.task?.value
+        XCTAssertTrue(render.isCancelled)
+        XCTAssertFalse(pipeline.rendering.isRendering)
+        XCTAssertNil(pipeline.receipt)
+        XCTAssertNil(pipeline.inboxReads.deferred)
+    }
+
     func testRenderRejectsChangedRevisionAndKeepsLastCompletedLayout() async throws {
         let (library, id, file) = try fixture()
         let pipeline = DocumentPipeline()
@@ -115,6 +138,7 @@ final class DocumentPipelineTests: XCTestCase {
         try Data("# Second".utf8).write(to: file)
         let replacement = try DocumentLoader.load(documentID: id, in: library)
         render(second, accepted: false)
+        XCTAssertFalse(pipeline.rendering.canKeep(second, for: replacement))
         pipeline.document = replacement
         await pipeline.rendering.task?.value
         XCTAssertFalse(pipeline.rendering.isRendering)

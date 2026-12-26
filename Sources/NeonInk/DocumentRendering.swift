@@ -41,7 +41,7 @@ final class DocumentRendering {
     private(set) var task: Task<Void, Never>?
     var isRendering = false
     @ObservationIgnored private var generation: UInt64 = 0
-    @ObservationIgnored private var activeLayout: Layout?
+    @ObservationIgnored private var activeRender: (id: DocumentID, revision: String, layout: Layout)?
     @ObservationIgnored private var renderedLayout: Layout?
     @ObservationIgnored private var images: WikiImages?
     @ObservationIgnored var documentChanged: (() -> Void)?
@@ -56,7 +56,10 @@ final class DocumentRendering {
     func canKeep(_ layout: Layout, for loaded: LoadedDocument?) -> Bool {
         // Returning to Read must pick up local images replaced on disk.
         if document?.hasEmbeddedFiles == true { return false }
-        if isRendering { return activeLayout == layout }
+        if isRendering {
+            guard let activeRender, let loaded else { return false }
+            return activeRender.id == loaded.id && activeRender.revision == loaded.contentRevision && activeRender.layout == layout
+        }
         // A cancelled render can leave the previous layout on screen.
         guard let loaded, current(for: loaded) != nil else { return false }
         return renderedLayout == layout
@@ -66,7 +69,7 @@ final class DocumentRendering {
         generation &+= 1
         task?.cancel()
         isRendering = false
-        activeLayout = nil
+        activeRender = nil
     }
 
     func clear() {
@@ -87,7 +90,7 @@ final class DocumentRendering {
         cancel()
         let token = generation
         isRendering = true
-        activeLayout = layout
+        activeRender = (loaded.id, loaded.contentRevision, layout)
         let trace = CrashReporting.beginRender(byteCount: Int(loaded.fileSizeBytes))
         if images?.context != wiki {
             images = wiki.map { context in
@@ -109,6 +112,7 @@ final class DocumentRendering {
                 trace?.finish(cancelled: true)
                 return
             }
+            self.activeRender = nil
             self.isRendering = false
             guard !Task.isCancelled, isCurrent() else {
                 trace?.finish(cancelled: true)
