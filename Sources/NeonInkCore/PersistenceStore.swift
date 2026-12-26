@@ -15,6 +15,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
     public var selectedSidebar: SidebarSelection
     package var favorites: [DocumentID: DocumentFavorite] = [:]
     public var currentDocument: DocumentID?
+    package var currentMarkdownMode: String?
     public var pinnedInspector: String?
     public var appearance: AppearancePreferences
     /// Persisted cold-start library revision baselines stored strictly outside user libraries.
@@ -57,6 +58,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         case favorites
         case favoritesSelected
         case currentDocument
+        case currentMarkdownMode
         case pinnedInspector
         case appearance
         case libraryBaselines
@@ -73,6 +75,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         if (try? container.decode(Bool.self, forKey: .favoritesSelected)) == true { selectedSidebar = .favorites }
         favorites = (try? container.decode([DocumentID: DocumentFavorite].self, forKey: .favorites)) ?? [:]
         self.currentDocument = try container.decodeIfPresent(DocumentID.self, forKey: .currentDocument)
+        currentMarkdownMode = try? container.decode(String.self, forKey: .currentMarkdownMode)
         self.pinnedInspector = try container.decodeIfPresent(String.self, forKey: .pinnedInspector)
         self.appearance = try container.decodeIfPresent(AppearancePreferences.self, forKey: .appearance) ?? .default
         self.welcomeCompleted = try container.decodeIfPresent(Bool.self, forKey: .welcomeCompleted)
@@ -104,6 +107,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         if selectedSidebar == .favorites { try container.encode(true, forKey: .favoritesSelected) }
         if !favorites.isEmpty { try container.encode(favorites, forKey: .favorites) }
         try container.encodeIfPresent(currentDocument, forKey: .currentDocument)
+        try container.encodeIfPresent(currentMarkdownMode, forKey: .currentMarkdownMode)
         try container.encodeIfPresent(pinnedInspector, forKey: .pinnedInspector)
         try container.encode(appearance, forKey: .appearance)
         try container.encodeIfPresent(welcomeCompleted, forKey: .welcomeCompleted)

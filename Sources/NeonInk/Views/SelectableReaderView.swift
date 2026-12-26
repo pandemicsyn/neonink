@@ -354,6 +354,8 @@ struct SelectableReaderView: NSViewRepresentable {
 
         private var boundsObserver: NSObjectProtocol?
         private var frameObserver: NSObjectProtocol?
+        private var scrollGeneration = 0
+        private var restoredAnchor: ReadingAnchor?
         private var scrollReportWorkItem: DispatchWorkItem?
         private var programmaticScrollResetWorkItem: DispatchWorkItem?
         private(set) var mermaidController: MermaidReaderController?
@@ -505,6 +507,7 @@ struct SelectableReaderView: NSViewRepresentable {
             var needsHighlightReapply = colorsChanged
 
             if lastContentSignature != contentSignature {
+                cancelPendingScroll()
                 let previousSignature = lastContentSignature
                 let previousSelectedRange = textView.selectedRange()
                 let previousVisibleLength = textView.textStorage?.length ?? 0
@@ -631,6 +634,10 @@ struct SelectableReaderView: NSViewRepresentable {
             }
             mermaidController = controller
             controller.diagramViewer = view.diagramViewer
+            controller.onHeightChange = { [weak self] in
+                guard let self, let anchor = restoredAnchor else { return }
+                restoreLine(anchor)
+            }
 
             let width = lastReportedWidth > 0 ? lastReportedWidth : view.themeSnapshot.typography.layoutWidth
             controller.sync(
@@ -674,7 +681,18 @@ struct SelectableReaderView: NSViewRepresentable {
             scrollView.contentView.postsFrameChangedNotifications = true
         }
 
+        private func cancelPendingScroll() {
+            scrollGeneration &+= 1
+            restoredAnchor = nil
+            scrollReportWorkItem?.cancel()
+            scrollReportWorkItem = nil
+            programmaticScrollResetWorkItem?.cancel()
+            programmaticScrollResetWorkItem = nil
+            isApplyingProgrammaticUpdate = false
+        }
+
         func teardownObservers() {
+            cancelPendingScroll()
             if let boundsObserver {
                 NotificationCenter.default.removeObserver(boundsObserver)
                 self.boundsObserver = nil
@@ -683,10 +701,6 @@ struct SelectableReaderView: NSViewRepresentable {
                 NotificationCenter.default.removeObserver(frameObserver)
                 self.frameObserver = nil
             }
-            scrollReportWorkItem?.cancel()
-            scrollReportWorkItem = nil
-            programmaticScrollResetWorkItem?.cancel()
-            programmaticScrollResetWorkItem = nil
         }
 
         // MARK: - Passage Controller Integration
@@ -1022,6 +1036,8 @@ struct SelectableReaderView: NSViewRepresentable {
         func applyScrollTarget(_ target: AppStore.ScrollTarget, viewport: NSRect? = nil) {
             guard let textView, layoutManager != nil, textView.textContainer != nil,
                   let scrollView else { return }
+            cancelPendingScroll()
+            let generation = scrollGeneration
             let totalLength = textView.textStorage?.length ?? 0
             guard totalLength > 0 else {
                 scrollView.contentView.scroll(to: .zero)
@@ -1034,7 +1050,11 @@ struct SelectableReaderView: NSViewRepresentable {
             case .characterOffset(let offset):
                 targetOffset = min(max(0, offset), max(0, totalLength - 1))
             case .anchor(let anchor):
-                if !parent.isSourceMode, let rendered = parent.effectiveRenderedDocument {
+                if !parent.isSourceMode, let position = anchor.viewport, position.revision == parent.sourceRevision,
+                   position.length == totalLength, (0..<totalLength).contains(anchor.characterOffset), viewport == nil {
+                    restoredAnchor = anchor
+                    targetOffset = anchor.characterOffset
+                } else if !parent.isSourceMode, let rendered = parent.effectiveRenderedDocument {
                     targetOffset = rendered.resolveCharacterOffset(for: anchor)
                 } else if parent.isSourceMode,
                           let sourceText = parent.sourceText,
@@ -1065,7 +1085,15 @@ struct SelectableReaderView: NSViewRepresentable {
 
             isApplyingProgrammaticUpdate = true
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.scrollGeneration == generation else { return }
+                if let anchor = self.restoredAnchor {
+                    self.restoreLine(anchor)
+                    self.mermaidController?.handleViewportChanged()
+                    // The initial viewport can be clamped while a diagram is
+                    // still a placeholder. Keep the saved anchor until input.
+                    self.isApplyingProgrammaticUpdate = false
+                    return
+                }
                 let length = self.textView?.textStorage?.length ?? 0
                 guard length > 0 else {
                     self.isApplyingProgrammaticUpdate = false
@@ -1079,6 +1107,27 @@ struct SelectableReaderView: NSViewRepresentable {
             }
         }
 
+        /// A diagram may grow after the first scroll was clamped to the
+        /// placeholder height. Repeat the alignment only until the reader moves.
+        private func restoreLine(_ anchor: ReadingAnchor) {
+            guard let position = anchor.viewport, let textView, let scrollView, let layoutManager,
+                  let container = textView.textContainer else { return }
+            let wasApplying = isApplyingProgrammaticUpdate
+            isApplyingProgrammaticUpdate = true
+            defer { isApplyingProgrammaticUpdate = wasApplying }
+            if !layoutManager.allowsNonContiguousLayout {
+                layoutManager.ensureLayout(for: container)
+            }
+            layoutManager.ensureLayout(forCharacterRange: NSRange(location: anchor.characterOffset, length: 1))
+            let glyph = layoutManager.glyphIndexForCharacter(at: anchor.characterOffset)
+            let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let y = line.minY + textView.textContainerOrigin.y - position.lineY
+            let limit = max(0, textView.frame.height - scrollView.contentSize.height)
+            let target = anchor.scrollFraction == 1 ? limit : min(max(0, y), limit)
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: target))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+
         @discardableResult
         private func scrollToCharacterRange(_ charRange: NSRange) -> Bool {
             guard let textView,
@@ -1090,6 +1139,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 return false
             }
 
+            cancelPendingScroll()
             let clampedLocation = min(max(0, charRange.location), max(0, storage.length - 1))
             let measureLength = max(1, min(max(1, charRange.length), storage.length - clampedLocation))
             let layoutRange = NSRange(location: clampedLocation, length: measureLength)
@@ -1108,6 +1158,11 @@ struct SelectableReaderView: NSViewRepresentable {
             scrollView.reflectScrolledClipView(scrollView.contentView)
             mermaidController?.handleViewportChanged()
 
+            schedulePositionReport()
+            return true
+        }
+
+        private func schedulePositionReport() {
             programmaticScrollResetWorkItem?.cancel()
             let resetWork = DispatchWorkItem { [weak self] in
                 MainActor.assumeIsolated {
@@ -1118,10 +1173,10 @@ struct SelectableReaderView: NSViewRepresentable {
             }
             programmaticScrollResetWorkItem = resetWork
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: resetWork)
-            return true
         }
 
         private func handleScrollBoundsChange() {
+            if !isApplyingProgrammaticUpdate { restoredAnchor = nil }
             mermaidController?.handleViewportChanged()
             guard !isApplyingProgrammaticUpdate else { return }
             scrollReportWorkItem?.cancel()
@@ -1134,8 +1189,15 @@ struct SelectableReaderView: NSViewRepresentable {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
         }
 
+        func flushReadingPosition() {
+            guard scrollReportWorkItem != nil || programmaticScrollResetWorkItem != nil else { return }
+            isApplyingProgrammaticUpdate = false
+            reportVisibleReadingPosition()
+        }
+
         private func reportVisibleReadingPosition() {
-            guard !isApplyingProgrammaticUpdate,
+            scrollReportWorkItem = nil
+            guard !isApplyingProgrammaticUpdate, restoredAnchor == nil,
                   let scrollView, let textView, let layoutManager,
                   let textContainer = textView.textContainer,
                   let storage = textView.textStorage, storage.length > 0 else { return }

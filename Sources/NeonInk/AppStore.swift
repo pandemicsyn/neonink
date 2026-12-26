@@ -166,6 +166,7 @@ public final class AppStore {
     var tagInventoryRevision = 0
     var queryFocusRequest = 0
     private var searchDestination: SearchResultRowItem?
+    @ObservationIgnored private var launchDestination: NavigationEntry?
     @ObservationIgnored private var pendingLivePreviewID: DocumentID?
     var showOnlyChangesSinceReading = false
     private(set) var changedSinceReading: Set<DocumentID> = []
@@ -398,7 +399,7 @@ public final class AppStore {
                 scrollRequestRevision &+= 1
             } else {
                 defer { focusOrigin = nil }
-                guard let origin = focusOrigin, let anchor = origin.anchor, currentDocumentID == origin.documentID,
+                guard !isPresentingWhatsNew, let origin = focusOrigin, let anchor = origin.anchor, currentDocumentID == origin.documentID,
                       !sourceEditor.isEditing else { return }
                 currentLiveAnchor = anchor
                 pendingScrollTarget = .anchor(anchor)
@@ -459,6 +460,7 @@ public final class AppStore {
     }
 
     @ObservationIgnored var whatsNewRenderTask: Task<Void, Never>?
+    @ObservationIgnored var whatsNewContentWidth: CGFloat?
     @ObservationIgnored var activeWhatsNewRenderToken: UInt64 = 0
 
     public var shouldShowWhatsNewSidebarEntry: Bool {
@@ -680,6 +682,9 @@ public final class AppStore {
         self.selectedSidebar = snapshot.selectedSidebar
         self.favorites = snapshot.favorites
         self.currentDocumentID = snapshot.currentDocument
+        if let id = snapshot.currentDocument, let mode = snapshot.currentMarkdownMode.flatMap(MarkdownWorkspaceMode.init(rawValue:)) {
+            launchDestination = NavigationEntry(documentID: id, anchor: nil, mode: mode)
+        }
         self.appearance = snapshot.appearance
         if let value = snapshot.pinnedInspector, let tab = ReaderInspectorTab(rawValue: value) {
             self.pinnedInspector = tab
@@ -1449,6 +1454,16 @@ public final class AppStore {
             lastSeenAppVersion: whatsNewUpgradeState.lastSeenAppVersion,
             pendingWhatsNewVersion: whatsNewUpgradeState.pendingWhatsNewVersion
         )
+        if let currentDocument, currentDocument == self.currentDocumentID {
+            if loadedDocument?.id == currentDocument, loadedDocument?.format == .markdown {
+                let mode = !sourceEditor.isEditing && pendingLivePreviewID == currentDocument ? (navigationDestination?.mode ?? .live) : sourceEditor.resumeMode
+                snapshot.currentMarkdownMode = mode.rawValue
+            } else if loadedDocument == nil {
+                snapshot.currentMarkdownMode = (navigationDestination ?? launchDestination).flatMap {
+                    $0.documentID == currentDocument ? $0.mode?.rawValue : nil
+                }
+            }
+        }
         for (id, favorite) in favorites where libraries.first(where: { $0.id == id.libraryID })?.rootIdentity?.matches(favorite.root) == true {
             snapshot.favorites[id] = favorite.afterSaves(in: id.libraryID)
         }
@@ -1467,6 +1482,7 @@ public final class AppStore {
 
     public func saveImmediately() {
         noteDrafts.flush()
+        passageSelection.flushReadingPosition()
         sourceEditor.readingPosition.flush()
         do {
             try persistCurrentState()
@@ -2856,6 +2872,9 @@ public final class AppStore {
             await documentLoadTask?.value
         }
         pendingLivePreviewID = nil
+        if sourceEditor.hasRecoverableDraft, !sourceEditor.isEditing {
+            sourceEditor.recoveryMode = navigationDestination?.mode
+        }
         guard sourceEditor.canBeginEditing, !sourceEditor.isEditing, !showSourceView,
               !sourceEditor.hasRecoverableDraft, !sourceEditor.hasUnpersistedBuffer,
               !isFindPresented, !isDocumentChangesPresented else {
@@ -2908,9 +2927,12 @@ public final class AppStore {
         passage: SearchResultRowItem? = nil,
         navigation: NavigationEntry? = nil
     ) {
+        // A passive retry after an offline launch still belongs to the same
+        // session. Explicit opens always supply their own route or defaults.
+        let resume = !userInitiated && launchDestination?.documentID == docID ? launchDestination : nil
         startDocumentOpen(DocumentOpenRequest(
             id: docID, recordHistory: recordHistory, targetAnchor: targetAnchor, targetSlug: targetSlug,
-            keepMiddlePane: keepMiddlePane, userInitiated: userInitiated, passage: passage, navigation: navigation
+            keepMiddlePane: keepMiddlePane, userInitiated: userInitiated, passage: passage, navigation: navigation ?? resume
         ))
     }
 
@@ -2953,6 +2975,7 @@ public final class AppStore {
                 isPresentingWhatsNew = false
             }
             if sourceEditor.newNoteFocus != docID { sourceEditor.newNoteFocus = nil; noteDrafts.savedSelection = nil }
+            self.launchDestination = nil
             self.navigationDestination = request.navigation
             self.passageSelection.returningSelection = request.navigation?.mode == .read ? request.navigation : nil
             self.searchDestination = request.passage
@@ -3006,7 +3029,7 @@ public final class AppStore {
             forwardHistory.removeAll()
         }
         // Search passages, links to a specific heading and Inbox reviews target
-        // the full reader. Ordinary opens and launch restoration start in Live.
+        // the full reader. Launch may supply a saved mode. Ordinary opens start in Live.
         let targetsReader = navigationDestination?.mode == .read || searchDestination != nil || targetSlug?.isEmpty == false
             || (keepMiddlePane && isReviewInboxSelected)
         pendingLivePreviewID = !targetsReader && (isSwitchingDocument || loadedDocument == nil || navigationDestination?.mode != nil) ? docID : nil
@@ -3560,6 +3583,7 @@ public final class AppStore {
         renderTask?.cancel()
         activeRenderToken &+= 1
         let renderToken = activeRenderToken
+        let scrollRevision = scrollRequestRevision
         isRenderingDocument = true
         let docID = currentDocumentID
         let renderDocumentID = docID ?? loadedDocument?.id
@@ -3637,7 +3661,15 @@ public final class AppStore {
             self.isRenderingDocument = false
 
             if !self.showSourceView {
-                if let pendingRemap, !self.sourceEditor.isEditing, self.currentLiveAnchor.coordinateSpace != .editor {
+                // A width/theme render can finish after a newer jump or scroll.
+                // Unchanged prose keeps the exact line, including blank lines
+                // and repeated text which a snippet cannot disambiguate.
+                if let pendingRemap, scrollRevision == self.scrollRequestRevision,
+                   !self.sourceEditor.isEditing, self.currentLiveAnchor.coordinateSpace != .editor,
+                   self.currentLiveAnchor.viewport != nil, pendingRemap.priorSnapshot.text == rendered.attributedString.string {
+                    self.pendingScrollTarget = .anchor(self.currentLiveAnchor)
+                } else if let pendingRemap, scrollRevision == self.scrollRequestRevision,
+                          !self.sourceEditor.isEditing, self.currentLiveAnchor.coordinateSpace != .editor {
                     let targetSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
                     let remapped = ReadingAnchorRemapper.remap(
                         context: pendingRemap.priorContext,
@@ -3690,10 +3722,18 @@ public final class AppStore {
     }
 
     public func reportReadingPosition(characterOffset: Int, scrollFraction: Double) {
-        guard let docID = currentDocumentID, !sourceEditor.isEditing else { return }
+        guard let docID = currentDocumentID, !sourceEditor.isEditing, !isPresentingWhatsNew else { return }
         if pendingLivePreviewID == docID, currentLiveAnchor.coordinateSpace == .editor { return }
         if presentationMode == .richMarkdown, let rendered = renderedDocument {
-            let anchor = rendered.makeReadingAnchor(atCharacterOffset: characterOffset, scrollFraction: scrollFraction)
+            var anchor = rendered.makeReadingAnchor(atCharacterOffset: characterOffset, scrollFraction: scrollFraction)
+            if let view = passageSelection.linkView, let layout = view.layoutManager,
+               let revision = loadedDocument?.contentRevision, characterOffset < layout.textStorage?.length ?? 0,
+               characterOffset >= 0 {
+                let glyph = layout.glyphIndexForCharacter(at: characterOffset)
+                let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                anchor.viewport = .init(revision: revision, length: rendered.attributedString.length,
+                                        lineY: line.minY + view.textContainerOrigin.y - view.visibleRect.minY)
+            }
             currentLiveAnchor = anchor
             activeHeadingID = rendered.activeHeading(atCharacterOffset: characterOffset)?.id
             persistCurrentAnchor(for: docID)

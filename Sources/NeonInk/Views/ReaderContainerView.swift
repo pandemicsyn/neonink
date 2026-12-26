@@ -182,9 +182,8 @@ struct ReaderContainerView: View {
                     passageSelectionController: nil,
                     mermaidSnapshotService: nil,
                     onContentWidthChange: { width in
-                        if abs(width - store.lastReaderContentWidth) > 8 {
-                            store.reRenderPreservingAnchor(contentWidth: width)
-                        }
+                        guard store.isPresentingWhatsNew else { return }
+                        store.startWhatsNewRender(for: loaded, contentWidth: width)
                     },
                     onReadingPositionChange: { _, _ in },
                     onLinkTap: { target in
@@ -1162,9 +1161,13 @@ struct ReaderContainerView: View {
                 }
             },
             onContentWidthChange: { width in
+                guard !store.isPresentingWhatsNew, store.loadedDocument?.id == loaded.id else { return }
                 store.reRenderPreservingAnchor(contentWidth: width)
             },
             onReadingPositionChange: { offset, fraction in
+                guard store.loadedDocument?.id == loaded.id, store.loadedDocument?.contentRevision == loaded.contentRevision,
+                      isSourceMode == store.showSourceView,
+                      isSourceMode || store.currentRenderedDocument(for: loaded)?.attributedString === freshRenderedDocument?.attributedString else { return }
                 store.reportReadingPosition(characterOffset: offset, scrollFraction: fraction)
             },
             onLinkTap: { rawHref in
