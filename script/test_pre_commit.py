@@ -367,6 +367,13 @@ class PreCommitGitIntegrationTests(unittest.TestCase):
             fmt.write_text(
                 '#!/bin/sh\n'
                 f'printf "fmt:%s\\n" "$*" >> "{log}"\n'
+                'if [ "$1" = "--files" ]; then\n'
+                '  shift\n'
+                '  while [ "$1" != "--lint" ]; do\n'
+                '    if grep -q BAD_FORMAT "$1"; then echo "bad batch" >&2; exit 1; fi\n'
+                '    shift\n'
+                '  done\n'
+                'fi\n'
                 'if [ "$1" = "stdin" ]; then\n'
                 '  if grep -q "BAD_FORMAT"; then\n'
                 '    echo "mock format error" >&2\n'
@@ -451,6 +458,29 @@ class PreCommitGitIntegrationTests(unittest.TestCase):
             lines = log.read_text(encoding="utf-8").splitlines()
             self.assertTrue(any(l.startswith("fmt:stdin") for l in lines), lines)
             self.assertIn("test:", lines)
+
+            # Batch lint must still reject bad staged bytes even after a local fix.
+            extra = repo / "Sources/NeonInk/With space.swift"
+            extra.write_text("let x = 1\n")
+            git("add", str(extra), str(b_swift))
+            b_swift.write_text("let fixed = 2\n")
+            failed = git("commit", "-m", "bad batch", check=False)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("bad batch", failed.stderr)
+            self.assertIn("formatting check failed", failed.stderr)
+            git("add", str(b_swift))
+            extra.write_text("let BAD_FORMAT = 3\n")
+            git("commit", "-m", "good batch")
+            self.assertEqual(log.read_text().count("fmt:--files"), 2)
+
+            comma = repo / "Sources/NeonInk/One,two.swift"
+            comma.write_text("let x = 1\n")
+            git("add", str(comma), str(extra))
+            log.unlink()
+            failed = git("commit", "-m", "comma fallback", check=False)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("mock format error", failed.stderr)
+            self.assertEqual(log.read_text().count("fmt:stdin"), 2)
 
 
 if __name__ == "__main__":

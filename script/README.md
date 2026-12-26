@@ -2,6 +2,8 @@
 
 Run the commands below from the repository root. They also work from other directories when invoked by their full path. Use `script/format.sh` to apply SwiftFormat fixes; it caches the pinned binary across worktrees in `~/Library/Caches/neonink/tools` (`~/.cache/neonink/tools` on Linux, or `NEONINK_TOOL_CACHE_DIR`), falling back to `.build/tools`.
 
+For a focused formatting pass, run `script/format.sh --files Sources/NeonInk/AppStore.swift --lint` from the repository root. Omit `--lint` to apply fixes to the listed files. Keep the full lint pass for verification.
+
 ## Run from source
 
 On macOS 27 or later, open Xcode 27 or later once to finish setup. Then run these commands in Terminal.
@@ -61,7 +63,7 @@ For the final commit before a PR, stage the complete change and run `NEONINK_VER
 
 On commit, `.githooks/pre-commit` invokes `script/pre-commit` to inspect staged changes and run only the checks that apply:
 
-- **Staged Swift files** (outside `.build/`, `site/`, `docs/`, `demo/` and `.agents/skills/`): lints the exact staged contents with `script/format.sh stdin ... --lint` (or the whole repo when `.swiftformat` or `script/format.sh` changes), failing fast before running tests.
+- **Staged Swift files** (outside `.build/`, `site/`, `docs/`, `demo/` and `.agents/skills/`): lints the exact staged contents in one SwiftFormat invocation for ordinary paths, falling back to stdin for commas or line breaks (or the whole repo when `.swiftformat` or `script/format.sh` changes), failing fast before running tests.
 - **`Sources/`, `Tests/`, `Package.swift`, `Package.resolved` or root `*.swift`**: runs `script/test` (`swift build --build-tests -Xswiftc -warnings-as-errors` plus sharded tests), and `script/test_portability.py` when `NeonInkDocuments`, `NeonInkCore` or `NeonInkKit` changes.
 - **`script/` (excluding `.md`), `.githooks/`, `installer/` or manifests**: runs `python3 -B -m unittest discover -s script`.
 - **Docs, `site/`, `.github/`, `demo/` and `.agents/skills/` only**: skips format and tests immediately.

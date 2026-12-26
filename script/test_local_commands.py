@@ -456,3 +456,19 @@ class LocalCommandsTests(unittest.TestCase):
         )
         self.assertEqual(res3.returncode, 0, res3.stderr)
         self.assertEqual(res3.stdout.strip(), f"cached:{fmt_repo}:stdin --stdinpath Sources/A.swift --lint")
+
+        focused = subprocess.run(
+            [str(fmt_repo / "script/format.sh"), "--files", "Sources/One file.swift", "--lint"],
+            cwd=self.cwd, env=env, capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(
+            focused.stdout.strip(),
+            f"cached:{fmt_repo}:Sources/One file.swift --lint --config {fmt_repo}/.swiftformat",
+        )
+
+        comma = subprocess.run(
+            [str(fmt_repo / "script/format.sh"), "--files", "Sources/One,two.swift"],
+            cwd=self.cwd, env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(comma.returncode, 2)
+        self.assertIn("commas", comma.stderr)

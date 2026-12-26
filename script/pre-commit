@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import shlex
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -83,7 +85,7 @@ def parse_git_diff_raw_z(raw: str) -> list[StagedEntry]:
             continue
         new_mode = fields[1]
         status = fields[4][:1]
-        entries.append(StagedEntry(status=status, new_mode=new_mode, path=path.replace("\\", "/")))
+        entries.append(StagedEntry(status=status, new_mode=new_mode, path=path))
     return entries
 
 
@@ -171,10 +173,51 @@ def run_command(cmd: tuple[str, ...], root: Path, reason: str) -> int:
         return 127 if isinstance(exc, FileNotFoundError) else 126
 
 
+def lint_batch(root: Path, files: tuple[str, ...]) -> int:
+    # Read raw index blobs, including partial stages, without checkout filters.
+    result = subprocess.run(
+        ["git", "cat-file", "--batch"], cwd=root, stdout=subprocess.PIPE,
+        input=b"".join(b":" + os.fsencode(path) + b"\n" for path in files),
+    )
+    if result.returncode:
+        return result.returncode
+    stream = io.BytesIO(result.stdout)
+    with tempfile.TemporaryDirectory(prefix="neonink-lint-") as directory:
+        paths = []
+        for name in files:
+            header = stream.readline().split()
+            if len(header) != 3 or header[1] != b"blob" or not header[2].isdigit():
+                print(f"error: could not read staged blob for {name}", file=sys.stderr)
+                return 1
+            data = stream.read(int(header[2]))
+            if stream.read(1) != b"\n":
+                print(f"error: incomplete staged blob for {name}", file=sys.stderr)
+                return 1
+            if Path(name).is_absolute() or ".." in Path(name).parts:
+                print(f"error: invalid staged path {name}", file=sys.stderr)
+                return 1
+            path = Path(directory) / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as staged:
+                staged.write(data)
+            paths.append(str(path))
+        lint = subprocess.run(
+            [str(root / "script/format.sh"), "--files", *paths, "--lint", "--cache", "ignore"],
+            cwd=root, capture_output=True, text=True,
+        )
+        if lint.returncode:
+            for output in (lint.stdout, lint.stderr):
+                sys.stderr.write(output.replace(directory + "/", ""))
+            print("pre-commit: formatting check failed. Run 'script/format.sh', stage the changes, and commit again.", file=sys.stderr)
+        return lint.returncode
+
+
 def lint_staged_swift_files(root: Path, files: tuple[str, ...]) -> int:
     count = len(files)
     noun = "file" if count == 1 else "files"
     print(f"==> Checking formatting of {count} staged Swift {noun}", flush=True)
+    if count > 1 and not any(char in name for name in files for char in ",\r\n"):
+        return lint_batch(root, files)
     format_sh = str(root / "script" / "format.sh")
     failures: list[str] = []
     for rel_path in files:
