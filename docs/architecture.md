@@ -25,6 +25,8 @@ Up to four workers prepare documents in bounded batches. A single writer updates
 
 When indexing takes longer than half a second, the library’s sidebar row shows progress. **Search text** and **Backlinks** show how many documents have been processed when the library is in scope. The count includes files that were already up to date. Results refresh after the transaction commits.
 
+Quick Open keeps the latest results while the sheet is open. The cache key includes the query, scope, current library and document catalog revision. It also includes the IDs and names of connected libraries in sidebar order. Moving the highlight reuses the results. Return checks that the highlighted file still appears in the current results before opening it.
+
 ## Opening and refreshing documents
 
 The Mac app authorizes the library root and passes its record and document ID to `WorkspaceDocument.read`. On refresh it also supplies the previous revision, source and any comparison after reconciling renames. Kit checks library membership, calls Core’s `DocumentLoader` once off the main actor and reads the existing review store without advancing read state. Core calls NeonInkDocuments, which resolves the path and binds the revision to the same file bytes used for parsing or bounded source fallback. Kit keeps no second document cache.
