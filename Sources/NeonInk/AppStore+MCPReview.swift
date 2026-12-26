@@ -52,13 +52,13 @@ public extension AppStore {
 
     /// Purges durable MCP review queue entries for a removed library without touching user files.
     /// Intended for integration with library removal cleanup hooks.
-    func purgeMCPReviewRequests(forLibraryID libraryID: UUID) async {
+    func purgeMCPReviewRequests(forLibraryID libraryID: UUID) async -> Bool {
         mcpRescanTasks.removeValue(forKey: libraryID)?.task.cancel()
         mcpRescanScheduledLibraryIDs.remove(libraryID)
         mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: libraryID)
         let queue = mcpReviewQueue
-        await Task.detached(priority: .utility) {
-            try? queue.removeLibrary(libraryID)
+        return await Task.detached(priority: .utility) {
+            (try? queue.removeLibrary(libraryID)) != nil
         }.value
     }
 

@@ -573,37 +573,38 @@ public struct MCPReviewQueue: Sendable {
     }
 
     private func removeEntries(where shouldRemoveLibrary: (UUID) -> Bool) throws {
-        guard FileManager.default.fileExists(atPath: queueDirectoryURL.path) else {
-            return
-        }
+        var info = stat()
+        if Darwin.lstat(queueDirectoryURL.path, &info) != 0, errno == ENOENT { return }
 
         try withExclusiveLock {
             let fm = FileManager.default
             let decoder = makeDecoder()
-
-            if let pendingNames = try? fm.contentsOfDirectory(atPath: pendingDirectoryURL.path) {
-                for name in pendingNames where name.hasSuffix(".json") {
-                    let fileURL = pendingDirectoryURL.appendingPathComponent(name, isDirectory: false)
-                    guard let data = try? Data(contentsOf: fileURL),
-                          let request = try? decoder.decode(MCPReviewRequest.self, from: data),
-                          shouldRemoveLibrary(request.libraryID) else {
+            var failed = false
+            for directory in [pendingDirectoryURL, acknowledgedDirectoryURL] {
+                let names: [String]
+                do {
+                    names = try fm.contentsOfDirectory(atPath: directory.path)
+                } catch {
+                    failed = true
+                    continue
+                }
+                for name in names where name.hasSuffix(".json") {
+                    let url = directory.appendingPathComponent(name, isDirectory: false)
+                    do {
+                        let data = try Data(contentsOf: url)
+                        // Never infer ownership of an undecodable entry.
+                        let id = directory == pendingDirectoryURL
+                            ? try? decoder.decode(MCPReviewRequest.self, from: data).libraryID
+                            : try? decoder.decode(PersistedMCPReviewReceipt.self, from: data).libraryID
+                        if let id, shouldRemoveLibrary(id) { try fm.removeItem(at: url) }
+                    } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
                         continue
+                    } catch {
+                        failed = true
                     }
-                    try? fm.removeItem(at: fileURL)
                 }
             }
-
-            if let ackNames = try? fm.contentsOfDirectory(atPath: acknowledgedDirectoryURL.path) {
-                for name in ackNames where name.hasSuffix(".json") {
-                    let fileURL = acknowledgedDirectoryURL.appendingPathComponent(name, isDirectory: false)
-                    guard let data = try? Data(contentsOf: fileURL),
-                          let receipt = try? decoder.decode(PersistedMCPReviewReceipt.self, from: data),
-                          shouldRemoveLibrary(receipt.libraryID) else {
-                        continue
-                    }
-                    try? fm.removeItem(at: fileURL)
-                }
-            }
+            if failed { throw MCPReviewQueueError.storageFailure(operation: "remove library entries") }
         }
     }
 

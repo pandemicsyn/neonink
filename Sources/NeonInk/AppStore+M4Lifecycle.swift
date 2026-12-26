@@ -295,10 +295,12 @@ extension AppStore {
 
     /// Purges all M4 durable store records belonging to a removed library without touching
     /// any user library folders on disk.
-    func purgeM4Stores(forLibraryID libraryID: UUID) async {
+    func purgeM4Stores(forLibraryID libraryID: UUID) async -> Bool {
+        var succeeded = revisionReviewStore != nil
         do {
             _ = try await privateNoteStore.purgeLibrary(libraryID)
         } catch {
+            succeeded = false
             CrashReporting.record(error, operation: "private_note_store.remove_library")
             showBanner(
                 "Could not clear private notes for removed library: \(error.localizedDescription)",
@@ -309,6 +311,7 @@ extension AppStore {
         do {
             _ = try await sharedCommentStore.purgeLibrary(libraryID)
         } catch {
+            succeeded = false
             CrashReporting.record(error, operation: "shared_comment_store.remove_library")
             showBanner(
                 "Could not clear shared comments for removed library: \(error.localizedDescription)",
@@ -320,6 +323,7 @@ extension AppStore {
             do {
                 try await revisionReviewStore.removeLibrary(libraryID)
             } catch {
+                succeeded = false
                 CrashReporting.record(error, operation: "revision_review_store.remove_library")
                 let message = "Could not clear revision review state for removed library: \(error.localizedDescription)"
                 revisionReviewStoreErrorMessage = message
@@ -330,70 +334,16 @@ extension AppStore {
         do {
             _ = try await editorDraftStore.purgeLibrary(libraryID)
         } catch is CancellationError {
-            return
+            return false
         } catch {
+            succeeded = false
             CrashReporting.record(error, operation: "editor_draft_store.remove_library")
             showBanner(
                 "Could not clear editor drafts for removed library: \(error.localizedDescription)",
                 kind: .warning
             )
         }
-    }
-
-    /// Prunes orphaned removed-library records across all M4 stores during launch ONLY when
-    /// `state.json` was authoritatively loaded and `keepIDs` includes every registered library.
-    func pruneM4Stores(keeping keepIDs: Set<UUID>, generation: UInt64) async {
-        guard !Task.isCancelled, monitoringGeneration == generation else { return }
-
-        if let revisionReviewStore {
-            do {
-                _ = try await revisionReviewStore.pruneLibraries(keeping: keepIDs)
-            } catch {
-                guard !Task.isCancelled, monitoringGeneration == generation else { return }
-                CrashReporting.record(error, operation: "revision_review_store.prune_libraries")
-                let message = "Some review records for removed libraries may still be on this Mac. \(error.localizedDescription)"
-                revisionReviewStoreErrorMessage = message
-                showBanner(message, kind: .warning)
-            }
-        }
-        guard !Task.isCancelled, monitoringGeneration == generation else { return }
-
-        do {
-            _ = try await privateNoteStore.pruneLibraries(keeping: keepIDs)
-        } catch {
-            guard !Task.isCancelled, monitoringGeneration == generation else { return }
-            CrashReporting.record(error, operation: "private_note_store.prune_libraries")
-            showBanner(
-                "Some private notes for removed libraries may still be on this Mac. \(error.localizedDescription)",
-                kind: .warning
-            )
-        }
-        guard !Task.isCancelled, monitoringGeneration == generation else { return }
-
-        do {
-            _ = try await sharedCommentStore.pruneLibraries(keeping: keepIDs)
-        } catch {
-            guard !Task.isCancelled, monitoringGeneration == generation else { return }
-            CrashReporting.record(error, operation: "shared_comment_store.prune_libraries")
-            showBanner(
-                "Some shared comments for removed libraries may still be on this Mac. \(error.localizedDescription)",
-                kind: .warning
-            )
-        }
-        guard !Task.isCancelled, monitoringGeneration == generation else { return }
-
-        do {
-            _ = try await editorDraftStore.pruneLibraries(keeping: keepIDs)
-        } catch is CancellationError {
-            return
-        } catch {
-            guard !Task.isCancelled, monitoringGeneration == generation else { return }
-            CrashReporting.record(error, operation: "editor_draft_store.prune_libraries")
-            showBanner(
-                "Some drafts for removed libraries may still be on this Mac. \(error.localizedDescription)",
-                kind: .warning
-            )
-        }
+        return succeeded
     }
 
     // MARK: - Private M4 Reconciliation Helpers
