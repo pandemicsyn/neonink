@@ -6,6 +6,29 @@ import XCTest
 
 @MainActor
 final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
+    func testFailedIdentityCaptureDoesNotRegisterOrSaveLibrary() throws {
+        let workspace = try makeTempDirectory(prefix: "MissingRootIdentity")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let (store, persistence, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Support"))
+        defer { store.shutdownMonitoring() }
+        store.saveImmediately()
+        let before = try Data(contentsOf: persistence.fileURL)
+        let selection = store.selectedSidebar
+        var attempted = false
+        let added = store.addLibrary(url: root, customName: nil) { _ in
+            attempted = true
+            return nil
+        }
+        XCTAssertTrue(attempted)
+        XCTAssertNil(added)
+        XCTAssertTrue(store.libraries.isEmpty)
+        XCTAssertEqual(store.selectedSidebar, selection)
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+        XCTAssertEqual(try Data(contentsOf: persistence.fileURL), before)
+    }
+
     // MARK: - 1. Safe Real Moved Root Across Relaunch
 
     func testSafeRealMovedRootPreservesM4DataAcrossRelaunchAndRevokesMCPGrant() async throws {

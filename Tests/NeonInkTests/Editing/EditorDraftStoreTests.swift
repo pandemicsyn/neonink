@@ -86,6 +86,114 @@ final class EditorDraftStoreTests: XCTestCase {
         XCTAssertEqual(try directorySnapshot(at: libraryRoot), libraryBefore)
     }
 
+    func testEquivalentSpellingsMigrateBetaDraftWithoutChangingTheStoredPath() async throws {
+        let root = try makeTempDirectory(prefix: "DraftUnicode")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let state = root.appendingPathComponent("state.json")
+        let store = EditorDraftStore(stateURL: state)
+        let id = DocumentID(libraryID: UUID(), relativePath: "Résumé/café.md")
+        let old = DocumentID(libraryID: id.libraryID, relativePath: "Résumé/cafe\u{301}.md")
+        let identity = FilesystemIdentity(systemNumber: 1, fileNumber: 42)
+        let draft = EditorDraft(documentID: old, baseRawData: Data(), editedText: "Unsaved", version: 4, baseFilesystemIdentity: identity)
+        try await store.save(draft)
+        let canonical = store.draftFileURL(for: id)
+        XCTAssertEqual(canonical, store.draftFileURL(for: old))
+        XCTAssertNotEqual(canonical, store.draftFileURL(for: DocumentID(libraryID: id.libraryID, relativePath: "Résumé/Café.md")))
+        let beta = store.draftsDirectoryURL.appendingPathComponent(EditorDraftStore.betaFileName(for: old))
+        try FileManager.default.moveItem(at: canonical, to: beta)
+
+        let reopened = EditorDraftStore(stateURL: state)
+        let outcome = await reopened.restoreOutcome(for: id, currentDiskRevision: draft.baseRevision, currentFilesystemIdentity: identity)
+        guard case .found(let recovered, .matchesBase) = outcome else { return XCTFail("Missing beta draft") }
+        XCTAssertEqual(recovered, draft)
+        XCTAssertEqual(Array(recovered.documentID.relativePath.utf8), Array(old.relativePath.utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: beta.path))
+        let newer = EditorDraft(documentID: id, baseRawData: Data(), editedText: "Edited", version: 5, baseFilesystemIdentity: identity)
+        let saved = try await reopened.saveEditorDraft(newer, ownedVersion: 4)
+        XCTAssertEqual(saved, .saved(newer))
+        let stale = try await reopened.discard(for: old, upToVersion: 4)
+        XCTAssertEqual(stale, .ignoredStale(currentVersion: 5))
+        let discarded = try await reopened.discard(for: old, upToVersion: 5)
+        XCTAssertEqual(discarded, .discarded(previousVersion: 5))
+        let missing = await EditorDraftStore(stateURL: state).loadResult(for: id)
+        XCTAssertEqual(missing, .missing)
+    }
+
+    func testRecoveryComparesLiveFilesAndLeavesUnsafeBetaSlotsUntouched() async throws {
+        let root = try makeTempDirectory(prefix: "DraftUnicodeSafety")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: folder.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "café.md")
+        let other = DocumentID(libraryID: library.id, relativePath: "other.md")
+        let file = folder.appendingPathComponent(id.relativePath)
+        try Data("Original".utf8).write(to: file)
+        try Data("Original".utf8).write(to: folder.appendingPathComponent(other.relativePath))
+        // Exercise the two-inode check even on volumes that alias equivalent spellings.
+        XCTAssertTrue(EditorDraftStore.distinctFiles(id, other, in: library))
+        let store = EditorDraftStore(stateURL: root.appendingPathComponent("state.json"))
+        let old = DocumentID(libraryID: library.id, relativePath: "cafe\u{301}.md")
+        try FileManager.default.createDirectory(at: store.draftsDirectoryURL, withIntermediateDirectories: true)
+        let beta = store.draftsDirectoryURL.appendingPathComponent(EditorDraftStore.betaFileName(for: old))
+        try FileManager.default.createSymbolicLink(at: beta, withDestinationURL: file)
+        let result = await store.loadResult(for: id)
+        XCTAssertEqual(result, .invalid(.ambiguousDocument))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.draftFileURL(for: id).path))
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: beta.path), file.path)
+        XCTAssertEqual(try Data(contentsOf: file), Data("Original".utf8))
+    }
+
+    func testCorruptBetaSlotCanBeDiscardedBeforeEditing() async throws {
+        let root = try makeTempDirectory(prefix: "DraftUnicodeCorrupt")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = EditorDraftStore(stateURL: root.appendingPathComponent("state.json"))
+        let id = DocumentID(libraryID: UUID(), relativePath: "café.md")
+        let old = DocumentID(libraryID: id.libraryID, relativePath: "cafe\u{301}.md")
+        try FileManager.default.createDirectory(at: store.draftsDirectoryURL, withIntermediateDirectories: true)
+        let beta = store.draftsDirectoryURL.appendingPathComponent(EditorDraftStore.betaFileName(for: old))
+        try Data("{".utf8).write(to: beta)
+        let result = await store.loadResult(for: id)
+        XCTAssertEqual(result, .invalid(.corruptedJSON))
+        let discarded = try await store.discard(for: id)
+        XCTAssertEqual(discarded, .discarded(previousVersion: nil))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: beta.path))
+        let draft = EditorDraft(documentID: id, baseRawData: Data(), editedText: "New")
+        let saved = try await store.save(draft)
+        XCTAssertEqual(saved, .saved(draft))
+    }
+
+    func testCompetingUnicodeSlotsBlockRecoverySaveAndDiscard() async throws {
+        let root = try makeTempDirectory(prefix: "DraftUnicodeCollision")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = EditorDraftStore(stateURL: root.appendingPathComponent("state.json"))
+        let id = DocumentID(libraryID: UUID(), relativePath: "café.md")
+        let old = DocumentID(libraryID: id.libraryID, relativePath: "cafe\u{301}.md")
+        let draft = EditorDraft(documentID: old, baseRawData: Data(), editedText: "First")
+        try await store.save(draft)
+        let canonical = store.draftFileURL(for: id)
+        let beta = store.draftsDirectoryURL.appendingPathComponent(EditorDraftStore.betaFileName(for: old))
+        try FileManager.default.moveItem(at: canonical, to: beta)
+        let other = EditorDraft(documentID: id, baseRawData: Data(), editedText: "Second", version: 2)
+        try JSONEncoder().encode(other).write(to: canonical)
+        let before = try directorySnapshot(at: store.draftsDirectoryURL)
+        let result = await store.loadResult(for: id)
+        XCTAssertEqual(result, .invalid(.ambiguousDocument))
+        do {
+            try await store.save(other)
+            XCTFail("Overwrote competing edits")
+        } catch let error as EditorDraftStoreError {
+            XCTAssertEqual(error, .invalidDraft(.ambiguousDocument))
+        }
+        do {
+            try await store.discard(for: old)
+            XCTFail("Discarded competing edits")
+        } catch let error as EditorDraftStoreError {
+            XCTAssertEqual(error, .invalidDraft(.ambiguousDocument))
+        }
+        XCTAssertEqual(try directorySnapshot(at: store.draftsDirectoryURL), before)
+    }
+
     // MARK: - 2. Stale Save & Stale Delete Prevention
 
     func testStaleSavesAndStaleDiscardsAreRejectedAcrossOrderingAndRelaunch() async throws {
@@ -1049,7 +1157,7 @@ final class EditorDraftStoreTests: XCTestCase {
 
             let libraryID = UUID()
             let baseRaw = Data("# Swap\n\nOriginal\n".utf8)
-            let idA = DocumentID(libraryID: libraryID, relativePath: "swap/a.md")
+            let idA = DocumentID(libraryID: libraryID, relativePath: "swap/cafe\u{301}.md")
             let idB = DocumentID(libraryID: libraryID, relativePath: "swap/b.md")
             let draftA = EditorDraft(documentID: idA, baseRawData: baseRaw, editedText: "Draft A edits", version: 2)
             let draftB = EditorDraft(documentID: idB, baseRawData: baseRaw, editedText: "Draft B edits", version: 3)
@@ -1077,11 +1185,22 @@ final class EditorDraftStoreTests: XCTestCase {
                 "Expected durable cycle journal on disk after simulated crash (\(crashAfterRenames))"
             )
 
+            // Simulate a beta crash with the original byte-keyed slot and manifest.
+            let journalURL = preCrashStore.draftsDirectoryURL.appendingPathComponent(
+                try XCTUnwrap(preRestartEntries.first(where: EditorDraftStore.isSafeCycleJournalFileName))
+            )
+            let betaName = EditorDraftStore.betaFileName(for: idA)
+            let betaURL = preCrashStore.draftsDirectoryURL.appendingPathComponent(betaName)
+            try FileManager.default.moveItem(at: preCrashStore.draftFileURL(for: idA), to: betaURL)
+            let manifest = try String(contentsOf: journalURL, encoding: .utf8)
+            try manifest.replacingOccurrences(of: EditorDraftStore.draftFileName(for: idA), with: betaName)
+                .write(to: journalURL, atomically: true, encoding: .utf8)
+
             // With only journal, backups and stages, the root check must still find the library
             // without replaying the transaction or decoding draft bodies.
             let restartedStore = EditorDraftStore(stateURL: stateURL)
             if crashAfterRenames == 0 {
-                try FileManager.default.removeItem(at: preCrashStore.draftFileURL(for: idA))
+                try FileManager.default.removeItem(at: betaURL)
                 try FileManager.default.removeItem(at: preCrashStore.draftFileURL(for: idB))
                 XCTAssertFalse(try restartedStore.hasRecords(forLibraryID: UUID()))
             }

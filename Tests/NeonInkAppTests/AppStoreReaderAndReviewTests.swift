@@ -1433,9 +1433,14 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
             frame: NSRect(x: 0, y: 0, width: 400, height: 300),
             configuration: HTMLIsolation.makeIsolatedWebViewConfiguration()
         )
+        var submittedNavigation: WKNavigation?
         let controller = IsolatedHTMLPreviewController(
             ruleListIdentifier: "neonink-app-test-post-fail",
-            ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore })
+            ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore }),
+            navigationLoadHandler: { view, url, root in
+                submittedNavigation = view.loadFileURL(url, allowingReadAccessTo: root)
+                return submittedNavigation
+            }
         )
 
         var receipts: [(URL, String?)] = []
@@ -1452,14 +1457,16 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         await fulfillment(of: [firstFinish], timeout: 5.0)
         XCTAssertEqual(receipts.count, 1)
 
-        // Spurious duplicate didFinish after navigation already completed must be ignored!
-        controller.webView(webView, didFinish: nil)
+        let first = try XCTUnwrap(submittedNavigation)
+        controller.webView(webView, didFinish: first)
         XCTAssertEqual(receipts.count, 1, "Duplicate didFinish must not re-fire onDocumentNavigationDidFinish.")
 
-        // Start a reload, simulate navigation failure, then deliver a stale/spurious didFinish -> must NOT fire!
         controller.load(documentURL: reportURL, libraryRootURL: libRoot, contentRevision: "rev-b")
-        controller.webView(webView, didFailProvisionalNavigation: nil, withError: URLError(.cancelled))
-        controller.webView(webView, didFinish: nil)
+        let reload = try XCTUnwrap(submittedNavigation)
+        XCTAssertFalse(first === reload)
+        controller.webView(webView, didFailProvisionalNavigation: reload, withError: URLError(.cancelled))
+        XCTAssertEqual(controller.state, .failed(.loadFailed))
+        controller.webView(webView, didFinish: reload)
         XCTAssertEqual(receipts.count, 1, "didFinish after navigation failure must never fire onDocumentNavigationDidFinish.")
     }
 

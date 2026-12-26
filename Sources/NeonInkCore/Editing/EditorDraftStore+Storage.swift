@@ -420,6 +420,55 @@ extension EditorDraftStore {
         return .loaded(decoded)
     }
 
+    /// A beta key can mix normalization forms anywhere in the path. Discover those keys
+    /// once per library, on its first Unicode lookup, without decoding draft bodies.
+    nonisolated func betaSlotIndex(for libraryID: UUID, inDirectoryFD dirFD: Int32) throws -> [DocumentID: Set<String>] {
+        struct Header: Decodable { let documentID: DocumentID }
+        var index: [DocumentID: Set<String>] = [:]
+        for name in try Self.listEntryNames(inDirectoryFD: dirFD, checkCancellation: false)
+            where Self.parseCanonicalDraftFileName(name) == libraryID {
+            let fd = Darwin.openat(dirFD, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { continue }
+            defer { Darwin.close(fd) }
+            var info = stat()
+            guard Darwin.fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+                  info.st_size > 0, info.st_size <= Int64(maxDraftFileBytes),
+                  case .success(let data) = Self.readBoundedData(from: fd, maxBytes: maxDraftFileBytes),
+                  let id = try? JSONDecoder().decode(Header.self, from: data).documentID,
+                  id.libraryID == libraryID, Self.isValidRelativePath(id.relativePath),
+                  Self.betaFileName(for: id) == name, Self.draftFileName(for: id) != name else { continue }
+            index[id, default: []].insert(name)
+        }
+        return index
+    }
+
+    /// Only after cycle recovery: a pending beta journal still owns its original filenames.
+    /// Leave validation to the normal reader so a lone corrupt draft remains discardable.
+    func migrateBetaSlot(for id: DocumentID, inDirectoryFD dirFD: Int32) -> EditorDraftInvalidReason? {
+        guard !id.relativePath.utf8.allSatisfy({ $0 < 128 }) else { return nil }
+        if betaSlotsByLibrary[id.libraryID] == nil {
+            do { betaSlotsByLibrary[id.libraryID] = try betaSlotIndex(for: id.libraryID, inDirectoryFD: dirFD) }
+            catch { return .ambiguousDocument }
+        }
+        var source: String?
+        for name in Self.betaSlots(for: id).union(betaSlotsByLibrary[id.libraryID]?[id] ?? []) {
+            var info = stat()
+            if Darwin.fstatat(dirFD, name, &info, AT_SYMLINK_NOFOLLOW) != 0 {
+                if errno == ENOENT { continue }
+                return .ambiguousDocument
+            }
+            guard source == nil, (info.st_mode & S_IFMT) == S_IFREG else { return .ambiguousDocument }
+            source = name
+        }
+        guard let source else { return nil }
+        let target = Self.draftFileName(for: id)
+        guard Darwin.renameatx_np(dirFD, source, dirFD, target, UInt32(RENAME_EXCL)) == 0 else { return .ambiguousDocument }
+        metadataCacheByFileName.removeValue(forKey: source)
+        do { try syncDirectoryDescriptor(dirFD) }
+        catch { return .unreadableFile(error.localizedDescription) }
+        return nil
+    }
+
     func verifyTargetSlotWritable(named fileName: String, inDirectoryFD dirFD: Int32) throws {
         var st = stat()
         if Darwin.fstatat(dirFD, fileName, &st, AT_SYMLINK_NOFOLLOW) == 0 {
@@ -659,7 +708,8 @@ extension EditorDraftStore {
             return .documentIDMismatch
         }
 
-        if let expectedFileName, Self.draftFileName(for: draft.documentID) != expectedFileName {
+        if let expectedFileName, Self.draftFileName(for: draft.documentID) != expectedFileName,
+           Self.betaFileName(for: draft.documentID) != expectedFileName {
             return .documentIDMismatch
         }
 
@@ -737,9 +787,24 @@ extension EditorDraftStore {
     }
 
     nonisolated static func draftFileName(for documentID: DocumentID) -> String {
-        let key = "\(documentID.libraryID.uuidString)\0\(documentID.relativePath)"
+        slotName(libraryID: documentID.libraryID, path: documentID.relativePath.precomposedStringWithCanonicalMapping)
+    }
+
+    nonisolated static func betaFileName(for documentID: DocumentID) -> String {
+        slotName(libraryID: documentID.libraryID, path: documentID.relativePath)
+    }
+
+    /// Probe the supplied spelling and the decomposed spelling used by older Mac filesystems.
+    nonisolated static func betaSlots(for id: DocumentID) -> Set<String> {
+        guard !id.relativePath.utf8.allSatisfy({ $0 < 128 }) else { return [] }
+        let decomposed = slotName(libraryID: id.libraryID, path: id.relativePath.decomposedStringWithCanonicalMapping)
+        return Set([betaFileName(for: id), decomposed]).subtracting([draftFileName(for: id)])
+    }
+
+    private nonisolated static func slotName(libraryID: UUID, path: String) -> String {
+        let key = "\(libraryID.uuidString)\0\(path)"
         let digest = DocumentRevisionHasher.sha256Hex(data: Data(key.utf8))
-        return "\(libraryFilePrefix(for: documentID.libraryID))\(digest).draft.json"
+        return "\(libraryFilePrefix(for: libraryID))\(digest).draft.json"
     }
 
     /// Parses an exact canonical draft filename (`<lowercase-uuid>.<64-lowercase-hex-sha256>.draft.json`)

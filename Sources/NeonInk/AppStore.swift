@@ -1526,14 +1526,21 @@ public final class AppStore {
 
     @discardableResult
     public func addLibrary(url: URL, customName: String? = nil) -> LibraryRecord? {
+        addLibrary(url: url, customName: customName, captureIdentity: LibraryRootIdentity.capture(at:))
+    }
+
+    func addLibrary(url: URL, customName: String?, captureIdentity: (URL) -> LibraryRootIdentity?) -> LibraryRecord? {
         if let workspaceError {
             showBanner(workspaceError.localizedDescription, kind: .warning)
             return nil
         }
         let canonical: URL
+        let identity: LibraryRootIdentity
         switch WorkspaceLibraries.validate(url, among: libraries) {
         case .available(let root):
+            guard let captured = captureIdentity(root) else { fallthrough }
             canonical = root
+            identity = captured
         case .unavailable:
             let name = url.lastPathComponent
             let folder = name.isEmpty || name == "/" ? "that folder" : "“\(name)”"
@@ -1566,7 +1573,7 @@ public final class AppStore {
             displayName: displayName,
             rootPath: canonical.path,
             bookmarkData: bookmark,
-            rootIdentity: LibraryRootIdentity.capture(at: canonical)
+            rootIdentity: identity
         )
         noteDrafts.park()
         if libraries.isEmpty { focusFirstResultIn = record.id }

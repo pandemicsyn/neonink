@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 # Return only the metadata needed to select a window. Titles may contain private paths.
 PROBE = """
@@ -15,10 +16,10 @@ import CoreGraphics
 import Foundation
 
 let session = CGSessionCopyCurrentDictionary() as? [String: Any]
-let active = session?["kCGSSessionOnConsoleKey"] as? Bool == true
-    && session?["CGSSessionScreenIsLocked"] as? Bool != true
+let onConsole = session?["kCGSSessionOnConsoleKey"] as? Bool == true
+let locked = session?["CGSSessionScreenIsLocked"] as? Bool == true
 var windows = [[String: Int]]()
-if active {
+if onConsole && !locked {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
     for item in list as? [[String: Any]] ?? [] {
         guard let owner = item["kCGWindowOwnerName"] as? String,
@@ -35,7 +36,7 @@ if active {
                         "width": width.intValue, "height": height.intValue])
     }
 }
-let result: [String: Any] = ["active": active, "windows": windows]
+let result: [String: Any] = ["onConsole": onConsole, "locked": locked, "windows": windows]
 FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result))
 """
 
@@ -61,9 +62,17 @@ def main(argv=None):
     if args.output and (args.list or args.output.suffix.lower() != ".png"):
         parser.error("provide a new .png path only when capturing")
 
-    state = json.loads(subprocess.check_output(["/usr/bin/swift", "-e", PROBE], timeout=30))
-    if not state["active"]:
-        parser.error("unlock the Mac and return to the desktop before capturing")
+    # Display wake can precede loginwindow clearing the session lock.
+    for delay in (0, 0.5, 1.0):
+        if delay:
+            time.sleep(delay)
+        state = json.loads(subprocess.check_output(["/usr/bin/swift", "-e", PROBE], timeout=30))
+        if state["onConsole"] and not state["locked"]:
+            break
+    else:
+        if not state["onConsole"]:
+            parser.error("no active console session. Run this command from the Mac’s desktop")
+        parser.error("macOS still reports a locked screen. Unlock the Mac and retry")
     windows = state["windows"]
     if args.list:
         print(json.dumps(windows))
