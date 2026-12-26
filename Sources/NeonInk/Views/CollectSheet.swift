@@ -115,7 +115,7 @@ struct CollectSheet: View {
                 }.labelsHidden().pickerStyle(.segmented)
             }
             VStack(alignment: .leading, spacing: 7) {
-                Text([source.publisher ?? source.url.host(), source.author, source.publishedDate].compactMap { $0 }.joined(separator: " · "))
+                Text(verbatim: source.displayMetadata())
                     .font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 if draft.provider == .exa && !draft.previewText.isEmpty {
                     Text(verbatim: source.title).font(.headline).lineLimit(2)

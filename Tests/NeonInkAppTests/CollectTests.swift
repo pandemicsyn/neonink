@@ -37,7 +37,7 @@ private actor CollectFixture: ArticleExtracting, WorkspaceResearch {
         paid.append(libraryID)
         if pause { await withCheckedContinuation { pending = $0 } }
         if fail { throw URLError(.timedOut) }
-        return ResearchSource(url: canonical ?? url, title: "Aurora", excerpts: ["Preview only"], markdown: "Restricted")
+        return ResearchSource(url: canonical ?? url, title: "Aurora", excerpts: ["<strong>Preview</strong> only"], markdown: "Restricted")
     }
 }
 
@@ -233,6 +233,16 @@ final class CollectTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent(draft.filename), encoding: .utf8), text)
     }
 
+    func testMarkupOnlyPreviewDoesNotOfferAnotherPaidRequest() throws {
+        let (store, draft) = try fixture(CollectFixture(), exa: true)
+        defer { store.shutdownMonitoring() }
+        let id = try XCTUnwrap(draft.location?.library.id)
+        let source = ResearchSource(url: link, title: "Sky", excerpts: ["<img>", "<br>"])
+        draft.reusePreview(source, libraryID: id)
+        XCTAssertEqual(draft.previewText, "")
+        XCTAssertFalse(draft.offersPreview)
+    }
+
     func testReuseAfterLastCreditUsesSearchLibrary() async throws {
         let service = CollectFixture()
         let (store, draft) = try fixture(service)
@@ -244,7 +254,7 @@ final class CollectTests: XCTestCase {
         let otherLibrary = try XCTUnwrap(store.addLibrary(url: other))
         store.selectSidebar(.library(otherLibrary.id))
         store.collectDependencies.availability = { $0 == id ? .budgetReached : .off }
-        let source = ResearchSource(url: link, title: "Exa title", excerpts: ["From search"])
+        let source = ResearchSource(url: link, title: "Exa title", excerpts: ["From <sub>search</sub>"])
         store.presentCollect(source: source, libraryID: id)
         let reused = try XCTUnwrap(store.collectDraft)
         XCTAssertEqual(reused.location?.library.id, id)

@@ -146,7 +146,12 @@ final class CollectDraft: Identifiable {
         override = value
     }
 
-    var offersPreview: Bool { source == nil || previewText.isEmpty }
+    var offersPreview: Bool {
+        guard let source else { return true }
+        // A markup-only response still used credits. Don't offer to fetch it again.
+        return provider == .exa ? source.excerpts.isEmpty : previewText.isEmpty
+    }
+
     var canPreview: Bool { offersPreview && url != nil && parent != nil && !saving && request == nil }
 
     func preview() {
@@ -221,7 +226,10 @@ final class CollectDraft: Identifiable {
     }
 
     var previewText: String {
-        if let text = source?.excerpts.first, provider == .native, !text.isEmpty { return text }
+        if provider == .exa {
+            return ResearchExcerpt.visibleText(source?.excerpts ?? []).joined(separator: "\n\n")
+        }
+        if let text = source?.excerpts.first, !text.isEmpty { return text }
         return article ?? source?.excerpts.joined(separator: "\n\n") ?? ""
     }
 

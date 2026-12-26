@@ -126,7 +126,8 @@ struct ResearchInspector: View {
     private func result(_ source: ResearchSource, index: Int) -> some View {
         let host = source.url.host() ?? source.url.absoluteString
         let title = source.title.isEmpty ? host : source.title
-        let metadata = [source.publisher, source.author, source.publishedDate].compactMap { $0 }.joined(separator: " · ")
+        let metadata = source.displayMetadata()
+        let excerpts = ResearchExcerpt.visibleText(source.excerpts)
         return VStack(alignment: .leading, spacing: 8) {
             Divider()
             if !metadata.isEmpty {
@@ -136,9 +137,9 @@ struct ResearchInspector: View {
             Link(destination: source.url) {
                 Label(host, systemImage: "arrow.up.right.square")
             }.help(source.url.absoluteString).foregroundStyle(colors.link.swiftUIColor)
-            ForEach(source.excerpts.indices, id: \.self) { position in
+            ForEach(excerpts.indices, id: \.self) { position in
                 if position == 0 || expanded == index {
-                    Text(verbatim: source.excerpts[position]).lineSpacing(3)
+                    Text(verbatim: excerpts[position]).lineSpacing(3)
                         .lineLimit(expanded == index ? nil : 4).textSelection(.enabled)
                 }
             }
