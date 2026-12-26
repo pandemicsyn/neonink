@@ -212,7 +212,7 @@ class BenchTests(unittest.TestCase):
         mismatch = bench.compare_reports(a, b)
         self.assertFalse(mismatch["compatible"])
         self.assertTrue(any("document_revision" in w for w in mismatch["warnings"]))
-        self.assertFalse(bench.compare_reports(a, {"workloads": {}})["compatible"])
+        self.assertFalse(bench.compare_reports(a, {**a, "workloads": {}})["compatible"])
 
         ov_comp = bench.compare_reports(report("a" * 64, doc_workload=tiny_a), report("a" * 64, doc_workload=tiny_b))
         self.assertTrue(ov_comp["compatible"])
@@ -247,7 +247,7 @@ class BenchTests(unittest.TestCase):
 
         # Missing workload metadata (one- or two-sided) must never report compatible.
         for w_name, field in (("synthetic_2mib", "document_revision"), ("synthetic_2mib", "viewport_points"),
-                              ("synthetic_2mib", "backing_scale"), ("mermaid_cache", "total_diagram_blocks")):
+                              ("synthetic_2mib", "backing_scale"), ("mermaid_cache", "displayed_native_pixels"), ("mermaid_cache", "total_diagram_blocks")):
             stripped_one = report("a" * 64)
             stripped_one["workloads"][w_name].pop(field)
             stripped_two = report("a" * 64)
@@ -431,7 +431,31 @@ class BenchTests(unittest.TestCase):
                 self.assertIn("Refusing to overwrite", err.getvalue())
                 self.assertEqual(calls, [])
 
-    def test_comparisons_incompatibility_v1_compat_and_cli_errors(self):
+    def test_report_version_required_before_comparison_or_benchmark(self):
+        report = {"workloads": {"synthetic_2mib": {"metrics_ms": {"load": {"median": 1.0}}}}}
+        valid = {**report, "schema_version": 2}
+        with tempfile.TemporaryDirectory() as tmp:
+            good, bad = Path(tmp) / "good.json", Path(tmp) / "bad.json"
+            good.write_text(json.dumps(valid), encoding="utf-8")
+            for version in (None, 1, 3, "2", 2.0, True):
+                invalid = report if version is None else {**report, "schema_version": version}
+                bad.write_text(json.dumps(invalid), encoding="utf-8")
+                with self.subTest(version=version):
+                    with self.assertRaisesRegex(bench.BenchError, "schema_version 2"):
+                        bench.compare_reports(valid, invalid)
+                    for argv in (["--compare", str(good), str(bad)], ["--baseline", str(bad)]):
+                        with self.assertRaisesRegex(bench.BenchError, "schema_version 2"):
+                            bench.run_benchmark(argv, runner=lambda *_: self.fail("Unexpected benchmark run"))
+
+    def test_missing_scroll_metadata_ignores_legacy_metric(self):
+        workload = {"metrics_ms": {"total": {"median": 750.0}, "scroll_step": {"median": 4.5}}}
+        report = {"schema_version": 2, "context": v2_context(), "workloads": {"synthetic_2mib": workload}}
+        diff = bench.compare_reports(report, report)
+        self.assertFalse(diff["compatible"])
+        self.assertTrue(any("scroll.step_count missing" in w for w in diff["warnings"]))
+        self.assertEqual([r["metric"] for r in diff["workloads"]["synthetic_2mib"]], ["metrics_ms.total"])
+
+    def test_comparisons_incompatibility_and_cli_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             base_p, cand_p = Path(tmp) / "base.json", Path(tmp) / "cand.json"
             base = {
@@ -462,12 +486,6 @@ class BenchTests(unittest.TestCase):
             self.assertEqual((syn_rows["metrics_ms.load"]["delta"], syn_rows["scroll.hitch_count"]["delta_pct"]), (-10.0, None))
             self.assertEqual(mer_rows["metrics_ms.memory_hit"]["delta"], -0.0075)
             self.assertIn("[INCOMPATIBLE]", bench.format_comparison(diff))
-
-            # Legacy v1 corpus report compatibility & live --baseline run.
-            v1 = {"context": {"commit": "0001111"}, "workloads": {"corpus_2mib": {"metrics_ms": {"total": {"median": 750.0}, "scroll_step": {"median": 4.5}}}}}
-            v2 = {"schema_version": 2, "context": {"commit": "ccc3333"}, "workloads": {"corpus_2mib": {"metrics_ms": {"total": {"median": 675.0}}, "scroll": {"step_median_ms": {"median": 4.05}}}}}
-            v1_rows = {r["metric"]: r for r in bench.compare_reports(v1, v2)["workloads"]["corpus_2mib"]}
-            self.assertEqual((v1_rows["metrics_ms.total"]["delta_pct"], v1_rows["scroll.step_median_ms"]["delta"]), (-10.0, -0.45))
 
             repo = Path(tmp) / "repo"
             (repo / bench.BUNDLE).mkdir(parents=True)
