@@ -1,4 +1,5 @@
 import Foundation
+import Markdown
 @testable import NeonInkKit
 import XCTest
 
@@ -101,5 +102,64 @@ final class NativeArticleTests: XCTestCase {
         let full = CollectedMarkdown.render(source: source, title: "Site", tags: [], body: "# Site\n\nStory")
         XCTAssertEqual(full.components(separatedBy: "# Site").count, 2)
         XCTAssertTrue(full.hasSuffix("\n\nStory\n"))
+    }
+
+    func testInlineCodeCannotActivateMarkdown() throws {
+        func check(_ node: any Markup) {
+            XCTAssertFalse(node is Markdown.Image || node is InlineHTML || node is HTMLBlock || node is Markdown.Link)
+            for child in node.children { check(child) }
+        }
+        for pattern in ["<code></code> x <code>a`PAYLOAD</code>", "<code>a</code><code>`PAYLOAD</code>",
+                        "<code>x&#13;&#13;PAYLOAD</code>", "<code>`\u{301}PAYLOAD</code>"] {
+            let html = pattern.replacingOccurrences(of: "PAYLOAD", with: "![p](https://example.com/p.png) &lt;img&gt; [x](file:///tmp)")
+            let body = try XCTUnwrap(parse(html).markdown)
+            check(Document(parsing: body))
+        }
+        XCTAssertEqual(try parse("<code>a</code><code>b</code>").markdown, "`a` `b`")
+    }
+
+    func testStructureAndLiteralParagraphs() throws {
+        let body = try XCTUnwrap(parse("""
+        <h2><div>Steps</div></h2>
+        <ol start="3"><li><p>Foo</p><p>More</p><ul><li>Nested</li></ul></li><li>Bar</li></ol>
+        <blockquote><p>Quote</p><p>Again</p></blockquote>
+        <p>1986. A good year</p><p>- text</p><p>+ text</p><p>Foo<br>---</p><p>Foo<br>===</p>
+        """).markdown)
+        XCTAssertEqual(try parse("<h2>Run <code>go</code> <a href='/ref'>here</a></h2>").markdown,
+                       "## Run `go` [here](<https://news.example.com/ref>)")
+        let document = Document(parsing: body)
+        XCTAssertTrue(body.contains("3. Foo"))
+        XCTAssertTrue(body.contains("4. Bar"))
+        XCTAssertTrue(body.contains("   - Nested"))
+        XCTAssertEqual(document.children.filter { $0 is Heading }.count, 1)
+        XCTAssertEqual(document.children.filter { $0 is OrderedList }.count, 1)
+        XCTAssertEqual(document.children.filter { $0 is BlockQuote }.count, 1)
+        XCTAssertEqual(document.children.filter { $0 is Paragraph }.count, 5)
+    }
+
+    func testHiddenTextScopedCreditsBaseAndCharset() throws {
+        let page = try parse("""
+        <head><meta name=author content=First><meta name=author content=Last><base href="/docs/"></head>
+        <body><time datetime=wrong></time><main><article><h1>Title</h1>
+        <p style="color: red; DISPLAY : none !important">omit</p>
+        <span style="Visibility: HIDden">omit</span><div aria-hidden=TRUE>omit</div>
+        <time datetime=right></time><a href="ref">Read</a></article>
+        <meta itemprop=datePublished content=wrong></main>
+        """)
+        XCTAssertEqual(page.author, "First")
+        XCTAssertEqual(page.publishedDate, "right")
+        XCTAssertEqual(page.markdown, "# Title\n\n[Read](<https://news.example.com/docs/ref>)")
+        XCTAssertEqual(try parse("<main><article></article><p>Story</p></main>").markdown, "Story")
+        XCTAssertEqual(try parse("<title>" + String(repeating: "a", count: 600) + "</title>").title.count, 512)
+        XCTAssertThrowsError(try NativeArticleExtractor.parse(Data([0xff, 0x80]), url: url))
+    }
+
+    func testGlobalIPv4AndTranslatedAddresses() throws {
+        for ip in ["192.0.0.1", "192.0.2.10", "64:ff9b::a00:1", "64:ff9b::7f00:1", "64:ff9b::c0a8:1"] {
+            XCTAssertFalse(NativeArticleExtractor.isPublicAddress(ip), ip)
+        }
+        XCTAssertTrue(NativeArticleExtractor.isPublicAddress("192.0.78.24"))
+        XCTAssertTrue(NativeArticleExtractor.isPublicAddress("64:ff9b::c000:4e18"))
+        XCTAssertTrue(NativeArticleExtractor.isEligiblePublicURL(try XCTUnwrap(URL(string: "https://пример.рф"))))
     }
 }
