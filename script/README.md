@@ -42,6 +42,8 @@ The helpers share one build slot and one full-suite slot per user in the [tool c
 
 Wait messages go to standard error. The OS releases file locks when their owners exit. Leave the lock files in place. All participating checkouts need the same tool cache. Commands that invoke SwiftPM directly and older checkouts bypass this coordination.
 
+The build and test helpers omit the per-command `CODEX_TOOL_CALL_ID` from SwiftPM's environment so repeated agent calls can reuse compiled package manifests. SwiftPM still sees the toolchain, SDK, build settings and test inputs. This caches no test results.
+
 ## `script/check`
 
 Fast incremental checks with `-warnings-as-errors` during active work.

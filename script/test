@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from swift_work import build_flags, checkout_lock, run_swift, slot
+from swift_work import build_flags, checkout_lock, run_swift, slot, swift_environment
 
 ROOT = Path(os.path.abspath(__file__)).parents[1]
 BUILD_CMD = ("swift", "build", "--build-tests", "-Xswiftc", "-warnings-as-errors")
@@ -319,6 +319,7 @@ def run_jobs(jobs: list[Job], root: Path, xctest_workers: int) -> int:
                         proc = subprocess.Popen(
                             job.cmd,
                             cwd=root,
+                            env=swift_environment() if job.kind == "swift-testing" else None,
                             stdout=log_file,
                             stderr=subprocess.STDOUT,
                         )

@@ -12,6 +12,14 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+def swift_environment(env: dict[str, str] | None = None) -> dict[str, str]:
+    # SwiftPM keys compiled manifests on the environment. This identifier
+    # changes on each agent command, even within the same checkout and shell.
+    child = dict(os.environ if env is None else env)
+    child.pop("CODEX_TOOL_CALL_ID", None)
+    return child
+
+
 def build_flags() -> tuple[str, ...]:
     # Leave room for the desktop and a suite testing a different checkout.
     jobs = max(1, min(8, (os.cpu_count() or 2) * 2 // 3))
@@ -61,7 +69,7 @@ def run_swift(cmd, root: Path, on_line=None) -> int:
         raise SystemExit(128 + signum)
 
     proc = subprocess.Popen(
-        cmd, cwd=root, start_new_session=True,
+        cmd, cwd=root, env=swift_environment(), start_new_session=True,
         stdout=subprocess.PIPE if on_line else None,
         stderr=subprocess.STDOUT if on_line else None, text=True,
     )
