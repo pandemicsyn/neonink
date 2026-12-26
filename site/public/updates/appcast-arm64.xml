@@ -5,36 +5,36 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Neon Ink</title>
     <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
     <item>
-      <title>Neon Ink 1.0.0-beta.8</title>
-      <pubDate>Sat, 26 Dec 2026 04:32:41 GMT</pubDate>
-      <description sparkle:format="markdown">[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 685
+      <title>Neon Ink 1.0.0-beta.9</title>
+      <pubDate>Sat, 26 Dec 2026 07:36:38 GMT</pubDate>
+      <description sparkle:format="markdown">[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 711
 
 Already using Neon Ink? Choose **Neon Ink → Check for Updates…**.
 
-### Find a source for a sentence
+### Start writing with ⌘N
 
-Select a passage and press **⌃⌘R**. Edit the search before sending it to Exa, compare excerpts and open the original page. Choose **Cite** to add a Markdown link to your draft. You can undo it with **⌘Z**.
+Press **⌘N** and Neon Ink creates `Untitled.md` in your folder right away. Type a title and press Return to start writing in Live Preview, or press Escape to keep the suggested name. Even a blank note stays in your folder. To finish a [new note from an earlier beta](https://neonink.app/features/#create-and-organize-files-and-folders), choose **Resume Draft**. It stays private until you save it.
 
-### Save a web page alongside your notes
+### Save as you go
 
-Press **⌥⌘L** to open [Collect](https://neonink.app/features/#collect-a-web-page). Paste a link and save it as a bookmark, or choose **Preview on My Mac** to keep an excerpt or article where permitted. Pick a folder and add tags. You can do all of this without an account or API key.
+Live Preview and Source save your edits automatically, including in files opened from Finder. Other apps, sync services and agents with access can see the saved text. If the file changes elsewhere while you’re editing, Neon Ink keeps a private copy of your edits for you to review.
 
-### Choose who can use your Exa credits
+### Cite a bullet and keep reading
 
-In **Settings → Research**, add your own Exa key, choose which libraries can use it and set a monthly limit on estimated spending. Exa can search the web and preview public links in those libraries. [Agent research](https://neonink.app/mcp/#on-demand-web-research) stays off until you give separate permission.
+In Live Preview or Source, select a whole top-level bullet with one line of plain text, including its marker. Press **⌃⌘R** to [find sources](https://neonink.app/features/#find-sources-for-a-passage). Choose **Read** to expand an excerpt, **Cite** to add a link or **Copy** to paste it yourself. You’ll see confirmation beside the source you chose. Choose **Collect** to keep it as a separate note.
 
-### Come back to the same passage
+### Choose where to use Exa
 
-When you return from What’s New, the paragraph you left stays in view, even as diagrams load. Quit and reopen the same Markdown note and Neon Ink remembers whether you were in Read, Live Preview or Source.</description>
-      <sparkle:version>685</sparkle:version>
-      <sparkle:shortVersionString>1.0.0-beta.8</sparkle:shortVersionString>
+With an Exa key, research is on by default for existing and new libraries. Turn off **Use Exa** for a library in **Settings → Research** and it stays off even if you replace your key. [Agent research](https://neonink.app/mcp/#on-demand-web-research) still needs separate permission.</description>
+      <sparkle:version>711</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.9</sparkle:shortVersionString>
       <sparkle:channel>beta</sparkle:channel>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.8/NeonInk-1.0.0-beta.8-arm64.dmg" type="application/octet-stream" length="41354063" sparkle:edSignature="F44hUckAiks0lz6bzGeMM798S8rOH+saFA60MkPt2N1Bt2E0dFKXC2S3NdSJzCBk9A5S2BTiRD+eIlUR+NM9AA=="></enclosure>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.9/NeonInk-1.0.0-beta.9-arm64.dmg" type="application/octet-stream" length="41434394" sparkle:edSignature="jvD7LIBFd6LUU3me+i2ST0GpGFsyabOvoVmwfVmtEcT3tAXT4ahc1+k3v7BS8oNKCex7y+SWS7vhFsIrm0TQAQ=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 7ItoqkA+bMfCe2oY8WWoVSI+5KsPSQUnvi1XTaZmsPLk4q11DrIL5kLQaSS4YYdBTXtaNytq2v5G3WEGpRxQCg==
-length: 2687
+edSignature: cpo5CLrf8jCFLPwrElbQlo85wBWZuxSVyV6Avk/Z/uvpcwfkr/4ptO9Q2MPdnGT4iC8ufTd9V5pNpY1enDP6Bw==
+length: 3002
 -->

@@ -4,7 +4,9 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 
 **The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. [1.0 beta 2](docs/releases.md) added side-by-side HTML comparison and improved reading, navigation and review. [1.0 beta 3](docs/releases.md) added [Live Preview](docs/features.md#writing), guided setup, [themed landscapes](docs/themes.md#empty-reader) and in-app release notes. [1.0 beta 4](docs/releases.md) sped up revision comparisons and tightened checks on agent access. [1.0 beta 5](docs/releases.md) brings file and folder management, Obsidian and Bear imports, nested tags, wiki links, Finder and command-line opening. [1.0 beta 6](docs/releases.md) added on-demand downloads from iCloud Drive and clearer previews for moves and renames. [1.0 beta 7](docs/releases.md) brings Favorites, faster link previews and two new read-only [agent tools](docs/mcp.md#tools).
 
-**[1.0 beta 8](docs/releases.md) adds [research and source collection](#8-research-and-save-sources).** Save a web page as Markdown, search from a passage with Exa and cite a source in your draft. Neon Ink also remembers your reading mode when you reopen the same note.
+[1.0 beta 8](docs/releases.md) added [research and source collection](#8-research-and-save-sources). Save a web page as Markdown, search from a passage with Exa and cite a source in your note. Neon Ink also remembers your reading mode when you reopen the same note.
+
+**[1.0 beta 9](docs/releases.md) saves Markdown as you type.** Press **⌘N** to create a file in the selected folder. Name it and start writing in Live Preview. You can also cite a whole single-line bullet and see feedback beside the source you chose.
 
 ## 1. Read across existing libraries
 
@@ -85,6 +87,7 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 The folder tree on disk stays at the center of navigation. Start with [creating and organizing files and folders](docs/features.md#create-and-organize-files-and-folders) inside a library. [1.0 beta 5](docs/releases.md) includes the first group of changes below. [1.0 beta 6](docs/releases.md) adds [iCloud Drive support](docs/features.md#icloud-drive). [1.0 beta 7](docs/releases.md) adds [Favorites](#favorites-and-collections), faster move and rename previews and more ways for agents to find notes. Pins and smart collections remain open. The [interface and workflow findings](https://neonink.app/audit/) guide the changes to the existing reader. Side-by-side HTML comparison shipped in [1.0 beta 2](docs/releases.md).
 
 - [x] Create a Markdown note or a subfolder at the library root or inside any writable folder. Show empty folders and open a new note ready to type.
+- [x] [Create a Markdown file immediately](docs/features.md#create-and-organize-files-and-folders) and save as you type in Live Preview, Source and files opened from Finder. Keep recovered drafts private until you choose to save or edit them. The [new note tests](Tests/NeonInkAppTests/NewNoteTests.swift) cover naming, keyboard navigation, Undo, conflicts and saves during a rename.
 - [x] Copy, move and rename files and folders within a library. Prevent accidental overwrites. Keep drafts and review history with moved items and give copies a fresh start.
 - [x] Preview affected links before moving or renaming a file or folder. Repair selected inline Markdown paths, stop on stale previews and list any unfinished repairs for manual review.
 - [x] Delete files and folders with **Move to Trash**. Protect unsaved work, explain what a folder contains and support Undo. Keep removing a library separate from deleting its contents.

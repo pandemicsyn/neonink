@@ -1,4 +1,4 @@
 /sitemap.xml /sitemap-index.xml 301
-/download https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.8/NeonInk-1.0.0-beta.8-arm64.dmg 302
-/download/checksum https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.8/NeonInk-1.0.0-beta.8-arm64.dmg.sha256 302
-/download/samples https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.8/NeonInk-Review.zip 302
+/download https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.9/NeonInk-1.0.0-beta.9-arm64.dmg 302
+/download/checksum https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.9/NeonInk-1.0.0-beta.9-arm64.dmg.sha256 302
+/download/samples https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.9/NeonInk-Review.zip 302
