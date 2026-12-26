@@ -1,5 +1,29 @@
 # Release notes
 
+## 1.0 beta 10
+
+### Open large libraries faster
+
+Your notes show up sooner when you reopen Neon Ink. Moving through Quick Open results is faster, and you can keep reading while Find highlights matches in a long note.
+
+### Get back to the right paragraph
+
+When you reopen a note, the outline picks up at the section you were reading. Links to repeated headings are more reliable, even when a note has two sections called “Setup” and another called “Setup 1”.
+
+### Keep your work through a rename
+
+If Neon Ink quits partway through a rename, it picks up where it left off. Your unsaved changes, comments and review history stay with the renamed note.
+
+### Use Neon Ink from Terminal
+
+Install `neonink` in **Settings → Agents → Command Line**. You can [search notes, read comments and preview edits](mcp.md#use-the-command-line) with the same library permissions you give your agents.
+
+**On your first launch after updating**, search results may be incomplete while Neon Ink rebuilds its index on your Mac. Your files stay where they are.
+
+**If you use MCP**, refresh your agent’s tools. When reading or editing a section, use the section ID from the latest outline and leave out `expected_revision`.
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.10
+
 ## 1.0 beta 9
 
 [Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 711
