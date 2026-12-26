@@ -144,7 +144,7 @@ public struct SearchResultRowItem: Identifiable, Hashable, Sendable {
 
         for highlight in highlights {
             let start = min(max(0, highlight.location), totalUTF16Length)
-            let end = min(max(start, highlight.location + highlight.length), totalUTF16Length)
+            let end = start + min(max(0, highlight.length), totalUTF16Length - start)
             if end > start {
                 clampedSpans.append((start: start, end: end))
             }
@@ -159,57 +159,30 @@ public struct SearchResultRowItem: Identifiable, Hashable, Sendable {
             return lhs.end < rhs.end
         }
 
-        // Merge overlapping or adjacent highlight spans
-        var merged: [(start: Int, end: Int)] = []
-        for span in clampedSpans {
-            if let last = merged.last, span.start <= last.end {
-                merged[merged.count - 1].end = max(last.end, span.end)
-            } else {
-                merged.append(span)
-            }
-        }
-
-        // Convert UTF-16 offsets to safe String.Index boundaries
+        // FTS can match part of a Character. Highlight every Character intersecting a
+        // span, combining adjacent matches even when rounding makes them overlap.
         var segments: [SearchSnippetSegment] = []
-        var cursor = snippet.startIndex
-
-        for span in merged {
-            let rawStart = utf16.index(utf16.startIndex, offsetBy: span.start)
-            let rawEnd = utf16.index(utf16.startIndex, offsetBy: span.end)
-            let startIndex = String.Index(rawStart, within: snippet) ?? snippet.index(before: snippet.index(after: cursor))
-            let endIndex = String.Index(rawEnd, within: snippet) ?? snippet.endIndex
-
-            let clampedStart = max(cursor, startIndex)
-            let clampedEnd = max(clampedStart, endIndex)
-
-            if clampedStart > cursor {
-                segments.append(
-                    SearchSnippetSegment(
-                        text: String(snippet[cursor..<clampedStart]),
-                        isHighlighted: false
-                    )
-                )
+        var runStart = snippet.startIndex
+        var highlighting = false
+        var spanIndex = 0
+        var offset = 0
+        for index in snippet.indices {
+            while spanIndex < clampedSpans.count, clampedSpans[spanIndex].end <= offset {
+                spanIndex += 1
             }
-            if clampedEnd > clampedStart {
-                segments.append(
-                    SearchSnippetSegment(
-                        text: String(snippet[clampedStart..<clampedEnd]),
-                        isHighlighted: true
-                    )
-                )
+            let next = snippet.index(after: index)
+            offset += utf16.distance(from: index, to: next)
+            let matched = spanIndex < clampedSpans.count && clampedSpans[spanIndex].start < offset
+            if matched != highlighting {
+                if runStart < index {
+                    segments.append(SearchSnippetSegment(text: String(snippet[runStart..<index]), isHighlighted: highlighting))
+                }
+                runStart = index
+                highlighting = matched
             }
-            cursor = clampedEnd
+            if spanIndex == clampedSpans.count { break }
         }
-
-        if cursor < snippet.endIndex {
-            segments.append(
-                SearchSnippetSegment(
-                    text: String(snippet[cursor..<snippet.endIndex]),
-                    isHighlighted: false
-                )
-            )
-        }
-
+        segments.append(SearchSnippetSegment(text: String(snippet[runStart...]), isHighlighted: highlighting))
         return segments
     }
 }

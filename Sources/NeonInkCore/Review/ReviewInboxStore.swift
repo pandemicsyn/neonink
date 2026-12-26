@@ -209,6 +209,12 @@ public actor ReviewInboxStore {
                 record.renamedFrom = nil
                 record.lastRenamedAt = nil
                 record.clearSubmission()
+                record.lastReadRevision = nil
+                record.lastReadGeneration = nil
+                record.lastReadAt = nil
+                record.lastReviewedRevision = nil
+                record.lastReviewedGeneration = nil
+                record.lastReviewedAt = nil
                 record.previousRevision = nil
                 record.currentRevision = incoming.contentRevision
                 record.revisionGeneration &+= 1

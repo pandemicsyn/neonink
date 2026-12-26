@@ -248,6 +248,32 @@ final class DocumentDiffEngineTests: XCTestCase {
         XCTAssertLessThan(elapsed, 1.5, "2 MiB localized diff should stay fast (took \(elapsed)s).")
     }
 
+    func testFallbackBoundsDensePreviewsByLineCountForBothInputGuards() {
+        let limits = DocumentDiffLimits.default
+        for ending in ["\n", "\r", "\r\n"] {
+            let tail = String(repeating: "x" + ending, count: limits.maxLinesPerSide)
+            let prior = "old" + ending + tail
+            let current = "new" + ending + tail
+            let result = DocumentDiffEngine.diff(prior: prior, current: current, format: .markdown)
+            XCTAssertTrue(result.isBoundedFallback)
+            XCTAssertEqual(result.truncationReason, .lineCountExceeded(
+                priorLines: limits.maxLinesPerSide, currentLines: limits.maxLinesPerSide, limitLines: limits.maxLinesPerSide
+            ))
+            XCTAssertEqual(result.hunks.count, 1)
+            XCTAssertEqual(result.summary.addedLines, 1)
+            XCTAssertEqual(result.summary.removedLines, 1)
+        }
+
+        let dense = String(repeating: "x\n", count: 2_001)
+        let oversized = dense + String(repeating: "z", count: limits.maxInputBytes)
+        let result = DocumentDiffEngine.diff(prior: oversized, current: "new\n" + dense, format: .markdown)
+        XCTAssertTrue(result.isBoundedFallback)
+        XCTAssertEqual(result.truncationReason, .inputExceedsByteLimit(
+            priorBytes: oversized.utf8.count, currentBytes: dense.utf8.count + 4, limitBytes: limits.maxInputBytes
+        ))
+        XCTAssertFalse(result.hunks.isEmpty)
+    }
+
     func testOversizedInputTriggersImmediateBoundedFallback() {
         let tightLimits = DocumentDiffLimits(maxInputBytes: 4_096, fallbackPreviewBytes: 1_024)
         let prior = String(repeating: "Alpha line with steady content.\n", count: 200)
