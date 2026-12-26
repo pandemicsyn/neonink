@@ -263,11 +263,6 @@ struct AppearanceSettingsView: View {
     private func exportTheme(_ theme: ThemeDefinition) {
         let panel = NSSavePanel()
         panel.title = "Export Theme"
-        let legacy = NSButton(checkboxWithTitle: "Legacy export (v1) without landscape colors", target: nil, action: nil)
-        if theme.landscape != nil {
-            legacy.sizeToFit()
-            panel.accessoryView = legacy
-        }
         panel.prompt = "Export"
         panel.allowedContentTypes = [.json]
         panel.canCreateDirectories = true
@@ -276,7 +271,7 @@ struct AppearanceSettingsView: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         do {
-            let data = try ThemeJSONCodec.exportJSON(theme: theme, legacy: legacy.state == .on)
+            let data = try ThemeJSONCodec.exportJSON(theme: theme)
             try data.write(to: url, options: .atomic)
             store.banners.showBanner("Exported “\(theme.name)” to \(url.lastPathComponent).", kind: .info)
         } catch {

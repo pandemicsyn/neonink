@@ -121,7 +121,7 @@ public enum ThemeJSONCodec {
         "~/"
     ]
 
-    public static func exportJSON(theme: ThemeDefinition, legacy: Bool = false) throws -> Data {
+    public static func exportJSON(theme: ThemeDefinition) throws -> Data {
         let basePaletteID = ThemeCatalog.builtInTheme(id: theme.basePaletteID)?.id
             ?? ThemeCatalog.defaultThemeID(for: theme.appearance)
 
@@ -130,13 +130,12 @@ public enum ThemeJSONCodec {
             encodedColors[role.rawValue] = color.hex
         }
 
-        let landscape = legacy ? nil : theme.landscape
         let payload = ThemeExportPayload(
             name: theme.name,
             appearance: theme.appearance,
             basePalette: basePaletteID,
             colors: encodedColors,
-            landscape: landscape
+            landscape: theme.landscape
         )
 
         let encoder = JSONEncoder()
