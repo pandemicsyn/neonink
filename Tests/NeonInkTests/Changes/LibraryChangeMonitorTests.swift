@@ -90,6 +90,55 @@ final class LibraryChangeMonitorTests: XCTestCase {
         await monitor.shutdown()
     }
 
+    func testDiscoveryFallbackHashesOnlyAddedOrChangedFiles() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("original", to: "A.md", in: root)
+        try writeUTF8("unchanged", to: "B.md", in: root)
+        let initial = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+        let hashes = Mutex<[String]>([])
+        let scanner = LibrarySnapshotScanner(beforeHashForTesting: { path in hashes.withLock { $0.append(path) } })
+        let added = try writeUTF8("new", to: "C.md", in: root)
+        let expanded = try await scanner.scanSnapshot(for: library, reusing: .replacement(initial, path: "C.md")).get()
+        XCTAssertEqual(hashes.withLock { $0 }, ["C.md"])
+        hashes.withLock { $0.removeAll() }
+
+        try FileManager.default.removeItem(at: added)
+        let reduced = try await scanner.scanSnapshot(for: library, reusing: .replacement(expanded, path: "C.md")).get()
+        XCTAssertEqual(reduced.documents.count, 2)
+        XCTAssertTrue(hashes.withLock { $0.isEmpty })
+
+        let drive = ICloudDrive(metadata: { _ in ICloudMetadata(isUbiquitous: true, availability: .local) })
+        try await ICloudDrive.$current.withValue(drive) {
+            let cloud = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+            XCTAssertTrue(cloud.isICloudDrive)
+            try writeUTF8("saved", to: "A.md", in: root)
+            let saved = try await scanner.scanSnapshot(for: library, reusing: .replacement(cloud, path: "A.md")).get()
+            XCTAssertTrue(saved.isICloudDrive)
+            XCTAssertEqual(hashes.withLock { $0 }, ["A.md"])
+        }
+    }
+
+    func testNetworkSaveDiscoversUnreportedChangesAndReusesUnchangedRevisions() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("original", to: "A.md", in: root)
+        try writeUTF8("unchanged", to: "B.md", in: root)
+        let removed = try writeUTF8("old", to: "C.md", in: root)
+        let initial = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+        try FileManager.default.removeItem(at: removed)
+        try writeUTF8("remote", to: "D.md", in: root)
+        try writeUTF8("saved", to: "A.md", in: root)
+        let hashes = Mutex<[String]>([])
+        let scanner = LibrarySnapshotScanner(beforeHashForTesting: { path in hashes.withLock { $0.append(path) } },
+                                             isLocalVolume: { _ in false })
+        let saved = try await scanner.scanSnapshot(for: library, reusing: .replacement(initial, path: "A.md")).get()
+        XCTAssertEqual(saved.sortedItems.map(\.relativePath), ["A.md", "B.md", "D.md"])
+        XCTAssertEqual(hashes.withLock { $0.sorted() }, ["A.md", "D.md"])
+    }
+
     func testEditorSavePreservesPendingPathsAndDroppedEvents() async throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -10,6 +10,13 @@ public struct LibrarySnapshotScanner: Sendable {
     let beforeOpenFileForTesting: (@Sendable (String) -> Void)?
     let filterDiscoveredItemsForTesting: (@Sendable ([DocumentItem]) -> [DocumentItem])?
     let beforeHashForTesting: (@Sendable (String) throws -> Void)?
+    private let isLocalVolume: @Sendable (Int32) -> Bool
+
+    private static func localVolume(_ fd: Int32) -> Bool {
+        var volume = statfs()
+        return fstatfs(fd, &volume) == 0 && volume.f_flags & UInt32(MNT_LOCAL) != 0
+    }
+
     let readWriteGeneration: @Sendable (Int32) -> UInt32?
 
     public init(chunkSize: Int = DocumentRevisionHasher.defaultChunkSize) {
@@ -23,6 +30,7 @@ public struct LibrarySnapshotScanner: Sendable {
         beforeOpenFileForTesting: (@Sendable (String) -> Void)? = nil,
         filterDiscoveredItemsForTesting: (@Sendable ([DocumentItem]) -> [DocumentItem])? = nil,
         beforeHashForTesting: (@Sendable (String) throws -> Void)? = nil,
+        isLocalVolume: @escaping @Sendable (Int32) -> Bool = LibrarySnapshotScanner.localVolume,
         readWriteGeneration: @escaping @Sendable (Int32) -> UInt32? = PinnedFileAccess.dataWriteGenerationCount
     ) {
         self.chunkSize = max(1024, chunkSize)
@@ -31,6 +39,7 @@ public struct LibrarySnapshotScanner: Sendable {
         self.beforeOpenFileForTesting = beforeOpenFileForTesting
         self.filterDiscoveredItemsForTesting = filterDiscoveredItemsForTesting
         self.beforeHashForTesting = beforeHashForTesting
+        self.isLocalVolume = isLocalVolume
         self.readWriteGeneration = readWriteGeneration
     }
 
@@ -147,15 +156,21 @@ public struct LibrarySnapshotScanner: Sendable {
                 return Task.isCancelled ? .failure(.cancelled) : .success(updated)
             }
 
-            // A hard link requires discovery to find every alias. Preserve the
-            // live cache for unrelated files, even for writes through an alias.
-            var info = stat()
-            if previous.scannedRootIdentity == pinnedRoot.identity,
-               fstatat(rootFD, path, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0,
-               info.st_mode & S_IFMT == S_IFREG, info.st_nlink > 1 {
-                let identity = DocumentFileStat(info, writeGeneration: nil).identity
-                let aliases = previous.documents.values.filter { $0.filesystemIdentity == identity }
-                discoveryCache = .live(previous, dirtyPaths: Set(aliases.map { $0.id.relativePath }).union([path]))
+            // Discovery still has precise dirty paths unless the pinned root changed.
+            // A write through a hard link invalidates every name for the same file.
+            if previous.scannedRootIdentity == pinnedRoot.identity {
+                var dirty: Set<String> = [path]
+                var info = stat()
+                if fstatat(rootFD, path, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0,
+                   info.st_mode & S_IFMT == S_IFREG, info.st_nlink > 1 {
+                    let identity = DocumentFileStat(info, writeGeneration: nil).identity
+                    for document in previous.documents.values where document.filesystemIdentity == identity {
+                        dirty.insert(document.id.relativePath)
+                    }
+                }
+                discoveryCache = .live(previous, dirtyPaths: dirty)
+            } else {
+                discoveryCache = nil
             }
         }
 
@@ -311,7 +326,8 @@ public struct LibrarySnapshotScanner: Sendable {
     ) -> LibrarySnapshot? {
         let id = DocumentID(libraryID: library.id, relativePath: path)
         let local = ICloudMetadata(isUbiquitous: false, availability: .local)
-        guard previous.libraryID == library.id, previous.rootPath == canonicalRoot.path,
+        // Other clients can change a network share without a local watcher event.
+        guard isLocalVolume(root.fd), previous.libraryID == library.id, previous.rootPath == canonicalRoot.path,
               previous.scannedRootIdentity == root.identity, previous.scannedExclusions == library.exclusions,
               library.rootIdentity == nil || library.rootIdentity?.filesystemIdentity == root.identity,
               !previous.isICloudDrive, previous.pendingPaths.isEmpty, previous.unlistedFolders.isEmpty,
