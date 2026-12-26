@@ -271,6 +271,7 @@ struct BearConversionPlan: Sendable {
     }
 
     @MainActor func open(in store: AppStore) async throws -> LibraryRecord {
+        if let error = store.workspaceError { throw error }
         let identity = try await publish(libraries: store.libraries)
         // Publication is final. Even a late cancellation must finish registration.
         return try register(in: store, identity: identity)
@@ -285,6 +286,7 @@ struct BearConversionPlan: Sendable {
     }
 
     static func notice(for error: Error, destination: URL? = nil) -> BearProblemNotice {
+        if let error = error as? AppStore.WorkspaceUnavailable { return BearProblemNotice(message: error.localizedDescription) }
         if let problem = error as? Problem {
             switch problem {
             case .overlap:

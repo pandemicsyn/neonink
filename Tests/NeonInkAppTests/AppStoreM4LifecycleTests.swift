@@ -53,6 +53,33 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         XCTAssertTrue(brokenStore.statusBanner?.message.contains("revision review store") == true)
     }
 
+    func testFirstSaveRequiresNoSurvivingLibraryDataAndRejectsConflictingRemoval() throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let persistence = PersistenceStore(fileURL: workspace.appendingPathComponent("state.json"))
+        let drafts = workspace.appendingPathComponent("Drafts")
+        try FileManager.default.createDirectory(at: drafts, withIntermediateDirectories: true)
+        let journal = drafts.appendingPathComponent(".draft.cycle-journal.\(UUID()).json")
+        try Data("recovery".utf8).write(to: journal)
+        let blocked = AppStore(persistence: persistence, autoLaunchRestore: false)
+        XCTAssertThrowsError(try blocked.persistCurrentState())
+        blocked.shutdownMonitoring()
+        XCTAssertEqual(persistence.loadResult(), .missing)
+        try FileManager.default.removeItem(at: journal)
+
+        let fresh = AppStore(persistence: persistence, autoLaunchRestore: false)
+        try fresh.persistCurrentState()
+        fresh.shutdownMonitoring()
+        XCTAssertEqual(persistence.registeredLibraries(), [])
+
+        let library = LibraryRecord(displayName: "Notes", rootPath: workspace.path)
+        var conflicting = AppStateSnapshot(libraries: [library])
+        conflicting.pendingLibraryRemovals = [library.id]
+        try persistence.save(conflicting)
+        XCTAssertEqual(persistence.loadResult(), .invalid)
+        XCTAssertFalse(persistence.hasPendingRemoval(library.id))
+    }
+
     func testAutomaticLaunchReopensApprovalsAndFinishesEarlyRemovalDuringShutdown() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -74,7 +101,7 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         let reopened = try XCTUnwrap(store.revisionReviewStore)
         let approved = await reopened.isRevisionApproved(documentID: doc, current: authority)
         XCTAssertTrue(approved)
-        XCTAssertFalse(try reopened.hasRecords(forLibraryID: orphan.libraryID))
+        XCTAssertTrue(try reopened.hasRecords(forLibraryID: orphan.libraryID))
         store.shutdownMonitoring()
 
         let removing = AppStore(persistence: persistence)
@@ -595,7 +622,10 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
 
         // Remove libA -> must purge libA from all 4 M4 stores while keeping libB, libOffline, and disk files untouched.
         store.removeLibrary(id: libA.id)
+        let interrupted = persistence.load()
+        XCTAssertEqual(interrupted.pendingLibraryRemovals, [libA.id])
         await store.flushPendingLibraryRemovalCleanup()
+        XCTAssertTrue(persistence.load().pendingLibraryRemovals.isEmpty)
 
         let notesA = try await store.privateNoteStore.allNotes(in: libA.id)
         let threadsA = try await store.sharedCommentStore.allThreads(in: libA.id)
@@ -618,6 +648,7 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         XCTAssertEqual(try directorySnapshot(at: rootA), beforeA)
         XCTAssertEqual(try directorySnapshot(at: rootB), beforeB)
 
+        try persistence.save(interrupted)
         // Seed orphaned libA records again and move libOffline away, then verify relaunch pruning
         // removes orphaned libA while preserving registered offline libOffline.
         let orphanAnchor = try captureAnchor(in: textA, quote: "Alpha passage", surface: .markdownSource, revision: sha256(textA))
@@ -633,6 +664,7 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         relaunched.restoreOnLaunch()
         await relaunched.restoreOnLaunchTask?.value
 
+        XCTAssertTrue(persistence.load().pendingLibraryRemovals.isEmpty)
         let prunedNotesA = try await relaunched.privateNoteStore.allNotes(in: libA.id)
         let prunedThreadsA = try await relaunched.sharedCommentStore.allThreads(in: libA.id)
         let prunedDraftsA = await relaunched.editorDraftStore.listDrafts(forLibraryID: libA.id)
@@ -647,19 +679,37 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         XCTAssertEqual(offlineThreads.count, 1)
         XCTAssertEqual(offlineDrafts.count, 1)
 
-        // Corrupt state.json on launch must NEVER prune M4 stores!
-        try Data("{corrupt".utf8).write(to: persistence.fileURL, options: .atomic)
-        let (corruptRelaunch, _, _) = try makeStore(appSupportDir: appSupport)
-        defer { corruptRelaunch.shutdownMonitoring() }
-        corruptRelaunch.restoreOnLaunch()
-        await corruptRelaunch.restoreOnLaunchTask?.value
+        relaunched.saveImmediately()
+        relaunched.shutdownMonitoring()
+        store.shutdownMonitoring()
 
-        let bNotesAfterCorrupt = try await corruptRelaunch.privateNoteStore.allNotes(in: libB.id)
-        let bThreadsAfterCorrupt = try await corruptRelaunch.sharedCommentStore.allThreads(in: libB.id)
-        let bDraftsAfterCorrupt = await corruptRelaunch.editorDraftStore.listDrafts(forLibraryID: libB.id)
-        XCTAssertEqual(bNotesAfterCorrupt.count, 1)
-        XCTAssertEqual(bThreadsAfterCorrupt.count, 1)
-        XCTAssertEqual(bDraftsAfterCorrupt.count, 1)
+        let future = AppStateSnapshot(schemaVersion: AppStateSnapshot.currentSchemaVersion + 1, libraries: [libB])
+        let duplicate = AppStateSnapshot(libraries: [libB, libB])
+        let inputs: [Data?] = [Data("{corrupt".utf8), try JSONEncoder().encode(future), try JSONEncoder().encode(duplicate), nil]
+        for input in inputs {
+            if let input {
+                try input.write(to: persistence.fileURL, options: .atomic)
+            } else {
+                try FileManager.default.removeItem(at: persistence.fileURL)
+            }
+            for _ in 0..<2 {
+                let launch = AppStore(persistence: PersistenceStore(fileURL: persistence.fileURL))
+                await launch.restoreOnLaunchTask?.value
+                XCTAssertTrue(launch.libraries.isEmpty)
+                XCTAssertTrue(launch.statusBanner?.message.contains("library list") == true)
+                XCTAssertThrowsError(try launch.persistCurrentState())
+                launch.saveImmediately()
+                launch.shutdownMonitoring()
+                XCTAssertEqual(try? Data(contentsOf: persistence.fileURL), input)
+                XCTAssertTrue(try launch.privateNoteStore.hasRecords(forLibraryID: libB.id))
+                XCTAssertTrue(try launch.sharedCommentStore.hasRecords(forLibraryID: libB.id))
+                XCTAssertTrue(try launch.editorDraftStore.hasRecords(forLibraryID: libB.id))
+                XCTAssertTrue(try XCTUnwrap(launch.revisionReviewStore).hasRecords(forLibraryID: libB.id))
+                let review = await launch.reviewInboxStore?.documentState(for: docB)
+                XCTAssertNotNil(review)
+            }
+        }
+        XCTAssertEqual(try directorySnapshot(at: rootB), beforeB)
     }
 
     func testMakeMCPToolHandlerWiresSharedCommentsExcludesPrivateNotesAndDoesNotRetainStore() async throws {
@@ -1171,7 +1221,7 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         XCTAssertTrue(restoredSrcThreads.isEmpty)
     }
 
-    func testLaunchPruningRemovesOrphanedLibraryWithOnlyTombstonedAnnotationsAndKeepsOfflineTombstones() async throws {
+    func testLaunchPreservesUnlistedAndOfflineTombstonesWithoutRemovalIntent() async throws {
         let workspace = try makeTempDirectory(prefix: "M4PruneTombstones")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
@@ -1222,9 +1272,8 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         relaunched.restoreOnLaunch()
         await relaunched.restoreOnLaunchTask?.value
 
-        // Orphaned library's tombstoned-only annotations are purged; registered offline library's tombstones survive.
-        XCTAssertFalse(try relaunched.privateNoteStore.hasRecords(forLibraryID: orphanLib.id))
-        XCTAssertFalse(try relaunched.sharedCommentStore.hasRecords(forLibraryID: orphanLib.id))
+        XCTAssertTrue(try relaunched.privateNoteStore.hasRecords(forLibraryID: orphanLib.id))
+        XCTAssertTrue(try relaunched.sharedCommentStore.hasRecords(forLibraryID: orphanLib.id))
         XCTAssertTrue(try relaunched.privateNoteStore.hasRecords(forLibraryID: offlineLib.id))
         XCTAssertTrue(try relaunched.sharedCommentStore.hasRecords(forLibraryID: offlineLib.id))
     }

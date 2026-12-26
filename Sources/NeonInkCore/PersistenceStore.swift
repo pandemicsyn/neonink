@@ -13,6 +13,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
 
     public var schemaVersion: Int
     public var libraries: [LibraryRecord]
+    package var pendingLibraryRemovals: Set<UUID> = []
     public var selectedSidebar: SidebarSelection
     package var favorites: [DocumentID: DocumentFavorite] = [:]
     public var currentDocument: DocumentID?
@@ -55,6 +56,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case schemaVersion
         case libraries
+        case pendingLibraryRemovals
         case selectedSidebar
         case favorites
         case favoritesSelected
@@ -72,6 +74,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
         self.libraries = try container.decodeIfPresent([LibraryRecord].self, forKey: .libraries) ?? []
+        pendingLibraryRemovals = try container.decodeIfPresent(Set<UUID>.self, forKey: .pendingLibraryRemovals) ?? []
         self.selectedSidebar = try container.decodeIfPresent(SidebarSelection.self, forKey: .selectedSidebar) ?? .allLibraries
         if (try? container.decode(Bool.self, forKey: .favoritesSelected)) == true { selectedSidebar = .favorites }
         favorites = (try? container.decode([DocumentID: DocumentFavorite].self, forKey: .favorites)) ?? [:]
@@ -103,6 +106,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(libraries, forKey: .libraries)
+        if !pendingLibraryRemovals.isEmpty { try container.encode(pendingLibraryRemovals, forKey: .pendingLibraryRemovals) }
         // Older readers can still open the workspace with All Libraries selected.
         try container.encode(selectedSidebar == .favorites ? .allLibraries : selectedSidebar, forKey: .selectedSidebar)
         if selectedSidebar == .favorites { try container.encode(true, forKey: .favoritesSelected) }
@@ -137,6 +141,7 @@ struct ValidatedState: Decodable {
     static func accepts(_ snapshot: AppStateSnapshot) -> Bool {
         (1...AppStateSnapshot.currentSchemaVersion).contains(snapshot.schemaVersion)
             && Set(snapshot.libraries.map(\.id)).count == snapshot.libraries.count
+            && snapshot.pendingLibraryRemovals.isDisjoint(with: snapshot.libraries.map(\.id))
     }
 
     init(from decoder: Decoder) throws {
@@ -240,17 +245,37 @@ public final class PersistenceStore: Sendable {
     }
 
     public func load() -> AppStateSnapshot {
-        switch loadResult() {
-        case .loaded(let decoded):
-            return decoded
-        case .missing, .invalid:
-            guard FileManager.default.fileExists(atPath: fileURL.path),
-                  let data = try? Data(contentsOf: fileURL),
-                  let decoded = try? JSONDecoder().decode(AppStateSnapshot.self, from: data) else {
-                return AppStateSnapshot()
-            }
-            return decoded
+        guard case .loaded(let snapshot) = loadResult() else { return AppStateSnapshot() }
+        return snapshot
+    }
+
+    /// Check before opening stores. Empty directories and lock files can predate the first save.
+    package func launchState() -> PersistenceLoadResult {
+        let result = loadResult()
+        guard result == .missing else { return result }
+        let base = fileURL.deletingLastPathComponent()
+        for path in ["Review/state.json", "RevisionReview/state.json", "Annotations/Private/notes.json",
+                     "Annotations/Shared/threads.json", "MCP/access.json"] {
+            var info = stat()
+            if Darwin.lstat(base.appendingPathComponent(path).path, &info) == 0 || errno != ENOENT { return .invalid }
         }
+        for path in ["Drafts", "MCP/ReviewQueue/pending", "MCP/ReviewQueue/acknowledged", "Review/snapshots", "RevisionReview/snapshots"] {
+            do {
+                let entries = try FileManager.default.contentsOfDirectory(atPath: base.appendingPathComponent(path).path)
+                if entries.contains(where: { !$0.hasPrefix(".") || $0.hasPrefix(".draft.") }) { return .invalid }
+            } catch CocoaError.fileReadNoSuchFile {
+                continue
+            } catch {
+                return .invalid
+            }
+        }
+        return .missing
+    }
+
+    package func hasPendingRemoval(_ id: UUID) -> Bool {
+        if let unchanged { return unchanged.snapshot.pendingLibraryRemovals.contains(id) }
+        guard case .loaded(let saved) = loadResult() else { return false }
+        return saved.pendingLibraryRemovals.contains(id)
     }
 
     public func save(_ snapshot: AppStateSnapshot) throws {

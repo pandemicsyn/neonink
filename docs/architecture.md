@@ -98,6 +98,10 @@ Neon Ink keeps all app state, indexes, review data, annotations, baselines and d
 | `RevisionReview/` | Pinned review baseline metadata and human-only approval records (`state.json`) plus bounded SHA-256-verified canonical UUID `.utf8` baseline snapshots (`snapshots/`) stored by `RevisionReviewStorageEngine` with pinned directory descriptors (`O_DIRECTORY`, `O_NOFOLLOW`), `0o700` directories, `0o600` regular files, bounded reads (32 MiB cap), `fsync`-backed atomic replacement (no-clobber `RENAME_EXCL` for snapshots) and orphan snapshot pruning |
 | `Drafts/` | Per-document recoverable Markdown drafts (`EditorDraftStore`) using a `0o700` directory, `0o600` files, `O_NOFOLLOW`, `fsync`-backed atomic replacement and monotonic version gating |
 
+Launch validates the whole workspace before restoring it. A missing registry starts a new workspace only when no durable library data remains. If the registry is missing alongside existing records, unreadable, unsupported or contains duplicate library IDs, Neon Ink leaves it untouched through quit. Restore a known good `state.json` from backup with the app closed, or use a compatible app version.
+
+Library removal commits the removed ID in `pendingLibraryRemovals` alongside the updated library list. Launch retries unfinished cleanup only for those IDs and clears each marker after the durable stores succeed. An empty or incomplete list alone never authorizes deleting local work.
+
 The MCP bearer token lives in the macOS Keychain. Mac app access stays independent of MCP grants. Local reading, annotation, baseline comparison, human approval and Markdown editing operate on private libraries with no MCP grant. Removing a library leaves the source folder intact, revokes any MCP grant and permanently clears its local records, drafts, private notes, shared comments, baselines, revision approvals, queued submissions and index rows.
 
 ## Collect and web research

@@ -583,6 +583,33 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
     // MARK: - 6. Launch Pruning, Synchronous Removal Filtering, Shutdown Cancellation & Combined Lifecycle
 
+    func testQueueReadFailureKeepsRemovalPendingUntilRelaunch() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: workspace.appendingPathComponent("Notes").path)
+        let (store, persistence, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        let queue = MCPReviewQueue(stateURL: persistence.fileURL)
+        XCTAssertTrue(try queue.submit(library: library, path: "note.md", revision: sha256("Note")))
+        let pending = workspace.appendingPathComponent("MCP/ReviewQueue/pending")
+        let entry = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: pending, includingPropertiesForKeys: nil).first)
+        let bytes = try Data(contentsOf: entry)
+        try FileManager.default.removeItem(at: entry)
+        try FileManager.default.createDirectory(at: entry, withIntermediateDirectories: false)
+        store.removeLibrary(id: library.id)
+        await store.flushPendingLibraryRemovalCleanup()
+        store.saveImmediately()
+        store.shutdownMonitoring()
+        XCTAssertEqual(persistence.load().pendingLibraryRemovals, [library.id])
+
+        try FileManager.default.removeItem(at: entry)
+        try bytes.write(to: entry)
+        let launch = AppStore(persistence: persistence)
+        defer { launch.shutdownMonitoring() }
+        await launch.restoreOnLaunchTask?.value
+        XCTAssertTrue(try queue.pendingRequests().isEmpty)
+        XCTAssertTrue(persistence.load().pendingLibraryRemovals.isEmpty)
+    }
+
     func testRemovedLibraryReviewEntriesClearSynchronouslyAndPruneOnRelaunchPreservingOfflineAndInvalidState() async throws {
         let workspace = try makeTempDirectory(prefix: "MCPRelaunchPruning")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -629,10 +656,12 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         // 1. Synchronous removal filtering: removing libRemoved immediately removes it from inbox & badge.
         store.removeLibrary(id: libRemoved.id)
+        let interrupted = persistence.load()
         XCTAssertEqual(store.reviewInboxEntries.map(\.documentID.libraryID), [libA.id])
         XCTAssertEqual(store.reviewInboxCounts.needsReview, 1)
         await store.flushPendingLibraryRemovalCleanup()
 
+        try persistence.save(interrupted)
         // 2. Simulate termination beating async removal cleanup by seeding orphaned state for libRemoved
         //    directly into ReviewInboxStore and MCPReviewQueue while state.json only lists [libA, libOffline].
         //    Also move libOffline's folder away and stage a valid pending MCP request for libOffline.
@@ -710,7 +739,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertNotNil(offlineAfterStale, "Stale in-memory app state must not purge libraries persisted in state.json.")
         XCTAssertEqual(try externalQueue.pendingRequests(forLibraryID: libOffline.id).count, 1)
 
-        // 7. Removing the LAST library writes valid empty state.json -> relaunch prunes all remaining orphaned entries.
+        // An empty registry without explicit removal intent cannot authorize cleanup.
         try persistence.save(AppStateSnapshot(libraries: []))
         let (emptyRelaunch, _, emptyReviewStore) = try makeStore(appSupportDir: appSupport)
         defer { emptyRelaunch.shutdownMonitoring() }
@@ -719,9 +748,9 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let alphaAfterEmpty = await emptyReviewStore.libraryState(for: libA.id)
         let offlineAfterEmpty = await emptyReviewStore.libraryState(for: libOffline.id)
-        XCTAssertNil(alphaAfterEmpty)
-        XCTAssertNil(offlineAfterEmpty)
-        XCTAssertTrue(try externalQueue.pendingRequests().isEmpty)
+        XCTAssertNotNil(alphaAfterEmpty)
+        XCTAssertNotNil(offlineAfterEmpty)
+        XCTAssertEqual(try externalQueue.pendingRequests(forLibraryID: libOffline.id).count, 1)
         XCTAssertTrue(emptyRelaunch.reviewInboxEntries.isEmpty)
     }
 
@@ -913,6 +942,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertTrue(try queue.submit(library: reconnectedRecord, path: "plan.md", revision: sha256(planV2)))
 
         store.removeLibrary(id: sharedLib.id)
+        let interrupted = persistence.load()
         XCTAssertNil(store.library(for: sharedLib.id))
         XCTAssertFalse(store.reviewInboxEntries.contains { $0.documentID.libraryID == sharedLib.id })
         XCTAssertThrowsError(try serverView.authorize(libraryID: sharedLib.id, write: false)) {
@@ -923,6 +953,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let removedReviewState = await reviewStore.libraryState(for: sharedLib.id)
         XCTAssertNil(removedReviewState)
 
+        try persistence.save(interrupted)
         // Phase 4: Simulate termination beating async cleanup by re-seeding orphaned review & queue entries
         //          while state.json only registers survivorLib, then relaunch and verify pruning & isolation.
         let snapMoved = try await scanSnapshot(for: reconnectedRecord)

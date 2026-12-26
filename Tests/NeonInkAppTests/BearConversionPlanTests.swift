@@ -23,6 +23,19 @@ import Testing
                  changeMonitor: LibraryChangeMonitor(), autoLaunchRestore: false)
     }
 
+    @Test func `unavailable workspace leaves the destination untouched`() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try put("Coast.textbundle/text.md", "# Coast")
+        let plan = try await preview(source.appending(path: "Coast.textbundle"))
+        let profile = root.appending(path: "Profile")
+        try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
+        try Data("{".utf8).write(to: profile.appending(path: "state.json"))
+        let store = makeStore()
+        defer { store.shutdownMonitoring() }
+        await #expect(throws: AppStore.WorkspaceUnavailable.self) { try await plan.open(in: store) }
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+    }
+
     @Test func `private library`() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let original = "# Coast\n#work/trips #travel\n![Map](assets/map.png)"
