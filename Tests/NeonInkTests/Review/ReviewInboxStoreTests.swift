@@ -1,5 +1,5 @@
 import Foundation
-import NeonInkCore
+@testable import NeonInkCore
 import XCTest
 
 final class ReviewInboxStoreTests: XCTestCase {
@@ -232,6 +232,86 @@ final class ReviewInboxStoreTests: XCTestCase {
         let emptyLibPending = await store.documents(in: emptyLibID, filter: .pending)
         XCTAssertEqual(emptyLibPending.map(\.id), [newFile.id])
         XCTAssertEqual(emptyLibPending.first?.status, .unread)
+    }
+
+    func testUnchangedScanKeepsSavedRecordsAndEveryRealChangeIsSaved() async throws {
+        let storageDir = try makeTempDirectory(prefix: "ReviewUnchanged")
+        defer { try? FileManager.default.removeItem(at: storageDir) }
+        let store = try ReviewInboxStore(storageDirectoryURL: storageDir)
+        let libID = UUID()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let plan = makeDoc(libraryID: libID, path: "Plan.md", revision: "plan-1")
+        let notes = makeDoc(libraryID: libID, path: "Notes.md", revision: "notes-1")
+        func scan(_ documents: [ReviewSnapshotDocument], after seconds: TimeInterval) async throws {
+            _ = try await store.reconcile(ReviewLibrarySnapshot(libraryID: libID, documents: documents, capturedAt: t0.addingTimeInterval(seconds)))
+        }
+        // Every commit replaces the file, so its identity shows whether one happened.
+        func saved() throws -> FilesystemIdentity { try XCTUnwrap(fileIdentity(of: store.stateFileURL)) }
+
+        try await scan([plan, notes], after: 0)
+        guard DocumentFileStat.verifiable(at: store.stateFileURL) != nil else { throw XCTSkip("This volume has no write counter.") }
+        let baseline = try saved()
+        try await scan([plan, notes], after: 60)
+        XCTAssertEqual(try saved(), baseline)
+        let seen = await store.documentState(for: plan.id)
+        XCTAssertEqual(seen?.lastSeenAt, t0.addingTimeInterval(60), "This session still knows when it last saw the file.")
+
+        try FileManager.default.removeItem(at: store.stateFileURL)
+        try await scan([plan, notes], after: 90)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.stateFileURL.path), "A missing file is written again.")
+
+        let damaged = try FileHandle(forWritingTo: store.stateFileURL)
+        try damaged.truncate(atOffset: 20)
+        try damaged.close()
+        try await scan([plan, notes], after: 100)
+        let repaired = try ReviewInboxStore(storageDirectoryURL: storageDir)
+        let repairedPlan = await repaired.documentState(for: plan.id)
+        XCTAssertEqual(repairedPlan?.currentRevision, "plan-1", "A damaged file is replaced with the records in memory.")
+
+        let edited = makeDoc(libraryID: libID, path: "Plan.md", revision: "plan-2")
+        for (step, documents) in [[edited, notes], [edited]].enumerated() {
+            let before = try saved()
+            try await scan(documents, after: 120 + Double(step))
+            XCTAssertNotEqual(try saved(), before)
+        }
+        let disconnected = try saved()
+        try await store.markLibraryDisconnected(libraryID: libID)
+        XCTAssertNotEqual(try saved(), disconnected)
+        try await scan([edited], after: 180)
+
+        let reopened = try ReviewInboxStore(storageDirectoryURL: storageDir)
+        let reopenedPlan = await reopened.documentState(for: plan.id)
+        let reopenedNotes = await reopened.documentState(for: notes.id)
+        XCTAssertEqual(reopenedPlan?.currentRevision, "plan-2")
+        XCTAssertEqual(reopenedPlan?.presence, .present, "Reconnecting is saved.")
+        XCTAssertEqual(reopenedNotes?.presence, .deleted)
+    }
+
+    func testInboxCandidatesProduceTheSameInboxAsEveryPresentDocument() async throws {
+        let storageDir = try makeTempDirectory(prefix: "ReviewCandidates")
+        defer { try? FileManager.default.removeItem(at: storageDir) }
+        let store = try ReviewInboxStore(storageDirectoryURL: storageDir)
+        let libID = UUID()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let first = ["Quiet", "Read", "Requested", "Gone"].map { makeDoc(libraryID: libID, path: "\($0).md", revision: "\($0)-1") }
+        _ = try await store.reconcile(ReviewLibrarySnapshot(libraryID: libID, documents: first, capturedAt: t0))
+        _ = try await store.markRead(documentID: first[1].id, expectedRevision: "Read-1", at: t0.addingTimeInterval(1))
+        for document in [first[2], first[3]] {
+            _ = try await store.applyReviewRequest(documentID: document.id, expectedRevision: document.contentRevision, at: t0.addingTimeInterval(2))
+        }
+        let next = [first[0], makeDoc(libraryID: libID, path: "Read.md", revision: "Read-2"), first[2]]
+        _ = try await store.reconcile(ReviewLibrarySnapshot(libraryID: libID, documents: next, capturedAt: t0.addingTimeInterval(3)))
+
+        let all = await store.documents(in: nil, filter: .allPresent)
+        let candidates = await store.inboxCandidates()
+        func rows(_ states: [ReviewDocumentState]) -> [ReviewInboxRowItem] {
+            ReviewInboxPresentationAdapter.makeRowItems(from: states, libraryNamesByID: [libID: "Notes"])
+        }
+        XCTAssertEqual(rows(candidates), rows(all))
+        XCTAssertEqual(rows(candidates).map(\.documentID), [first[2].id])
+        let changed = Set(candidates.filter(\.hasChangesSinceLastRead).map(\.id))
+        XCTAssertEqual(changed, Set(all.filter(\.hasChangesSinceLastRead).map(\.id)))
+        XCTAssertEqual(changed, [first[1].id])
     }
 
     // MARK: - 2. Unread vs Reviewed Per Revision & Later Changes (Markdown & HTML)
@@ -1587,6 +1667,16 @@ final class ReviewInboxStoreTests: XCTestCase {
         let recoveredUsage = await recovered.retentionUsage()
         XCTAssertEqual(recoveredUsage.snapshotCount, 0)
         XCTAssertEqual(recoveredUsage.totalBytes, 0)
+
+        // The next scan saves the correction, even when no document changed.
+        func savedReason() throws -> Bool { try String(contentsOf: recovered.stateFileURL, encoding: .utf8).contains("missingFromStorage") }
+        XCTAssertFalse(try savedReason())
+        let unchanged = try await recovered.reconcile(ReviewLibrarySnapshot(
+            libraryID: libID, documents: [docARenamed, makeDoc(libraryID: libID, path: "B.md", revision: "b-6")],
+            capturedAt: t0.addingTimeInterval(30)
+        ))
+        XCTAssertEqual(unchanged.unchangedCount, 2)
+        XCTAssertTrue(try savedReason())
     }
 
     func testPruneLibrariesRemovesOrphanedStateHistoryAndSnapshotsWhilePreservingAllowedAndDisconnected() async throws {

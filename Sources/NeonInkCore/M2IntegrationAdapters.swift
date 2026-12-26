@@ -646,6 +646,9 @@ public actor SearchIndexCoordinator {
         return opened
     }
 
+    /// The database was replaced after corruption, and no rebuild has begun to refill it.
+    package var awaitsRecoveryRebuild: Bool { requiresRebuildAfterRecovery && !isRebuilding }
+
     public func currentIndex() -> SearchIndex? {
         index
     }

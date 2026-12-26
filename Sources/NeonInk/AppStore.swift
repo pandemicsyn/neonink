@@ -108,7 +108,7 @@ public final class AppStore {
                     documentDownload?.phase = .ready
                 }
             }
-            documentLocations = DocumentLocations(documentsByLibrary)
+            documentLocations.update(from: oldValue, to: documentsByLibrary)
             wikiIndexes.removeAll()
         }
     }
@@ -845,10 +845,10 @@ public final class AppStore {
             // Prune durable review state and MCP review queue entries for removed libraries ONLY
             // when `state.json` was authoritatively loaded on launch and remains valid on disk.
             // Union in-memory and persisted IDs so offline libraries or stale state are never purged.
-            if self.didLoadAuthoritativeStateOnLaunch,
-               case .loaded(let persistedSnapshot) = self.persistence.loadResult() {
-                let keepIDs = Set(self.libraries.map(\.id))
-                    .union(Set(persistedSnapshot.libraries.map(\.id)))
+            // Checking the index reads all of it. Search waits for that, the sidebar does not.
+            async let searchOpened: Void = self.openSearchOnLaunch(generation: generation)
+            if self.didLoadAuthoritativeStateOnLaunch, let saved = self.persistence.registeredLibraries() {
+                let keepIDs = Set(self.libraries.map(\.id)).union(saved.map(\.id))
                 if let reviewInboxStore = self.reviewInboxStore {
                     do {
                         _ = try await reviewInboxStore.pruneLibraries(keeping: keepIDs)
@@ -872,26 +872,6 @@ public final class AppStore {
             await self.refreshReviewInboxFromStore()
             guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
 
-            do {
-                let didRecover = try await self.searchSession.openWorkspaceIndex(
-                    isCurrent: { self.monitoringGeneration == generation },
-                    membership: {
-                        if self.didLoadAuthoritativeStateOnLaunch,
-                           case .loaded(let snapshot) = self.persistence.loadResult() {
-                            return (self.libraries, snapshot.libraries)
-                        }
-                        return (self.libraries, nil)
-                    }
-                )
-                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-                if didRecover {
-                    self.rebuildSearchIndex()
-                }
-            } catch {
-                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-                self.searchState = .error("Neon Ink couldn’t start search. \(error.localizedDescription)")
-            }
-
             await self.captureMissingLibraryRootIdentitiesInMemoryAsync(generation: generation)
             guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
 
@@ -904,7 +884,10 @@ public final class AppStore {
                     (self.libraryBaselines[lib.id] ?? savedBaselines[lib.id]).map { (lib.id, $0) }
                 }
             )
-            guard !activeLibraries.isEmpty else { return }
+            guard !activeLibraries.isEmpty else {
+                await searchOpened
+                return
+            }
             _ = await self.changeMonitor.startMonitoringLibraries(activeLibraries, baselines: activeBaselines)
             if Task.isCancelled || self.monitoringGeneration != generation {
                 for lib in activeLibraries {
@@ -915,6 +898,21 @@ public final class AppStore {
             for lib in activeLibraries where self.library(for: lib.id) == nil {
                 await self.changeMonitor.stopMonitoring(libraryID: lib.id)
             }
+            await searchOpened
+        }
+    }
+
+    private func openSearchOnLaunch(generation: UInt64) async {
+        do {
+            let needsRebuild = try await searchSession.openWorkspaceIndex(
+                isCurrent: { self.monitoringGeneration == generation },
+                membership: { (self.libraries, self.didLoadAuthoritativeStateOnLaunch ? self.persistence.registeredLibraries() : nil) }
+            )
+            guard !Task.isCancelled, monitoringGeneration == generation else { return }
+            if needsRebuild { recoverSearchIndex() }
+        } catch {
+            guard !Task.isCancelled, monitoringGeneration == generation else { return }
+            searchState = .error("Neon Ink couldn’t start search. \(error.localizedDescription)")
         }
     }
 
@@ -1554,7 +1552,7 @@ public final class AppStore {
             self?.showBanner(message, kind: isWarning ? .warning : .info)
         }
         searchSession.onCorruptionDetected = { [weak self] in
-            self?.rebuildSearchIndex()
+            self?.recoverSearchIndex()
         }
     }
 
@@ -1689,6 +1687,11 @@ public final class AppStore {
                 }
             }
         )
+    }
+
+    /// Launch, scans and searches can all report the same damaged index. One rebuild covers them.
+    func recoverSearchIndex() {
+        if !searchSession.isRebuildingSearchIndex { rebuildSearchIndex() }
     }
 
     /// Rebuilds the disposable local SQLite search & backlinks database transactionally across connected
@@ -1962,7 +1965,7 @@ public final class AppStore {
             return
         }
 
-        let presentDocs = await reviewInboxStore.documents(in: nil, filter: .allPresent)
+        let presentDocs = await reviewInboxStore.inboxCandidates()
         let states = libraries.isEmpty ? [] : await reviewInboxStore.allLibraryStates()
         guard reviewInboxRefreshToken == refreshToken else { return }
 

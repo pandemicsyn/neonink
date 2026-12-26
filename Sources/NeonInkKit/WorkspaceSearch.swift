@@ -3,19 +3,21 @@ import NeonInkCore
 
 public extension SearchSessionController {
     /// Read membership after opening SQLite. An unavailable catalog cannot authorize pruning everything.
+    /// Returns whether the caller still has to rebuild a damaged index. A scan may have started that already.
     func openWorkspaceIndex(
         isCurrent: () -> Bool,
         membership: () -> (live: [LibraryRecord], persisted: [LibraryRecord]?)
     ) async throws -> Bool {
-        let (_, recovered) = try await coordinator.openIndex()
+        _ = try await coordinator.openIndex()
         guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
         let (live, persisted) = membership()
         let keep = Set(live.map(\.id)).union((persisted ?? []).map(\.id))
         if persisted != nil || !keep.isEmpty {
             try await coordinator.pruneLibraries(keeping: keep)
         }
+        let needsRebuild = await coordinator.awaitsRecoveryRebuild
         guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
-        return recovered
+        return needsRebuild
     }
 
     @discardableResult

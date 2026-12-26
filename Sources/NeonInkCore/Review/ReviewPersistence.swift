@@ -418,10 +418,11 @@ struct ReviewStorageEngine: Sendable {
         self.snapshotsDirectoryURL = standardized.appendingPathComponent("snapshots", isDirectory: true)
     }
 
-    func loadState() throws -> PersistedReviewStore {
+    /// Also returns the file, if it holds exactly this state and a later change to it can be recognized.
+    func loadState() throws -> (store: PersistedReviewStore, file: DocumentFileStat?) {
         let fm = FileManager.default
         guard fm.fileExists(atPath: stateFileURL.path) else {
-            return PersistedReviewStore()
+            return (PersistedReviewStore(), nil)
         }
 
         let data: Data
@@ -463,6 +464,7 @@ struct ReviewStorageEngine: Sendable {
 
         // Verify referenced snapshots exist on disk and prune orphaned snapshot files.
         var referencedFiles = Set<String>()
+        var repaired = false
         for (libKey, var library) in decoded.libraries {
             var changed = false
             for (relPath, var doc) in library.documents {
@@ -478,15 +480,16 @@ struct ReviewStorageEngine: Sendable {
                 }
             }
             if changed {
+                repaired = true
                 decoded.libraries[libKey] = library
             }
         }
 
         pruneOrphanSnapshots(keeping: referencedFiles)
-        return decoded
+        return (decoded, repaired ? nil : DocumentFileStat.verifiable(at: stateFileURL, holding: data))
     }
 
-    func saveState(_ store: PersistedReviewStore) throws {
+    func saveState(_ store: PersistedReviewStore) throws -> DocumentFileStat? {
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: storageDirectoryURL, withIntermediateDirectories: true)
@@ -499,7 +502,7 @@ struct ReviewStorageEngine: Sendable {
         }
 
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.outputFormatting = [.sortedKeys]
 
         let data: Data
         do {
@@ -521,6 +524,7 @@ struct ReviewStorageEngine: Sendable {
                 underlyingDescription: error.localizedDescription
             )
         }
+        return DocumentFileStat.verifiable(at: stateFileURL, holding: data)
     }
 
     func writeSnapshotText(_ text: String) throws -> (fileName: String, byteCount: Int) {

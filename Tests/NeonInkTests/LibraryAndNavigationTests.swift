@@ -1,5 +1,7 @@
+import Darwin
 import Foundation
-import NeonInkCore
+@testable import NeonInkCore
+import os
 import XCTest
 
 final class LibraryAndNavigationTests: XCTestCase {
@@ -544,6 +546,168 @@ final class LibraryAndNavigationTests: XCTestCase {
         XCTAssertEqual(reportsNode.relativePath, "reports")
         XCTAssertEqual(reportsNode.documentCount, 1)
         XCTAssertTrue(reportsNode.children.isEmpty)
+    }
+
+    func testPersistenceSkipsUnchangedSavesOnlyWhileItsFileIsCurrent() throws {
+        let workspace = try makeTempDirectory(prefix: "PersistenceUnchanged")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let url = workspace.appendingPathComponent("state.json")
+        let notes = LibraryRecord(displayName: "Notes", rootPath: "/tmp/Notes")
+        let books = LibraryRecord(displayName: "Books", rootPath: "/tmp/Books")
+        let store = PersistenceStore(fileURL: url)
+        func fileNumber() throws -> UInt64 {
+            try XCTUnwrap((FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? NSNumber)?.uint64Value)
+        }
+
+        XCTAssertNil(store.unchangedLibraries)
+        try store.save(AppStateSnapshot(libraries: [notes]))
+        try requireWriteCounter(at: url)
+        let first = try fileNumber()
+        try store.save(AppStateSnapshot(libraries: [notes]))
+        XCTAssertEqual(try fileNumber(), first)
+        XCTAssertEqual(store.unchangedLibraries, [notes])
+
+        // Someone else's version is never mistaken for ours, and saving ours again replaces it.
+        try PersistenceStore(fileURL: url).save(AppStateSnapshot(libraries: [notes, books]))
+        XCTAssertNil(store.unchangedLibraries)
+        try store.save(AppStateSnapshot(libraries: [notes]))
+        XCTAssertEqual(PersistenceStore(fileURL: url).load().libraries, [notes])
+        try FileManager.default.removeItem(at: url)
+        XCTAssertNil(store.unchangedLibraries)
+        try store.save(AppStateSnapshot(libraries: [notes]))
+        XCTAssertEqual(PersistenceStore(fileURL: url).load().libraries, [notes])
+    }
+
+    /// Without a write counter an in-place edit could go unnoticed, so every save is written.
+    private func requireWriteCounter(at url: URL) throws {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        guard DocumentFileStat.read(handle.fileDescriptor)?.version.hasWriteGeneration == true else {
+            throw XCTSkip("This volume has no write counter.")
+        }
+    }
+
+    func testOverlappingSavesNeverPairOneSnapshotWithTheOthersFile() throws {
+        let workspace = try makeTempDirectory(prefix: "PersistenceOverlap")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let url = workspace.appendingPathComponent("state.json")
+        let first = AppStateSnapshot(libraries: [LibraryRecord(displayName: "Notes", rootPath: "/tmp/Notes")])
+        let second = AppStateSnapshot(libraries: [LibraryRecord(displayName: "Books", rootPath: "/tmp/Books")])
+        let overlap = OSAllocatedUnfairLock<PersistenceStore?>(initialState: nil)
+        let store = PersistenceStore(fileURL: url, beforeRememberingForTesting: {
+            let store = overlap.withLock { store in defer { store = nil }; return store }
+            try? store?.save(second)
+        })
+        try store.save(first)
+        try requireWriteCounter(at: url)
+        XCTAssertEqual(store.unchangedLibraries, first.libraries)
+
+        // The second save lands after the first was found unchanged.
+        overlap.withLock { $0 = store }
+        try store.save(first)
+        XCTAssertEqual(store.unchangedLibraries, second.libraries)
+        XCTAssertEqual(PersistenceStore(fileURL: url).load(), second)
+        try store.save(first)
+        XCTAssertEqual(PersistenceStore(fileURL: url).load(), first)
+    }
+
+    func testInPlaceEditThatRestoresSizeAndDateIsStillSavedOver() throws {
+        let workspace = try makeTempDirectory(prefix: "PersistenceInPlace")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let url = workspace.appendingPathComponent("state.json")
+        let ours = AppStateSnapshot(libraries: [LibraryRecord(displayName: "Notes", rootPath: "/tmp/Notes")])
+        let store = PersistenceStore(fileURL: url)
+        try store.save(ours)
+        try requireWriteCounter(at: url)
+        XCTAssertNotNil(store.unchangedLibraries)
+
+        var before = stat()
+        XCTAssertEqual(lstat(url.path, &before), 0)
+        let text = try String(contentsOf: url, encoding: .utf8)
+        let edited = text.replacingOccurrences(of: "\"Notes\"", with: "\"Books\"")
+        XCTAssertNotEqual(edited, text)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.write(contentsOf: Data(edited.utf8))
+        try handle.close()
+        XCTAssertEqual(utimensat(AT_FDCWD, url.path, [before.st_atimespec, before.st_mtimespec], 0), 0)
+        var after = stat()
+        XCTAssertEqual(lstat(url.path, &after), 0)
+        XCTAssertEqual(after.st_ino, before.st_ino)
+        XCTAssertEqual(after.st_size, before.st_size)
+        XCTAssertEqual(after.st_mtimespec.tv_sec, before.st_mtimespec.tv_sec)
+        XCTAssertEqual(after.st_mtimespec.tv_nsec, before.st_mtimespec.tv_nsec)
+
+        XCTAssertNil(store.unchangedLibraries)
+        XCTAssertEqual(store.registeredLibraries()?.map(\.displayName), ["Books"])
+        try store.save(ours)
+        XCTAssertEqual(PersistenceStore(fileURL: url).load(), ours)
+    }
+
+    func testReplacementDuringLoadOrSaveIsNotMistakenForOurs() throws {
+        let workspace = try makeTempDirectory(prefix: "PersistenceRace")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let url = workspace.appendingPathComponent("state.json")
+        let ours = AppStateSnapshot(libraries: [LibraryRecord(displayName: "Notes", rootPath: "/tmp/Notes")])
+        let theirs = AppStateSnapshot(libraries: [LibraryRecord(displayName: "Books", rootPath: "/tmp/Books")])
+        let undisturbed = PersistenceStore(fileURL: url)
+        try undisturbed.save(ours)
+        try requireWriteCounter(at: url)
+        XCTAssertNotNil(undisturbed.unchangedLibraries)
+        let store = PersistenceStore(fileURL: url, beforeRememberingForTesting: {
+            try? PersistenceStore(fileURL: url).save(theirs)
+        })
+        XCTAssertEqual(store.loadResult(), .loaded(ours))
+        XCTAssertNil(store.unchangedLibraries)
+        try store.save(ours)
+        XCTAssertNil(store.unchangedLibraries, "Their file landed right after ours.")
+        XCTAssertEqual(PersistenceStore(fileURL: url).load(), theirs)
+    }
+
+    func testInvalidSnapshotIsNeverRememberedAsValid() throws {
+        let workspace = try makeTempDirectory(prefix: "PersistenceInvalidSave")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let notes = LibraryRecord(displayName: "Notes", rootPath: "/tmp/Notes")
+        var future = AppStateSnapshot(libraries: [notes])
+        future.schemaVersion = AppStateSnapshot.currentSchemaVersion + 1
+        for (name, snapshot) in [("future", future), ("duplicate", AppStateSnapshot(libraries: [notes, notes]))] {
+            let store = PersistenceStore(fileURL: workspace.appendingPathComponent("\(name).json"))
+            try store.save(snapshot)
+            XCTAssertNil(store.unchangedLibraries, name)
+            XCTAssertNil(store.registeredLibraries(), name)
+            XCTAssertEqual(store.loadResult(), .invalid, name)
+        }
+    }
+
+    func testRegisteredLibrariesFollowTheSameRulesAsAFullLoad() throws {
+        let workspace = try makeTempDirectory(prefix: "PersistenceValidation")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let url = workspace.appendingPathComponent("state.json")
+        let notes = LibraryRecord(displayName: "Notes", rootPath: "/tmp/Notes")
+        let store = PersistenceStore(fileURL: url)
+        XCTAssertNil(store.registeredLibraries())
+
+        try store.save(AppStateSnapshot(libraries: [notes]))
+        let valid = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let library = try XCTUnwrap((valid["libraries"] as? [Any])?.first)
+        let cases: [(String, [String: Any], Bool)] = [
+            ("current", [:], true), ("no version", ["schemaVersion": NSNull()], true),
+            ("version zero", ["schemaVersion": 0], false), ("future version", ["schemaVersion": 9999], false),
+            ("boolean version", ["schemaVersion": true], false), ("text version", ["schemaVersion": "1"], false),
+            ("duplicate libraries", ["libraries": [library, library]], false), ("libraries not a list", ["libraries": "Notes"], false),
+            ("damaged baselines", ["libraryBaselines": "Notes"], false)
+        ]
+        for (name, changes, isValid) in cases {
+            var object = valid.merging(changes) { $1 }
+            if name == "no version" { object["schemaVersion"] = nil }
+            try JSONSerialization.data(withJSONObject: object).write(to: url)
+            XCTAssertEqual(store.registeredLibraries(), isValid ? [notes] : nil, name)
+            if case .loaded(let snapshot) = store.loadResult() {
+                XCTAssertTrue(isValid, name)
+                XCTAssertEqual(snapshot.libraries, [notes], name)
+            } else {
+                XCTAssertFalse(isValid, name)
+            }
+        }
     }
 
     // MARK: - PersistenceStore Round-Trip Strictly Outside Libraries

@@ -196,7 +196,9 @@ public extension AppStore {
 
     /// Refreshes cached UI grant levels and diagnostics from `MCPAccessStore`.
     func refreshMCPAccessState() {
-        let diagnostics = mcpAccessStore.diagnostics(for: libraries)
+        // Parsing a large workspace's state.json here would stall every library's launch scan.
+        let registered = mcpAccessStore.stateURL == persistence.fileURL ? persistence.unchangedLibraries : nil
+        let diagnostics = mcpAccessStore.diagnostics(for: libraries, registered: registered)
         mcpGrantStatusesByLibrary = diagnostics.statusByLibraryID
         mcpAccessLevelsByLibrary = diagnostics.statusByLibraryID.mapValues(\.effectiveLevel)
         mcpAccessStoreError = diagnostics.error
