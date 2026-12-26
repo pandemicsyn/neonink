@@ -46,6 +46,13 @@ public actor ReviewInboxStore {
         state.libraries[state.libraryKey(for: libraryID)]?.pendingRenames?.first
     }
 
+    package func pendingMoveID(from source: DocumentID, to destination: DocumentID) -> UUID? {
+        let library = state.libraries[state.libraryKey(for: source.libraryID)]
+        return library?.pendingRenames?.last(where: { summary in
+            summary.renamedDocuments.contains { $0.from == source && $0.to == destination }
+        })?.renameOperationID
+    }
+
     public func finishRename(_ operationID: UUID, for libraryID: UUID) throws {
         let key = state.libraryKey(for: libraryID)
         guard state.libraries[key]?.pendingRenames?.first?.renameOperationID == operationID else { return }
@@ -397,6 +404,18 @@ public actor ReviewInboxStore {
         if stageRenames, !renamedDocuments.isEmpty || (library.pendingRenames != nil && hasDelta) {
             summary.renameOperationID = UUID()
             summary.renameStagedAt = Date()
+            // A later scan may reuse any of these paths while a participant is
+            // blocked. Replay needs this scan's revisions, including deletions.
+            var authorities: [String: DocumentRevisionAuthority] = [:]
+            var former: [String: String] = [:]
+            for id in addedDocuments + deletedDocuments + changedDocuments + renamedDocuments.map(\.to) {
+                guard let record = nextDocs[id.relativePath] else { continue }
+                authorities[id.relativePath] = DocumentRevisionAuthority(revision: record.currentRevision,
+                                                                         revisionGeneration: record.revisionGeneration)
+                former[id.relativePath] = record.previousRevision
+            }
+            summary.stagedAuthorities = authorities
+            summary.stagedPreviousRevisions = former
             var queued = summary
             // Coalesce edits behind the blocked head. Moves and lifecycle changes
             // remain ordered because an intervening path reuse changes their meaning.
@@ -404,6 +423,7 @@ public actor ReviewInboxStore {
                previous.renamedDocuments.isEmpty, previous.addedDocuments.isEmpty, previous.deletedDocuments.isEmpty,
                renamedDocuments.isEmpty, addedDocuments.isEmpty, deletedDocuments.isEmpty {
                 queued.changedDocuments = Array(Set(previous.changedDocuments).union(changedDocuments))
+                queued.stagedAuthorities = (previous.stagedAuthorities ?? [:]).merging(authorities) { _, latest in latest }
                 library.pendingRenames?.removeLast()
             }
             if library.pendingRenames == nil { library.pendingRenames = [] }

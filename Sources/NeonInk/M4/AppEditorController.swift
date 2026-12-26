@@ -1709,7 +1709,12 @@ public final class AppEditorController {
                 return
             }
 
-            let relocated = await controller.session.handleExternalRenames([oldDocumentID: newDocumentID])
+            // A fallback follows only the live document, never the whole queued batch.
+            let operation = await controller.store?.reviewInboxStore?.pendingMoveID(from: oldDocumentID, to: newDocumentID)
+            guard !Task.isCancelled, controller.controllerGeneration == myGeneration,
+                  controller.session.documentID == oldDocumentID, controller.store?.currentDocumentID == newDocumentID else { return }
+            let relocated = await controller.session.handleExternalRenames([oldDocumentID: newDocumentID],
+                                                                           operationID: operation, partial: true)
             guard !Task.isCancelled,
                   controller.controllerGeneration == myGeneration else {
                 return

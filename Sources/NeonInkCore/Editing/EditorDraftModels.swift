@@ -95,6 +95,12 @@ public struct EditorDraft: Codable, Equatable, Sendable {
 
     var renameReceipt: RenameReceipt?
 
+    package mutating func markFollowedMove(_ operationID: UUID) {
+        // The session moved but no source copy is known to have committed.
+        // Version zero can never authorize removing a persisted draft.
+        renameReceipt = RenameReceipt(operationID: operationID, sourceVersion: 0)
+    }
+
     public init(
         documentID: DocumentID,
         baseRawData: Data,

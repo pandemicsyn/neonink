@@ -515,6 +515,8 @@ public struct ReviewRenamedDocument: Codable, Equatable, Hashable, Sendable {
 public struct ReviewReconcileSummary: Codable, Equatable, Sendable {
     public internal(set) var renameOperationID: UUID?
     public internal(set) var renameStagedAt: Date?
+    package var stagedAuthorities: [String: DocumentRevisionAuthority]?
+    package var stagedPreviousRevisions: [String: String]?
     public let libraryID: UUID
     public let wasInitialBaseline: Bool
     public let reconnectedFromDisconnected: Bool

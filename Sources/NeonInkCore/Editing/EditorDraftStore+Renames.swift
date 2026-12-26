@@ -100,7 +100,7 @@ extension EditorDraftStore {
     public func applyRenames(
         _ renames: [DocumentID: DocumentID],
         operationID: UUID? = nil,
-        recoveringSince: Date? = nil,
+        recoveringSince: Date? = nil, partial: Bool = false,
         updatedAt: Date = Date()
     ) throws -> [DocumentID: EditorDraftRelocateOutcome] {
         try ensureDraftRecovery()
@@ -109,6 +109,7 @@ extension EditorDraftStore {
         guard let operationID, let libraryID = renames.keys.first?.libraryID else {
             return try relocateBatch(renames, operationID: nil, updatedAt: updatedAt)
         }
+        if partial { return try relocateBatch(renames, operationID: operationID, updatedAt: updatedAt) }
         // Keep the completed batch independent of later saves and discards. Per-file
         // receipts below bridge a crash before this final atomic write.
         let directory = try openSafeDraftsDirectoryForWrite()

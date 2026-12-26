@@ -118,6 +118,7 @@ public final class MarkdownEditorSession {
         var baseFilesystemIdentity: FilesystemIdentity?
         var relocatedFrom: DocumentID?
         var draftCreatedAt: Date?
+        var followedMove: UUID?
 
         mutating func rebase(onto snapshot: DiskDocumentSnapshot) {
             baseRawData = snapshot.rawData
@@ -1434,7 +1435,7 @@ public final class MarkdownEditorSession {
     /// Relocates persisted drafts following external document renames (e.g. `LibraryReconciliation.renamed`)
     /// and updates the active open document identity without losing unsaved edits.
     @discardableResult
-    public func handleExternalRenames(_ renames: [DocumentID: DocumentID], operationID: UUID? = nil) async -> Bool {
+    public func handleExternalRenames(_ renames: [DocumentID: DocumentID], operationID: UUID? = nil, partial: Bool = false) async -> Bool {
         guard !renames.isEmpty else { return true }
 
         guard renames.allSatisfy({ $0.key.libraryID == $0.value.libraryID }) else { return false }
@@ -1458,7 +1459,7 @@ public final class MarkdownEditorSession {
             // renamed active documentID and strands saveState in .saving.
             await self.waitForInFlightSave()
 
-            return await self.performExternalRenames(renames, operationID: operationID)
+            return await self.performExternalRenames(renames, operationID: operationID, partial: partial)
         }
 
         activeRenameTask = renameTask
@@ -1469,7 +1470,7 @@ public final class MarkdownEditorSession {
         return result
     }
 
-    private func performExternalRenames(_ renames: [DocumentID: DocumentID], operationID: UUID?) async -> Bool {
+    private func performExternalRenames(_ renames: [DocumentID: DocumentID], operationID: UUID?, partial: Bool) async -> Bool {
         let activeOldID = activeDocument?.documentID
         // Keep the active draft and every move into its occupied slot in place.
         if let activeOldID, let destination = renames[activeOldID],
@@ -1482,7 +1483,7 @@ public final class MarkdownEditorSession {
                 blocked.append(contentsOf: incoming[source]?.map(\.key) ?? [])
             }
             if !independent.isEmpty {
-                _ = await performExternalRenames(independent, operationID: operationID)
+                _ = await performExternalRenames(independent, operationID: operationID, partial: partial)
             } else {
                 committedDraftRenameID = operationID
             }
@@ -1522,7 +1523,7 @@ public final class MarkdownEditorSession {
         do {
             await beforeDraftRenameForTesting?()
             let result = try await draftStore.renameEditorDrafts(
-                renames, operationID: operationID, activeID: activeOldID, ownedVersion: preRenameOwnedDraftVersion, updatedAt: nowProvider()
+                renames, operationID: operationID, partial: partial, activeID: activeOldID, ownedVersion: preRenameOwnedDraftVersion, updatedAt: nowProvider()
             )
             committedDraftRenameID = operationID
             outcomes = result.outcomes
@@ -1633,6 +1634,7 @@ public final class MarkdownEditorSession {
 
         latestActive.documentID = newID
         latestActive.relocatedFrom = latestActive.relocatedFrom ?? oldID
+        latestActive.followedMove = operationID
         if latestActive.title == Self.fallbackTitle(for: oldID) {
             latestActive.title = Self.fallbackTitle(for: newID)
         }
@@ -2350,7 +2352,7 @@ public final class MarkdownEditorSession {
 
         let nextVersion = draftQueue.reserveVersion()
 
-        let draft = EditorDraft(
+        var draft = EditorDraft(
             documentID: active.documentID,
             baseRawData: active.baseRawData,
             baseRevision: active.baseRevision,
@@ -2365,6 +2367,7 @@ public final class MarkdownEditorSession {
             schemaVersion: EditorDraft.currentSchemaVersion
         )
 
+        if let operationID = active.followedMove { draft.markFollowedMove(operationID) }
         draftQueue.enqueue(
             .save(
                 draft: draft,
@@ -3101,7 +3104,7 @@ private extension EditorDraftStore {
     }
 
     func renameEditorDrafts(
-        _ renames: [DocumentID: DocumentID], operationID: UUID?, activeID: DocumentID?, ownedVersion: UInt64?, updatedAt: Date
+        _ renames: [DocumentID: DocumentID], operationID: UUID?, partial: Bool, activeID: DocumentID?, ownedVersion: UInt64?, updatedAt: Date
     ) throws -> (outcomes: [DocumentID: EditorDraftRelocateOutcome], verifiedVersion: UInt64?) {
         let verifiedVersion: UInt64?
         if let activeID, renames[activeID] != nil, let ownedVersion,
@@ -3110,7 +3113,7 @@ private extension EditorDraftStore {
         } else {
             verifiedVersion = nil
         }
-        return try (applyRenames(renames, operationID: operationID, updatedAt: updatedAt), verifiedVersion)
+        return try (applyRenames(renames, operationID: operationID, partial: partial, updatedAt: updatedAt), verifiedVersion)
     }
 
     func inspectRenameDestination(_ id: DocumentID) -> (record: EditorDraftLoadResult, nextVersion: UInt64) {

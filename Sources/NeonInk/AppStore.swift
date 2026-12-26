@@ -1080,6 +1080,11 @@ public final class AppStore {
                     if await reviewInboxStore.pendingRename(for: libraryID)?.renameOperationID == pending.renameOperationID { break }
                 }
                 guard currentRoot() != nil else { return nil }
+                // Establish a first draft before the operation's reuse cutoff.
+                if let id = sourceEditor.session.documentID, reviewSnapshot.renames[id] != nil {
+                    _ = await sourceEditor.session.flushDraft()
+                    guard currentRoot() != nil else { return nil }
+                }
                 let summary = try await reviewInboxStore.reconcile(reviewSnapshot, stageRenames: true)
                 guard currentRoot() != nil else { return nil }
                 if reviewStoreErrorMessage != nil {

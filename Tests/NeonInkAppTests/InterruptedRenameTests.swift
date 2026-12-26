@@ -57,6 +57,74 @@ final class InterruptedRenameTests: XCTestCase, AppStoreFactoryTestSupport {
         try await exercise(completed: 0, blockDraft: true)
     }
 
+    func testQueuedScansKeepOriginalAuthoritiesAndDeletionRevision() async throws {
+        let root = try makeTempDirectory(prefix: "QueuedRename")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Library")
+        let support = root.appendingPathComponent("Support")
+        let library = LibraryRecord(displayName: "Library", rootPath: folder.path)
+        func id(_ path: String) -> DocumentID { DocumentID(libraryID: library.id, relativePath: path) }
+        let a = try writeUTF8("Plan", to: "A.md", in: folder)
+        let b = folder.appendingPathComponent("B.md")
+        let c = folder.appendingPathComponent("C.md")
+        let d = try writeUTF8("Old", to: "D.md", in: folder)
+        let (store, _, inbox) = try makeStore(appSupportDir: support, libraries: [library])
+        defer { store.shutdownMonitoring() }
+        let initial = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
+        let revisions = try XCTUnwrap(store.revisionReviewStore)
+        let aState = await inbox.documentState(for: id("A.md"))
+        let current = try XCTUnwrap(aState)
+        _ = try await revisions.approveByHuman(for: current, expected: DocumentRevisionAuthority(reviewState: current))
+        let anchor = try captureAnchor(in: "Old", quote: "Old", surface: .markdownSource, revision: sha256("Old"))
+        _ = try await store.privateNoteStore.createNote(documentID: id("D.md"), anchor: anchor, body: "Private")
+
+        func queueScan() async throws {
+            let scan = try await scanSnapshot(for: library)
+            try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: scan), stageRenames: true)
+        }
+        try FileManager.default.moveItem(at: a, to: b)
+        try await queueScan()
+        try FileManager.default.removeItem(at: d)
+        try await queueScan()
+        try FileManager.default.moveItem(at: b, to: c)
+        _ = try writeUTF8("Replacement", to: "B.md", in: folder)
+        _ = try writeUTF8("Unrelated", to: "D.md", in: folder)
+        try await queueScan()
+        _ = try writeUTF8("Edited replacement", to: "B.md", in: folder)
+        try await queueScan()
+
+        let latest = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(latest, reconciliation: nil, isInitialBaseline: true)
+        let cState = await inbox.documentState(for: id("C.md"))
+        let approved = try await revisions.isRevisionApproved(for: XCTUnwrap(cState))
+        XCTAssertTrue(approved)
+        let notes = try await store.privateNoteStore.notes(for: id("D.md"))
+        XCTAssertTrue(notes.isEmpty)
+        let pending = await inbox.pendingRename(for: library.id)
+        XCTAssertNil(pending)
+    }
+
+    func testPartialEditorMoveDoesNotCompleteOrReverseRemainingSwap() async throws {
+        let root = try makeTempDirectory(prefix: "PartialRename")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let state = root.appendingPathComponent("state.json")
+        let libraryID = UUID()
+        func id(_ name: String) -> DocumentID { DocumentID(libraryID: libraryID, relativePath: name + ".md") }
+        let store = EditorDraftStore(stateURL: state)
+        let operation = UUID()
+        for name in ["A", "X"] {
+            _ = try await store.save(EditorDraft(documentID: id(name), baseRawData: Data(), editedText: name))
+        }
+        try await store.applyRenames([id("A"): id("B")], operationID: operation, partial: true)
+        let reopened = EditorDraftStore(stateURL: state)
+        try await reopened.applyRenames([id("A"): id("B"), id("B"): id("A"), id("X"): id("Y")], operationID: operation)
+        let moved = await reopened.loadDraft(for: id("B"))
+        let independent = await reopened.loadDraft(for: id("Y"))
+        XCTAssertEqual(moved?.editedText, "A")
+        XCTAssertEqual(independent?.editedText, "X")
+    }
+
     private func exercise(completed: Int, replay: Bool = false, restoreSource: Bool = false,
                           reuse: Bool = false, blockDraft: Bool = false) async throws {
         let root = try makeTempDirectory(prefix: "InterruptedRename")

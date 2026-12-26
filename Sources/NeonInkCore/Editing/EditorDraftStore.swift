@@ -445,7 +445,7 @@ public actor EditorDraftStore {
         // A save may race recovery after publication but before the batch marker.
         // Keep the slot's receipt through edits so a swap cannot move it back.
         var draft = draft
-        if case .valid(let current) = slot { draft.renameReceipt = current.renameReceipt }
+        if draft.renameReceipt == nil, case .valid(let current) = slot { draft.renameReceipt = current.renameReceipt }
         try writeDraftAtomically(draft, toFileName: targetFileName)
         recordHighWater(draft.version, for: draft.documentID)
         recordValidatedBase(

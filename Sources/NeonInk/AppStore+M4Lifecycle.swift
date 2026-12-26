@@ -212,7 +212,7 @@ extension AppStore {
             delta: delta,
             renameSources: renameSources,
             renameDestinations: renameDestinations,
-            snapshot: snapshot
+            staged: reviewSummary, snapshot: snapshot
         )
         guard isCurrent() else {
             return didMutate
@@ -226,7 +226,7 @@ extension AppStore {
             let mutatedRevisionStore = await reconcileRevisionReviewStore(
                 revisionReviewStore,
                 delta: delta,
-                operationID: operationID, stagedAt: reviewSummary?.renameStagedAt,
+                staged: reviewSummary,
                 renameDestinations: renameDestinations,
                 snapshot: snapshot,
                 isCurrent: isCurrent
@@ -446,11 +446,11 @@ extension AppStore {
         delta: M4SnapshotDelta,
         renameSources: Set<DocumentID>,
         renameDestinations: Set<DocumentID>,
-        snapshot: LibrarySnapshot
+        staged: ReviewReconcileSummary?, snapshot: LibrarySnapshot
     ) async -> AnnotationReconciliationPlan {
         var recreated = await resolveRecreatedAnnotationDocumentIDs(
             added: delta.added,
-            renameSources: renameSources
+            renameSources: renameSources, staged: staged
         )
 
         var tombstones: [DocumentID: String] = [:]
@@ -460,7 +460,10 @@ extension AppStore {
             guard AnnotationLimits.isSupportedRelativePath(docID.relativePath) else {
                 continue
             }
-            if let formerRevision = await resolveDeletedDocumentFormerRevision(for: docID) {
+            if let saved = staged?.stagedAuthorities {
+                if let former = saved[docID.relativePath] { tombstones[docID] = former.revision }
+                else { recreated.insert(docID) }
+            } else if let formerRevision = await resolveDeletedDocumentFormerRevision(for: docID) {
                 tombstones[docID] = formerRevision
             } else {
                 // Without a last-seen revision, retain each record under its own anchor.
@@ -476,9 +479,12 @@ extension AppStore {
                   !AnnotationLimits.isSupportedRelativePath(destination.relativePath) else {
                 continue
             }
-            if !delta.changed.contains(destination),
-               let unchangedRev = snapshot.documents[destination]?.revision,
-               !unchangedRev.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let saved = staged?.stagedAuthorities {
+                tombstones[source] = delta.changed.contains(destination)
+                    ? staged?.stagedPreviousRevisions?[destination.relativePath] : saved[destination.relativePath]?.revision
+            } else if !delta.changed.contains(destination),
+                      let unchangedRev = snapshot.documents[destination]?.revision,
+                      !unchangedRev.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 tombstones[source] = unchangedRev
             } else if let reviewInboxStore,
                       let state = await reviewInboxStore.documentState(for: destination),
@@ -496,7 +502,7 @@ extension AppStore {
         }
         for docID in Self.sortedDocumentIDs(candidates) {
             guard AnnotationLimits.isSupportedRelativePath(docID.relativePath),
-                  let incomingRevision = snapshot.documents[docID]?.revision,
+                  let incomingRevision = staged?.stagedAuthorities?[docID.relativePath]?.revision ?? snapshot.documents[docID]?.revision,
                   !incomingRevision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   incomingRevision != DocumentRevisionHasher.emptyContentRevision else {
                 continue
@@ -526,7 +532,7 @@ extension AppStore {
 
     private func resolveRecreatedAnnotationDocumentIDs(
         added: Set<DocumentID>,
-        renameSources: Set<DocumentID>
+        renameSources: Set<DocumentID>, staged: ReviewReconcileSummary?
     ) async -> Set<DocumentID> {
         let candidates = added.subtracting(renameSources)
         guard !candidates.isEmpty else { return [] }
@@ -536,9 +542,11 @@ extension AppStore {
             guard AnnotationLimits.isSupportedRelativePath(docID.relativePath) else {
                 continue
             }
-            if let reviewInboxStore,
-               let state = await reviewInboxStore.documentState(for: docID),
-               state.revisionGeneration > 0 {
+            if let saved = staged?.stagedAuthorities {
+                if let generation = saved[docID.relativePath]?.revisionGeneration, generation > 0 { recreated.insert(docID) }
+            } else if let reviewInboxStore,
+                      let state = await reviewInboxStore.documentState(for: docID),
+                      state.revisionGeneration > 0 {
                 recreated.insert(docID)
                 continue
             }
@@ -552,12 +560,14 @@ extension AppStore {
     private func reconcileRevisionReviewStore(
         _ revisionReviewStore: RevisionReviewStore,
         delta: M4SnapshotDelta,
-        operationID: UUID?, stagedAt: Date?,
+        staged: ReviewReconcileSummary?,
         renameDestinations: Set<DocumentID>,
         snapshot: LibrarySnapshot,
         isCurrent: @MainActor () -> Bool
     ) async -> Bool? {
         var didMutate = false
+        let operationID = staged?.renameOperationID
+        let stagedAt = staged?.renameStagedAt
 
         do {
             if !delta.renames.isEmpty {
@@ -567,7 +577,7 @@ extension AppStore {
                         return didMutate
                     }
                     let metadata = await revisionReviewStore.reconciliationMetadata(for: oldID)
-                    if let authority = await resolveRevisionAuthority(for: newID, snapshot: snapshot, metadata: metadata) {
+                    if let authority = await resolveRevisionAuthority(for: newID, snapshot: snapshot, staged: staged, metadata: metadata) {
                         updatedAuthorities[newID] = authority
                     }
                 }
@@ -594,10 +604,10 @@ extension AppStore {
             let changed = delta.changed.subtracting(renameDestinations).subtracting(delta.added)
             for docID in Self.sortedDocumentIDs(delta.added) + Self.sortedDocumentIDs(changed) {
                 guard isCurrent() else { return didMutate }
-                guard snapshot.documents[docID]?.revision != nil,
+                guard staged?.stagedAuthorities?[docID.relativePath] != nil || snapshot.documents[docID]?.revision != nil,
                       let existing = await revisionReviewStore.reconciliationMetadata(for: docID) else { continue }
                 guard isCurrent() else { return didMutate }
-                guard let authority = await resolveRevisionAuthority(for: docID, snapshot: snapshot, metadata: existing) else { continue }
+                guard let authority = await resolveRevisionAuthority(for: docID, snapshot: snapshot, staged: staged, metadata: existing) else { continue }
 
                 // Removal or a replacement can invalidate this publication during either lookup.
                 guard isCurrent() else { return didMutate }
@@ -631,8 +641,9 @@ extension AppStore {
     private func resolveRevisionAuthority(
         for documentID: DocumentID,
         snapshot: LibrarySnapshot,
-        metadata: RevisionReviewStore.ReconciliationMetadata?
+        staged: ReviewReconcileSummary?, metadata: RevisionReviewStore.ReconciliationMetadata?
     ) async -> DocumentRevisionAuthority? {
+        if let saved = staged?.stagedAuthorities { return saved[documentID.relativePath] }
         if let reviewInboxStore,
            let state = await reviewInboxStore.documentState(for: documentID) {
             return DocumentRevisionAuthority(reviewState: state)
