@@ -94,6 +94,7 @@ let package = Package(
             dependencies: [
                 "NeonInkLinks",
                 "NeonInk",
+                "NeonInkCLI",
                 "NeonInkCore",
                 "NeonInkKit",
                 "NeonInkMCP",

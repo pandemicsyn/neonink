@@ -26,7 +26,7 @@ Click into a paragraph to see its Markdown while the rest of the page stays form
 
 ## Review what your agents write
 
-Neon Ink ships with a builtin MCP so your codex/claude/etc agents help you manage your library or contribute docs. Your **Inbox** collects agent submissions and changes to your notes. From there you can you review a line in a note, ask questions, and share the question with your agent or keep a separate highlight private for yourself.
+Connect your agent through MCP or [use the neonink CLI](docs/mcp.md#use-the-command-line) from a shell. Both use the same library permissions. Open your **Inbox** to review a submission, ask your agent about a passage or keep a highlight private.
 
 ![A migration plan in the Inbox with a private highlight, a shared question and the agent’s reply beside the new rollback steps](https://raw.githubusercontent.com/pandemicsyn/neonink/pr-assets/m4/m4-review-plan-dark.png)
 
