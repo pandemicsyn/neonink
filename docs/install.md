@@ -54,17 +54,7 @@ If the preview looks right, ask the agent to save through Neon Ink. Open the sub
 
 ## Remove Neon Ink
 
-To remove just one library, save any drafts you need, right-click the library in the sidebar and choose **Remove from Neon Ink… → Remove**. This revokes agent access through Neon Ink and permanently deletes local drafts, private notes, shared comments and approvals for this library. Your files stay in their folder.
+1. Save your work and choose **Neon Ink → Quit Neon Ink**.
+2. In Finder, open **Applications** and move **Neon Ink** to the Trash.
 
-To uninstall the app, you can leave your libraries connected.
-
-**Optional if you used Exa in the source build.** You can leave your key in Keychain. If you’d like to remove this Mac’s copy, choose **Settings → Research → Remove Key** before you quit. This turns off Exa for all libraries in Neon Ink. It doesn’t revoke the key at Exa or change your saved notes.
-
-1. Save any drafts you want to keep. In **Settings → Agents → Advanced**, turn off **Launch at Login** if it’s on.
-2. If you ever turned on **MCP Server**, expand **Connect an agent app** in **Settings → Agents** and choose **Revoke… → Revoke & Turn Off** if available. Turning on the server creates a Keychain token even if no agent connects. Wait for **Copy Token** and **Revoke…** to disappear. If you see a Keychain error, restore Keychain access and retry revocation even if the server says **Off**. Remove the connection and any copied token from your agent’s configuration.
-3. Choose **Neon Ink → Quit Neon Ink**. Closing the reader alone can leave the server running.
-4. Move **Neon Ink.app** from **Applications** to the Trash. Keep your library folders.
-
-To keep local notes, shared discussions, approvals, drafts and reading positions for a reinstall, leave the app’s data in place. To remove that data from the default setup, use **Finder → Go → Go to Folder…** and open `~/Library/Application Support/`. Back up the **NeonInk** folder, check that it contains no library you want to keep, then move just that folder to the Trash. This removes local review history for **all** libraries.
-
-macOS stores preferences separately, including whether the server starts on launch. To reset the installed app’s preferences too, quit the app and run `defaults delete app.neonink.NeonInk` in Terminal. This does not revoke tokens. If you removed the app before turning off **Launch at Login**, check **System Settings → General → Login Items & Extensions**.
+Your notes and folders stay where they are. App data and Keychain items stay on your Mac.

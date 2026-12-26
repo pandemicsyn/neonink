@@ -65,9 +65,7 @@ swift run NeonInk
 
 ## Remove Neon Ink
 
-Removing a library leaves its files on disk and deletes its local drafts and review data. Save any drafts you need first.
-
-Follow the [removal guide](docs/install.md#remove-neon-ink) to revoke agent access, uninstall the app and choose whether to keep your local review history. If you used only `swift run`, skip moving the app to the Trash. Keep any library folders inside your checkout.
+Save your work, quit Neon Ink and move the app from **Applications** to the Trash. Your notes and folders stay where they are.
 
 ## License
 
