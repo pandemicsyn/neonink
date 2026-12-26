@@ -12,7 +12,7 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 import appcast
-
+from swift_package import package_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -44,8 +44,7 @@ let package = Package(name: "AppcastTests", dependencies: [
 
 class FeedTests(unittest.TestCase):
     def test_minimum_macos_matches_package(self):
-        root = Path(__file__).resolve().parents[1]
-        manifest = json.loads(subprocess.check_output(["swift", "package", "dump-package"], cwd=root))
+        manifest = package_manifest(ROOT)
         versions = [p["version"] for p in manifest["platforms"] if p["platformName"] == "macos"]
         self.assertEqual(versions, [appcast.MINIMUM_MACOS])
         interval = appcast.settings("arm64")["SUScheduledCheckInterval"]
