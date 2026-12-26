@@ -593,6 +593,7 @@ public final class AppStore {
     }
 
     var libraryBaselines: [UUID: LibraryBaseline] = [:]
+    @ObservationIgnored private var snapshotWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
     var latestSnapshotsByLibrary: [UUID: LibrarySnapshot] = [:]
     private var activeLoadToken: UInt64 = 0
     private var pendingLinkHeading: (token: UInt64, heading: NoteLink.Heading)?
@@ -1134,6 +1135,33 @@ public final class AppStore {
         isInitialBaseline: Bool
     ) async {
         let generation = monitoringGeneration
+        let libraryID = snapshot.libraryID
+        // Each reconciliation builds on its predecessor. Preserve arrival order
+        // even if two monitor subscriptions overlap during a restart.
+        if snapshotWaiters[libraryID] != nil {
+            await withCheckedContinuation { snapshotWaiters[libraryID]?.append($0) }
+        } else {
+            snapshotWaiters[libraryID] = []
+        }
+        defer {
+            if snapshotWaiters[libraryID]?.isEmpty == true {
+                snapshotWaiters[libraryID] = nil
+            } else {
+                snapshotWaiters[libraryID]?.removeFirst().resume()
+            }
+        }
+        guard !Task.isCancelled, monitoringGeneration == generation,
+              let registered = library(for: libraryID) else { return }
+
+        let previousTree = folderTreesByLibrary[libraryID]
+        let projection = await LibrarySnapshotProjection.prepare(
+            snapshot,
+            reconciliation: reconciliation,
+            includeReview: reviewInboxStore != nil,
+            previousItems: previousTree == nil ? nil : documentsByLibrary[libraryID],
+            previousFolders: latestSnapshotsByLibrary[libraryID]?.folders
+        )
+        guard !Task.isCancelled, monitoringGeneration == generation else { return }
         await revisionOpenTask?.value
         // FSEvents can see an early repair while a folder move is still
         // repairing other notes. Register the open note's receipt first.
@@ -1141,8 +1169,8 @@ public final class AppStore {
             _ = await pendingMove.task.result
         }
         guard !Task.isCancelled, monitoringGeneration == generation else { return }
-        let libraryID = snapshot.libraryID
-        guard let initialLibIndex = libraries.firstIndex(where: { $0.id == libraryID }) else {
+        guard let initialLibIndex = libraries.firstIndex(where: { $0.id == libraryID }),
+              libraries[initialLibIndex].rootPath == registered.rootPath else {
             return
         }
 
@@ -1184,8 +1212,9 @@ public final class AppStore {
                   blockedMismatchedRootByLibrary[libraryID] == nil else { return }
         }
 
-        guard monitoringGeneration == generation,
-              let libIndex = libraries.firstIndex(where: { $0.id == libraryID }) else {
+        guard !Task.isCancelled, monitoringGeneration == generation,
+              let libIndex = libraries.firstIndex(where: { $0.id == libraryID }),
+              libraries[libIndex].rootPath == registered.rootPath else {
             return
         }
 
@@ -1215,16 +1244,24 @@ public final class AppStore {
             finishItemFeedback(libraryID)
         }
 
-        // A replacement can clear or supersede this scan during store reconciliation.
+        // A replacement can clear this scan during store reconciliation.
+        let publishedRoot = libraries[libIndex].rootIdentity
         func snapshotRootIsCurrent() -> Bool {
-            guard monitoringGeneration == generation, library(for: libraryID) != nil else { return false }
-            guard let scannedRoot = snapshot.scannedRootIdentity else { return true }
-            return latestSnapshotsByLibrary[libraryID]?.scannedRootIdentity == scannedRoot
+            guard !Task.isCancelled, monitoringGeneration == generation,
+                  let current = library(for: libraryID), current.rootPath == registered.rootPath,
+                  current.rootIdentity == publishedRoot,
+                  let latest = latestSnapshotsByLibrary[libraryID] else { return false }
+            return latest.scannedRootIdentity == snapshot.scannedRootIdentity
         }
 
-        let items = snapshot.sortedItems
+        let items = projection.items
         documentsByLibrary[libraryID] = items
-        folderTreesByLibrary[libraryID] = LibraryFileSystem.buildFolderTree(for: libraryID, from: items, folders: snapshot.folders)
+        if let tree = projection.replacementTree {
+            folderTreesByLibrary[libraryID] = tree
+        } else if folderTreesByLibrary[libraryID] == nil {
+            // A clean root reset can clear an otherwise reusable tree.
+            folderTreesByLibrary[libraryID] = previousTree
+        }
         if case .folder(libraryID, let path) = selectedSidebar,
            previousFolders?.contains(path) != false, !snapshot.folders.contains(path),
            !items.contains(where: { WorkspaceDocumentList.matchesFolderPrefix(path + "/", path: $0.relativePath) }) {
@@ -1233,7 +1270,7 @@ public final class AppStore {
         invalidateRecentlyChangedItems(purgeStaleCache: false)
 
         // Persist updated LibraryBaseline outside user libraries for cold-start reconciliation.
-        libraryBaselines[libraryID] = snapshot.baseline
+        libraryBaselines[libraryID] = projection.baseline
 
         // Carry over reading anchors, last document, and navigation history across unambiguous renames.
         var activeDocumentRenamedTo: DocumentID?
@@ -1308,12 +1345,9 @@ public final class AppStore {
 
         // Reconcile the successful watcher snapshot into the durable ReviewInboxStore.
         var reviewSummary: ReviewReconcileSummary?
-        if let reviewInboxStore {
-            let reviewSnapshot = ReviewSnapshotAdapter.makeReviewLibrarySnapshot(
-                from: snapshot,
-                reconciliation: effectiveReconciliation,
-                activeExclusions: activeExclusions
-            )
+        if let reviewInboxStore, let reviewSnapshot = projection.review?.snapshot(
+            cleanReplacement: treatAsCleanReplacement, activeExclusions: activeExclusions
+        ) {
             do {
                 reviewSummary = try await reviewInboxStore.reconcile(reviewSnapshot)
                 if reviewStoreErrorMessage != nil {
