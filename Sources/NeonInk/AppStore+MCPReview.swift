@@ -143,7 +143,7 @@ public extension AppStore {
                         if outcome.changed { didMutate = true }
                         clearMCPCatchUpRescanAttempt(forRequestID: request.id, libraryID: library.id)
                         await Task.detached(priority: .utility) {
-                            try? queue.complete(request, resolution: outcome.resolution)
+                            try? queue.complete(request, resolution: outcome.resolution, appliedMetadata: outcome.appliedMetadata)
                         }.value
                     } else {
                         // Disk already contains `request.revision`, so `ReviewInboxStore` may simply

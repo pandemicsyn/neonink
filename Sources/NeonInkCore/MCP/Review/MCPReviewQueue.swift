@@ -468,9 +468,13 @@ public struct MCPReviewQueue: Sendable {
     /// If the pending file on disk was enriched or updated while `request` was in flight, the
     /// completed snapshot is still recorded in `acknowledged/` (for `.applied` / `.alreadyReviewed`)
     /// while the newer pending file is preserved on disk and wakes consumers so no enrichment is lost.
+    ///
+    /// Pass the metadata retained by the Inbox for applied requests. It may have preserved
+    /// explicit fields that an older receipt could not identify.
     public func complete(
         _ request: MCPReviewRequest,
         resolution: MCPReviewRequestResolution,
+        appliedMetadata: ReviewSubmissionMetadata? = nil,
         completedAt: Date = Date()
     ) throws {
         let shouldWake = try withExclusiveLock { () throws -> Bool in
@@ -524,6 +528,7 @@ public struct MCPReviewQueue: Sendable {
                     updatedReceipt = existingReceipt.merged(
                         with: request,
                         resolution: resolution,
+                        appliedMetadata: appliedMetadata,
                         completedAt: completedAt
                     )
                 } else {
@@ -535,7 +540,7 @@ public struct MCPReviewQueue: Sendable {
                         resolution: resolution,
                         completedAt: completedAt,
                         isAutomatic: request.isAutomatic,
-                        metadataHashes: PersistedMCPReviewMetadataHashes.from(request.metadata),
+                        metadataHashes: PersistedMCPReviewMetadataHashes.from(appliedMetadata ?? request.metadata),
                         fileGeneration: request.fileGeneration
                     )
                 }
@@ -879,6 +884,12 @@ public struct MCPReviewQueue: Sendable {
     ) -> ReviewSubmissionMetadata? {
         guard let incoming, !incoming.isEmpty else {
             return existingPending.metadata
+        }
+
+        // On promotion, an explicit value wins even if it matches an older receipt
+        // and the pending automatic submission has since supplied a different value.
+        if existingPending.isAutomatic && !incomingIsAutomatic {
+            return ReviewSubmissionMetadata.merge(existing: existingPending.metadata, incoming: incoming)
         }
 
         let preservePendingExplicit = !existingPending.isAutomatic && incomingIsAutomatic

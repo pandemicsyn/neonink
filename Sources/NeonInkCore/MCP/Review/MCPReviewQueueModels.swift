@@ -145,46 +145,21 @@ public enum MCPReviewQueueError: Error, LocalizedError, Equatable, Sendable {
 
 /// Compact per-field fingerprints stored inside `PersistedMCPReviewReceipt` so receipt files stay
 /// tiny (no prose, URLs, provider names, or session identifiers duplicated on disk) while accurately
-/// supporting metadata enrichment detection, provider-only session follow-up, explicit-preserving
+/// supporting metadata enrichment detection, explicit-preserving
 /// merges, and deduplication of retries/subsets.
 struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
     let title: String?
     let message: String?
     let agent: String?
-    let sessionProvider: String?
-    let sessionID: String?
+    let sessionPair: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case title, message, agent
+        case sessionPair = "session_pair"
+    }
 
     var isEmpty: Bool {
-        title == nil
-            && message == nil
-            && agent == nil
-            && sessionProvider == nil
-            && sessionID == nil
-    }
-
-    init(
-        title: String? = nil,
-        message: String? = nil,
-        agent: String? = nil,
-        sessionProvider: String? = nil,
-        sessionID: String? = nil
-    ) {
-        self.title = title
-        self.message = message
-        self.agent = agent
-        self.sessionProvider = sessionProvider
-        self.sessionID = sessionID
-    }
-
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            title: try container.decodeIfPresent(String.self, forKey: .title),
-            message: try container.decodeIfPresent(String.self, forKey: .message),
-            agent: try container.decodeIfPresent(String.self, forKey: .agent),
-            sessionProvider: try container.decodeIfPresent(String.self, forKey: .sessionProvider),
-            sessionID: try container.decodeIfPresent(String.self, forKey: .sessionID)
-        )
+        title == nil && message == nil && agent == nil && sessionPair == nil
     }
 
     static func from(_ metadata: ReviewSubmissionMetadata?) -> PersistedMCPReviewMetadataHashes? {
@@ -195,8 +170,7 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
             title: metadata.title.map { hashTitle($0) },
             message: metadata.message.map { hashMessage($0) },
             agent: metadata.agent.map { hashAgent($0) },
-            sessionProvider: metadata.session?.provider.map { hashSessionProvider($0) },
-            sessionID: metadata.session?.id.map { hashSessionID($0) }
+            sessionPair: metadata.session.map(hashSession)
         )
         return hashes.isEmpty ? nil : hashes
     }
@@ -215,27 +189,30 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
             return nil
         }
 
-        let novelTitle = filterNovelText(
+        let novelTitle = filterNovelField(
             existingHash: existing?.title,
             incoming: incoming.title,
             hash: hashTitle,
             preserveExisting: preserveExisting
         )
-        let novelMessage = filterNovelText(
+        let novelMessage = filterNovelField(
             existingHash: existing?.message,
             incoming: incoming.message,
             hash: hashMessage,
             preserveExisting: preserveExisting
         )
-        let novelAgent = filterNovelText(
+        let novelAgent = filterNovelField(
             existingHash: existing?.agent,
             incoming: incoming.agent,
             hash: hashAgent,
             preserveExisting: preserveExisting
         )
-        let novelSession = incoming.session.flatMap { session in
-            filterNovelSession(existing: existing, incoming: session, preserveExisting: preserveExisting)
-        }
+        let novelSession = filterNovelField(
+            existingHash: existing?.sessionPair,
+            incoming: incoming.session,
+            hash: hashSession,
+            preserveExisting: preserveExisting
+        )
 
         let filtered = ReviewSubmissionMetadata(
             title: novelTitle,
@@ -244,35 +221,6 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
             session: novelSession
         )
         return filtered.isEmpty ? nil : filtered
-    }
-
-    static func filterNovelSession(
-        existing: PersistedMCPReviewMetadataHashes?,
-        incoming session: ReviewSessionReference,
-        preserveExisting: Bool
-    ) -> ReviewSessionReference? {
-        guard !session.isEmpty else {
-            return nil
-        }
-
-        let incomingProviderHash = session.provider.map { hashSessionProvider($0) }
-        let incomingIDHash = session.id.map { hashSessionID($0) }
-
-        guard let existing,
-              existing.sessionProvider != nil || existing.sessionID != nil else {
-            return session
-        }
-
-        let merged = mergeModernSessionHashes(
-            existingProvider: existing.sessionProvider,
-            existingID: existing.sessionID,
-            incomingProvider: incomingProviderHash,
-            incomingID: incomingIDHash,
-            preserveExisting: preserveExisting
-        )
-        let changed = merged.provider != existing.sessionProvider
-            || merged.id != existing.sessionID
-        return changed ? session : nil
     }
 
     static func merge(
@@ -287,44 +235,22 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
             return incoming
         }
 
-        let mergedTitle = preserveExisting ? (existing.title ?? incoming.title) : (incoming.title ?? existing.title)
-        let mergedMessage = preserveExisting
-            ? (existing.message ?? incoming.message)
-            : (incoming.message ?? existing.message)
-        let mergedAgent = preserveExisting ? (existing.agent ?? incoming.agent) : (incoming.agent ?? existing.agent)
-
-        var mergedSessionProvider = existing.sessionProvider
-        var mergedSessionID = existing.sessionID
-
-        let incomingHasModernSession = incoming.sessionProvider != nil || incoming.sessionID != nil
-        if incomingHasModernSession {
-            let mergedSession = mergeModernSessionHashes(
-                existingProvider: existing.sessionProvider,
-                existingID: existing.sessionID,
-                incomingProvider: incoming.sessionProvider,
-                incomingID: incoming.sessionID,
-                preserveExisting: preserveExisting
-            )
-            mergedSessionProvider = mergedSession.provider
-            mergedSessionID = mergedSession.id
-        }
-
-        let merged = PersistedMCPReviewMetadataHashes(
-            title: mergedTitle,
-            message: mergedMessage,
-            agent: mergedAgent,
-            sessionProvider: mergedSessionProvider,
-            sessionID: mergedSessionID
+        let preferred = preserveExisting ? existing : incoming
+        let fallback = preserveExisting ? incoming : existing
+        return PersistedMCPReviewMetadataHashes(
+            title: preferred.title ?? fallback.title,
+            message: preferred.message ?? fallback.message,
+            agent: preferred.agent ?? fallback.agent,
+            sessionPair: preferred.sessionPair ?? fallback.sessionPair
         )
-        return merged.isEmpty ? nil : merged
     }
 
-    private static func filterNovelText(
+    private static func filterNovelField<Value>(
         existingHash: String?,
-        incoming: String?,
-        hash: (String) -> String,
+        incoming: Value?,
+        hash: (Value) -> String,
         preserveExisting: Bool
-    ) -> String? {
+    ) -> Value? {
         guard let incoming else {
             return nil
         }
@@ -332,59 +258,6 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
             return existingHash == nil ? incoming : nil
         }
         return hash(incoming) != existingHash ? incoming : nil
-    }
-
-    /// Mirrors `ReviewSessionReference.merge(existing:incoming:preserveExisting:)` over hashed
-    /// `(provider, id)` components so receipt novelty checks and receipt merges stay identical to
-    /// canonical session merging without storing cleartext.
-    private static func mergeModernSessionHashes(
-        existingProvider: String?,
-        existingID: String?,
-        incomingProvider: String?,
-        incomingID: String?,
-        preserveExisting: Bool
-    ) -> (provider: String?, id: String?) {
-        guard incomingProvider != nil || incomingID != nil else {
-            return (existingProvider, existingID)
-        }
-        guard existingProvider != nil || existingID != nil else {
-            return (incomingProvider, incomingID)
-        }
-
-        if preserveExisting {
-            if let existingID {
-                if existingProvider == nil,
-                   let incomingProvider,
-                   incomingID == nil || incomingID == existingID {
-                    return (incomingProvider, existingID)
-                }
-                return (existingProvider, existingID)
-            }
-
-            if let incomingID,
-               incomingProvider == nil || incomingProvider == existingProvider {
-                return (existingProvider, incomingID)
-            }
-            return (existingProvider, nil)
-        }
-
-        if let incomingID {
-            if incomingProvider == nil,
-               let existingProvider,
-               existingID == nil || existingID == incomingID {
-                return (existingProvider, incomingID)
-            }
-            return (incomingProvider, incomingID)
-        }
-
-        if let existingID {
-            if existingProvider == nil, let incomingProvider {
-                return (incomingProvider, existingID)
-            }
-            return (existingProvider, existingID)
-        }
-
-        return (incomingProvider, nil)
     }
 
     static func hashTitle(_ value: String) -> String {
@@ -399,25 +272,13 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
         hashField("agent", value: value)
     }
 
-    static func hashSessionProvider(_ value: String) -> String {
-        hashField("session_provider", value: value)
-    }
-
-    static func hashSessionID(_ value: String) -> String {
-        hashField("session_id", value: value)
+    private static func hashSession(_ session: ReviewSessionReference) -> String {
+        hashField("session_pair", value: "\(session.provider)\0\(session.id)")
     }
 
     private static func hashField(_ field: String, value: String) -> String {
         let digest = DocumentRevisionHasher.sha256Hex(data: Data("\(field)\0\(value)".utf8))
         return String(digest.prefix(16))
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case title
-        case message
-        case agent
-        case sessionProvider = "session_provider"
-        case sessionID = "session_id"
     }
 }
 
@@ -490,6 +351,7 @@ struct PersistedMCPReviewReceipt: Codable, Equatable, Sendable {
     func merged(
         with request: MCPReviewRequest,
         resolution: MCPReviewRequestResolution,
+        appliedMetadata: ReviewSubmissionMetadata?,
         completedAt: Date
     ) -> PersistedMCPReviewReceipt {
         let preserveExistingExplicit = !self.isAutomatic && request.isAutomatic
@@ -503,7 +365,7 @@ struct PersistedMCPReviewReceipt: Codable, Equatable, Sendable {
             isAutomatic: self.isAutomatic && request.isAutomatic,
             metadataHashes: PersistedMCPReviewMetadataHashes.merge(
                 existing: self.metadataHashes,
-                incoming: PersistedMCPReviewMetadataHashes.from(request.metadata),
+                incoming: PersistedMCPReviewMetadataHashes.from(appliedMetadata ?? request.metadata),
                 preserveExisting: preserveExistingExplicit
             ),
             fileGeneration: request.fileGeneration ?? self.fileGeneration

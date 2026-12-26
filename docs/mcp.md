@@ -225,20 +225,21 @@ Tool annotations set `destructiveHint` to `true` on `update_section` and `replac
 | `meta.title` | string (optional) | 160 | Short summary shown on the Inbox submission. |
 | `meta.message` | string (optional) | 1,000 | Note explaining what changed or what to review. |
 | `meta.agent` | string (optional) | 80 | Self-reported agent name. |
-| `meta.session` | object (optional) | None | Originating agent chat reference (all subfields optional). |
-| `meta.session.provider` | string (optional) | 64 | Provider identifier (for example `codex` or `claude-code`). |
-| `meta.session.id` | string (optional) | 256 | Originating chat identifier or UUID from the agent app or CLI. |
-| `meta.session.url` | string (optional) | 512 | Canonical session link when applicable. |
+| `meta.session` | object (optional) | None | Originating agent chat reference. |
+| `meta.session.provider` | string (required in session) | 64 | Provider identifier (for example `codex` or `claude-code`). |
+| `meta.session.id` | string (required in session) | 256 | Originating chat identifier or UUID from the agent app or CLI. |
 
-Every field in `meta` is optional and self-reported. Supply `meta.session` only when you know the originating agent chat details. A `session.id` identifies that conversation in your agent app or CLI, independent of the stateless MCP HTTP transport. Leave out `session` or any unknown subfield whenever that information is unavailable, and keep transcripts and secrets out of `meta`.
+Include `meta.session` only when you know both the provider and the original chat ID. In the CLI, use `--session-provider` and `--session-id` together or omit both. Keep transcripts and secrets out of these details.
+
+For the same revision, you can update the title, message or agent independently. Omitting the session keeps the previous one. A new session replaces both values together. An automatic submission can fill in missing details but can’t replace a session you supplied in an explicit review request.
 
 Neon Ink stores `meta` in local app storage outside your library folders and treats every field as self-reported context. It never automatically launches external applications or executes shell commands from `meta`. If an agent already saved a document through Neon Ink, a follow-up `request_review` call for that revision can add `meta` fields to the existing pending entry without creating a duplicate item.
 
-- **`codex`.** Supply a thread UUID in `session.id` or a canonical `codex://threads/<uuid>` link in `session.url` ([Codex app commands](https://developers.openai.com/codex/app/commands/)).
-- **`claude-code`.** A UUID in `session.id` enables a copy-only `claude --resume <uuid>` command ([Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)).
+- **`codex`.** Neon Ink builds a `codex://threads/<uuid>` link from the thread UUID in `session.id` ([Codex app commands](https://developers.openai.com/codex/app/commands/)).
+- **`claude-code` or `claude`.** A UUID in `session.id` enables a copy-only `claude --resume <uuid>` command ([Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)).
 - **Other providers.** Neon Ink offers copying `session.id` only.
 
-`meta.session.id` accepts up to 256 UTF-8 bytes as a UUID or an ASCII identifier starting with a letter or digit and using only letters, digits, `-`, `.` and `_`. `meta.session.provider` uses the same ASCII identifier shape up to 64 UTF-8 bytes. `meta.session.url` accepts up to 512 UTF-8 bytes on the wire, and Neon Ink keeps only canonical `codex://threads/<uuid>` links. Unknown keys, wrong types, NUL bytes and values over the byte limits return `invalid_arguments` or `payload_too_large`. Unsupported `meta.session` values are dropped during normalization, and a mismatched `codex://threads/<uuid>` link or an invalid `session.url` for `codex` drops the `session` reference.
+`meta.session.id` accepts up to 256 UTF-8 bytes as a UUID or an ASCII identifier starting with a letter or digit and using only letters, digits, `-`, `.` and `_`. `meta.session.provider` uses the same ASCII identifier shape up to 64 UTF-8 bytes. A partial session, invalid identifier or extra field such as `url` returns `invalid_arguments`. Values over the byte limits return `payload_too_large`.
 
 The following `request_review` arguments use synthetic IDs to show a Codex submission with a title, note and thread link.
 
@@ -253,14 +254,13 @@ The following `request_review` arguments use synthetic IDs to show a Codex submi
     "agent": "Codex",
     "session": {
       "provider": "codex",
-      "id": "22222222-2222-4222-8222-222222222222",
-      "url": "codex://threads/22222222-2222-4222-8222-222222222222"
+      "id": "22222222-2222-4222-8222-222222222222"
     }
   }
 }
 ```
 
-When only a Claude Code session UUID is known, omit the remaining fields.
+For a Claude Code session, you can leave out the title, message and agent.
 
 ```json
 {

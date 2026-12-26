@@ -451,8 +451,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
                 agent: "Codex",
                 session: ReviewSessionReference(
                     provider: "codex",
-                    id: codexUUID,
-                    url: "codex://threads/\(codexUUID)"
+                    id: codexUUID
                 )
             ),
             isModifiedSinceSubmission: false,
@@ -497,7 +496,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
             submissionMetadata: ReviewSubmissionMetadata(
                 session: ReviewSessionReference(
                     provider: "unknown",
-                    url: "https://evil.example/not-allowed"
+                    id: "bad id"
                 )
             ),
             isAutomaticSubmission: true
@@ -591,8 +590,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
                 agent: "Agent\u{0000} X",
                 session: ReviewSessionReference(
                     provider: "bad provider!",
-                    id: "bad; rm -rf /",
-                    url: "javascript:alert(1)"
+                    id: "bad; rm -rf /"
                 )
             )
         )

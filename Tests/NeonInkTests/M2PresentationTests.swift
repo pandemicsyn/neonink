@@ -777,8 +777,7 @@ final class M2PresentationTests: XCTestCase {
         // 1. Validated Codex URL resolves to Open in Codex with Copy Codex Link fallback and safe ID
         let codexSession = ReviewSessionReference(
             provider: "codex",
-            id: codexUUID,
-            url: "codex://threads/\(codexUUID)"
+            id: codexUUID
         )
         let codexAction = ReviewInboxConversationAction.resolve(from: codexSession)
         XCTAssertEqual(
@@ -787,32 +786,11 @@ final class M2PresentationTests: XCTestCase {
         )
         XCTAssertEqual(codexAction?.primaryTitle, "Open in Codex")
         XCTAssertEqual(codexAction?.unavailableFallbackTitle, "Copy Codex Link")
-        XCTAssertEqual(codexAction?.unavailableFallbackCopyValue, "codex://threads/\(codexUUID)")
         XCTAssertNotNil(codexAction?.unavailableHelpText)
         XCTAssertEqual(codexAction?.unavailableAccessibilityLabel, "Copy Codex link")
         XCTAssertNotNil(codexAction?.unavailableAccessibilityHint)
         XCTAssertEqual(codexAction?.safeSessionID, codexUUID)
         XCTAssertEqual(codexAction?.primaryAccessibilityLabel, "Open in Codex")
-
-        // 2. Codex provider with arbitrary or tampered URLs is rejected completely (never opens arbitrary URLs)
-        let maliciousCodexURLs = [
-            "https://evil.example/threads/\(codexUUID)",
-            "javascript:alert(1)",
-            "file:///etc/passwd",
-            "codex://threads/\(codexUUID)?inject=1",
-            "codex://threads/\(codexUUID)#frag",
-            "codex://threads/new",
-            "codex://settings",
-            "CODEX://threads/\(codexUUID)",
-            "codex://threads/\(codexUUID)\u{202E}"
-        ]
-        for badURL in maliciousCodexURLs {
-            let spoofedCodex = ReviewSessionReference(provider: "codex", id: codexUUID, url: badURL)
-            XCTAssertNil(
-                ReviewInboxConversationAction.resolve(from: spoofedCodex),
-                "Malicious or non-canonical URL must be rejected: \(badURL)"
-            )
-        }
 
         // 3. Validated Claude Code UUID resolves to copy-only Resume Command (never executes)
         let claudeSession = ReviewSessionReference(
@@ -845,11 +823,10 @@ final class M2PresentationTests: XCTestCase {
         XCTAssertEqual(codexOpaqueFallback?.kind, .copySessionID(sessionID: "thread_opaque_42"))
         XCTAssertEqual(codexOpaqueFallback?.primaryTitle, "Copy Session ID")
 
-        // 5. Other / unavailable providers: safe ID resolves to Copy Session ID; arbitrary URL is ignored
+        // 5. Other / unavailable providers: safe ID resolves to Copy Session ID
         let otherSafeSession = ReviewSessionReference(
             provider: "cursor",
-            id: "chat_abc-99",
-            url: "https://cursor.example/chats/abc-99"
+            id: "chat_abc-99"
         )
         let otherAction = ReviewInboxConversationAction.resolve(from: otherSafeSession)
         XCTAssertEqual(otherAction?.kind, .copySessionID(sessionID: "chat_abc-99"))
@@ -857,17 +834,6 @@ final class M2PresentationTests: XCTestCase {
         XCTAssertEqual(otherAction?.providerLabel, "cursor")
         XCTAssertEqual(otherAction?.primaryAccessibilityLabel, "Copy cursor session ID")
 
-        // Absent provider with bare UUID never guesses Codex or Claude
-        let bareUUIDAction = ReviewInboxConversationAction.resolve(from: ReviewSessionReference(id: claudeUUID))
-        XCTAssertEqual(bareUUIDAction?.kind, .copySessionID(sessionID: claudeUUID))
-        XCTAssertNil(bareUUIDAction?.providerLabel)
-        XCTAssertEqual(bareUUIDAction?.primaryAccessibilityLabel, "Copy session ID")
-        XCTAssertEqual(bareUUIDAction?.primaryHelpText, "Copy the self-reported session ID to the clipboard")
-
-        // Provider-only stub without safe ID or canonical Codex link yields nil
-        XCTAssertNil(ReviewInboxConversationAction.resolve(from: ReviewSessionReference(provider: "unknown-agent")))
-
-        // 6. Malicious providers, unsafe IDs, arbitrary URL without safe ID, and nil session
         let maliciousProviders = [
             "bad provider!",
             "-codex",
@@ -878,22 +844,7 @@ final class M2PresentationTests: XCTestCase {
             String(repeating: "p", count: 65)
         ]
         for badProvider in maliciousProviders {
-            // Paired with a Codex link, invalid provider rejects the entire session
-            let withCodexLink = ReviewSessionReference(
-                provider: badProvider,
-                url: "codex://threads/\(codexUUID)"
-            )
-            XCTAssertNil(
-                ReviewInboxConversationAction.resolve(from: withCodexLink),
-                "Invalid provider paired with Codex link must be rejected: \(badProvider)"
-            )
-
-            // Paired with a valid opaque ID, invalid provider is dropped while copy-only ID remains safe
-            let withSafeID = ReviewSessionReference(provider: badProvider, id: "ses_safe_1")
-            let action = ReviewInboxConversationAction.resolve(from: withSafeID)
-            XCTAssertEqual(action?.kind, .copySessionID(sessionID: "ses_safe_1"))
-            XCTAssertNil(action?.providerLabel)
-            XCTAssertEqual(action?.primaryAccessibilityLabel, "Copy session ID")
+            XCTAssertNil(ReviewSessionReference(provider: badProvider, id: "ses_safe_1"))
         }
 
         let unsafeIDs = [
@@ -915,9 +866,6 @@ final class M2PresentationTests: XCTestCase {
                 "Unsafe session ID must be rejected: \(badID)"
             )
         }
-
-        let urlOnlySession = ReviewSessionReference(provider: "custom", url: "https://example.com/chat/1")
-        XCTAssertNil(ReviewInboxConversationAction.resolve(from: urlOnlySession))
 
         XCTAssertNil(ReviewInboxConversationAction.resolve(from: nil))
     }

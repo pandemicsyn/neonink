@@ -297,12 +297,10 @@ struct ReviewInboxRowView: View {
                     Label("Copy Codex Link", systemImage: "doc.on.doc")
                 }
 
-                if let safeID = action.safeSessionID {
-                    Button {
-                        copyValue(safeID, feedback: "Copied ID")
-                    } label: {
-                        Label("Copy Session ID", systemImage: "doc.on.doc")
-                    }
+                Button {
+                    copyValue(action.safeSessionID, feedback: "Copied ID")
+                } label: {
+                    Label("Copy Session ID", systemImage: "doc.on.doc")
                 }
 
             case .copyClaudeResumeCommand(let command):
@@ -312,12 +310,10 @@ struct ReviewInboxRowView: View {
                     Label("Copy Resume Command", systemImage: "doc.on.doc")
                 }
 
-                if let safeID = action.safeSessionID {
-                    Button {
-                        copyValue(safeID, feedback: "Copied ID")
-                    } label: {
-                        Label("Copy Session ID", systemImage: "doc.on.doc")
-                    }
+                Button {
+                    copyValue(action.safeSessionID, feedback: "Copied ID")
+                } label: {
+                    Label("Copy Session ID", systemImage: "doc.on.doc")
                 }
 
             case .copySessionID(let sessionID):
@@ -384,11 +380,7 @@ struct ReviewInboxRowView: View {
             if canOpenExternalURL(url), onOpenExternalURL(url) {
                 return
             }
-            if let fallback = action.unavailableFallbackCopyValue {
-                copyValue(fallback, feedback: "Copied Link")
-            } else if let safeID = action.safeSessionID {
-                copyValue(safeID, feedback: "Copied ID")
-            }
+            copyValue(url.absoluteString, feedback: "Copied Link")
 
         case .copyClaudeResumeCommand(let command):
             copyValue(command, feedback: "Copied")

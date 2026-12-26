@@ -31,7 +31,7 @@ public struct MCPServerConfiguration: Equatable, Sendable {
     Write tools default to preview: true. Pass preview: false explicitly to commit changes. \
     Committed writes that create or change bytes automatically queue the resulting revision for review. \
     Use section_id from get_outline for read_section and update_section. Only replace_report, request_review and reply_to_comment require expected_revision. Writes and review requests accept optional top-level meta. \
-    Supply a true original meta.session reference only when available from your runtime. Omit it if unknown and never invent session identifiers or URLs. \
+    Include meta.session only when you know both the original provider and ID. Never invent session identifiers. \
     Read explicitly shared threads with get_comments. Use reply_to_comment with read/write access and expected_revision. \
     Private notes and favorites stay private. Only the user can resolve threads and approve revisions.
     """

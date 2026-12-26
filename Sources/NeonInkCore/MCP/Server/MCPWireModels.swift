@@ -27,7 +27,6 @@ public struct MCPInputLimits: Equatable, Sendable {
     public static let defaultMaxMetaAgentBytes = 80
     public static let defaultMaxMetaSessionProviderBytes = 64
     public static let defaultMaxMetaSessionIDBytes = 256
-    public static let defaultMaxMetaSessionURLBytes = 512
     public static let defaultCommentsLimit = 50
     public static let defaultMaxCommentsLimit = 100
     public static let defaultMessagesPerThread = 50
@@ -49,7 +48,6 @@ public struct MCPInputLimits: Equatable, Sendable {
     public let maxMetaAgentBytes: Int
     public let maxMetaSessionProviderBytes: Int
     public let maxMetaSessionIDBytes: Int
-    public let maxMetaSessionURLBytes: Int
     public let maxCommentsLimit: Int
     public let maxMessagesPerThread: Int
     public let maxReplyBodyBytes: Int
@@ -70,7 +68,6 @@ public struct MCPInputLimits: Equatable, Sendable {
         maxMetaAgentBytes: Int = MCPInputLimits.defaultMaxMetaAgentBytes,
         maxMetaSessionProviderBytes: Int = MCPInputLimits.defaultMaxMetaSessionProviderBytes,
         maxMetaSessionIDBytes: Int = MCPInputLimits.defaultMaxMetaSessionIDBytes,
-        maxMetaSessionURLBytes: Int = MCPInputLimits.defaultMaxMetaSessionURLBytes,
         maxCommentsLimit: Int = MCPInputLimits.defaultMaxCommentsLimit,
         maxMessagesPerThread: Int = MCPInputLimits.defaultMaxMessagesPerThread,
         maxReplyBodyBytes: Int = MCPInputLimits.defaultMaxReplyBodyBytes
@@ -90,7 +87,6 @@ public struct MCPInputLimits: Equatable, Sendable {
         self.maxMetaAgentBytes = max(1, maxMetaAgentBytes)
         self.maxMetaSessionProviderBytes = max(1, maxMetaSessionProviderBytes)
         self.maxMetaSessionIDBytes = max(1, maxMetaSessionIDBytes)
-        self.maxMetaSessionURLBytes = max(1, maxMetaSessionURLBytes)
         self.maxCommentsLimit = max(1, maxCommentsLimit)
         self.maxMessagesPerThread = max(1, maxMessagesPerThread)
         self.maxReplyBodyBytes = max(1, maxReplyBodyBytes)
@@ -1561,12 +1557,11 @@ public enum MCPArgumentValidator {
 
     private static let allowedReviewSessionKeys: Set<String> = [
         "provider",
-        "id",
-        "url"
+        "id"
     ]
 
     /// Validates an optional top-level tool argument `meta` object (`title`, `message`, `agent`,
-    /// and nested `session` with `provider`, `id`, `url`). Enforces strict key allowlists, field
+    /// and nested `session` with provider and id). Enforces strict key allowlists, field
     /// types, NUL-byte rejection, and UTF-8 byte limits, then delegates normalization/sanitization
     /// to `ReviewSubmissionMetadata` and `ReviewSessionReference`. Never opens URLs or echoes values.
     public static func optionalReviewMetadata(
@@ -1628,15 +1623,10 @@ public enum MCPArgumentValidator {
                 in: sessionObject,
                 maxBytes: limits.maxMetaSessionIDBytes
             )
-            let url = try optionalMetadataString(
-                "url",
-                qualifiedKey: "\(key).session.url",
-                in: sessionObject,
-                maxBytes: limits.maxMetaSessionURLBytes
-            )
-
-            let candidate = ReviewSessionReference(provider: provider, id: id, url: url)
-            session = candidate.isEmpty ? nil : candidate
+            guard let provider, let id, let reference = ReviewSessionReference(provider: provider, id: id) else {
+                throw MCPArgumentValidationError("Supply both a valid provider and ID in '\(key).session', or omit the session.")
+            }
+            session = reference
         } else {
             session = nil
         }
