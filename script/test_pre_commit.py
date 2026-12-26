@@ -432,10 +432,20 @@ class PreCommitGitIntegrationTests(unittest.TestCase):
             failed = git("commit", "-m", "bad batch", check=False)
             self.assertNotEqual(failed.returncode, 0)
             self.assertIn("bad batch", failed.stderr)
+            self.assertIn("formatting check failed", failed.stderr)
             git("add", str(b_swift))
             extra.write_text("let BAD_FORMAT = 3\n")
             git("commit", "-m", "good batch")
             self.assertEqual(log.read_text().count("fmt:--files"), 2)
+
+            comma = repo / "Sources/NeonInk/One,two.swift"
+            comma.write_text("let x = 1\n")
+            git("add", str(comma), str(extra))
+            log.unlink()
+            failed = git("commit", "-m", "comma fallback", check=False)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("mock format error", failed.stderr)
+            self.assertEqual(log.read_text().count("fmt:stdin"), 2)
 
 
 if __name__ == "__main__":

@@ -209,7 +209,7 @@ def lint_batch(root: Path, files: tuple[str, ...]) -> int:
         if lint.returncode:
             for output in (lint.stdout, lint.stderr):
                 sys.stderr.write(output.replace(directory + "/", ""))
-            print("pre-commit: run 'script/format.sh', stage the changes, and commit again.", file=sys.stderr)
+            print("pre-commit: formatting check failed. Run 'script/format.sh', stage the changes, and commit again.", file=sys.stderr)
         return lint.returncode
 
 
@@ -217,7 +217,7 @@ def lint_staged_swift_files(root: Path, files: tuple[str, ...]) -> int:
     count = len(files)
     noun = "file" if count == 1 else "files"
     print(f"==> Checking formatting of {count} staged Swift {noun}", flush=True)
-    if count > 1 and all("\n" not in name and "\r" not in name for name in files):
+    if count > 1 and not any(char in name for name in files for char in ",\r\n"):
         return lint_batch(root, files)
     format_sh = str(root / "script" / "format.sh")
     failures: list[str] = []

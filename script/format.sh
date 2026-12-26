@@ -86,6 +86,13 @@ if [[ "${1:-}" == "--files" ]]; then
         echo "usage: script/format.sh --files PATH... [--lint]" >&2
         exit 2
     fi
+    # SwiftFormat splits even quoted paths on commas. Never edit the fragments.
+    for path in "$@"; do
+        if [[ "$path" == *,* ]]; then
+            echo "error: --files cannot handle commas. Run script/format.sh on the repository or use stdin for a single file." >&2
+            exit 2
+        fi
+    done
     exec "$BIN" "$@" --config "$ROOT/.swiftformat"
 fi
 exec "$BIN" . "$@"
