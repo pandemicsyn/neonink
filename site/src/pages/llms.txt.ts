@@ -29,7 +29,7 @@ export const GET: APIRoute = () => {
 		'',
 		'Collect saves bookmarks, excerpts and articles as Markdown directly on the Mac without an API key. With their own Exa key, readers can search from a passage or a single plain-text bullet, compare sources and insert citations. Exa starts enabled for all libraries when a key is added. Library opt-outs persist across key changes. The research_web MCP tool requires separate permission to spend Exa credits for each library.',
 		'',
-		'AI agent access is optional and starts off. When enabled, Neon Ink runs a local Streamable HTTP MCP server (protocol revision 2026-07-28) with Keychain bearer tokens and per-library Off, Read Only, or Read & Write grants. Private notes and local drafts stay inaccessible over MCP; reviewers share comments in context, compare revisions, resolve threads, and hold human-only approval.',
+		'AI agent access is optional and starts off. When enabled, Neon Ink runs a local Streamable HTTP MCP server (protocol revision 2026-07-28) with Keychain bearer tokens and per-library Off, Read Only, or Read & Write grants. The neonink command-line tool uses the same library permissions. For read_section and update_section, pass the section_id from the latest outline and omit expected_revision. Private notes and unsaved changes stay inaccessible over MCP. Reviewers can share comments in context, compare revisions and resolve threads. Only a person can approve a revision.',
 		'',
 		'## Product documentation',
 		'',
