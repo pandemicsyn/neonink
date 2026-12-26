@@ -76,13 +76,13 @@ struct ResearchInspector: View {
                 if research.results != nil, research.documentID.format == .markdown {
                     Button("Use Selection", systemImage: "text.cursor") { store.researchSelection() }
                         .disabled(!store.canResearchSelection || research.pending != nil)
-                        .help("Select words in your draft, choose Use Selection, then choose Cite. This reuses your search results.")
+                        .help("Select words in your note, choose Use Selection, then choose Cite. This reuses your search results.")
                 }
                 if let message = research.message {
                     Text(verbatim: message).textSelection(.enabled)
                 }
                 if research.pending != nil {
-                    ProgressView("Checking the draft…").controlSize(.small)
+                    ProgressView("Checking the note…").controlSize(.small)
                 }
             }
             .padding(.horizontal, 16)
@@ -203,8 +203,8 @@ struct ResearchResultActions: View {
         if let cite {
             Button("Cite", systemImage: "quote.closing", action: cite)
                 .disabled(checkingDraft)
-                .help("Add a Markdown link to your draft")
-                .accessibilityHint("Add a link to \(title) in your draft")
+                .help("Add a Markdown link to your note. Changes save automatically.")
+                .accessibilityHint("Add a link to \(title) in your note. Changes save automatically.")
         }
     }
 

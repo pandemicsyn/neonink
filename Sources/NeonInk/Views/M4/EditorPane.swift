@@ -75,6 +75,18 @@ public struct EditorPane: View {
         return UTF16TextUtilities.snapToInsertionBoundary(clamped.location, in: text as NSString)
     }
 
+    @ViewBuilder
+    private var newNoteName: some View {
+        if let store = controller?.store, let title = store.newNoteTitle,
+           title.id == controller?.session.documentID, state.isEditable {
+            NewNoteNameView(store: store, title: title)
+                .id(title.id)
+                .frame(maxWidth: themeSnapshot.typography.layoutWidth, alignment: .leading)
+                .padding(.horizontal, 28)
+                .padding(.top, 22)
+        }
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             if state.conflict == nil {
@@ -123,6 +135,7 @@ public struct EditorPane: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                newNoteName
                 EditorTextViewBridge(
                     text: $text,
                     selection: $selection,
@@ -203,7 +216,7 @@ public struct EditorPane: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Your current editor text will be replaced with the saved draft. Nothing will be written to disk until you save.")
+            Text("This replaces the text in the editor. Your file stays unchanged until you make another edit or choose Save.")
         }
         .confirmationDialog(
             "Discard saved draft?",
@@ -240,8 +253,17 @@ public struct EditorPane: View {
                                            colors: colors, undoController: undoController,
                                            dispatchFormattingCommand: dispatchFormattingCommand)
                 Spacer(minLength: 0)
-                if controlsWidth >= 385 { saveStatePill }
-                primaryActionButtons.labelStyle(.titleAndIcon)
+                if state.savesAutomatically {
+                    let saving = state.saveState.isSaving || state.saveState == .dirty
+                    Text(saving ? "Saving…" : "Saved")
+                        .font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
+                        .lineLimit(1).fixedSize()
+                        .help("Changes save automatically. Press ⌘S to save now.")
+                        .accessibilityLabel(saving ? "Saving changes" : "Changes saved")
+                } else {
+                    if controlsWidth >= 385 { saveStatePill }
+                    primaryActionButtons.labelStyle(.titleAndIcon)
+                }
             }
             .controlSize(.small)
             .labelStyle(.iconOnly)
@@ -280,7 +302,7 @@ public struct EditorPane: View {
         .help(
             state.conflict != nil
                 ? "Review the disk conflict below before saving"
-                : "Save changes (⌘S)"
+                : "Write your changes to the Markdown file (⌘S)"
         )
         .accessibilityIdentifier("editor.toolbar.saveButton")
         .accessibilityLabel("Save")

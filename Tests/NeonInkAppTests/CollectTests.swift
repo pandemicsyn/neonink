@@ -56,7 +56,7 @@ final class CollectTests: XCTestCase {
         store.collectDependencies = CollectDependencies(native: service, research: service) { id in
             exa && id == library.id ? .available : .off
         }
-        store.beginCreation(.note, at: .folder(libraryID: library.id, relativePath: "Trips"))
+        store.resumeTestDraft(at: .folder(libraryID: library.id, relativePath: "Trips"))
         store.noteDrafts.active?.buffer.text = "Keep my draft"
         store.presentCollect(url: link)
         return try (store, XCTUnwrap(store.collectDraft))

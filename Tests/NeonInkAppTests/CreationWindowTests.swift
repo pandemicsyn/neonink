@@ -40,7 +40,7 @@ final class CreationWindowTests: XCTestCase {
         try await settle(host) { store.latestSnapshotsByLibrary[library.id]?.folders.contains("Journal") == true }
         store.expandDestination(libraryID: library.id, directory: "Journal")
         store.selectSidebar(.folder(libraryID: library.id, relativePath: "Journal"))
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         let draft = try XCTUnwrap(store.noteDrafts.active)
         try await settle(host) { draft.editor != nil && window.firstResponder === draft.editor }
         let editor = try XCTUnwrap(draft.editor)
@@ -87,7 +87,7 @@ final class CreationWindowTests: XCTestCase {
 
             // Focus mode hides the sidebar. Untouched drafts must leave it hidden on Escape.
             store.isDistractionFree = true
-            store.beginCreation(.note)
+            store.resumeTestDraft()
             let blank = try XCTUnwrap(store.noteDrafts.active)
             try await settle(host) { blank.editor != nil && window.firstResponder === blank.editor }
             // Showing the sidebar remounts the editor. The new field must win focus.

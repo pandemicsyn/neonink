@@ -113,7 +113,10 @@ public final class AppStore {
         }
     }
 
-    var choosingFolderParent = false
+    var choosingLibraryFor: LibraryCreation?
+    var newNoteTitle: NewNoteTitle?
+    var newNotePermit: LibraryCreationPermit?
+    @ObservationIgnored var newNoteTask: Task<Void, Never>?
     let noteDrafts: NoteDrafts
     @ObservationIgnored lazy var collectDependencies = CollectDependencies(research: researchService) { [weak self] id in
         guard let self else { return .unavailable }
@@ -315,6 +318,7 @@ public final class AppStore {
     public var currentDocumentID: DocumentID? {
         didSet {
             if currentDocumentID != oldValue {
+                if newNoteTitle?.id != currentDocumentID { newNoteTitle = nil }
                 wikiTask?.cancel()
                 linkFeedback.clear()
                 if let currentDocumentID, let target = focusedLibraryItem, !target.folder, target.id != currentDocumentID { invalidateItemFocus() }
@@ -1227,6 +1231,7 @@ public final class AppStore {
 
         // Carry over reading anchors, last document, and navigation history across unambiguous renames.
         var activeDocumentRenamedTo: DocumentID?
+        let namingOpenNote = newNoteTitle?.submitting == true && newNoteTitle?.id == currentDocumentID
         if let reconciliation = effectiveReconciliation, !reconciliation.renamed.isEmpty {
             let carryover = LibraryRenameAnchorCarryover.carryOver(
                 readingPositions: libraries[libIndex].readingPositions,
@@ -1439,7 +1444,9 @@ public final class AppStore {
                             skipEntryRootGuard: true
                         )
                     }
-                    showBanner("Document renamed to “\(renamedTarget.relativePath)”.", kind: .info)
+                    if !namingOpenNote {
+                        showBanner("Document renamed to “\(renamedTarget.relativePath)”.", kind: .info)
+                    }
                 }
             } else if !effectiveIsInitialBaseline,
                       let expectedRevision = snapshot.documents[activeDocID]?.revision,
@@ -2775,6 +2782,7 @@ public final class AppStore {
                 await self.changeMonitor.stopMonitoring(libraryID: id)
                 return
             }
+            self.trackNewNoteScan(result)
             // Redundant rescans may emit no event. Keep the first scan visible until its inventory arrives.
             if case .success = result, self.latestSnapshotsByLibrary[id] != nil {
                 self.scanningLibraryIDs.remove(id)
@@ -2828,20 +2836,36 @@ public final class AppStore {
         middlePane = .documents
         selectedSidebar = selection
 
-        // When switching libraries, restore that library's independent last document & reading position!
+        // Finish naming before a different library restores its document or
+        // clears the editor. A newer selection cancels only the restoration.
         if case .library(let libID) = selection, libID != previousLibraryID {
-            if let lastDoc = library(for: libID)?.lastDocumentID {
-                if currentDocumentID != lastDoc {
-                    openDocument(lastDoc, recordHistory: true, userInitiated: false)
+            if newNoteTitle != nil || sourceEditor.session.pendingFileMove != nil {
+                openPreflightTask = Task {
+                    await finishNewNoteTitle()
+                    guard !Task.isCancelled, selectedSidebar == selection else { return }
+                    openPreflightTask = nil
+                    restoreLibrarySelection(libID)
                 }
-            } else if currentDocumentID?.libraryID != libID {
-                clearActiveDocument()
+            } else {
+                restoreLibrarySelection(libID)
             }
         }
         scheduleSave()
     }
 
+    private func restoreLibrarySelection(_ id: UUID) {
+        guard let library = library(for: id) else { return }
+        if let lastDoc = library.lastDocumentID {
+            if currentDocumentID != lastDoc {
+                openDocument(lastDoc, recordHistory: true, userInitiated: false)
+            }
+        } else if currentDocumentID?.libraryID != id {
+            clearActiveDocument()
+        }
+    }
+
     func cancelPendingOpen() {
+        newNotePermit?.revoke()
         if pendingLinkChoice?.inlineImageDownload != nil { pendingLinkChoice = nil }
         documentDownload = nil
         openPreflightTask?.cancel()
@@ -2983,6 +3007,10 @@ public final class AppStore {
         openPreflightTask = Task { [weak self, revisionOpenTask, generation = monitoringGeneration] in
             await revisionOpenTask?.value
             guard let self, !Task.isCancelled else { return }
+            if request.userInitiated, docID != newNoteTitle?.id {
+                await finishNewNoteTitle()
+                guard !Task.isCancelled else { return }
+            }
             // Refreshes and renames can change the visible file's token or ID.
             // Only passive opens depend on that token. New navigation cancels
             // the preflight task before it can commit an explicit open.

@@ -1,5 +1,6 @@
 import Foundation
 import NeonInkCore
+import NeonInkKit
 
 /// Keep the entire route until the file arrives. In particular a retry must
 /// still land on the requested heading, passage or history entry.
@@ -114,6 +115,7 @@ extension AppStore {
             return false
         }
         let originalText = sourceEditor.text
+        let editSequence = sourceEditor.session.localEditSequence
         let draft = noteDrafts.active?.buffer
         documentDownload = DocumentDownload(request: request, library: library, phase: .waiting)
         do {
@@ -133,7 +135,8 @@ extension AppStore {
         documentDownload = nil
         guard canDownload(library, generation: generation) else { return false }
         scanLibrary(id: library.id, forceFullHash: false)
-        if (sourceEditor.session.hasUnsavedChanges && sourceEditor.text != originalText) ||
+        // An autosave can finish during the download and clear the dirty flag.
+        if (sourceEditor.session.localEditSequence != editSequence && sourceEditor.text != originalText) ||
             noteDrafts.active?.buffer.text != draft?.text || noteDrafts.active?.buffer.name != draft?.name {
             documentDownload = DocumentDownload(request: request, library: library, phase: .ready)
             return false

@@ -768,6 +768,7 @@ final class AppEditorControllerTests: XCTestCase {
     func testResearchCitationReusesSearchAndProtectsCoveredDraft() async throws {
         let disk = "Green light."
         try await withLiveWorkspace(disk) { store, view, panel, _ in
+            store.sourceEditor.session.startAutosaving(after: .seconds(30))
             panel.setContentSize(NSSize(width: 640, height: 600))
             view.setSelectedRange(NSRange(location: 0, length: disk.utf16.count))
             store.researchSelection()
@@ -790,6 +791,11 @@ final class AppEditorControllerTests: XCTestCase {
             let inserted = await waitUntil { research.pending == nil }
             XCTAssertTrue(inserted)
             XCTAssertTrue(view.string.contains("[One]"), research.citationResult?.text ?? "")
+            let uncitedRevision = research.revision
+            await store.sourceEditor.session.flushAutosave()
+            XCTAssertNotEqual(research.revision, uncitedRevision)
+            let refreshed = await waitUntil { store.loadedDocument?.contentRevision == research.revision }
+            XCTAssertTrue(refreshed)
             store.cite(second)
             let added = await waitUntil { research.pending == nil }
             XCTAssertTrue(added)
@@ -801,6 +807,33 @@ final class AppEditorControllerTests: XCTestCase {
             store.researchSelection()
             XCTAssertEqual(store.passageResearch?.query, disk)
             XCTAssertEqual(store.passageResearch?.results, [first, second])
+            store.closeResearch()
+        }
+    }
+
+    func testResearchAfterAutosaveUsesTheEditorRevisionWhileTheReaderCatchesUp() async throws {
+        try await withLiveWorkspace("Light.") { store, view, panel, _ in
+            let previous = try XCTUnwrap(store.loadedDocument)
+            store.sourceEditor.session.startAutosaving(after: .seconds(30))
+            panel.makeFirstResponder(view)
+            view.setSelectedRange(NSRange(location: 0, length: 0))
+            XCTAssertTrue(view.insertPlainLFText("Green "))
+            await store.sourceEditor.session.flushAutosave()
+            await store.loadTask?.value
+            let saved = try XCTUnwrap(store.loadedDocument)
+            XCTAssertNotEqual(previous.contentRevision, saved.contentRevision)
+            // Reproduce a slow reader reload without depending on timing.
+            store.loadedDocument = previous
+            view.setSelectedRange(NSRange(location: 0, length: 5))
+            store.researchSelection()
+            let research = try XCTUnwrap(store.passageResearch)
+            XCTAssertEqual(research.revision, saved.contentRevision)
+            store.cite(ResearchSource(url: URL(string: "https://sky.example")!, title: "Sky"))
+            let inserted = await waitUntil { research.pending == nil }
+            XCTAssertTrue(inserted)
+            XCTAssertEqual(research.citationResult, .added)
+            XCTAssertTrue(view.string.contains("[Sky]"), research.citationResult?.text ?? "")
+            store.loadedDocument = saved
             store.closeResearch()
         }
     }

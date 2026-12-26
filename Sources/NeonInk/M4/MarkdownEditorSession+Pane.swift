@@ -23,10 +23,13 @@ extension MarkdownEditorSession {
         }
 
         return EditorPaneState(
-            documentID: Self.paneDocumentKey(for: documentID),
+            // A file rename keeps the same editing session and Undo history.
+            documentID: "\(documentID.libraryID.uuidString)::\(sessionGeneration)",
             documentTitle: documentTitle,
             relativePath: documentID.relativePath,
             isEditable: isEditable,
+            savesAutomatically: savesAutomatically && !hasRecoverableDraft && !hasActiveConflict &&
+                (!hasUnsavedChanges || hasPendingAutosave || saveState.isSaving),
             saveState: saveState,
             canSave: isEditable && hasUnsavedChanges && !saveState.isSaving && conflict == nil,
             canReturnToReader: true,
@@ -36,10 +39,6 @@ extension MarkdownEditorSession {
             statusMessage: statusMessage,
             undoResetRevision: undoResetRevision
         )
-    }
-
-    private static func paneDocumentKey(for documentID: DocumentID) -> String {
-        "\(documentID.libraryID.uuidString)::\(documentID.relativePath)"
     }
 
     private static func lineEndingLabel(for profile: SourceEncodingProfile) -> String {

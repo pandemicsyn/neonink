@@ -102,7 +102,7 @@ import XCTest
         store.sourceEditor.beginEditing()
         try await wait { store.sourceEditor.isEditing }
         store.sourceEditor.text = "Unsaved edits"
-        store.beginNote(at: .library(second.id))
+        store.resumeTestDraft(at: .library(second.id))
         let draft = try XCTUnwrap(store.noteDrafts.active)
         draft.buffer.text = "Keep these notes"
         store.showsTagBrowser = true
@@ -124,7 +124,7 @@ import XCTest
     func testTagBrowserCopyAndFooterStates() {
         XCTAssertEqual(
             TagBrowser.emptyLibraryDescription,
-            "Type #travel in a note and save it. Your tag will appear here."
+            "Type #travel in a note. Your tag will appear here."
         )
         XCTAssertNil(TagBrowser.countFooterNote(failed: false, loaded: true, hasTags: false))
         XCTAssertNil(TagBrowser.countFooterNote(failed: true, loaded: true, hasTags: true))

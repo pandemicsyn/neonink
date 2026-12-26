@@ -126,7 +126,16 @@ final class MarkdownWindows {
     }
 
     var pendingLink: PendingLink?
-    var quitting = false
+    private weak var quitFailure: MarkdownWindow?
+    var quitting = false {
+        didSet {
+            if !quitting, let window = quitFailure {
+                quitFailure = nil
+                present(window)
+            }
+        }
+    }
+
     weak var store: AppStore? {
         didSet { store?.standaloneWindows = self }
     }
@@ -193,10 +202,24 @@ final class MarkdownWindows {
 
     func canQuit() -> Bool {
         guard windows.values.allSatisfy({ $0.endEditing() }) else { return false }
-        guard let window = windows.values.first(where: { $0.needsAttention }) else { return true }
+        guard let window = windows.values.first(where: { $0.needsAttention && !$0.canFinishAutomatically }) else { return true }
         present(window)
         window.notice = Self.quitNotice(canSave: window.paneState.isStandardSaveEnabled)
         return false
+    }
+
+    var hasPendingAutosaves: Bool { windows.values.contains { $0.canFinishAutomatically } }
+
+    func flushAutosaves() async -> Bool {
+        for window in Array(windows.values) where window.session.savesAutomatically {
+            let flushed = await window.session.prepareForQuit()
+            if !flushed || window.session.hasUnsavedChanges {
+                window.notice = Self.quitNotice(canSave: window.session.paneState.isStandardSaveEnabled)
+                if quitting { quitFailure = window } else { present(window) }
+                return false
+            }
+        }
+        return true
     }
 }
 

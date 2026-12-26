@@ -40,7 +40,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
 
         // A delayed sidebar focus handoff must not reclaim shortcuts from the new editor.
         store.selectFolderRow(target)
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         let note = try XCTUnwrap(store.noteDrafts.active)
         let text = "---\ntags: [travel/iceland]\n---\n# First light\n\nA quiet cove. #scouting\n"
         note.buffer.text = text
@@ -66,7 +66,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         store.cancelFolderCreation()
         XCTAssertNil(store.creation)
         XCTAssertTrue(store.noteDrafts.active === note)
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         XCTAssertEqual(store.noteDrafts.active?.buffer.location?.directory, "Autumn")
         store.returnFromDraft()
         XCTAssertTrue(store.noteDrafts.active === note)
@@ -105,7 +105,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         store.closeSearch()
         let reader = LibraryTarget(id: saved, folder: false)
         XCTAssertTrue(store.itemValue(for: reader).contains("Currently open"))
-        store.beginCreation(.note, at: .library(library.id))
+        store.resumeTestDraft(at: .library(library.id))
         XCTAssertNotNil(store.noteDrafts.active)
         XCTAssertFalse(store.itemValue(for: reader).contains("Currently open"))
         store.returnFromDraft()
@@ -118,7 +118,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         let directory = root.appendingPathComponent("Autumn")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let parent = SidebarSelection.folder(libraryID: library.id, relativePath: "Autumn")
-        store.beginCreation(.note, at: parent)
+        store.resumeTestDraft(at: parent)
         let note = try XCTUnwrap(store.noteDrafts.active)
         note.buffer.text = "# Forecast"
         await note.probe?.value
@@ -150,7 +150,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         let nested = "Autumn/Scouting"
         try FileManager.default.createDirectory(at: root.appendingPathComponent(nested), withIntermediateDirectories: true)
         store.selectSidebar(.folder(libraryID: library.id, relativePath: nested))
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         let note = try XCTUnwrap(store.noteDrafts.active)
         note.buffer.text = "# Forecast"
         await note.probe?.value
@@ -179,7 +179,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: false)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Autumn/Scouting"), withIntermediateDirectories: true)
         store.selectSidebar(.folder(libraryID: library.id, relativePath: "Autumn/Scouting"))
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         let note = try XCTUnwrap(store.noteDrafts.active)
         note.buffer.text = "# Forecast"
         await note.probe?.value
@@ -386,7 +386,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
     func testOnlyDeliberateNavigationParksTheWriter() async throws {
         let (store, library) = try await fixture()
         defer { store.shutdownMonitoring() }
-        store.beginCreation(.note, at: .library(library.id))
+        store.resumeTestDraft(at: .library(library.id))
         let note = try XCTUnwrap(store.noteDrafts.active)
         note.buffer.text = "# First light"
         await note.probe?.value

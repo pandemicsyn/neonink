@@ -30,6 +30,7 @@ public struct EditorPaneState: Equatable, Sendable {
     public var documentTitle: String
     public var relativePath: String?
     public var isEditable: Bool
+    public var savesAutomatically: Bool
     public var saveState: EditorSaveState
     public var canSave: Bool
     public var canReturnToReader: Bool
@@ -44,6 +45,7 @@ public struct EditorPaneState: Equatable, Sendable {
         documentTitle: String,
         relativePath: String? = nil,
         isEditable: Bool = true,
+        savesAutomatically: Bool = false,
         saveState: EditorSaveState = .clean,
         canSave: Bool = false,
         canReturnToReader: Bool = true,
@@ -57,6 +59,7 @@ public struct EditorPaneState: Equatable, Sendable {
         self.documentTitle = documentTitle
         self.relativePath = relativePath
         self.isEditable = isEditable
+        self.savesAutomatically = savesAutomatically
         self.saveState = saveState
         self.canSave = canSave
         self.canReturnToReader = canReturnToReader

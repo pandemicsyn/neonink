@@ -73,6 +73,58 @@ final class MarkdownWindowTests: XCTestCase {
         XCTAssertTrue(coordinator.files.windows.isEmpty)
     }
 
+    func testLooseMarkdownFlushesWhenSwitchingToReadAndWhenQuitting() async throws {
+        let url = try fixture()
+        let state = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Profile/state.json")
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        store.sourceEditor.session.startAutosaving()
+        let coordinator = AppSceneCoordinator()
+        coordinator.files.store = store
+        coordinator.files.present = { _ in }
+        try await coordinator.openMarkdownFile(url)
+        let file = try XCTUnwrap(coordinator.files.windows.values.first)
+        await file.edit()
+        file.session.text = "Read this\n"
+        await file.read()
+        XCTAssertFalse(file.session.isOpen)
+        XCTAssertEqual(try Data(contentsOf: url), Data("Read this\r\n".utf8))
+        await file.edit()
+        file.session.text += "And this\n"
+        XCTAssertTrue(coordinator.files.canQuit())
+        XCTAssertTrue(store.needsWorkspaceDraftFlush)
+        let flushed = await store.flushWorkspaceDrafts()
+        XCTAssertTrue(flushed)
+        XCTAssertEqual(try Data(contentsOf: url), Data("Read this\r\nAnd this\r\n".utf8))
+    }
+
+    func testQuitConflictBringsTheCorrectFinderWindowForward() async throws {
+        let url = try fixture()
+        let state = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Profile/state.json")
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        store.sourceEditor.session.startAutosaving()
+        let coordinator = AppSceneCoordinator()
+        coordinator.files.store = store
+        coordinator.files.present = { _ in }
+        try await coordinator.openMarkdownFile(url)
+        let file = try XCTUnwrap(coordinator.files.windows.values.first)
+        await file.edit()
+        file.session.text = "My changes"
+        try Data("External edit".utf8).write(to: url, options: .atomic)
+        var shown: MarkdownWindow?
+        coordinator.files.present = { shown = $0 }
+        XCTAssertTrue(coordinator.files.canQuit())
+        coordinator.files.quitting = true
+        let flushed = await store.flushWorkspaceDrafts()
+        XCTAssertFalse(flushed)
+        coordinator.files.quitting = false
+        XCTAssertTrue(shown === file)
+        XCTAssertEqual(file.notice, MarkdownWindows.quitNotice(canSave: false))
+        XCTAssertEqual(file.session.text, "My changes")
+        XCTAssertEqual(try Data(contentsOf: url), Data("External edit".utf8))
+    }
+
     func testRepeatedOpenPreservesCurrentEditorAndQuitProtectsWork() async throws {
         let url = try fixture()
         let state = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Profile/state.json")

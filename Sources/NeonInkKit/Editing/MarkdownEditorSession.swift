@@ -94,6 +94,7 @@ public final class MarkdownEditorSession {
     public var needsFlushBeforeQuit: Bool {
         needsDraftPersistence
             || draftQueue.hasWork
+            || pendingAutosave != nil
             || activeSaveTask != nil
             || activeRenameTask != nil
     }
@@ -245,16 +246,27 @@ public final class MarkdownEditorSession {
 
     @ObservationIgnored private var isApplyingProgrammaticState = false
     @ObservationIgnored private var isDiskFileMissing = false
-    @ObservationIgnored private var sessionGeneration: UInt64 = 0
+    @ObservationIgnored package private(set) var sessionGeneration: UInt64 = 0
     @ObservationIgnored private var openTransitionToken: UInt64 = 0
     @ObservationIgnored private var externalRefreshToken: UInt64 = 0
-    @ObservationIgnored private var localEditSequence: UInt64 = 0
+    @ObservationIgnored package private(set) var localEditSequence: UInt64 = 0
     @ObservationIgnored private let draftQueue = DraftPersistenceQueue()
     @ObservationIgnored private var activeStatusBannerIsDraftError = false
     @ObservationIgnored private var requiresPriorDraftCheckBeforePersist = false
     @ObservationIgnored private var ownedPreCollisionSourceDraft: (documentID: DocumentID, version: UInt64)?
 
     @ObservationIgnored private var activeSaveID: UInt64 = 0
+    @ObservationIgnored private var autosaveDelay: Duration?
+    // Recovery restores the buffer but doesn't authorize a write if the
+    // original disk revision comes back after a conflict or an outage.
+    @ObservationIgnored private var hasEditedSinceOpenOrRecovery = false
+    @ObservationIgnored private var pendingAutosave: Task<Void, Never>?
+    /// A local rename starts before the file monitor observes the path change.
+    /// Keep accepting edits and persisting recovery drafts while it completes.
+    @ObservationIgnored package var pendingFileMove: Task<Void, Never>?
+    @ObservationIgnored private var firstPendingEdit: ContinuousClock.Instant?
+    package var savesAutomatically: Bool { autosaveDelay != nil }
+    package var hasPendingAutosave: Bool { savesAutomatically && (pendingAutosave != nil || activeSaveTask != nil) }
     @ObservationIgnored private var activeSaveTask: Task<MarkdownEditorSaveOutcome, Never>?
     @ObservationIgnored private var inFlightSaveSnapshot: InFlightSaveSnapshot?
     @ObservationIgnored private var uneditedSaveDraftVersions: [UInt64: UInt64] = [:]
@@ -418,6 +430,7 @@ public final class MarkdownEditorSession {
         isDiskFileMissing = false
         hasUnsavedChanges = false
         localEditSequence = 0
+        hasEditedSinceOpenOrRecovery = false
         draftQueue.resetDocument(assignedVersion: nextVersion > 0 ? nextVersion - 1 : 0)
         lastDraftPersistenceError = nil
         activeStatusBannerIsDraftError = false
@@ -520,6 +533,7 @@ public final class MarkdownEditorSession {
     /// Guarantees all in-flight disk saves and pending drafts settle cleanly before application quit.
     @discardableResult
     public func prepareForQuit() async -> Bool {
+        await flushAutosave()
         draftQueue.cancelDebounce()
 
         if !isApplyingExternalRename && shouldEnqueueOutgoingDraft {
@@ -583,10 +597,64 @@ public final class MarkdownEditorSession {
 
     // MARK: - Saving (Standard & Post-Conflict Review)
 
+    /// Install the app's writing policy. Merely opening a document (including
+    /// one with a private recovery draft) never schedules a file write.
+    package func startAutosaving(after delay: Duration = .milliseconds(650)) {
+        autosaveDelay = delay
+    }
+
+    private func scheduleAutosave() {
+        guard let delay = autosaveDelay else { return }
+        guard hasEditedSinceOpenOrRecovery, hasUnsavedChanges || activeSaveTask != nil,
+              !hasActiveConflict, !hasRecoverableDraft else {
+            cancelAutosave()
+            return
+        }
+        let now = ContinuousClock.now
+        let first = firstPendingEdit ?? now
+        firstPendingEdit = first
+        // Keep saving during an uninterrupted writing session, too.
+        let deadline = min(now + delay, first + .seconds(5))
+        pendingAutosave?.cancel()
+        pendingAutosave = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard let self else { return }
+            await self.pendingFileMove?.value
+            await self.waitForInFlightSaveAndRename()
+            guard !Task.isCancelled else { return }
+            self.pendingAutosave = nil
+            self.firstPendingEdit = nil
+            await self.save()
+        }
+    }
+
+    private func cancelAutosave() {
+        pendingAutosave?.cancel()
+        pendingAutosave = nil
+        firstPendingEdit = nil
+    }
+
+    /// Join a write already in flight and include edits made while it was
+    /// running. Failed or conflicting writes fall back to private recovery.
+    package func flushAutosave() async {
+        guard savesAutomatically else { return }
+        let generation = sessionGeneration
+        await pendingFileMove?.value
+        await waitForInFlightSaveAndRename()
+        while sessionGeneration == generation, pendingAutosave != nil {
+            cancelAutosave()
+            await save()
+            await waitForInFlightSaveAndRename()
+        }
+    }
+
     /// Saves the active Markdown document atomically via `HumanMarkdownSaveService.save`
     /// using the base SHA-256 revision. Refuses to overwrite an active conflict.
     @discardableResult
     public func save() async -> MarkdownEditorSaveOutcome {
+        let generation = sessionGeneration
+        await pendingFileMove?.value
+        guard sessionGeneration == generation else { return .unavailable }
         guard !saveState.isSaving, activeSaveTask == nil else {
             return .unavailable
         }
@@ -999,6 +1067,8 @@ public final class MarkdownEditorSession {
             resetUndo: true
         )
         localEditSequence += 1
+        cancelAutosave()
+        hasEditedSinceOpenOrRecovery = false
         hasUnsavedChanges = !SourceTextCodec.utf8BytesEqual(text, latestActive.baseEditorText)
 
         if let disk = currentDiskSnapshot {
@@ -1020,7 +1090,9 @@ public final class MarkdownEditorSession {
                 conflict = nil
                 saveState = hasUnsavedChanges ? .dirty : .clean
                 statusMessage = ownsTargetDraftSlot
-                    ? "Recovered your saved draft. Save when ready to update the file on disk."
+                    ? (savesAutomatically
+                        ? "Draft recovered. Your next edit or ⌘S will save it to the file."
+                        : "Recovered your saved draft. Save when ready to update the file on disk.")
                     : destinationCollisionDetail
                 return .recovered(hasConflict: false)
             }
@@ -1143,6 +1215,8 @@ public final class MarkdownEditorSession {
         let rawOffset = sourceUTF16Offset ?? selection.location
         let snappedOffset = UTF16TextUtilities.snapToInsertionBoundary(rawOffset, in: text as NSString)
 
+        await flushAutosave()
+        guard sessionGeneration == myGeneration, activeDocument?.documentID == targetDocID else { return nil }
         let flushed = await flushDraft()
         guard sessionGeneration == myGeneration,
               activeDocument?.documentID == targetDocID else {
@@ -1276,10 +1350,12 @@ public final class MarkdownEditorSession {
                     comparedDiskRevision = nil
                     conflict = nil
                     saveState = hasUnsavedChanges ? .dirty : .clean
+                    scheduleAutosave()
                     statusMessage = "The file on disk matches your editing base again."
                     activeStatusBannerIsDraftError = false
                 } else if case .failed = saveState {
                     saveState = hasUnsavedChanges ? .dirty : .clean
+                    if hasUnsavedChanges { scheduleAutosave() }
                 }
                 return .unchanged
             }
@@ -1815,6 +1891,7 @@ public final class MarkdownEditorSession {
         referenceProfile: SourceEncodingProfile,
         isConflictReviewSave: Bool
     ) async -> MarkdownEditorSaveOutcome {
+        cancelAutosave()
         let myGeneration = sessionGeneration
         activeSaveID &+= 1
         let mySaveID = activeSaveID
@@ -1990,6 +2067,9 @@ public final class MarkdownEditorSession {
                 // Preserve real user edits typed while the asynchronous save was in flight.
                 hasUnsavedChanges = true
                 saveState = .dirty
+                // The conflict may have blocked scheduling while a reviewed
+                // save was in flight. Its newly committed revision is safe.
+                if pendingAutosave == nil { scheduleAutosave() }
                 draftQueue.markChanged()
                 if pendingRecoverableDraft == nil {
                     enqueueCurrentDraftSave()
@@ -2121,8 +2201,10 @@ public final class MarkdownEditorSession {
         }
 
         localEditSequence += 1
+        hasEditedSinceOpenOrRecovery = true
         let dirty = !SourceTextCodec.utf8BytesEqual(text, active.baseEditorText)
         hasUnsavedChanges = dirty
+        scheduleAutosave()
 
         if !saveState.isSaving {
             if conflict != nil {
@@ -2218,6 +2300,10 @@ public final class MarkdownEditorSession {
         expectedTransitionToken: UInt64,
         expectedGeneration: UInt64
     ) async -> OutgoingDraftFlushResult {
+        await flushAutosave()
+        guard openTransitionToken == expectedTransitionToken, sessionGeneration == expectedGeneration else {
+            return .superseded(flushed: !needsDraftPersistence)
+        }
         draftQueue.cancelDebounce()
 
         while shouldEnqueueOutgoingDraft || draftQueue.hasWork {
@@ -2474,6 +2560,7 @@ public final class MarkdownEditorSession {
     }
 
     private func resumeDeferredDraftWorkAfterRename() {
+        if pendingAutosave == nil, hasUnsavedChanges { scheduleAutosave() }
         guard !isApplyingExternalRename,
               pendingRecoverableDraft == nil,
               !requiresPriorDraftCheckBeforePersist,
@@ -2605,6 +2692,7 @@ public final class MarkdownEditorSession {
     // MARK: - Private State & Validation Helpers
 
     private func advanceGenerationAndResetActiveState(clearStatusMessage: Bool) -> UInt64 {
+        cancelAutosave()
         draftQueue.cancelDebounce()
 
         sessionGeneration += 1

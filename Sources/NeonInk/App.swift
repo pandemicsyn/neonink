@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkCore
+import NeonInkKit
 import NeonInkRendering
 import Sparkle
 import SwiftUI
@@ -207,6 +208,7 @@ struct NeonInkApp: App {
             persistence = PersistenceStore()
         }
         let createdStore = AppStore(persistence: persistence, autoLaunchRestore: true)
+        createdStore.sourceEditor.session.startAutosaving()
 
         // Optional fixture launch helper: --add-library <path> (repeatable)
         var i = 0

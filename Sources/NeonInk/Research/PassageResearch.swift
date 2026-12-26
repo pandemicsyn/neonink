@@ -7,7 +7,7 @@ import Observation
 @Observable
 final class PassageResearch {
     let documentID: DocumentID
-    let revision: String
+    private(set) var revision: String
     var markdown: String
     let target: NSRange?
     var selection: NSRange
@@ -26,7 +26,7 @@ final class PassageResearch {
 
         var text: String {
             switch self {
-            case .added: "Link added after your selection. Press ⌘Z in the draft to undo."
+            case .added: "Link added after your selection. Press ⌘Z in your note to undo."
             case .alreadyLinked: "This passage already links to this source."
             case .copied: "Citation copied"
             case .copyFailed: "Couldn’t copy the citation. Try again."
@@ -78,6 +78,16 @@ final class PassageResearch {
     }
 
     var pending: Pending?
+
+    /// Reuse the search after a citation was saved. Never rebase the target
+    /// onto different text, an external edit, or a rendered selection.
+    func didSave(_ completion: MarkdownEditorSaveCompletion) {
+        guard generation == nil, completion.documentID == documentID,
+              !completion.hasRemainingUnsavedChanges,
+              SourceTextCodec.utf8BytesEqual(markdown, completion.savedText) else { return }
+        revision = completion.writeResult.revision
+    }
+
     func cancelCitation() {
         guard pending != nil else { return }
         pending = nil
@@ -87,9 +97,9 @@ final class PassageResearch {
     private(set) var searching = false
     @ObservationIgnored private var request: Task<Void, Never>?
 
-    init(document: LoadedDocument, visible: String, selection: NSRange, generation: UInt64?, viewport: NSRect?) {
+    init(document: LoadedDocument, visible: String, selection: NSRange, generation: UInt64?, viewport: NSRect?, editorRevision: String? = nil) {
         documentID = document.id
-        revision = document.contentRevision
+        revision = editorRevision ?? document.contentRevision
         let markdown = generation == nil ? visible : EditorSourceNormalizer.normalizeToLF(document.sourceText)
         self.markdown = markdown
         self.selection = selection
@@ -150,7 +160,7 @@ extension AppStore {
             if let target = next.target, CitationPlacement.allows(target, in: next.markdown) {
                 next.message = "Choose Cite to add a link after the new selection."
             } else {
-                next.message = "We can’t add a link there. Select plain text in your draft and choose Use Selection."
+                next.message = "We can’t add a link there. Select plain text in your note and choose Use Selection."
             }
         }
         passageResearch?.cancel()
@@ -167,9 +177,10 @@ extension AppStore {
         guard canResearchSelection, let document = loadedDocument else { return }
         if sourceEditor.isEditing {
             let selection = sourceEditor.selection.nsRange
-            guard sourceEditor.session.documentID == document.id, Range(selection, in: sourceEditor.text) != nil else { return }
+            guard sourceEditor.session.documentID == document.id, let revision = sourceEditor.session.baseRevision,
+                  Range(selection, in: sourceEditor.text) != nil else { return }
             useSelection(PassageResearch(document: document, visible: sourceEditor.text, selection: selection,
-                                         generation: nil, viewport: sourceEditor.readingPosition.view?.visibleRect))
+                                         generation: nil, viewport: sourceEditor.readingPosition.view?.visibleRect, editorRevision: revision))
             return
         }
         let previous = passageResearch
@@ -191,14 +202,24 @@ extension AppStore {
         }
     }
 
+    /// The rendered document can lag behind an editor autosave. Use the
+    /// revision belonging to the surface where the passage was selected.
+    /// Insertion still independently verifies the file on disk.
+    private func matchesPassage(_ research: PassageResearch) -> Bool {
+        guard noteDrafts.active == nil, currentDocumentID == research.documentID,
+              loadedDocument?.id == research.documentID else { return false }
+        if research.generation != nil { return loadedDocument?.contentRevision == research.revision }
+        return sourceEditor.isEditing && sourceEditor.session.documentID == research.documentID
+            && !sourceEditor.session.hasActiveConflict && sourceEditor.session.baseRevision == research.revision
+    }
+
     func closeResearch(restore: Bool = true) {
         guard let research = passageResearch else { return }
         research.cancel()
         passageResearch = nil
         guard restore else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self, passageResearch == nil, currentDocumentID == research.documentID,
-                  loadedDocument?.contentRevision == research.revision else { return }
+            guard let self, passageResearch == nil, matchesPassage(research) else { return }
             let view: NSTextView?
             if let generation = research.generation {
                 guard !sourceEditor.isEditing, passageSelection.documentGeneration == generation else { return }
@@ -225,8 +246,7 @@ extension AppStore {
         research.resultIndex = index ?? research.results?.firstIndex(of: source)
         research.citationResult = nil
         research.message = nil
-        guard noteDrafts.active == nil, currentDocumentID == research.documentID, loadedDocument?.contentRevision == research.revision,
-              research.documentID.format == .markdown else {
+        guard matchesPassage(research), research.documentID.format == .markdown else {
             research.citationResult = .failed("The note changed. Select the passage again and choose Use Selection.")
             return
         }
@@ -259,7 +279,7 @@ extension AppStore {
         if !sourceEditor.isEditing {
             sourceEditor.selectMode(.source)
             Task {
-                await sourceEditor.waitForResearchEditor()
+                await sourceEditor.waitForEditorOpen()
                 guard passageResearch === research, research.pending != nil, !sourceEditor.isEditing else { return }
                 research.pending = nil
                 research.citationResult = .failed("Open Source, select the passage and choose Use Selection.")
@@ -288,8 +308,7 @@ extension AppStore {
             return
         }
         research.pending = nil
-        guard noteDrafts.active == nil, currentDocumentID == id, loadedDocument?.contentRevision == research.revision,
-              diskRevision == research.revision, sourceEditor.canInsertCitation,
+        guard matchesPassage(research), diskRevision == research.revision, sourceEditor.canInsertCitation,
               sourceEditor.session.documentID == id, sourceEditor.session.baseRevision == research.revision,
               sourceEditor.text.utf8.elementsEqual(research.markdown.utf8),
               let view = sourceEditor.readingPosition.view, view.window != nil, !view.isHiddenOrHasHiddenAncestor,
@@ -303,7 +322,7 @@ extension AppStore {
               research.generation != nil || view.selectedRange() == research.selection,
               let undo = view.undoManager, undo.isUndoRegistrationEnabled, !undo.isUndoing, !undo.isRedoing,
               view.applyUndoableEdit(edit) else {
-            research.citationResult = .failed("Check your draft, select the passage and choose Use Selection.")
+            research.citationResult = .failed("Check your note, select the passage and choose Use Selection.")
             return
         }
         research.markdown = view.string

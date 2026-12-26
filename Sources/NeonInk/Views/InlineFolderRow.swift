@@ -21,25 +21,29 @@ extension AppStore {
 struct FolderParentPicker: ViewModifier {
     @Bindable var store: AppStore
     @State private var selected: UUID?
-    @State private var confirmed: UUID?
+    @State private var confirmed: (LibraryCreation, UUID)?
 
     func body(content: Content) -> some View {
-        content.sheet(isPresented: $store.choosingFolderParent, onDismiss: {
-            if let confirmed { store.beginCreation(.folder, at: .library(confirmed)) }
+        content.sheet(isPresented: Binding(
+            get: { store.choosingLibraryFor != nil },
+            set: { if !$0 { store.choosingLibraryFor = nil } }
+        ), onDismiss: {
+            if let (kind, library) = confirmed { store.beginCreation(kind, at: .library(library)) }
             confirmed = nil
             selected = nil
         }) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Choose a Library for New Folder").font(.headline)
+                Text(store.choosingLibraryFor == .note ? "Choose a Library for Your Note" : "Choose a Library for Your Folder").font(.headline)
                 List(store.creationLibraries, selection: $selected) { library in
                     Label(store.libraryLabel(for: library.id), systemImage: "folder")
                 }.frame(width: 320, height: 180)
                 HStack {
                     Spacer()
-                    Button("Cancel") { store.choosingFolderParent = false }.keyboardShortcut(.cancelAction)
-                    Button("Continue") {
-                        confirmed = selected
-                        store.choosingFolderParent = false
+                    Button("Cancel") { store.choosingLibraryFor = nil }.keyboardShortcut(.cancelAction)
+                    Button(store.choosingLibraryFor == .note ? "Create Note" : "Continue") {
+                        guard let selected, let kind = store.choosingLibraryFor else { return }
+                        confirmed = (kind, selected)
+                        store.choosingLibraryFor = nil
                     }
                     .disabled(!store.creationLibraries.contains { $0.id == selected })
                     .keyboardShortcut(.defaultAction)

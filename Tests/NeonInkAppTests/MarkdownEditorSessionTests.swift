@@ -491,6 +491,187 @@ final class MarkdownEditorSessionTests: XCTestCase {
 
     // MARK: - 7. Real User Changes During Asynchronous Saving
 
+    func testAutosaveDrainsTypingDuringWriteAndPreservesEncodingOnClose() async throws {
+        let workspace = try makeScratchWorkspace()
+        let original = Data(SourceTextCodec.utf8BOM) + Data("First\r\n".utf8)
+        let url = try writeBytes(original, to: "Field.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "Field.md", in: workspace)
+        let entered = OSAllocatedUnfairLock(initialState: 0)
+        let resume = DispatchSemaphore(value: 0)
+        defer { resume.signal() }
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
+                let first = entered.withLock { count in count += 1; return count == 1 }
+                if first { _ = resume.wait(timeout: .now() + 10) }
+                return try HumanMarkdownSaveService.save(
+                    library: library, path: path, expectedRevision: expectedRevision, data: data,
+                    stateURL: stateURL, reauthorize: reauthorize
+                )
+            }
+        )
+        session.startAutosaving(after: .milliseconds(20))
+        await session.open(document: loaded, in: workspace.library)
+        session.text = "First\nSecond\n"
+        for _ in 0..<500 where entered.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(entered.withLock { $0 }, 1)
+        XCTAssertEqual(session.saveState, .saving)
+        session.updateText("First\nSecond\nThird\n")
+        resume.signal()
+        let closed = await session.close()
+        XCTAssertTrue(closed)
+        XCTAssertEqual(entered.withLock { $0 }, 2)
+        XCTAssertEqual(try Data(contentsOf: url), Data(SourceTextCodec.utf8BOM) + Data("First\r\nSecond\r\nThird\r\n".utf8))
+        let recovery = await workspace.draftStore.loadDraft(for: loaded.id)
+        XCTAssertNil(recovery)
+    }
+
+    func testAutosaveChecksTheRevisionAndLeavesConflictingEditsRecoverable() async throws {
+        let workspace = try makeScratchWorkspace()
+        let url = try writeUTF8("Original", to: "Field.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "Field.md", in: workspace)
+        let session = MarkdownEditorSession(stateURL: workspace.stateURL, draftStore: workspace.draftStore)
+        session.startAutosaving(after: .seconds(60))
+        await session.open(document: loaded, in: workspace.library)
+        session.updateText("My changes")
+        try Data("Another app".utf8).write(to: url, options: .atomic)
+        await session.flushAutosave()
+        XCTAssertTrue(session.hasActiveConflict)
+        XCTAssertEqual(session.text, "My changes")
+        session.updateText("Review in progress")
+        await session.flushAutosave()
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "Another app")
+        let flushed = await session.prepareForQuit()
+        XCTAssertTrue(flushed)
+        let draft = await workspace.draftStore.loadDraft(for: loaded.id)
+        XCTAssertEqual(draft?.editedText, "Review in progress")
+        try Data("Original".utf8).write(to: url, options: .atomic)
+        _ = await session.refreshFromDisk()
+        XCTAssertFalse(session.hasActiveConflict)
+        await session.flushAutosave()
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "Review in progress")
+    }
+
+    func testAutosaveRestartsAfterTheOriginalFileBecomesAvailableAgain() async throws {
+        let workspace = try makeScratchWorkspace()
+        let url = try writeUTF8("Original", to: "Offline.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "Offline.md", in: workspace)
+        let session = MarkdownEditorSession(stateURL: workspace.stateURL, draftStore: workspace.draftStore)
+        session.startAutosaving(after: .seconds(30))
+        await session.open(document: loaded, in: workspace.library)
+        session.updateText("Edited offline")
+        try FileManager.default.removeItem(at: url)
+        await session.flushAutosave()
+        XCTAssertTrue(session.hasUnsavedChanges)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        try Data("Original".utf8).write(to: url)
+        _ = await session.refreshFromDisk()
+        await session.flushAutosave()
+        XCTAssertFalse(session.hasUnsavedChanges)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "Edited offline")
+    }
+
+    func testRecoveryDoesNotAuthorizeAutosaveWhenTheOriginalRevisionReturns() async throws {
+        for missing in [false, true] {
+            let workspace = try makeScratchWorkspace()
+            let url = try writeUTF8("Other revision", to: "Field.md", in: workspace)
+            let document = try loadDocument(relativePath: "Field.md", in: workspace)
+            let version = await workspace.draftStore.nextVersion(for: document.id)
+            _ = try await workspace.draftStore.save(EditorDraft(
+                documentID: document.id, baseRawData: Data("Original".utf8), editedText: "Private", version: version
+            ))
+            let session = MarkdownEditorSession(stateURL: workspace.stateURL, draftStore: workspace.draftStore)
+            session.startAutosaving(after: .seconds(30))
+            await session.open(document: document, in: workspace.library)
+            if missing { try FileManager.default.removeItem(at: url) }
+            let recovery = await session.recoverDraft()
+            XCTAssertEqual(recovery, .recovered(hasConflict: !missing))
+            XCTAssertEqual(session.text, "Private")
+            try Data("Original".utf8).write(to: url)
+            _ = await session.refreshFromDisk()
+            XCTAssertFalse(session.hasActiveConflict)
+            XCTAssertFalse(session.hasPendingAutosave)
+            await session.flushAutosave()
+            XCTAssertTrue(session.hasUnsavedChanges)
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "Original")
+            if missing {
+                session.updateText("Approved by editing")
+                await session.flushAutosave()
+            } else {
+                _ = await session.save()
+            }
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), missing ? "Approved by editing" : "Private")
+            await session.close()
+        }
+    }
+
+    func testTypingDuringReviewedConflictSaveContinuesAutosaving() async throws {
+        let workspace = try makeScratchWorkspace()
+        let url = try writeUTF8("Original", to: "Field.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "Field.md", in: workspace)
+        let entered = OSAllocatedUnfairLock(initialState: false)
+        let resume = DispatchSemaphore(value: 0)
+        defer { resume.signal() }
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
+                if data == Data("Reviewed".utf8) {
+                    entered.withLock { $0 = true }
+                    _ = resume.wait(timeout: .now() + 10)
+                }
+                return try HumanMarkdownSaveService.save(
+                    library: library, path: path, expectedRevision: expectedRevision, data: data,
+                    stateURL: stateURL, reauthorize: reauthorize
+                )
+            }
+        )
+        session.startAutosaving(after: .seconds(30))
+        await session.open(document: loaded, in: workspace.library)
+        session.updateText("Mine")
+        try Data("Theirs".utf8).write(to: url, options: .atomic)
+        await session.flushAutosave()
+        XCTAssertTrue(session.hasActiveConflict)
+        session.updateText("Reviewed")
+        let approved = Task { await session.saveAfterConflictReview() }
+        for _ in 0..<500 where !entered.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(entered.withLock { $0 })
+        session.updateText("Reviewed and amended")
+        resume.signal()
+        guard case .saved = await approved.value else { return XCTFail("The reviewed version was not saved") }
+        await session.flushAutosave()
+        XCTAssertFalse(session.hasActiveConflict)
+        XCTAssertFalse(session.hasUnsavedChanges)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "Reviewed and amended")
+    }
+
+    func testAutosaveSkipsUnchangedOrRecoveredFilesAndFlushesBeforeRead() async throws {
+        let workspace = try makeScratchWorkspace()
+        let url = try writeUTF8("Original", to: "Field.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "Field.md", in: workspace)
+        let session = MarkdownEditorSession(stateURL: workspace.stateURL, draftStore: workspace.draftStore)
+        session.startAutosaving(after: .seconds(60))
+        await session.open(document: loaded, in: workspace.library)
+        let originalIdentity = LibraryFileSystem.fileIdentity(of: url)
+        session.updateText("Temporary")
+        session.updateText("Original")
+        await session.flushAutosave()
+        XCTAssertEqual(LibraryFileSystem.fileIdentity(of: url), originalIdentity)
+        session.updateText("Visible in Read")
+        let request = await session.returnToReader()
+        XCTAssertEqual(request?.hasUnsavedChanges, false)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "Visible in Read")
+        await session.close()
+        let current = try loadDocument(relativePath: "Field.md", in: workspace)
+        let version = await workspace.draftStore.nextVersion(for: current.id)
+        _ = try await workspace.draftStore.save(EditorDraft(documentID: current.id, baseRawData: Data("Visible in Read".utf8), editedText: "Private", version: version))
+        await session.open(document: current, in: workspace.library)
+        XCTAssertTrue(session.hasRecoverableDraft)
+        await session.flushAutosave()
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "Visible in Read")
+    }
+
     func testUserEditsDuringAsyncSaveArePreservedAndRebasedOntoSavedRevision() async throws {
         let workspace = try makeScratchWorkspace()
         let fileURL = try writeUTF8("# Notes\n\nStart.\n", to: "notes.md", in: workspace)

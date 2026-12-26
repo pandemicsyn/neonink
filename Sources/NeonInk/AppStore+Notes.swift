@@ -28,20 +28,27 @@ extension AppStore {
     }
 
     var needsWorkspaceDraftFlush: Bool {
-        sourceEditor.needsDraftFlush || noteDrafts.needsFlush
+        newNotePermit != nil || newNoteTitle?.proposedName != nil || sourceEditor.session.pendingFileMove != nil || sourceEditor.needsDraftFlush
+            || noteDrafts.needsFlush || standaloneWindows?.hasPendingAutosaves == true
     }
 
     var workspaceDraftFlushIsCurrent: Bool {
-        !noteDrafts.needsFlush && !sourceEditor.session.needsFlushBeforeQuit
+        !noteDrafts.needsFlush && !sourceEditor.session.needsFlushBeforeQuit && standaloneWindows?.hasPendingAutosaves != true
     }
 
     func flushWorkspaceDrafts() async -> Bool {
+        await newNoteTask?.value
+        await finishNewNoteTitle(closing: true)
+        let windowsOK = await standaloneWindows?.flushAutosaves() ?? true
         let editorOK = await sourceEditor.flushPendingDraft()
         let notesOK = await noteDrafts.flushBeforeClosing()
-        return editorOK && notesOK && workspaceDraftFlushIsCurrent
+        return editorOK && notesOK && windowsOK && workspaceDraftFlushIsCurrent
     }
 
     func validateNoteLocations() {
+        if let permit = newNotePermit, !creationLibraries.contains(where: NoteLocation(permit.library).matches) {
+            permit.revoke()
+        }
         collectDraft?.validate(creationLibraries)
         noteDrafts.validate(libraries, offline: offlineLibraryIDs)
         if let draft = noteDrafts.active, draft.disconnected, !draft.saving,
@@ -50,41 +57,8 @@ extension AppStore {
         }
     }
 
-    func beginNote(at destination: SidebarSelection?) {
-        let scope = destination ?? documentScope
-        var location: NoteLocation?
-        if let id = scope.libraryID {
-            location = library(for: id).map { NoteLocation($0, scope.folderPath ?? "") }
-        } else if let id = currentDocumentID {
-            location = creationLibraries.first { $0.id == id.libraryID }.map { NoteLocation($0, id.directoryPath) }
-        } else if creationLibraries.count == 1, let only = creationLibraries.first {
-            location = NoteLocation(only)
-        }
-        let draft = NoteDraft(NoteBuffer(id: UUID(), location: location))
-        draft.owner = noteDrafts
-        noteDrafts.items.insert(draft, at: 0)
-        showNote(draft, inferParent: scope.libraryID == nil && currentDocumentID != nil)
-        if scope.libraryID == nil, location == nil {
-            suggestSoleRoot(for: draft, needsConfirmation: currentDocumentID != nil)
-        }
-    }
-
-    private func suggestSoleRoot(for draft: NoteDraft, needsConfirmation: Bool) {
-        let choices = creationLibraries.map { NoteLocation($0) }
-        let token = draft.probeID
-        draft.probe = Task {
-            let roots = await Task.detached {
-                choices.filter { (try? LibraryCreation.existingNames(in: "", library: $0.library, probeOnly: true)) != nil }
-            }.value
-            guard token == draft.probeID else { return }
-            draft.probe = nil
-            guard roots.count == 1, noteDrafts.active === draft, !draft.editingPath else { return }
-            locate(draft, at: roots.first)
-            draft.buffer.requiresChoice = needsConfirmation
-        }
-    }
-
-    func showNote(_ draft: NoteDraft, inferParent: Bool = false) {
+    /// A private draft from a previous version stays private until explicitly saved.
+    func showNote(_ draft: NoteDraft) {
         cancelPendingOpen()
         if let previous = noteDrafts.active {
             if previous === draft { draft.focus(); return }
@@ -110,7 +84,7 @@ extension AppStore {
         closeFind()
         closeWhatsNew()
         noteDrafts.active = draft
-        if !draft.saving && draft.probe == nil { locate(draft, at: draft.buffer.location, explicit: false, inferParent: inferParent) }
+        if !draft.saving && draft.probe == nil { locate(draft, at: draft.buffer.location, explicit: false) }
     }
 
     func returnFromDraft() {
@@ -146,7 +120,7 @@ extension AppStore {
         return NoteDrafts.canReconnect(location, libraries: libraries, offline: offlineLibraryIDs)
     }
 
-    func locate(_ draft: NoteDraft, at location: NoteLocation?, explicit: Bool = true, inferParent: Bool = false) {
+    func locate(_ draft: NoteDraft, at location: NoteLocation?, explicit: Bool = true) {
         guard !draft.saving else { return }
         let token = UUID()
         draft.probeID = token
@@ -178,11 +152,6 @@ extension AppStore {
             case .success(let found):
                 names = found
             case .failure(let error):
-                if inferParent && !draft.disconnected && noteDrafts.active === draft {
-                    draft.buffer.location = nil
-                    suggestSoleRoot(for: draft, needsConfirmation: true)
-                    return
-                }
                 draft.buffer.requiresChoice = true
                 draft.accessError = NoteDrafts.probeFailureMessage(
                     error: error, location: location, libraries: libraries, offline: offlineLibraryIDs
@@ -208,8 +177,12 @@ extension AppStore {
         await waitForNoteHistory()
         guard let revisionReviewStore, let reviewInboxStore else { throw ItemOperationError.unavailable }
         if library.readingPositions[target.relativePath] != nil || currentDocumentID == target { return true }
-        guard case .missing = await editorDraftStore.loadResult(for: target),
-              await !revisionReviewStore.hasTrackedRecord(for: target),
+        switch await editorDraftStore.loadResult(for: target) {
+        case .missing: break
+        case .invalid(.unreadableFile): throw ItemOperationError.unavailable
+        case .loaded, .invalid: return true
+        }
+        guard await !revisionReviewStore.hasTrackedRecord(for: target),
               await reviewInboxStore.documentState(for: target) == nil,
               try await privateNoteStore.notes(for: target).isEmpty,
               try await sharedCommentStore.threads(for: target).isEmpty else { return true }

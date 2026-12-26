@@ -22,13 +22,15 @@ Choose **File → Browse Tags…**. Use ↑ and ↓ to move through tags and →
 | Review a [search from selected text](features.md#find-sources-for-a-passage) in Read, Live or Source | ⌃⌘R |
 | Send the search to Exa with the search field focused | ⌘Return |
 | Return to the note from Research | Escape |
-| Undo a citation in the draft | ⌘Z |
+| Undo a citation in the note | ⌘Z |
 
 Opening Research sends nothing. Check the search text before pressing **⌘Return**. Searches use Exa credits.
 
 ## Organize files
 
-Press **⌘N** to start writing in Live Preview. Return adds a line. Use the title button to change the proposed filename or folder. **⌘S** creates the file. Escape or **⌘[** returns to the previous document. Resume unfinished notes from **Resume Draft** above the document list. For a new folder, press **⇧⌘N**, type the name in the sidebar and press Return to create it or Escape to cancel.
+Press **⌘N** to create a Markdown file in the selected folder. The title is selected. Type a name and press Return to write in Live Preview, or press Escape to keep the current name. Use **⌥⌘U** to switch between Live and Source. Both save automatically. Press **⌘S** to save immediately. Use **⌘[** to go back. To finish a private note from an earlier version, choose **Resume Draft**.
+
+For a new folder, press **⇧⌘N**, type the name in the sidebar and press Return to create it or Escape to cancel.
 
 The outlined row is the keyboard target. After creating, renaming or moving a selected folder, you can use its file commands immediately. Creating a folder while writing a private draft returns focus to the editor. The filled row marked **Open** identifies the document in the reader. With the reader empty, check the path and press Return from the filter or list to open the highlighted document. After following a link or going Back, focus a row again to use file shortcuts. From an empty document filter, press **↑** or **↓** to move focus into the list. To paste, choose a destination within the same library. Copy and Paste still act on text in the editor.
 

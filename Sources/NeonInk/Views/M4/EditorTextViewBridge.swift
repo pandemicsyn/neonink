@@ -89,10 +89,10 @@ public final class MarkdownSourceTextView: NSTextView {
     private(set) var linkPoint = NSPoint.zero
 
     public nonisolated static let sourceAccessibilityHelp =
-        "Edit Markdown source. Press Command-S to save or Command-Return to return to the rendered paragraph."
+        "Edit Markdown source. Changes save automatically. Command-S saves now. Command-Return returns to the rendered paragraph."
 
     public nonisolated static let livePreviewAccessibilityHelp =
-        "Edit Markdown in Live Preview. Move the insertion point to see formatting. Command-click a link to open it. Option-Command-Return toggles a task or shows image options. Command-S saves."
+        "Edit Markdown in Live Preview. Move the insertion point to see formatting. Command-click a link to open it. Option-Command-Return toggles a task or shows image options. Changes save automatically. Command-S saves now."
 
     func setPresentation(_ document: LivePreviewDocument?, theme: ResolvedThemeSnapshot) {
         let position = MarkdownViewport.capture(in: self)
@@ -989,6 +989,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
 
         var lastHandledCommandID: Int
         var isApplyingProgrammaticUpdate = false
+        private var isPublishingNativeEdit = false
         var isDismantled = false
 
         private var frameObserver: NSObjectProtocol?
@@ -1091,8 +1092,10 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             let isDocumentSwitch = undoController.lastDocumentID != documentID
             let isExplicitUndoReset = undoController.lastUndoResetRevision != undoResetRevision
 
-            // Never clobber an active IME composition unless switching documents or resetting explicitly.
-            if textView.hasMarkedText() && !isDocumentSwitch && !isExplicitUndoReset {
+            // SwiftUI can reenter updateNSView from a text or selection binding
+            // setter with the previous value. Don't undo the keystroke AppKit
+            // is still delivering. Explicit replacements still take priority.
+            if (isPublishingNativeEdit || textView.hasMarkedText()) && !isDocumentSwitch && !isExplicitUndoReset {
                 return
             }
 
@@ -1264,11 +1267,13 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         }
 
         func syncTextAndSelectionToParentIfNeeded() {
-            guard !isApplyingProgrammaticUpdate,
+            guard !isApplyingProgrammaticUpdate, !isPublishingNativeEdit,
                   let textView,
                   !textView.hasMarkedText() else {
                 return
             }
+            isPublishingNativeEdit = true
+            defer { isPublishingNativeEdit = false }
 
             let updatedSelection = EditorSelection(textView.selectedRange())
 
@@ -1303,7 +1308,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
                 let reveal = textView.window?.firstResponder === textView || textView.enclosingScrollView?.isFindBarVisible == true
                 textView.livePreview?.selectionDidChange(focused: reveal)
             }
-            guard !isApplyingProgrammaticUpdate,
+            guard !isApplyingProgrammaticUpdate, !isPublishingNativeEdit,
                   !editorUndoManager.isUndoing,
                   !editorUndoManager.isRedoing,
                   let textView,
@@ -1312,6 +1317,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             }
             let updatedSelection = EditorSelection(textView.selectedRange())
             if parent.selection != updatedSelection {
+                isPublishingNativeEdit = true
+                defer { isPublishingNativeEdit = false }
                 parent.selection = updatedSelection
             }
         }

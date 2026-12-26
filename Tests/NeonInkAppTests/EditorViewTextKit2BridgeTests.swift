@@ -87,7 +87,7 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         textView.setPresentation(liveDoc, theme: lightTheme)
         XCTAssertEqual(
             textView.accessibilityHelp(),
-            "Edit Markdown in Live Preview. Move the insertion point to see formatting. Command-click a link to open it. Option-Command-Return toggles a task or shows image options. Command-S saves."
+            "Edit Markdown in Live Preview. Move the insertion point to see formatting. Command-click a link to open it. Option-Command-Return toggles a task or shows image options. Changes save automatically. Command-S saves now."
         )
         XCTAssertFalse((textView.accessibilityHelp() ?? "").contains("caret"))
 
@@ -500,6 +500,43 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
     }
 
     // MARK: - Canonical-Equivalent Byte Fidelity & UTF-16 Boundary Safety
+
+    func testSwiftUIEchoDuringNativeTypingCannotRestoreAnOlderBufferOrCaret() {
+        var text = ""
+        var selection = EditorSelection(location: 0, length: 0)
+        weak var updating: EditorTextViewBridge.Coordinator?
+        // SwiftUI may call updateNSView synchronously from a binding setter
+        // while the note title field and editor share the same focus scope.
+        func echoPreviousState() {
+            updating?.syncExternalStateIfNeeded(incomingText: text, incomingSelection: selection,
+                                                documentID: "typing", undoResetRevision: 0)
+        }
+        let bridge = EditorTextViewBridge(
+            text: Binding(get: { text }, set: { echoPreviousState(); text = $0 }),
+            selection: Binding(get: { selection }, set: { echoPreviousState(); selection = $0 }),
+            documentID: "typing", undoResetRevision: 0, isEditable: true, themeSnapshot: lightTheme
+        )
+        let coordinator = bridge.makeCoordinator()
+        let scroll = NSScrollView()
+        let view = coordinator.undoController.attach(coordinator: coordinator, to: scroll, accessibilityLabel: "Editor",
+                                                     isEditable: true, themeSnapshot: lightTheme)
+        coordinator.textView = view
+        coordinator.syncInitialContent(text: text, selection: selection, documentID: "typing",
+                                       undoResetRevision: 0, themeSnapshot: lightTheme)
+        updating = coordinator
+        let phrase = "1234567890"
+        for key in phrase {
+            view.insertText(String(key), replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        XCTAssertEqual(view.string, phrase)
+        XCTAssertEqual(text, phrase)
+        XCTAssertEqual(view.selectedRange(), NSRange(location: 10, length: 0))
+        XCTAssertEqual(selection.nsRange, view.selectedRange())
+        // The next real external edit must still come through.
+        coordinator.syncExternalStateIfNeeded(incomingText: "Next", incomingSelection: .init(location: 4, length: 0),
+                                              documentID: "typing", undoResetRevision: 0)
+        XCTAssertEqual(view.string, "Next")
+    }
 
     func testLiveBridgePreservesCanonicalEquivalentByteChangesAcrossBindingSyncAndUndoRedo() {
         let nfc = "caf\u{00E9}"

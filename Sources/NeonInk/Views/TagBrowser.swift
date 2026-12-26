@@ -361,7 +361,7 @@ struct TagBrowser: View {
         }
     }
 
-    static let emptyLibraryDescription = "Type #travel in a note and save it. Your tag will appear here."
+    static let emptyLibraryDescription = "Type #travel in a note. Your tag will appear here."
     static let nestedCountExplanation = "The count for #travel includes notes tagged #travel/iceland."
 
     static func countFooterNote(failed: Bool, loaded: Bool, hasTags: Bool) -> String? {

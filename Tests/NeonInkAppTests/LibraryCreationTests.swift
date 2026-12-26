@@ -155,7 +155,7 @@ final class LibraryCreationTests: XCTestCase {
         let second = base.appendingPathComponent("Studio")
         try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
         store.libraries = [library, LibraryRecord(displayName: "Studio", rootPath: second.path, rootIdentity: LibraryRootIdentity.capture(at: second))]
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         let draft = try XCTUnwrap(store.noteDrafts.active)
         draft.buffer.text = "# Log\nKeep this"
         await store.saveNote(draft)
@@ -202,12 +202,12 @@ final class LibraryCreationTests: XCTestCase {
         let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         store.libraries = [library]
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         let first = try XCTUnwrap(store.noteDrafts.active)
         first.buffer.text = "Forecast"
         await first.probe?.value
         let parent = try XCTUnwrap(first.buffer.parent)
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         store.offlineLibraryIDs.insert(library.id)
         store.offlineLibraryIDs.remove(library.id)
         XCTAssertTrue(first.disconnected)
@@ -226,17 +226,17 @@ final class LibraryCreationTests: XCTestCase {
         let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         store.libraries = [library]
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         store.goBack()
         XCTAssertTrue(store.noteDrafts.items.isEmpty)
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         let first = try XCTUnwrap(store.noteDrafts.active)
         let markdown = "---\ntags: demo\n---\n# Lens tests\nTomorrow at 4pm p2 #Inbox"
         first.buffer.text = markdown
         first.buffer.selection = EditorSelection(location: 9)
         await first.probe?.value
         XCTAssertEqual(first.filename, "Lens tests.md")
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         store.noteDrafts.active?.buffer.text = "Second"
         store.goBack()
         XCTAssertTrue(first === store.noteDrafts.active)
@@ -263,7 +263,7 @@ final class LibraryCreationTests: XCTestCase {
         let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         store.libraries = [library]
-        store.beginCreation(.note, at: .folder(libraryID: library.id, relativePath: "Trips"))
+        store.resumeTestDraft(at: .folder(libraryID: library.id, relativePath: "Trips"))
         let note = try XCTUnwrap(store.noteDrafts.active)
         note.buffer.text = "Journey"
         await note.probe?.value
@@ -309,7 +309,7 @@ final class LibraryCreationTests: XCTestCase {
         defer { store.shutdownMonitoring() }
         store.libraries = [library]
         for text in ["First", "Second"] {
-            store.beginCreation(.note)
+            store.resumeTestDraft()
             store.noteDrafts.active?.buffer.text = text
             store.noteDrafts.park()
         }
@@ -398,11 +398,11 @@ final class LibraryCreationTests: XCTestCase {
         let studio = LibraryRecord(displayName: "Studio", rootPath: other.path, rootIdentity: LibraryRootIdentity.capture(at: other))
         store.libraries = [library, studio]
         store.selectSidebar(.library(library.id))
-        store.beginCreation(.note, at: .library(studio.id))
+        store.resumeTestDraft(at: .library(studio.id))
         store.selectSearch()
         XCTAssertEqual(store.searchScope, .library(studio.id))
         store.selectSidebar(.library(library.id))
-        store.beginCreation(.note, at: .library(studio.id))
+        store.resumeTestDraft(at: .library(studio.id))
         store.listFilterQuery = "camera"
         store.searchFilteredText()
         XCTAssertEqual(store.searchScope, .library(studio.id))
@@ -415,7 +415,7 @@ final class LibraryCreationTests: XCTestCase {
         defer { store.shutdownMonitoring() }
         store.libraries = [library]
         try FileManager.default.createDirectory(at: state.appendingPathExtension("notes"), withIntermediateDirectories: false)
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         store.noteDrafts.active?.buffer.text = "Parked"
         store.noteDrafts.park()
         let quit = ReaderWorkspaceQuitCoordinator()
@@ -435,7 +435,7 @@ final class LibraryCreationTests: XCTestCase {
         defer { store.shutdownMonitoring() }
         store.libraries = [library]
         store.listFilterQuery = "foo"
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         let note = try XCTUnwrap(store.noteDrafts.active)
         note.buffer.text = "Old"
         let file = state.appendingPathExtension("notes")
@@ -467,7 +467,7 @@ final class LibraryCreationTests: XCTestCase {
         defer { store.shutdownMonitoring() }
         store.libraries = [first, studio]
         store.currentDocumentID = DocumentID(libraryID: studio.id, relativePath: "Prints/Log.md")
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         let note = try XCTUnwrap(store.noteDrafts.active)
         XCTAssertEqual(note.buffer.location, NoteLocation(studio, "Prints"))
         note.buffer.text = "Location"
@@ -480,27 +480,28 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertNil(note.accessError)
         XCTAssertEqual(note.buffer.location, NoteLocation(studio, "Prints"))
         store.selectedSidebar = .library(first.id)
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         XCTAssertEqual(store.noteDrafts.active?.buffer.location, NoteLocation(first))
-        store.beginCreation(.note, at: .library(studio.id))
+        store.resumeTestDraft(at: .library(studio.id))
         XCTAssertEqual(store.noteDrafts.active?.buffer.location, NoteLocation(studio))
         store.goBack()
         XCTAssertTrue(store.noteDrafts.active === note)
     }
 
-    func testMissingActiveParentNeedsExplicitConfirmationOfSoleRoot() async throws {
+    func testMissingActiveParentRequiresExplicitChoiceWithoutRelocating() async throws {
         let library = try fixture()
         let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         store.libraries = [library]
         store.currentDocumentID = DocumentID(libraryID: library.id, relativePath: "Missing/Log.md")
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         let draft = try XCTUnwrap(store.noteDrafts.active)
         draft.buffer.text = "Notes"
         await store.saveNote(draft)
         XCTAssertTrue(draft.editingPath)
-        XCTAssertEqual(draft.buffer.location, NoteLocation(library))
+        XCTAssertEqual(draft.buffer.location, NoteLocation(library, "Missing"))
         XCTAssertTrue(draft.buffer.requiresChoice)
+        XCTAssertNotNil(draft.accessError)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
     }
 
@@ -510,7 +511,7 @@ final class LibraryCreationTests: XCTestCase {
         let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         store.libraries = [library]
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         let note = try XCTUnwrap(store.noteDrafts.active)
         note.buffer.text = "Notes"
         await store.saveNote(note)
@@ -529,7 +530,7 @@ final class LibraryCreationTests: XCTestCase {
         defer { store.shutdownMonitoring() }
         store.libraries = [library]
         try Data("Existing".utf8).write(to: root.appendingPathComponent("log.md"))
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         let note = try XCTUnwrap(store.noteDrafts.active)
         note.buffer.text = "# Log\n- One\n- Two"
         await note.probe?.value
@@ -560,9 +561,9 @@ final class LibraryCreationTests: XCTestCase {
         try fm.createDirectory(at: parent, withIntermediateDirectories: false)
         store.libraries = [library, LibraryRecord(displayName: "Offline", rootPath: base.appendingPathComponent("Offline").path)]
         store.beginCreation(.folder)
-        XCTAssertTrue(store.choosingFolderParent)
+        XCTAssertEqual(store.choosingLibraryFor, .folder)
         XCTAssertNil(store.creation)
-        store.choosingFolderParent = false
+        store.choosingLibraryFor = nil
         let destination = SidebarSelection.folder(libraryID: library.id, relativePath: "Trips")
         store.beginCreation(.folder, at: destination)
         XCTAssertTrue(store.expandedLibraryIDs.contains(library.id))
@@ -761,7 +762,7 @@ final class LibraryCreationTests: XCTestCase {
         let id = library.id
         try await waitUntil { store.latestSnapshotsByLibrary[id] != nil }
         XCTAssertEqual(store.focusFirstResultIn, id)
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         XCTAssertNil(store.focusFirstResultIn)
         store.goBack()
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
@@ -782,7 +783,7 @@ final class LibraryCreationTests: XCTestCase {
         try await waitUntil { store.folderTreesByLibrary[id]?.first?.children.isEmpty == true }
         store.openFind()
         store.setItemFocus(LibraryTarget(id: DocumentID(libraryID: id, relativePath: "Trips"), folder: true), active: true)
-        store.beginCreation(.note)
+        store.resumeTestDraft()
         XCTAssertNil(store.focusedLibraryItem)
         let draft = try XCTUnwrap(store.noteDrafts.active)
         draft.buffer.text = "# Route"
@@ -808,7 +809,7 @@ final class LibraryCreationTests: XCTestCase {
         let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         store.libraries = [library]
-        store.beginCreation(.note, at: .folder(libraryID: library.id, relativePath: "Trips"))
+        store.resumeTestDraft(at: .folder(libraryID: library.id, relativePath: "Trips"))
         let draft = try XCTUnwrap(store.noteDrafts.active)
         await draft.probe?.value
 
@@ -900,7 +901,7 @@ final class LibraryCreationTests: XCTestCase {
         store.libraries = [library]
 
         // Reading position history.
-        store.beginCreation(.note, at: .library(library.id))
+        store.resumeTestDraft(at: .library(library.id))
         let draft = try XCTUnwrap(store.noteDrafts.active)
         await draft.probe?.value
         draft.buffer.text = "Draft content"
@@ -990,7 +991,7 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertNil(blockedStore.reviewInboxStore)
         XCTAssertNotNil(blockedStore.reviewStoreErrorMessage)
         blockedStore.libraries = [library]
-        blockedStore.beginCreation(.note, at: .library(library.id))
+        blockedStore.resumeTestDraft(at: .library(library.id))
         let blockedDraft = try XCTUnwrap(blockedStore.noteDrafts.active)
         await blockedDraft.probe?.value
         blockedDraft.buffer.text = "# Keep me"
@@ -1156,7 +1157,7 @@ final class LibraryCreationTests: XCTestCase {
         // F06, N17 & N19: read-only parent guidance for folders, probes, and notes.
         let readOnly = root.appendingPathComponent("Locked")
         try fm.createDirectory(at: readOnly, withIntermediateDirectories: false)
-        store.beginCreation(.note, at: .folder(libraryID: live.id, relativePath: "Locked"))
+        store.resumeTestDraft(at: .folder(libraryID: live.id, relativePath: "Locked"))
         let lockedNote = try XCTUnwrap(store.noteDrafts.active)
         await lockedNote.probe?.value
         lockedNote.buffer.text = "# Locked note"
