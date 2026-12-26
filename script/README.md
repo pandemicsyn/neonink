@@ -2,6 +2,18 @@
 
 Run the commands below from the repository root. They also work from other directories when invoked by their full path. Use `script/format.sh` to apply SwiftFormat fixes; it caches the pinned binary across worktrees in `~/Library/Caches/neonink/tools` (`~/.cache/neonink/tools` on Linux, or `NEONINK_TOOL_CACHE_DIR`), falling back to `.build/tools`.
 
+## Run from source
+
+On macOS 27 or later, open Xcode 27 or later once to finish setup. Then run these commands in Terminal.
+
+```sh
+git clone https://github.com/pandemicsyn/neonink.git
+cd neonink
+swift run NeonInk
+```
+
+For a local build, run `"/path/to/Neon Ink.app/Contents/Helpers/neonink" open ./plan.md` directly from the unpacked app. From a checkout, `swift run NeonInkCLI open ./plan.md --heading "Implementation"` looks up Neon Ink through macOS. Open the matching app bundle first.
+
 ## `script/check`
 
 Fast incremental checks with `-warnings-as-errors` during active work.

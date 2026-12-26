@@ -1,6 +1,6 @@
 # Find a source for a passage
 
-In the milestone 8 source build, select a sentence in Read, Live or Source. Choose **Navigate → Research Selection…** or press **⌃⌘R**. Research takes the place of the inspector until you close it.
+Select a sentence in Read, Live or Source. Choose **Navigate → Research Selection…** or press **⌃⌘R**. Research takes the place of the inspector until you close it.
 
 Edit the question before searching. For example, replace a private project name with “What makes the northern lights green?” Only the text in the search field goes to Exa when you choose **Search with Exa** or press **⌘Return** in the search field. Opening Research sends nothing. Check **Research Settings** if search is paused.
 

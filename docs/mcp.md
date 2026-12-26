@@ -107,9 +107,9 @@ The HTTP request limit is 4 MiB. Tool input limits include 2 MiB of UTF-8 conten
 
 ## Tools
 
-**Which version am I using?** [1.0 beta 7](releases.md) adds `list_tags` and `get_metadata`, tag and folder filters in `search`, wiki references in `get_backlinks` and iCloud availability in `list_documents`. It reports server version `0.2.0`. Check `tools/list` for the tools and arguments your installed app supports.
+Ask your agent to run `tools/list` to see which tools and arguments your app supports. Saving changes, replying to comments and requesting review require a `read_write` grant. [Web research](#on-demand-web-research) requires separate permission to spend Exa credits.
 
-Beta 7 offers 15 tools, with 10 for reading and discovery and 5 for writing and review. Only the latter require a `read_write` grant. Starting a thread, resolving or reopening it, reattaching an anchor and approving a revision remain human decisions in Neon Ink.
+Starting a thread, resolving or reopening it, reattaching an anchor and approving a revision remain human decisions in Neon Ink.
 
 All wire names and fields use `snake_case`, and every tool schema rejects unknown fields and wrong types with `invalid_arguments`. `library_id` and `thread_id` are UUID strings, `path` is a forward-slash relative path inside the library (no leading `/`, `~`, `\`, `.`, `..` or control characters), and `revision` and `expected_revision` are lowercase 64-character SHA-256 hex digests of the actual file bytes.
 
@@ -140,11 +140,11 @@ For both tools, `incomplete: true` means some files could not be checked. `trunc
 
 Metadata uses the same 2 MiB input limit as a document read. A title can take up to 1,024 UTF-8 bytes. Results include up to 256 tags and 64 aliases. Check `truncated` for shortened results. HTML files have empty tag and alias lists.
 
-**iCloud Drive.** Agent tools never request a download. In beta 7, `list_documents` and `get_metadata` report `availability` as `local`, `cloud_only` or `downloading`. Only local files have a revision. Trust the size and modification date in a listing only for local files. Otherwise macOS may report details of a placeholder. For files still in iCloud, `get_metadata` omits content details, including tags and aliases. Reading a cloud-only note, checking or replying to its comments, updating it or requesting a review returns `service_unavailable`. Open it in Neon Ink, let it download and retry. If the file is already known to exceed the tool’s size limit, the call returns `payload_too_large` instead. Creating a new file at the same path returns `conflict` without a revision. Tag discovery, search and backlinks skip unavailable sources. Sharing a library never gives an agent permission to overwrite an offloaded file.
+**iCloud Drive.** Agent tools never request a download. `list_documents` and `get_metadata` report `availability` as `local`, `cloud_only` or `downloading`. Only local files have a revision. Trust the size and modification date in a listing only for local files. Otherwise macOS may report details of a placeholder. For files still in iCloud, `get_metadata` omits content details, including tags and aliases. Reading a cloud-only note, checking or replying to its comments, updating it or requesting a review returns `service_unavailable`. Open it in Neon Ink, let it download and retry. If the file is already known to exceed the tool’s size limit, the call returns `payload_too_large` instead. Creating a new file at the same path returns `conflict` without a revision. Tag discovery, search and backlinks skip unavailable sources. Sharing a library never gives an agent permission to overwrite an offloaded file.
 
 ### On-demand web research
 
-The [source build](../README.md#run-from-source) adds `research_web` after beta 7. To let an agent search, grant **Read Only** or **Read & Write**, then open **Settings → Research**. [Set up Exa](features.md#use-exa-for-previews) for that library and turn on **Let agents spend my Exa credits**.
+To let an agent search the web with `research_web`, grant **Read Only** or **Read & Write**, then open **Settings → Research**. [Set up Exa](features.md#use-exa-for-previews) for that library and turn on **Let agents spend my Exa credits**.
 
 Every client with the token shares this permission. Agents can include note text in searches without asking each time. To stop paid searches while keeping library access, turn off the spending switch.
 
