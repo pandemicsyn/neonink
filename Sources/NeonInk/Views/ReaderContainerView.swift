@@ -25,6 +25,10 @@ struct ReaderContainerView: View {
         self.reviewDraftSession = reviewDraftSession
     }
 
+    var outlineHiddenForSource: Bool {
+        store.showSourceView && !store.sourceEditor.isEditing
+    }
+
     private var shouldShowInspectorPanel: Bool {
         guard store.currentDocumentID != nil else { return false }
         return store.showOutline && !store.isDistractionFree
@@ -1207,7 +1211,7 @@ struct ReaderContainerView: View {
         colors: ThemePaletteColors,
         reviewSummary summary: ReaderWorkspaceReviewSummary
     ) -> some View {
-        let headings = store.showSourceView && !store.sourceEditor.isEditing ? [] : (store.loadedDocument?.outline ?? [])
+        let headings = outlineHiddenForSource ? [] : (store.loadedDocument?.outline ?? [])
 
         return VStack(alignment: .leading, spacing: 0) {
             Picker("Inspector", selection: Binding(
@@ -1279,12 +1283,12 @@ struct ReaderContainerView: View {
                     .font(.system(size: 24, weight: .light))
                     .foregroundStyle(colors.mutedText.swiftUIColor)
                     .accessibilityHidden(true)
-                Text(store.showSourceView ? "Outline hidden in source view" : "No headings")
+                Text(outlineHiddenForSource ? "Outline hidden in source view" : "No headings")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .multilineTextAlignment(.center)
                 Text(
-                    store.showSourceView
+                    outlineHiddenForSource
                         ? "Switch back to rendered Markdown to navigate by heading."
                         : "Markdown headings in this document will appear here."
                 )

@@ -84,7 +84,12 @@ public extension AppStore {
         NSWorkspace.shared.open(url)
     }
 
-    internal func startWhatsNewRender(for loaded: LoadedDocument, contentWidth: CGFloat? = nil) {
+    internal func startWhatsNewRender(
+        for loaded: LoadedDocument, contentWidth: CGFloat? = nil,
+        render: @escaping @Sendable (DocumentNode, [OutlineHeading], ResolvedThemeSnapshot, CGFloat) async -> RenderedMarkdownDocument = {
+            await MarkdownDocumentRenderer.render(document: $0, outline: $1, snapshot: $2, contentWidth: $3)
+        }
+    ) {
         whatsNewRenderTask?.cancel()
         guard loaded.canRenderRichMarkdown, let ast = loaded.parsedDocument else {
             whatsNewRenderedDocument = nil
@@ -101,14 +106,10 @@ public extension AppStore {
         let expectedDocID = loaded.id
 
         whatsNewRenderTask = Task { [weak self] in
-            let rendered = await Task.detached(priority: .userInitiated) {
-                await MarkdownDocumentRenderer.render(
-                    document: ast,
-                    outline: outline,
-                    snapshot: snapshot,
-                    contentWidth: width
-                )
-            }.value
+            let work = Task.detached(priority: .userInitiated) {
+                await render(ast, outline, snapshot, width)
+            }
+            let rendered = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard !Task.isCancelled,
                   let self,
                   self.activeWhatsNewRenderToken == token,

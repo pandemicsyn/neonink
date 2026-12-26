@@ -6,6 +6,15 @@ import XCTest
 
 @MainActor
 final class LinkImpactTests: XCTestCase {
+    func testSingleRemainingMarkdownCandidateUsesOpenTitle() {
+        let library = LibraryRecord(displayName: "Field Notes", rootPath: "/Field Notes")
+        let note = DocumentID(libraryID: library.id, relativePath: "Journal/Coast.md")
+        let choice = LinkChoice(source: DocumentID(libraryID: library.id, relativePath: "Index.md"),
+                                revision: nil, href: "Coast.md", candidates: [note], fragment: nil, library: library)
+        XCTAssertNil(choice.singleAttachment)
+        XCTAssertEqual(choice.chooserTitle, "Open “Coast.md”")
+    }
+
     struct Fixture {
         let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         let library: LibraryRecord

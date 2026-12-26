@@ -708,6 +708,10 @@ struct SelectableReaderView: NSViewRepresentable {
         private func cancelPendingScroll() {
             scrollGeneration &+= 1
             restoredAnchor = nil
+            cancelPositionReports()
+        }
+
+        private func cancelPositionReports() {
             scrollReportWorkItem?.cancel()
             scrollReportWorkItem = nil
             programmaticScrollResetWorkItem?.cancel()
@@ -1219,7 +1223,7 @@ struct SelectableReaderView: NSViewRepresentable {
 
         func flushReadingPosition() {
             guard scrollReportWorkItem != nil || programmaticScrollResetWorkItem != nil else { return }
-            isApplyingProgrammaticUpdate = false
+            cancelPositionReports()
             reportVisibleReadingPosition()
         }
 

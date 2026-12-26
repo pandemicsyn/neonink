@@ -6,6 +6,20 @@ import XCTest
 
 @MainActor
 final class AppearanceSettingsViewTests: XCTestCase {
+    func testLiveCollisionOverridesOriginalDuplicateNotice() {
+        let existing = ["Night", "Day"]
+        XCTAssertEqual(ThemeImportNameNotice.notice(name: "Night 2", existing: existing, wasDuplicate: true), .renamed)
+        XCTAssertEqual(ThemeImportNameNotice.notice(name: " day ", existing: existing, wasDuplicate: true), .collision)
+    }
+
+    func testUndoClearsInvalidHexThatWouldMaskTheRestoredColorAndDisableSave() throws {
+        let original = try XCTUnwrap(ThemeCatalog.builtInTheme(id: "paper"))
+        var stack = [original]
+        var invalid: [ThemeColorRole: String] = [.text: "#XYZ"]
+        XCTAssertEqual(ThemeEditorSheet.undo(&stack, invalidEntries: &invalid), original)
+        XCTAssertTrue(invalid.isEmpty)
+    }
+
     func testEveryBuiltInThemeHasADistinctLoadableIcon() throws {
         let matches = try ThemeCatalog.builtInThemes.map { theme in
             let icon = try XCTUnwrap(AppIcon.matching(theme))

@@ -7,6 +7,68 @@ import XCTest
 
 @MainActor
 final class NewNoteTests: XCTestCase {
+    func testEditNameAndConfirmLinkReviewWithBodyAwaitingAutosave() async throws {
+        let link = root.appendingPathComponent("Index.md")
+        let text = "[Open](Journal/Untitled.md)"
+        try await withNewNoteWindow(prepare: { store in
+            try text.write(to: link, atomically: true, encoding: .utf8)
+            let library = try XCTUnwrap(store.libraries.first)
+            store.scanLibrary(id: library.id)
+            let id = DocumentID(libraryID: library.id, relativePath: "Index.md")
+            try await waitFor { store.latestSnapshotsByLibrary[library.id]?.documents[id] != nil }
+        }) { store, window, field, body in
+            field.insertText("First name", replacementRange: field.selectedRange())
+            field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            XCTAssertTrue(body.insertPlainLFText("Written before the scan finished."))
+            try await waitFor { window.attachedSheet != nil }
+            let host = try XCTUnwrap(window.attachedSheet?.contentView as? NSHostingView<LinkImpactSheet>)
+            let sheet = host.rootView
+            let model = sheet.model
+            defer {
+                if let panel = window.attachedSheet { window.endSheet(panel, returnCode: .cancel) }
+            }
+            XCTAssertNotNil(store.sourceEditor.session.pendingFileMove)
+            model.impact = nil
+            model.stem = "Second name"
+            model.review()
+            await model.task?.value
+            let impact = try XCTUnwrap(model.impact, model.error ?? "")
+            model.repairs = [try XCTUnwrap(impact.rows.first).id]
+            model.confirm { XCTFail("Repairs must still wait for unsaved edits") }
+            await model.task?.value
+            XCTAssertNotNil(model.error)
+            model.repairs.removeAll()
+            model.confirm { sheet.finish(true) }
+            await model.task?.value
+            XCTAssertNil(model.error)
+            let renamed = folder.appendingPathComponent("Second name.md")
+            try await waitFor { (try? String(contentsOf: renamed, encoding: .utf8)) == "Written before the scan finished." }
+            XCTAssertEqual(try String(contentsOf: link, encoding: .utf8), text)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["Second name.md"])
+        }
+    }
+
+    func testRecentLocationsOmitOfflineLibraryAndDisappearWhileFiltering() async throws {
+        let (store, library) = try await fixture()
+        defer { store.shutdownMonitoring() }
+        let recent = [NoteLocation(library, "Journal")]
+        XCTAssertEqual(NoteFolderQuery(store: store, query: "").recentLocations(recent), recent)
+        XCTAssertTrue(NoteFolderQuery(store: store, query: "Jour").recentLocations(recent).isEmpty)
+        store.offlineLibraryIDs = [library.id]
+        XCTAssertTrue(NoteFolderQuery(store: store, query: "").recentLocations(recent).isEmpty)
+    }
+
+    func testEmptyOutlineWhileEditingFromSource() async throws {
+        let (store, _) = try await fixture()
+        defer { store.shutdownMonitoring() }
+        _ = try await openNewNote(store)
+        _ = store.setShowSourceView(true)
+        XCTAssertTrue(store.showSourceView)
+        XCTAssertTrue(store.sourceEditor.isEditing)
+        let reader = ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession())
+        XCTAssertFalse(reader.outlineHiddenForSource)
+    }
+
     private let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
     private var root: URL { base.appendingPathComponent("Northlight") }
     private var folder: URL { root.appendingPathComponent("Journal") }

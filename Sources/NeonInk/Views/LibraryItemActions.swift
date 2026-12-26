@@ -630,10 +630,10 @@ extension AppStore {
                 throw ItemOperationError.changed
             }
         }
-        let model = MoveReview(store: self, library: library, source: id, directory: directory, rename: rename)
+        let model = MoveReview(store: self, library: library, source: id, directory: directory, rename: rename, naming: initialTitle?.id)
         if let title = initialTitle {
             model.stem = title.name
-            model.review(naming: title.id)
+            model.review()
             await model.task?.value
         }
         return try await model.reviewAndCommit {

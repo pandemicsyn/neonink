@@ -210,6 +210,11 @@ struct NoteFolderQuery: Equatable, Sendable {
         }
     }
 
+    func recentLocations(_ recent: [NoteLocation]) -> [NoteLocation] {
+        guard query.isEmpty else { return [] }
+        return recent.filter { location in sources.contains { location.matches($0.root.library) } }
+    }
+
     func results() -> [NoteLocation] {
         sources.flatMap { source in
             ([""] + source.paths.sorted()).compactMap { path -> NoteLocation? in
@@ -230,6 +235,7 @@ private struct NotePathPicker: View {
 
     var body: some View {
         let request = NoteFolderQuery(store: store, query: query)
+        let recent = request.recentLocations(store.noteDrafts.recent)
         let folderName = store.noteFolderName(draft.buffer.location)
         VStack(alignment: .leading, spacing: 9) {
             Text("File name").font(.headline)
@@ -265,9 +271,9 @@ private struct NotePathPicker: View {
             TextField("Filter libraries and folders", text: $query)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    if !store.noteDrafts.recent.isEmpty && query.isEmpty {
+                    if !recent.isEmpty {
                         Text("Recent").font(.caption).foregroundStyle(.secondary)
-                        ForEach(store.noteDrafts.recent.filter { store.creationLibraries.contains(where: $0.matches) }, id: \.self) { row($0) }
+                        ForEach(recent, id: \.self) { row($0) }
                         Divider()
                     }
                     ForEach(folders, id: \.self) { row($0) }

@@ -6,6 +6,49 @@ import XCTest
 
 @MainActor
 final class AppStoreMCPReviewTests: XCTestCase {
+    func testSupersededRescanCannotClearReplacementTracking() async throws {
+        try await checkRescanReplacement { store, _ in store.stopMCPReviewQueueMonitoring() }
+    }
+
+    func testSnapshotReplacementCancelsSupersededRescan() async throws {
+        try await checkRescanReplacement { store, id in
+            // Publishing a snapshot permits a new drain without stopping monitoring.
+            store.mcpRescanScheduledLibraryIDs.remove(id)
+        }
+    }
+
+    private func checkRescanReplacement(_ allowReplacement: (AppStore, UUID) -> Void) async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AppStore(persistence: PersistenceStore(fileURL: root.appendingPathComponent("state.json")), autoLaunchRestore: false)
+        let libraryID = UUID()
+        let (started, signal) = AsyncStream.makeStream(of: Void.self)
+        var resume: CheckedContinuation<Void, Never>?
+        store.scheduleMCPRescan(for: libraryID) { _ in
+            await withCheckedContinuation { continuation in
+                resume = continuation
+                signal.finish()
+            }
+        }
+        let old = try XCTUnwrap(store.mcpRescanTasks[libraryID]?.task)
+        for await _ in started {}
+        allowReplacement(store, libraryID)
+        store.scheduleMCPRescan(for: libraryID) { _ in
+            try? await Task.sleep(for: .seconds(30))
+        }
+        let replacement = try XCTUnwrap(store.mcpRescanTasks[libraryID]?.task)
+        defer { replacement.cancel() }
+        XCTAssertTrue(old.isCancelled)
+        resume?.resume()
+        await old.value
+        store.scheduleMCPRescan(for: libraryID) { _ in XCTFail("Duplicate rescan") }
+        XCTAssertTrue(store.mcpRescanScheduledLibraryIDs.contains(libraryID))
+        XCTAssertEqual(store.mcpRescanTasks[libraryID]?.task, replacement)
+        store.stopMCPReviewQueueMonitoring()
+        XCTAssertTrue(replacement.isCancelled)
+        await replacement.value
+    }
+
     // MARK: - Helpers
 
     private func makeTempDirectory(prefix: String = "NeonInkAppMCPReviewTests") throws -> URL {

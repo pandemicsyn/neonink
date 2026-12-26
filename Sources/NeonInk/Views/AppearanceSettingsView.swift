@@ -308,6 +308,20 @@ private struct PendingThemeImport: Identifiable {
     let preview: ThemeImportPreview
 }
 
+enum ThemeImportNameNotice {
+    case collision, renamed
+
+    static func notice(name: String, existing: [String], wasDuplicate: Bool) -> Self? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, existing.contains(where: {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == trimmed.lowercased()
+        }) {
+            return .collision
+        }
+        return wasDuplicate ? .renamed : nil
+    }
+}
+
 private struct ThemeImportPreviewSheet: View {
     let preview: ThemeImportPreview
     let existingThemeNames: [String]
@@ -334,14 +348,6 @@ private struct ThemeImportPreviewSheet: View {
 
     private var trimmedName: String {
         themeName.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var currentNameCollides: Bool {
-        let lowered = trimmedName.lowercased()
-        guard !lowered.isEmpty else { return false }
-        return existingThemeNames.contains {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lowered
-        }
     }
 
     private var previewDisplayTheme: ThemeDefinition {
@@ -410,16 +416,8 @@ private struct ThemeImportPreviewSheet: View {
                             .textFieldStyle(.roundedBorder)
                     }
 
-                    if preview.hasDuplicateName {
-                        HStack(alignment: .top, spacing: 6) {
-                            Image(systemName: "info.circle.fill")
-                                .foregroundStyle(Color.accentColor)
-                                .padding(.top, 1)
-                            Text("A theme named “\(preview.theme.name)” already exists. Renamed to “\(preview.suggestedName)” — you can edit it above.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    } else if currentNameCollides {
+                    switch ThemeImportNameNotice.notice(name: trimmedName, existing: existingThemeNames, wasDuplicate: preview.hasDuplicateName) {
+                    case .collision:
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: "exclamationmark.circle.fill")
                                 .foregroundStyle(.orange)
@@ -428,6 +426,17 @@ private struct ThemeImportPreviewSheet: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
+                    case .renamed:
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "info.circle.fill")
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.top, 1)
+                            Text("A theme named “\(preview.theme.name)” already exists. Renamed to “\(preview.suggestedName)” — you can edit it above.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    case nil:
+                        EmptyView()
                     }
 
                     VStack(alignment: .leading, spacing: 3) {

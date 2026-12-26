@@ -500,7 +500,7 @@ public final class AppStore {
 
     var mcpReviewQueueMonitorTask: Task<Void, Never>?
     var mcpRescanScheduledLibraryIDs: Set<UUID> = []
-    var mcpRescanTasks: [UUID: Task<Void, Never>] = [:]
+    var mcpRescanTasks: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
     var mcpCatchUpRescanAttemptsByLibrary: [UUID: [String: Int]] = [:]
     var humanSaveRescanTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var humanSavePendingDirtyPaths: [UUID: Set<String>] = [:]

@@ -31,7 +31,7 @@ public extension AppStore {
     func stopMCPReviewQueueMonitoring() {
         mcpReviewQueueMonitorTask?.cancel()
         mcpReviewQueueMonitorTask = nil
-        for task in mcpRescanTasks.values {
+        for (_, task) in mcpRescanTasks.values {
             task.cancel()
         }
         mcpRescanTasks.removeAll()
@@ -53,7 +53,7 @@ public extension AppStore {
     /// Purges durable MCP review queue entries for a removed library without touching user files.
     /// Intended for integration with library removal cleanup hooks.
     func purgeMCPReviewRequests(forLibraryID libraryID: UUID) async {
-        mcpRescanTasks.removeValue(forKey: libraryID)?.cancel()
+        mcpRescanTasks.removeValue(forKey: libraryID)?.task.cancel()
         mcpRescanScheduledLibraryIDs.remove(libraryID)
         mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: libraryID)
         let queue = mcpReviewQueue
@@ -172,35 +172,40 @@ public extension AppStore {
         }
 
         for (libID, requestIDs) in rescanRequestIDsByLibrary {
-            guard library(for: libID) != nil,
-                  !mcpRescanScheduledLibraryIDs.contains(libID) else {
-                continue
-            }
-            mcpRescanScheduledLibraryIDs.insert(libID)
-            let rescanTask = Task { [weak self] in
-                guard let self else { return }
-                defer {
-                    self.mcpRescanScheduledLibraryIDs.remove(libID)
-                    self.mcpRescanTasks.removeValue(forKey: libID)
-                }
-                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-                let isMonitored = await self.changeMonitor.isMonitoring(libraryID: libID)
+            guard library(for: libID) != nil else { continue }
+            scheduleMCPRescan(for: libID) { store in
+                guard !Task.isCancelled, store.monitoringGeneration == generation else { return }
+                let isMonitored = await store.changeMonitor.isMonitoring(libraryID: libID)
                 guard !Task.isCancelled,
-                      self.monitoringGeneration == generation,
+                      store.monitoringGeneration == generation,
                       isMonitored,
-                      self.library(for: libID) != nil else {
+                      store.library(for: libID) != nil else {
                     return
                 }
                 // A drain during launch can precede monitoring. Preserve the retry in that case.
                 for requestID in requestIDs {
-                    self.mcpCatchUpRescanAttemptsByLibrary[libID, default: [:]][requestID, default: 0] += 1
+                    store.mcpCatchUpRescanAttemptsByLibrary[libID, default: [:]][requestID, default: 0] += 1
                 }
-                _ = await self.changeMonitor.rescan(libraryID: libID, forceFullHash: true)
+                _ = await store.changeMonitor.rescan(libraryID: libID, forceFullHash: true)
             }
-            mcpRescanTasks[libID] = rescanTask
         }
 
         return didMutate
+    }
+
+    internal func scheduleMCPRescan(for libraryID: UUID, operation: @escaping @MainActor (AppStore) async -> Void) {
+        guard mcpRescanScheduledLibraryIDs.insert(libraryID).inserted else { return }
+        // Snapshot publication can admit a replacement while the old scan is suspended.
+        mcpRescanTasks[libraryID]?.task.cancel()
+        let token = UUID()
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await operation(self)
+            guard self.mcpRescanTasks[libraryID]?.token == token else { return }
+            self.mcpRescanScheduledLibraryIDs.remove(libraryID)
+            self.mcpRescanTasks.removeValue(forKey: libraryID)
+        }
+        mcpRescanTasks[libraryID] = (token, task)
     }
 
     private func clearMCPCatchUpRescanAttempt(forRequestID requestID: String, libraryID: UUID) {
