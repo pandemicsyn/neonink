@@ -449,11 +449,18 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
             XCTAssertEqual(saved["review_queued"] as? Bool, true)
             XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "# CLI\n")
             _ = try await cli(["review", library + ":cli.md", "--revision", revision], status: 75)
-            let state = try await requireDocumentState(in: workspace.reviewStore, for: DocumentID(libraryID: workspace.sharedLibraryID, relativePath: "cli.md"))
+            let current = try XCTUnwrap(saved["resulting_revision"] as? String)
+            let createdID = DocumentID(libraryID: workspace.sharedLibraryID, relativePath: "cli.md")
+            // The file scan can publish the document before the queued review request is applied.
+            let submitted = await waitUntil {
+                guard let state = await workspace.reviewStore.documentState(for: createdID) else { return false }
+                return state.currentRevision == current && state.isPendingInInbox
+            }
+            XCTAssertTrue(submitted, "The created revision never reached the Inbox.")
+            let state = try await requireDocumentState(in: workspace.reviewStore, for: createdID)
             XCTAssertEqual(state.submissionMetadata?.title, "CLI plan")
             XCTAssertEqual(state.submissionMetadata?.agent, "codex")
             XCTAssertEqual(state.submissionMetadata?.session?.id?.lowercased(), library.lowercased())
-            let current = try XCTUnwrap(saved["resulting_revision"] as? String)
             _ = try await cli(["review", library + ":cli.md", "--revision", current])
             let report = library + ":reports/benchmark.html"
             _ = try await cli(["create", report, "--stdin", "--apply"], input: "<html>Original</html>")

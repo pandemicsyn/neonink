@@ -38,6 +38,7 @@ final class AnchorTests: XCTestCase {
         let ns = text as NSString
         var searchStart = 0
         var seen = 0
+        var match: NSRange?
         while searchStart < ns.length {
             let found = ns.range(
                 of: substring,
@@ -48,12 +49,13 @@ final class AnchorTests: XCTestCase {
                 break
             }
             if seen == occurrence {
-                return found
+                match = found
+                break
             }
             seen += 1
             searchStart = found.location + 1
         }
-        throw XCTSkip("Substring \(substring) occurrence \(occurrence) not found")
+        return try XCTUnwrap(match, "Substring \(substring) occurrence \(occurrence) not found")
     }
 
     // MARK: - API, Codable & Surface Kinds

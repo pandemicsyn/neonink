@@ -22,7 +22,7 @@ public final class DocumentReviewController {
     public private(set) var state: ReviewInspectorState = .empty
     public var comparison: ReviewBaselineSheet?
     private(set) var undoableHighlight: ReviewAnnotationTarget?
-    @ObservationIgnored private var draftHighlight: PassageHighlight?
+    @ObservationIgnored private var draftAnchor: TextQuoteAnchor?
 
     func dismissHighlightReceipt() { undoableHighlight = nil }
 
@@ -110,6 +110,7 @@ public final class DocumentReviewController {
     private struct VerifiedDiskRevision: Equatable {
         let documentID: DocumentID
         let revision: String
+        let generation: UInt64
     }
 
     private struct TrackedSelection: Equatable {
@@ -311,6 +312,7 @@ public final class DocumentReviewController {
     }
 
     private func refresh(forceLiveDiskVerification: Bool) async {
+        guard !Task.isCancelled else { return }
         activeRefreshTaskID &+= 1
         activeRefreshTask?.cancel()
         activeRefreshTask = nil
@@ -385,6 +387,8 @@ public final class DocumentReviewController {
             activeDocumentKey = DocumentReviewFormatting.documentKey(for: docID)
             refreshGeneration &+= 1
             activeRevisionToken = nil
+            draftAnchor = nil
+            invalidateHighlightSync()
             lastVerifiedDiskRevision = nil
             resolutionSurface = nil
             resolvedInputs = [:]
@@ -399,6 +403,11 @@ public final class DocumentReviewController {
 
         let previousRevision = activeRevisionToken?.revision
         if previousRevision != nil && previousRevision != loaded.contentRevision {
+            activeRevisionToken = nil
+            draftAnchor = nil
+            publishedSurfacePending = false
+            awaitingRenderedMarkdownRefresh = false
+            invalidateHighlightSync()
             clearTrackedSelections()
             resolutionSurface = nil
             resolvedInputs = [:]
@@ -411,7 +420,6 @@ public final class DocumentReviewController {
         activeDocumentID = docID
         let docKey = DocumentReviewFormatting.documentKey(for: docID)
         activeDocumentKey = docKey
-        awaitingRenderedMarkdownRefresh = false
 
         refreshGeneration &+= 1
         onPerformRefreshForTesting?()
@@ -432,27 +440,49 @@ public final class DocumentReviewController {
         defer {
             // Only the newest refresh owns the spinner. A published document
             // can still be waiting for its text surface after refresh ends.
-            if Task.isCancelled, sessionGeneration == expectedSession, refreshGeneration == expectedRefresh {
+            if sessionGeneration == expectedSession, refreshGeneration == expectedRefresh, state.isLoading != publishedSurfacePending {
                 publish { $0.isLoading = publishedSurfacePending }
             }
         }
 
         // Show loading indicator without erasing an already displayed context for the same document.
         publish {
-            if $0.document?.documentID != docKey { $0 = .empty }
+            if $0.document?.documentID != docKey || $0.document?.version.currentRevision.revision != loadedRevision { $0 = .empty }
             $0.isLoading = true
         }
 
-        let library = store.library(for: docID.libraryID)
-        let isOffline = store.offlineLibraryIDs.contains(docID.libraryID)
-        let presentationMode = store.presentationMode
-        let expectedSurface = DocumentReviewFormatting.expectedPassageSurface(
-            presentationMode: presentationMode,
-            format: loaded.format
-        )
-        let anchorSurface = expectedSurface.flatMap(DocumentReviewFormatting.anchorSurface(for:))
+        guard let review = await verifyRefresh(
+            store: store, loaded: loaded, force: forceLiveDiskVerification || hadNonAvailableStateForSameRevision,
+            stillCurrent: stillCurrent
+        ), stillCurrent() else { return }
 
-        // 1. Fetch authoritative ReviewDocumentState from ReviewInboxStore (never trusting stale cache alone).
+        guard let history = await refreshHistory(store: store, loaded: loaded, review: review, stillCurrent: stillCurrent),
+              stillCurrent() else { return }
+
+        let expectedSurface = DocumentReviewFormatting.expectedPassageSurface(
+            presentationMode: store.presentationMode, format: loaded.format
+        )
+        guard let annotations = await resolveAnnotations(
+            store: store, loaded: loaded, expectedSurface: expectedSurface,
+            warnings: history.warnings, stillCurrent: stillCurrent
+        ), stillCurrent() else { return }
+
+        publishReview(store: store, loaded: loaded, review: review, revisionSnapshot: history.snapshot,
+                      annotations: annotations, expectedSurface: expectedSurface)
+    }
+
+    private struct RefreshReview {
+        let state: ReviewDocumentState?
+        let verification: ReviewPresentationMapper.Verification
+        let activeAtVerification: Bool
+    }
+
+    private func verifyRefresh(
+        store: AppStore, loaded: LoadedDocument, force: Bool, stillCurrent: () -> Bool
+    ) async -> RefreshReview? {
+        let docID = loaded.id
+        let loadedRevision = loaded.contentRevision
+        // Fetch authoritative ReviewDocumentState from ReviewInboxStore (never trusting stale cache alone).
         let freshReviewState: ReviewDocumentState?
         if let reviewInboxStore = store.reviewInboxStore {
             freshReviewState = await reviewInboxStore.documentState(for: docID)
@@ -460,27 +490,28 @@ public final class DocumentReviewController {
             freshReviewState = nil
         }
 
-        guard stillCurrent() else { return }
+        guard stillCurrent() else { return nil }
 
-        // 2. Verify live disk bytes off MainActor during active review or explicit recovery,
+        let library = store.library(for: docID.libraryID)
+        let isOffline = store.offlineLibraryIDs.contains(docID.libraryID)
+        // Verify live disk bytes off MainActor during active review or explicit recovery,
         // reusing a verified revision only for refreshes. Mutations always verify independently.
         let visible = isReviewInspectorVisible(store: store)
         let isReviewActive = visible
             || (freshReviewState?.isPendingInInbox == true)
-        let alreadyVerifiedThisRevision =
-            lastVerifiedDiskRevision == VerifiedDiskRevision(documentID: docID, revision: loadedRevision)
-        let generationChanged = activeRevisionToken?.revisionGeneration != (freshReviewState?.revisionGeneration ?? 0)
-        let shouldVerifyLiveDisk = forceLiveDiskVerification || hadNonAvailableStateForSameRevision
-            || (isReviewActive && (!alreadyVerifiedThisRevision || generationChanged))
+        let generation = freshReviewState?.revisionGeneration ?? 0
+        let requested = VerifiedDiskRevision(documentID: docID, revision: loadedRevision, generation: generation)
+        let shouldVerifyLiveDisk = force
+            || (isReviewActive && lastVerifiedDiskRevision != requested)
             || (visible && !wasReviewVisible)
 
         let diskVerification: LiveDiskVerificationResult
         if let library, !isOffline {
             if shouldVerifyLiveDisk {
                 let verified = await diskVerifier(docID, library, loadedRevision)
-                guard stillCurrent() else { return }
+                guard stillCurrent() else { return nil }
                 if case .matches(let liveRevision) = verified {
-                    lastVerifiedDiskRevision = VerifiedDiskRevision(documentID: docID, revision: liveRevision)
+                    lastVerifiedDiskRevision = VerifiedDiskRevision(documentID: docID, revision: liveRevision, generation: generation)
                 } else {
                     lastVerifiedDiskRevision = nil
                 }
@@ -499,15 +530,22 @@ public final class DocumentReviewController {
 
         wasReviewVisible = visible
         // Determine document availability and whether ReviewInboxStore authority matches live disk bytes.
-        let (availability, authoritySynced, revisionToken, currentAuthority) = ReviewPresentationMapper.evaluateDocumentAvailability(
+        let verification = ReviewPresentationMapper.evaluateDocumentAvailability(
             diskVerification: diskVerification,
             loadedRevision: loadedRevision,
             reviewState: freshReviewState
         )
 
-        activeRevisionToken = revisionToken
+        return RefreshReview(state: freshReviewState, verification: verification, activeAtVerification: isReviewActive)
+    }
 
-        // 3. Synchronize RevisionReviewStore observation for tracked docs only, and pin baseline
+    private func refreshHistory(
+        store: AppStore, loaded: LoadedDocument, review: RefreshReview, stillCurrent: () -> Bool
+    ) async -> (snapshot: DocumentRevisionReviewSnapshot?, warnings: [String])? {
+        let docID = loaded.id
+        let freshReviewState = review.state
+        let (availability, authoritySynced, _, currentAuthority) = review.verification
+        // Synchronize RevisionReviewStore observation for tracked docs only, and pin baseline
         // on actual review start without persisting untracked passive reads or prewriting twice.
         var warnings: [String] = []
         var revisionSnapshot: DocumentRevisionReviewSnapshot?
@@ -515,11 +553,12 @@ public final class DocumentReviewController {
            let freshReviewState {
             let isTracked = await revisionReviewStore.hasTrackedRecord(for: docID)
 
-            guard stillCurrent() else { return }
+            guard stillCurrent() else { return nil }
 
             let shouldPinBaseline = availability.isAvailable
                 && authoritySynced
                 && currentAuthority != nil
+                && review.activeAtVerification
                 && shouldPinBaselineOnReviewStart(store: store, reviewState: freshReviewState)
 
             var hasExistingBaseline = false
@@ -530,11 +569,11 @@ public final class DocumentReviewController {
                         try await revisionReviewStore.observeDocumentState(freshReviewState).rejection
                     }) { warnings.append(warning) }
 
-                    guard stillCurrent() else { return }
+                    guard stillCurrent() else { return nil }
                 } else if authoritySynced {
                     let existingSnapshot = await revisionReviewStore.reviewSnapshot(for: freshReviewState)
 
-                    guard stillCurrent() else { return }
+                    guard stillCurrent() else { return nil }
 
                     let isDeletedTombstone: Bool = {
                         if case .documentUnavailable(.deleted) = existingSnapshot.approvalStatus {
@@ -549,7 +588,7 @@ public final class DocumentReviewController {
                             try await revisionReviewStore.observeDocumentState(freshReviewState).rejection
                         }) { warnings.append(warning) }
 
-                        guard stillCurrent() else { return }
+                        guard stillCurrent() else { return nil }
                     }
                 }
             }
@@ -565,15 +604,38 @@ public final class DocumentReviewController {
                     ).rejection
                 }) { warnings.append(warning) }
 
-                guard stillCurrent() else { return }
+                guard stillCurrent() else { return nil }
             }
 
             revisionSnapshot = await revisionReviewStore.reviewSnapshot(for: freshReviewState)
         }
 
-        guard stillCurrent() else { return }
+        guard stillCurrent() else { return nil }
 
-        // 4. Load private notes and shared threads strictly for this single documentID (off MainActor actors).
+        return (revisionSnapshot, warnings)
+    }
+
+    private struct RefreshAnnotations {
+        let notes: [PrivateNote]
+        let threads: [SharedCommentThread]
+        let surface: ResolutionSurface?
+        let inputs: [ReviewAnnotationTarget: TextQuoteAnchor]
+        let resolutions: [ReviewAnnotationTarget: ResolvedAnnotationAnchor]
+        let pending: Bool
+        let needsRenderedMarkdown: Bool
+        let warnings: [String]
+        let recovery: [Int: ReviewStorageRecovery]
+    }
+
+    private func resolveAnnotations(
+        store: AppStore, loaded: LoadedDocument, expectedSurface: PassageSurfaceKind?,
+        warnings: [String], stillCurrent: () -> Bool
+    ) async -> RefreshAnnotations? {
+        var warnings = warnings
+        let docID = loaded.id
+        let loadedRevision = loaded.contentRevision
+        let anchorSurface = expectedSurface.flatMap(DocumentReviewFormatting.anchorSurface(for:))
+        // Load private notes and shared threads strictly for this single documentID (off MainActor actors).
         var recoveryByWarning: [Int: ReviewStorageRecovery] = [:]
         let privateNotes: [PrivateNote]
         do {
@@ -589,6 +651,7 @@ public final class DocumentReviewController {
             }
         }
 
+        guard stillCurrent() else { return nil }
         let sharedThreads: [SharedCommentThread]
         do {
             sharedThreads = try await store.sharedCommentStore.threads(for: docID)
@@ -603,9 +666,9 @@ public final class DocumentReviewController {
             }
         }
 
-        guard stillCurrent() else { return }
+        guard stillCurrent() else { return nil }
 
-        // 5. Gather visible text and resolve anchors off MainActor only when annotations exist.
+        // Gather visible text and resolve anchors off MainActor only when annotations exist.
         let inputs: [AnnotationResolutionInput] =
             privateNotes.map {
                 AnnotationResolutionInput(
@@ -639,12 +702,10 @@ public final class DocumentReviewController {
                 store: store,
                 loaded: loaded,
                 expectedSurface: expectedSurface,
-                anchorSurface: anchorSurface,
-                privateNotes: privateNotes,
-                sharedThreads: sharedThreads
+                anchorSurface: anchorSurface
             )
 
-            guard stillCurrent() else { return }
+            guard stillCurrent() else { return nil }
 
             switch visibleTextResolution {
             case .ready(let surface, let visibleText, let fallbackSurface, let fallbackText, let headings):
@@ -668,24 +729,57 @@ public final class DocumentReviewController {
                     resolutions[input.target] = ResolvedAnnotationAnchor(resolution: .missing, status: .missing(detail: detail), navigableRange: nil)
                 }
             }
-            guard stillCurrent() else { return }
+            guard stillCurrent() else { return nil }
         }
 
-        resolutionSurface = cacheable ? surfaceKey : nil
-        resolvedInputs = cacheable ? Dictionary(inputs.map { ($0.target, $0.anchor) }, uniquingKeysWith: { _, new in new }) : [:]
-        cachedPrivateNotes = privateNotes
-        cachedSharedThreads = sharedThreads
+        guard expectedSurface == DocumentReviewFormatting.expectedPassageSurface(
+                  presentationMode: store.presentationMode, format: loaded.format
+              ), surfaceKey.generation == bridge.documentGeneration,
+              surfaceKey.rendered === currentRenderedDocument(for: loaded, in: store)?.attributedString else {
+            scheduleCoalescedRefresh()
+            return nil
+        }
+
+        // Keep the published render request alive until a replacement actually commits.
+        let needsRenderedMarkdown = (expectedSurface == .renderedMarkdown && isSurfacePending)
+            || (expectedSurface == .markdownSource && surfaceKey.rendered == nil
+                && loaded.canRenderRichMarkdown && !loaded.isTruncatedExcerpt
+                && (store.isRenderingDocument || isRenderedDocumentStale(for: loaded, in: store))
+                && inputs.contains { $0.anchor.surface == .renderedMarkdown })
+        return RefreshAnnotations(
+            notes: privateNotes, threads: sharedThreads, surface: cacheable ? surfaceKey : nil,
+            inputs: cacheable ? Dictionary(inputs.map { ($0.target, $0.anchor) }, uniquingKeysWith: { _, new in new }) : [:],
+            resolutions: resolutions, pending: isSurfacePending, needsRenderedMarkdown: needsRenderedMarkdown, warnings: warnings, recovery: recoveryByWarning
+        )
+    }
+
+    /// Commit the revision, navigation cache, selection and inspector together without suspension.
+    private func publishReview(
+        store: AppStore, loaded: LoadedDocument, review: RefreshReview,
+        revisionSnapshot: DocumentRevisionReviewSnapshot?, annotations: RefreshAnnotations,
+        expectedSurface: PassageSurfaceKind?
+    ) {
+        let docID = loaded.id
+        let docKey = DocumentReviewFormatting.documentKey(for: docID)
+        let anchorSurface = expectedSurface.flatMap(DocumentReviewFormatting.anchorSurface(for:))
+        var warnings = annotations.warnings
+        activeRevisionToken = review.verification.revisionToken
+        awaitingRenderedMarkdownRefresh = annotations.needsRenderedMarkdown
+        resolutionSurface = annotations.surface
+        resolvedInputs = annotations.inputs
+        cachedPrivateNotes = annotations.notes
+        cachedSharedThreads = annotations.threads
 
         if let selected = selectedAnnotation {
-            let stillExists = privateNotes.contains { $0.id == selected.id && selected.kind == .privateNote }
-                || sharedThreads.contains { $0.id == selected.id && selected.kind == .sharedComment }
+            let stillExists = annotations.notes.contains { $0.id == selected.id && selected.kind == .privateNote }
+                || annotations.threads.contains { $0.id == selected.id && selected.kind == .sharedComment }
             if !stillExists {
                 selectedAnnotation = nil
             }
         }
 
-        resolvedAnchors = resolutions
-        if let first = resolutions.values.first, case .unavailable(let detail) = first.status {
+        resolvedAnchors = annotations.resolutions
+        if let first = resolvedAnchors.values.first, case .unavailable(let detail) = first.status {
             warnings.append(detail)
         }
 
@@ -694,21 +788,17 @@ public final class DocumentReviewController {
             warnings.append(commentBaselineWarning)
         }
 
-        // 6. Build immutable presentation state and publish.
+        // Build immutable presentation state and publish.
         let documentContext = ReviewPresentationMapper.buildDocumentContext(
             store: store,
-            docID: docID,
-            docKey: docKey,
             loaded: loaded,
-            availability: availability,
-            authoritySynced: authoritySynced,
-            revisionToken: revisionToken,
-            reviewState: freshReviewState,
+            verification: review.verification,
+            reviewState: review.state,
             revisionSnapshot: revisionSnapshot,
-            privateNotes: privateNotes,
-            sharedThreads: sharedThreads,
-            resolutions: resolutions,
-            isSurfacePending: isSurfacePending,
+            privateNotes: annotations.notes,
+            sharedThreads: annotations.threads,
+            resolutions: annotations.resolutions,
+            isSurfacePending: annotations.pending,
             anchorSurface: anchorSurface
         )
 
@@ -718,22 +808,22 @@ public final class DocumentReviewController {
             docID: docID,
             docKey: docKey,
             loaded: loaded,
-            revisionToken: revisionToken,
-            availability: availability,
+            revisionToken: review.verification.revisionToken,
+            availability: review.verification.availability,
             expectedSurface: expectedSurface,
             anchorSurface: anchorSurface
         )
 
-        publishedSurfacePending = isSurfacePending
+        publishedSurfacePending = annotations.pending
         publish {
             $0.document = documentContext
             $0.currentSelection = syncedSelection
-            $0.isLoading = isSurfacePending
+            $0.isLoading = annotations.pending
             $0.storageWarnings = warnings
-            $0.recoveryByWarning = recoveryByWarning
+            $0.recoveryByWarning = annotations.recovery
         }
 
-        // 7. Sync highlights on the active reader surface (skipping redundant repaints).
+        // Sync highlights on the active reader surface (skipping redundant repaints).
         syncHighlightsIfReady(store: store, loaded: loaded, expectedSurface: expectedSurface)
     }
 
@@ -743,7 +833,7 @@ public final class DocumentReviewController {
 
     private func resetSessionState(cancelActiveRefreshTask: Bool) {
         undoableHighlight = nil
-        draftHighlight = nil
+        draftAnchor = nil
         sessionGeneration &+= 1
         refreshGeneration &+= 1
         highlightGeneration &+= 1
@@ -812,6 +902,7 @@ public final class DocumentReviewController {
             }
 
         case .surfaceReset(let generation, _):
+            invalidateHighlightSync()
             pruneTrackedSelections(olderThanOrEqualTo: generation)
             resolutionSurface = nil
             lastAppliedHighlights = []
@@ -1733,7 +1824,7 @@ public final class DocumentReviewController {
         let liveRevision: String
         switch diskResult {
         case .matches(let revision):
-            lastVerifiedDiskRevision = VerifiedDiskRevision(documentID: docID, revision: revision)
+            lastVerifiedDiskRevision = VerifiedDiskRevision(documentID: docID, revision: revision, generation: expectedRevision.revisionGeneration)
             liveRevision = revision
         case .staleOnDisk(let liveDiskRev):
             lastVerifiedDiskRevision = nil
@@ -1870,12 +1961,9 @@ public final class DocumentReviewController {
     }
 
     func markDraftQuote(_ anchor: TextQuoteAnchor?) {
+        draftAnchor = anchor
         guard let store, let loaded = store.loadedDocument else { return }
         let surface = DocumentReviewFormatting.expectedPassageSurface(presentationMode: store.presentationMode, format: loaded.format)
-        if let anchor, anchor.anchoredRevision == loaded.contentRevision, let surface,
-           DocumentReviewFormatting.anchorSurface(for: surface) == anchor.surface {
-            draftHighlight = PassageHighlight(id: "draft-original", utf16Range: anchor.utf16Range, role: .activeSelection, isEmphasized: true)
-        } else { draftHighlight = nil }
         syncHighlightsIfReady(store: store, loaded: loaded, expectedSurface: surface)
     }
 
@@ -2001,9 +2089,7 @@ public final class DocumentReviewController {
         store: AppStore,
         loaded: LoadedDocument,
         expectedSurface: PassageSurfaceKind?,
-        anchorSurface: AnchorSurfaceKind?,
-        privateNotes: [PrivateNote],
-        sharedThreads: [SharedCommentThread]
+        anchorSurface: AnchorSurfaceKind?
     ) async -> ActiveSurfaceText {
         guard let expectedSurface else {
             return .pendingSurface
@@ -2024,7 +2110,6 @@ public final class DocumentReviewController {
                 )
             }
             if store.isRenderingDocument || isRenderedDocumentStale(for: loaded, in: store) {
-                awaitingRenderedMarkdownRefresh = true
                 return .pendingSurface
             }
             return .unavailable(detail: "Rendered view is unavailable for this document.")
@@ -2034,16 +2119,6 @@ public final class DocumentReviewController {
                 return .unavailable(detail: "Passage anchoring is unavailable for truncated preview excerpts.")
             }
             let rendered = currentRenderedDocument(for: loaded, in: store)
-            if rendered == nil,
-               loaded.canRenderRichMarkdown,
-               store.isRenderingDocument || isRenderedDocumentStale(for: loaded, in: store) {
-                let hasRenderedSurfaceAnnotation =
-                    privateNotes.contains { $0.anchor.surface == .renderedMarkdown }
-                        || sharedThreads.contains { $0.anchor.surface == .renderedMarkdown }
-                if hasRenderedSurfaceAnnotation {
-                    awaitingRenderedMarkdownRefresh = true
-                }
-            }
             let renderedFallback = rendered?.attributedString.string
             return .ready(
                 surface: .markdownSource,
@@ -2103,10 +2178,13 @@ public final class DocumentReviewController {
         }
     }
 
-    private func buildHighlights() -> [PassageHighlight] {
+    private func buildHighlights(for loaded: LoadedDocument, surface: PassageSurfaceKind) -> [PassageHighlight] {
         var highlights: [PassageHighlight] = []
         highlights.reserveCapacity(cachedPrivateNotes.count + cachedSharedThreads.count)
-        if let draftHighlight { highlights.append(draftHighlight) }
+        if let anchor = draftAnchor, anchor.anchoredRevision == loaded.contentRevision,
+           DocumentReviewFormatting.anchorSurface(for: surface) == anchor.surface {
+            highlights.append(PassageHighlight(id: "draft-original", utf16Range: anchor.utf16Range, role: .activeSelection, isEmphasized: true))
+        }
 
         for note in cachedPrivateNotes {
             let target = ReviewAnnotationTarget(id: note.id, kind: .privateNote)
@@ -2173,6 +2251,12 @@ public final class DocumentReviewController {
         return highlights
     }
 
+    private func invalidateHighlightSync() {
+        highlightGeneration &+= 1
+        highlightSyncTask?.cancel()
+        highlightSyncTask = nil
+    }
+
     private func syncHighlightsIfReady(
         store: AppStore,
         loaded: LoadedDocument,
@@ -2197,20 +2281,19 @@ public final class DocumentReviewController {
         }
 
         let passageGeneration = bridge.documentGeneration
-        let highlights = buildHighlights()
+        let highlights = buildHighlights(for: loaded, surface: expectedSurface)
+        invalidateHighlightSync()
         if highlights.isEmpty && bridge.persistentHighlights.isEmpty {
             lastAppliedHighlights = []
             lastAppliedHighlightPassageGeneration = passageGeneration
             return
         }
-        if highlights == lastAppliedHighlights && lastAppliedHighlightPassageGeneration == passageGeneration {
+        if highlights == lastAppliedHighlights && bridge.persistentHighlights == highlights && lastAppliedHighlightPassageGeneration == passageGeneration {
             return
         }
 
-        highlightGeneration &+= 1
         let expectedHighlightGen = highlightGeneration
         let expectedSession = sessionGeneration
-        highlightSyncTask?.cancel()
         highlightSyncTask = Task { @MainActor [weak self] in
             guard let self, let store = self.store else { return }
             defer {
@@ -2218,6 +2301,9 @@ public final class DocumentReviewController {
                     self.highlightSyncTask = nil
                 }
             }
+            guard !Task.isCancelled, self.highlightGeneration == expectedHighlightGen,
+                  store.currentDocumentID == loaded.id, store.loadedDocument?.contentRevision == loaded.contentRevision,
+                  store.passageSelection.documentGeneration == passageGeneration else { return }
             let result = await store.passageSelection.setHighlights(highlights)
             guard !Task.isCancelled,
                   self.sessionGeneration == expectedSession,

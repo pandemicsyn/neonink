@@ -10,7 +10,7 @@ final class DocumentReviewControllerTests: XCTestCase {
     // MARK: - Test Surface Adapter (Deterministic Isolated HTML Bridge)
 
     @MainActor
-    private final class StubHTMLPassageAdapter: PassageSurfaceAdapter {
+    final class StubHTMLPassageAdapter: PassageSurfaceAdapter {
         let surfaceKind: PassageSurfaceKind = .isolatedHTML
         var currentDocumentIdentity: PassageDocumentIdentity?
 
@@ -740,12 +740,11 @@ final class DocumentReviewControllerTests: XCTestCase {
         XCTAssertFalse(controller.state.operations.isCompleted(staleApproveOp))
         XCTAssertEqual(controller.state.operations.failure?.operationID, staleApproveOp)
         XCTAssertFalse(controller.state.document?.availability.isAvailable ?? true)
-        if let revStore = store.revisionReviewStore {
-            let fetchedState = await reviewStore.documentState(for: docID)
-            let currentState = try XCTUnwrap(fetchedState)
-            let isApproved = await revStore.isRevisionApproved(for: currentState)
-            XCTAssertFalse(isApproved)
-        }
+        let revStore = try XCTUnwrap(store.revisionReviewStore)
+        let fetchedState = await reviewStore.documentState(for: docID)
+        let currentState = try XCTUnwrap(fetchedState)
+        let isApproved = await revStore.isRevisionApproved(for: currentState)
+        XCTAssertFalse(isApproved)
     }
 
     // MARK: - 4. Missing/Ambiguous Anchors, Navigation & Reattachment
