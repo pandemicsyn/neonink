@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 import reader_corpus
-from swift_work import build_flags, checkout_lock, slot
+from swift_work import build_flags, checkout_lock, slot, swift_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = ".build/bench"
@@ -67,6 +67,8 @@ class BenchError(Exception):
 
 
 def run_cmd(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    if cmd[0] == "swift":
+        env = swift_environment(env)
     try:
         return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace", check=False)
     except OSError as exc:
