@@ -20,6 +20,9 @@ APP_BUNDLE = Path(".build/debug/NeonInkAppTests.xctest/Contents/MacOS/NeonInkApp
 
 STUB = f"""#!/bin/sh
 t="${{0##*/}}"; printf '%s\\t%s\\t%s\\n' "$PWD" "$t" "$*" >> "$STUB_LOG"
+if [ "$t" = swift ] && [ -n "$STUB_ENV_LOG" ]; then
+  printf '%s %s %s\\n' "$1" "${{CODEX_TOOL_CALL_ID-unset}}" "$DEVELOPER_DIR" >> "$STUB_ENV_LOG"
+fi
 case "$t:$1:$*" in
   format.sh:*) exit "${{STUB_FMT_RC:-0}}" ;;
   python3:*) exit "${{STUB_PY_RC:-0}}" ;;
@@ -209,6 +212,17 @@ class LocalCommandsTests(unittest.TestCase):
         self.assertEqual(self.invs(), [
             (str(self.repo), "swift", "build --jobs 2 -Xswiftc -warnings-as-errors --target NeonInkKit"),
         ])
+
+    def test_agent_invocations_give_swiftpm_stable_manifest_inputs(self):
+        env_log = self.repo.parent / "swift-env.log"
+        for run in ("first", "second"):
+            result = self.run_cmd(
+                "test", CODEX_TOOL_CALL_ID=run, DEVELOPER_DIR="/custom/toolchain", STUB_ENV_LOG=env_log,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(env_log.read_text().splitlines(), [
+            "build unset /custom/toolchain", "test unset /custom/toolchain",
+        ] * 2)
 
     def test_builds_queue_across_checkouts_and_cancellation_releases_both_locks(self):
         other = self.repo.parent / "second checkout"

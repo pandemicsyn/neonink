@@ -14,7 +14,7 @@ import tempfile
 
 import appcast
 from appcast import BUNDLE_ID, REPO
-from swift_work import build_flags, checkout_lock, slot
+from swift_work import build_flags, checkout_lock, slot, swift_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 ICONS_DIR = Path("Sources/NeonInk/AppIcons")
@@ -43,11 +43,11 @@ THIRD_PARTY_NOTICES = (
 
 
 def run(*args):
-    subprocess.run(args, check=True)
+    subprocess.run(args, check=True, env=swift_environment() if args[0] == "swift" else None)
 
 
 def read(*args):
-    return subprocess.check_output(args, text=True).strip()
+    return subprocess.check_output(args, text=True, env=swift_environment() if args[0] == "swift" else None).strip()
 
 
 def notarize(submission, ticket_target, profile):
