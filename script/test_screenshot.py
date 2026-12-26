@@ -17,7 +17,7 @@ class ScreenshotTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.output = Path(tmp.name) / "test image.png"
-        self.state = {"active": True, "windows": [{"id": 41}]}
+        self.state = {"onConsole": True, "locked": False, "windows": [{"id": 41}]}
         self.calls = []
 
     def capture(self, args, **kwargs):
@@ -26,11 +26,31 @@ class ScreenshotTests(unittest.TestCase):
 
     def invoke(self, *args):
         out = io.StringIO()
-        with patch("subprocess.check_output", return_value=json.dumps(self.state)), \
+        with patch("time.sleep"), patch("subprocess.check_output", return_value=json.dumps(self.state)), \
                 patch("subprocess.run", side_effect=self.capture), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             main(list(args))
         return out.getvalue().strip()
+
+    def test_wake_rechecks_the_session_before_listing_windows(self):
+        locked = dict(self.state, locked=True, windows=[])
+        with patch("subprocess.check_output", side_effect=[json.dumps(locked), json.dumps(self.state)]) as probe, \
+                patch("time.sleep") as sleep, contextlib.redirect_stdout(io.StringIO()) as out:
+            main(["--list"])
+        self.assertEqual(probe.call_count, 2)
+        sleep.assert_called_once_with(0.5)
+        self.assertEqual(json.loads(out.getvalue()), self.state["windows"])
+
+    def test_inactive_console_is_distinct_from_a_lock(self):
+        for key, value, message in (("onConsole", False, "no active console"), ("locked", True, "locked screen")):
+            state = dict(self.state, **{key: value})
+            with patch("subprocess.check_output", return_value=json.dumps(state)) as probe, \
+                    patch("time.sleep"), patch("subprocess.run") as capture, \
+                    contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                main(["--list"])
+            self.assertEqual(probe.call_count, 3)
+            self.assertIn(message, err.getvalue())
+            capture.assert_not_called()
 
     def test_window_and_explicit_region(self):
         self.assertEqual(self.invoke(str(self.output)), str(self.output))
@@ -53,10 +73,10 @@ class ScreenshotTests(unittest.TestCase):
         for args in (("--window", "99"), ("--area", "1,2,0,4"), ("bad.jpg",)):
             with self.assertRaises(SystemExit):
                 self.invoke(*args)
-        self.state["active"] = False
+        self.state["locked"] = True
         with self.assertRaises(SystemExit):
             self.invoke("--area", "0,0,100,100")
-        self.state.update(active=True, windows=[])
+        self.state.update(locked=False, windows=[])
         with self.assertRaises(SystemExit):
             self.invoke()
         self.assertFalse(self.calls)

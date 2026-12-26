@@ -252,7 +252,7 @@ struct MarkdownFileView: View {
     }
 
     var body: some View {
-        @Bindable var session = file.session
+        let session = file.session
         let document = file.document
         let theme = file.store.activeThemeSnapshot
         let key = RenderKey(theme: theme, revision: document.contentRevision, width: min(width, theme.typography.layoutWidth))
@@ -265,7 +265,11 @@ struct MarkdownFileView: View {
                 }.padding()
             }
             if session.isOpen {
-                EditorPane(text: $session.text, selection: $session.selection, state: file.paneState, themeSnapshot: theme, actions: file.actions, standalone: true)
+                EditorPane(
+                    text: Binding(get: { session.text }, set: { session.updateText($0) }),
+                    selection: Binding(get: { session.selection }, set: { session.updateSelection($0) }),
+                    state: file.paneState, themeSnapshot: theme, actions: file.actions, standalone: true
+                )
             } else {
                 HStack {
                     Label(document.fileURL.lastPathComponent, systemImage: "doc.text").lineLimit(1)

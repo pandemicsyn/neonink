@@ -281,7 +281,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let initialDraft = await workspace.draftStore.loadDraft(for: loaded.id)
         XCTAssertEqual(initialDraft?.selection, session1.selection)
         session1.updateSelection(EditorSelection(location: 2, length: 0))
-        session1.selection = EditorSelection(location: 3, length: 0)
+        session1.updateSelection(EditorSelection(location: 3, length: 0))
         XCTAssertFalse(session1.needsFlushBeforeQuit)
         _ = await session1.close()
         let afterCaretMove = await workspace.draftStore.loadDraft(for: loaded.id)
@@ -492,7 +492,11 @@ final class MarkdownEditorSessionTests: XCTestCase {
         )
         session.startAutosaving(after: .milliseconds(20))
         await session.open(document: loaded, in: workspace.library)
-        session.text = "First\nSecond\n"
+        session.updateText("First\r\nSecond\r\n")
+        XCTAssertEqual(session.text, "First\nSecond\n")
+        session.updateSelection(EditorSelection(location: 500, length: 10))
+        XCTAssertEqual(session.selection.location, session.text.utf16.count)
+        XCTAssertEqual(session.selection.length, 0)
         for _ in 0..<500 where entered.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(entered.withLock { $0 }, 1)
         XCTAssertEqual(session.saveState, .saving)
@@ -983,7 +987,6 @@ final class MarkdownEditorSessionTests: XCTestCase {
 
         // Edits and save must be gated while the unreadable prior draft is pending.
         session.updateText("# Preserved\n\nAttempted overwrite.\n")
-        session.text = "# Preserved\n\nDirect overwrite attempt.\n"
         XCTAssertEqual(session.text, "# Preserved\n\nOriginal.\n")
         XCTAssertFalse(session.hasUnsavedChanges)
         let gatedSaveOutcome = await session.save()
@@ -1072,7 +1075,6 @@ final class MarkdownEditorSessionTests: XCTestCase {
 
         // All edit surfaces are gated until the writer clicks Recover or Discard.
         session2.updateText("# Draft Gate\n\nWould be lost.\n")
-        session2.text = "# Draft Gate\n\nDirect edit.\n"
         XCTAssertEqual(session2.text, "# Draft Gate\n\nBase v1.\n")
         XCTAssertFalse(session2.hasUnsavedChanges)
         XCTAssertEqual(session2.saveState, .clean)
@@ -1145,7 +1147,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
 
         // Choosing "Use Disk Version" adopts v2 and discards the persisted draft.
         // Offset 1 in the draft falls inside the saved file's leading emoji.
-        session2.selection = EditorSelection(location: 1)
+        session2.updateSelection(EditorSelection(location: 1))
         let usedDisk = await session2.useDiskVersion()
         XCTAssertEqual(session2.selection, EditorSelection(location: 0, length: 0))
         XCTAssertTrue(usedDisk)
