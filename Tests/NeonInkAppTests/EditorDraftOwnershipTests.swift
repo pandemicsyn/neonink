@@ -95,9 +95,12 @@ final class EditorDraftOwnershipTests: XCTestCase {
     func testRenamingAfterAnotherWriterReplacesOwnedVersionKeepsBothEdits() async throws {
         let (editor, id, library) = try await openEditor()
         editor.updateText("Mine")
-        _ = await editor.flushDraft()
+        let persisted = await editor.flushDraft()
+        XCTAssertTrue(persisted)
         try await editor.draftStore.save(EditorDraft(documentID: id, baseRawData: Data("Original".utf8), editedText: "Other", version: 2))
         let destination = DocumentID(libraryID: library.id, relativePath: "next.md")
+        let folder = URL(fileURLWithPath: library.rootPath)
+        try FileManager.default.moveItem(at: folder.appendingPathComponent(id.relativePath), to: folder.appendingPathComponent(destination.relativePath))
         let moved = await editor.handleExternalRenames([id: destination])
         XCTAssertFalse(moved)
         XCTAssertEqual(editor.documentID, destination)
@@ -131,13 +134,16 @@ final class EditorDraftOwnershipTests: XCTestCase {
         defer { release.signal() }
         let (editor, id, library) = try await openEditor { library, path, revision, data, state, reauthorize in
             gate.yield()
-            _ = release.wait(timeout: .now() + 5)
+            XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
             return try HumanMarkdownSaveService.save(library: library, path: path, expectedRevision: revision, data: data, stateURL: state, reauthorize: reauthorize)
         }
         editor.updateText("Committed")
-        let saving = Task { await editor.save() }
+        let saving = Task {
+            defer { gate.finish() }
+            return await editor.save()
+        }
         var iterator = entered.makeAsyncIterator()
-        _ = await iterator.next()
+        guard await iterator.next() != nil else { return XCTFail("Save ended before reaching the disk write.") }
         editor.updateText("Original")
         let closed = await editor.close()
         XCTAssertTrue(closed)

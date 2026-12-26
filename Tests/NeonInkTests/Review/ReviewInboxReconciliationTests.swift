@@ -45,6 +45,7 @@ final class ReviewInboxReconciliationTests: XCTestCase {
         XCTAssertEqual(renamed.changedDocuments, [new])
         XCTAssertEqual(renamed.addedDocuments, [old])
         let replacement = await store.documentState(for: old)
+        XCTAssertEqual(replacement?.currentRevision, "other")
         XCTAssertNil(replacement?.lastReviewRequestedRevision)
 
         try await store.reconcile(.init(libraryID: library, documents: [], excludedDocumentIDs: [new]))
