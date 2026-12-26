@@ -80,4 +80,12 @@ cd "$ROOT"
 if [[ "${1:-}" == "stdin" ]]; then
     exec "$BIN" "$@"
 fi
+if [[ "${1:-}" == "--files" ]]; then
+    shift
+    if [[ $# -eq 0 || "$1" == -* ]]; then
+        echo "usage: script/format.sh --files PATH... [--lint]" >&2
+        exit 2
+    fi
+    exec "$BIN" "$@" --config "$ROOT/.swiftformat"
+fi
 exec "$BIN" . "$@"
