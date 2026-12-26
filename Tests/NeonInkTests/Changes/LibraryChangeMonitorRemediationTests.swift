@@ -115,6 +115,51 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
 
     // MARK: - Cold-start revision reuse
 
+    func testReplacementFallbackRehashesRelocatedRootBehindSymlink() async throws {
+        let workspace = try makeTempDirectory(prefix: "RelocatedRoot")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        let moved = workspace.appendingPathComponent("Moved", isDirectory: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("saved", to: "A.md", in: root)
+        try writeUTF8("before", to: "B.md", in: root)
+        let previous = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+
+        try FileManager.default.moveItem(at: root, to: moved)
+        try FileManager.default.createSymbolicLink(at: root, withDestinationURL: moved)
+        try overwriteInPlacePreservingSizeAndMtime(at: moved.appendingPathComponent("B.md"), newContent: "edited")
+        let hashes = Mutex<[String]>([])
+        let scanner = LibrarySnapshotScanner(beforeHashForTesting: { path in hashes.withLock { $0.append(path) } })
+        let current = try await scanner.scanSnapshot(for: library, reusing: .replacement(previous, path: "A.md")).get()
+
+        XCTAssertEqual(current.scannedRootIdentity, previous.scannedRootIdentity)
+        XCTAssertNotEqual(current.rootPath, previous.rootPath)
+        XCTAssertEqual(hashes.withLock { $0.sorted() }, ["A.md", "B.md"])
+        let sibling = DocumentID(libraryID: library.id, relativePath: "B.md")
+        XCTAssertEqual(current.documents[sibling]?.revision, DocumentRevisionHasher.sha256Hex(data: Data("edited".utf8)))
+    }
+
+    func testReplacementFallbackRehashesHardLinkSiblingsOnly() async throws {
+        let root = try makeTempDirectory(prefix: "HardLinkSiblings")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let file = try writeUTF8("before", to: "A.md", in: root)
+        try FileManager.default.linkItem(at: file, to: root.appendingPathComponent("B.md"))
+        try writeUTF8("unchanged", to: "C.md", in: root)
+        let previous = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+
+        try overwriteInPlacePreservingSizeAndMtime(at: file, newContent: "edited")
+        let hashes = Mutex<[String]>([])
+        let scanner = LibrarySnapshotScanner(beforeHashForTesting: { path in hashes.withLock { $0.append(path) } })
+        let current = try await scanner.scanSnapshot(for: library, reusing: .replacement(previous, path: "A.md")).get()
+
+        XCTAssertEqual(hashes.withLock { $0.sorted() }, ["A.md", "B.md"])
+        for path in ["A.md", "B.md"] {
+            let id = DocumentID(libraryID: library.id, relativePath: path)
+            XCTAssertEqual(current.documents[id]?.revision, DocumentRevisionHasher.sha256Hex(data: Data("edited".utf8)))
+        }
+    }
+
     func testColdStartOnlyHashesChangedFilesAndExplicitRefreshStillHashesAll() async throws {
         let root = try makeTempDirectory(prefix: "LaunchCache")
         defer { try? FileManager.default.removeItem(at: root) }

@@ -76,6 +76,7 @@
                 kFSEventStreamEventFlagMustScanSubDirs
                     | kFSEventStreamEventFlagUserDropped
                     | kFSEventStreamEventFlagKernelDropped
+                    | kFSEventStreamEventFlagEventIdsWrapped
                     | kFSEventStreamEventFlagMount
                     | kFSEventStreamEventFlagUnmount
             )
@@ -132,8 +133,11 @@
                     continue
                 }
 
-                if isDirectory {
-                    // Directory create/delete/rename may affect arbitrary descendants.
+                // Links can have aliases outside the reported path. Directory events
+                // can affect arbitrary descendants.
+                let linkFlags = UInt32(kFSEventStreamEventFlagItemIsSymlink | kFSEventStreamEventFlagItemIsHardlink |
+                    kFSEventStreamEventFlagItemIsLastHardlink)
+                if isDirectory || flags & linkFlags != 0 {
                     needsFullRescan = true
                     continue
                 }

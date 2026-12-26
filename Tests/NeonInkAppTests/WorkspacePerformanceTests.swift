@@ -66,7 +66,7 @@ final class WorkspacePerformanceTests: XCTestCase {
             try data.write(to: file, options: .atomic)
             opens.withLock { $0 = 0 }
             let scanStart = ContinuousClock.now
-            let outcome = try await monitor.rescan(libraryID: library.id, forceFullHash: false, dirtyRelativePaths: [path]).get()
+            let outcome = try await monitor.reconcileEditorSave(libraryID: library.id, dirtyRelativePaths: [path]).get()
             record("rescanMs", since: scanStart)
             samples["fileVisits", default: []].append(opens.withLock { Double($0) })
             XCTAssertEqual(outcome.snapshot.documents[id]?.revision, DocumentRevisionHasher.sha256Hex(data: data))

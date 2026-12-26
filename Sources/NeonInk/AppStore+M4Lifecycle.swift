@@ -118,9 +118,8 @@ extension AppStore {
                 }
                 let result: Result<LibraryScanOutcome, LibraryScanError>
                 if isMonitored {
-                    result = await self.changeMonitor.rescan(
+                    result = await self.changeMonitor.reconcileEditorSave(
                         libraryID: currentLib.id,
-                        forceFullHash: false,
                         dirtyRelativePaths: dirtyPaths
                     )
                 } else {

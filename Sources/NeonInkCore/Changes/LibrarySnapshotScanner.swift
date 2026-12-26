@@ -10,6 +10,13 @@ public struct LibrarySnapshotScanner: Sendable {
     let beforeOpenFileForTesting: (@Sendable (String) -> Void)?
     let filterDiscoveredItemsForTesting: (@Sendable ([DocumentItem]) -> [DocumentItem])?
     let beforeHashForTesting: (@Sendable (String) throws -> Void)?
+    private let isLocalVolume: @Sendable (Int32) -> Bool
+
+    private static func localVolume(_ fd: Int32) -> Bool {
+        var volume = statfs()
+        return fstatfs(fd, &volume) == 0 && volume.f_flags & UInt32(MNT_LOCAL) != 0
+    }
+
     let readWriteGeneration: @Sendable (Int32) -> UInt32?
 
     public init(chunkSize: Int = DocumentRevisionHasher.defaultChunkSize) {
@@ -23,6 +30,7 @@ public struct LibrarySnapshotScanner: Sendable {
         beforeOpenFileForTesting: (@Sendable (String) -> Void)? = nil,
         filterDiscoveredItemsForTesting: (@Sendable ([DocumentItem]) -> [DocumentItem])? = nil,
         beforeHashForTesting: (@Sendable (String) throws -> Void)? = nil,
+        isLocalVolume: @escaping @Sendable (Int32) -> Bool = LibrarySnapshotScanner.localVolume,
         readWriteGeneration: @escaping @Sendable (Int32) -> UInt32? = PinnedFileAccess.dataWriteGenerationCount
     ) {
         self.chunkSize = max(1024, chunkSize)
@@ -31,11 +39,13 @@ public struct LibrarySnapshotScanner: Sendable {
         self.beforeOpenFileForTesting = beforeOpenFileForTesting
         self.filterDiscoveredItemsForTesting = filterDiscoveredItemsForTesting
         self.beforeHashForTesting = beforeHashForTesting
+        self.isLocalVolume = isLocalVolume
         self.readWriteGeneration = readWriteGeneration
     }
 
     enum RevisionCache: Sendable {
         case coldStart(LibraryBaseline)
+        case replacement(LibrarySnapshot, path: String)
         case live(LibrarySnapshot, dirtyPaths: Set<String>)
 
         func unchangedLiveDocument(for id: DocumentID, matching info: stat) -> DocumentSnapshot? {
@@ -140,6 +150,32 @@ public struct LibrarySnapshotScanner: Sendable {
         let rootFD = pinnedRoot.fd
         defer { _ = Darwin.close(rootFD) }
 
+        var discoveryCache = cache
+        if case .replacement(let previous, let path) = cache {
+            if let updated = replacement(in: previous, path: path, library: library, root: pinnedRoot, canonicalRoot: canonicalRoot) {
+                return Task.isCancelled ? .failure(.cancelled) : .success(updated)
+            }
+
+            guard !Task.isCancelled else { return .failure(.cancelled) }
+
+            // A moved root can retain its inode while leaving the watched path.
+            // A write through a hard link invalidates every name for the same file.
+            if previous.rootPath == canonicalRoot.path, previous.scannedRootIdentity == pinnedRoot.identity {
+                var dirty: Set<String> = [path]
+                var info = stat()
+                if fstatat(rootFD, path, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0,
+                   info.st_mode & S_IFMT == S_IFREG, info.st_nlink > 1 {
+                    let identity = DocumentFileStat(info, writeGeneration: nil).identity
+                    for document in previous.documents.values where document.filesystemIdentity == identity {
+                        dirty.insert(document.id.relativePath)
+                    }
+                }
+                discoveryCache = .live(previous, dirtyPaths: dirty)
+            } else {
+                discoveryCache = nil
+            }
+        }
+
         // Reuse LibraryFileSystem.scanLibrary for exclusions, symlink skipping, and format filtering.
         let discoveredItems: [DocumentItem]
         var folders = Set<String>()
@@ -232,7 +268,7 @@ public struct LibrarySnapshotScanner: Sendable {
             }
 
             do {
-                var document = try scanDocument(item, from: openedFile, reusing: cache)
+                var document = try scanDocument(item, from: openedFile, reusing: discoveryCache)
                 document.isUbiquitous = metadata.isUbiquitous
                 documents[item.id] = document
             } catch LibraryScanError.cancelled {
@@ -284,6 +320,77 @@ public struct LibrarySnapshotScanner: Sendable {
         snapshot.folders = folders
         snapshot.scannedExclusions = library.exclusions
         return .success(snapshot)
+    }
+
+    private func replacement(
+        in previous: LibrarySnapshot, path: String, library: LibraryRecord,
+        root: OpenedRootDirectory, canonicalRoot: URL
+    ) -> LibrarySnapshot? {
+        let id = DocumentID(libraryID: library.id, relativePath: path)
+        let local = ICloudMetadata(isUbiquitous: false, availability: .local)
+        // Other clients can change a network share without a local watcher event.
+        guard isLocalVolume(root.fd), previous.libraryID == library.id, previous.rootPath == canonicalRoot.path,
+              previous.scannedRootIdentity == root.identity, previous.scannedExclusions == library.exclusions,
+              library.rootIdentity == nil || library.rootIdentity?.filesystemIdentity == root.identity,
+              !previous.isICloudDrive, previous.pendingPaths.isEmpty, previous.unlistedFolders.isEmpty,
+              let old = previous.documents[id], !old.isUbiquitous, old.item.relativePath == path,
+              ICloudDrive.current.metadata(at: canonicalRoot) == local else { return nil }
+
+        func verifiedPath(matching identity: FilesystemIdentity? = nil) -> Bool {
+            // Recreate URLs on each pass so Finder visibility is read again after hashing.
+            let url = canonicalRoot.appendingPathComponent(path, isDirectory: false)
+            var info = stat()
+            guard fstatat(root.fd, path, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0,
+                  info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+                  info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0,
+                  identity == nil || DocumentFileStat(info, writeGeneration: nil).identity == identity,
+                  ICloudDrive.current.metadata(at: url) == local,
+                  (try? url.resourceValues(forKeys: [.isHiddenKey]).isHidden) == false else { return false }
+            var ancestor = ""
+            for component in LibraryFileSystem.pathComponents(path).dropLast() {
+                ancestor = ancestor.isEmpty ? component : ancestor + "/" + component
+                let folder = canonicalRoot.appendingPathComponent(ancestor, isDirectory: true)
+                guard let prior = previous.folderIdentities[ancestor],
+                      CloudFileIdentity(rootFD: root.fd, path: ancestor, directory: true) == prior,
+                      let values = try? folder.resourceValues(forKeys: [.isHiddenKey, .isPackageKey]),
+                      values.isHidden == false, values.isPackage == false,
+                      ICloudDrive.current.metadata(at: folder) == local else { return false }
+            }
+            return true
+        }
+
+        guard verifiedPath() else { return nil }
+        beforeOpenFileForTesting?(path)
+        let fullPath = canonicalRoot.appendingPathComponent(path, isDirectory: false).path
+        guard case .opened(let file) = openRegularFile(relativePath: path, underRootFD: root.fd, fullPathForError: fullPath) else { return nil }
+        defer { Darwin.close(file.fd) }
+        let identity = DocumentFileStat(file.info, writeGeneration: nil).identity
+        guard file.info.st_flags & UInt32(SF_DATALESS) == 0, file.info.st_nlink == 1,
+              let rootPath = DocumentPathUtilities.realPathForFD(root.fd),
+              let filePath = DocumentPathUtilities.realPathForFD(file.fd),
+              DocumentPathUtilities.relativePath(fromRootRealPath: rootPath, toFileRealPath: filePath) == path,
+              !previous.documents.values.contains(where: { $0.id != id && $0.filesystemIdentity == identity })
+        else { return nil }
+
+        guard let document = try? scanDocument(old.item, from: file, reusing: nil),
+              !Task.isCancelled, verifiedPath(matching: identity),
+              DocumentFileStat.read(file.fd, generation: readWriteGeneration)?.matches(document) == true,
+              ICloudDrive.current.metadata(at: canonicalRoot) == local,
+              case .success = Self.verifyRootIdentityUnchanged(canonicalRoot: canonicalRoot, libraryRootURL: library.rootURL,
+                                                               expectedIdentity: root.identity, reportedRootPath: library.rootPath)
+        else { return nil }
+
+        var documents = previous.documents
+        documents[id] = document
+        // The rest of the inventory still predates any moves since discovery.
+        var snapshot = LibrarySnapshot(
+            libraryID: library.id, rootPath: previous.rootPath, capturedAt: Date(),
+            scanStartedAt: previous.scanStartedAt, documents: documents, scannedRootIdentity: root.identity
+        )
+        snapshot.folders = previous.folders
+        snapshot.folderIdentities = previous.folderIdentities
+        snapshot.scannedExclusions = previous.scannedExclusions
+        return snapshot
     }
 
     private struct OpenedRootDirectory {
