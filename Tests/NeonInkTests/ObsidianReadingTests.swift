@@ -114,6 +114,103 @@ final class ObsidianReadingTests: XCTestCase {
         }
     }
 
+    func testMultilineCommentsKeepVisibleLinesSeparate() {
+        let dialect = MarkdownDialect(hidesComments: true)
+        for newline in ["\n", "\r\n"] {
+            for prefix in ["", "> "] {
+                for (before, after) in [("# Heading", "Body"), ("Hello", "World"), ("-", "- next")] {
+                    for tail in ["%%" + newline + prefix + after, "%% " + after] {
+                        let source = prefix + before + " %%" + newline + prefix + "note" + newline + prefix + tail
+                        let result = dialect.projection(of: source).text
+                        XCTAssertTrue(result.hasPrefix(prefix + before + newline), result.debugDescription)
+                        XCTAssertTrue(result.hasSuffix(after))
+                    }
+                }
+            }
+        }
+    }
+
+    func testLiteralClosersAndDestinations() {
+        let dialect = MarkdownDialect(hidesComments: true)
+        for (source, expected) in [
+            (#"Use `\` for escapes %%secret%% and `x` for variables."#, #"Use `\` for escapes  and `x` for variables."#),
+            (#"`%%foo\` visible %%bar%%"#, #"`%%foo\` visible"#),
+            (#"\` %%secret%% `"#, #"\`  `"#),
+            ("Costs $5 %%secret%% for $n$ items.", "Costs $5  for $n$ items.")
+        ] { XCTAssertEqual(dialect.projection(of: source).text, expected) }
+        for source in ["[a](<path %%1.md>) visible %%", "[a](https://en.wikipedia.org/wiki/Foo_(bar)_%%1) visible %%", "<a title=\"%%foo%%\">a</a>\n| h |\n|---|"] {
+            XCTAssertTrue(MarkdownReadingRanges(in: source).comments.isEmpty, source)
+        }
+        let source = "foo $$ bar\n\n%%\nnote $$\n%%\n\nImportant\n\n%%\nb\n%%"
+        XCTAssertTrue(dialect.projection(of: source).text.contains("Important"))
+        XCTAssertTrue(MarkdownReadingRanges(in: "$$\n\n%%literal%%\n\n$$").comments.isEmpty)
+    }
+
+    func testStandaloneBreaksKeepContainersAndUnicode() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        func bold(_ node: MarkdownNode) -> Bool { node is StrongNode || node.children.contains(where: bold) }
+        for newline in ["\r\n", "\n", "\r"] {
+            for (prefix, continuation) in [("", ""), ("> ", "> "), ("- ", "  ")] {
+                let source = prefix + "<br>" + newline + continuation + "**bold**"
+                let doc = try XCTUnwrap(fixture.load(source).parsedDocument)
+                XCTAssertTrue(bold(doc), source.debugDescription)
+                if !prefix.isEmpty { XCTAssertEqual(doc.children.count, 1, source.debugDescription) }
+            }
+        }
+        let original = "before\u{2028}line\u{85}next\n\n<br>\n**bold**"
+        let doc = try XCTUnwrap(fixture.load(original).parsedDocument)
+        XCTAssertTrue(DocumentLoader.flattenPlainText(doc).contains("before\u{2028}line\u{85}next"))
+        XCTAssertTrue(bold(doc))
+    }
+
+    func testGeneratedProjectionInvariants() {
+        var seed: UInt64 = 0xDEC0DE
+        let fragments = ["%%", "$", "$$", "`", "``", "\\", "\n\n", "> ", "- ", "<br>", "[a](<p %%x>)", "\r\n", "🪐", "text", " "]
+        let dialect = MarkdownDialect(hidesComments: true)
+        for _ in 0..<1500 {
+            var source = ""
+            for _ in 0..<24 {
+                seed = seed &* 6364136223846793005 &+ 1
+                source += fragments[Int(seed >> 32) % fragments.count]
+            }
+            let ranges = MarkdownReadingRanges(in: source)
+            let projection = dialect.projection(of: source)
+            let bytes = Array(source.utf8)
+            let units = Array(source.utf16)
+            for (i, unit) in projection.text.utf16.enumerated() {
+                let raw = projection.originalUTF16Offset(forVisible: i)
+                guard units.indices.contains(raw), units[raw] == unit, projection.visibleUTF16Offset(forOriginal: raw) == i else {
+                    return XCTFail("Incorrect UTF-16 offset: " + source.debugDescription)
+                }
+            }
+            var removed = Set(bytes.indices)
+            var prior: Int?
+            for (offset, byte) in projection.text.utf8.enumerated() {
+                let index = projection.originalUTF8Offset(forVisible: offset)
+                guard bytes.indices.contains(index), bytes[index] == byte else { return XCTFail(source.debugDescription) }
+                removed.remove(index)
+                if let prior, bytes[prior] > 32, byte > 32, bytes[(prior + 1)..<index].contains(where: { $0 == 10 || $0 == 13 }) {
+                    return XCTFail("Joined lines: " + source.debugDescription)
+                }
+                prior = index
+            }
+            for range in ranges.comments {
+                if (ranges.code + ranges.math).contains(where: { $0.overlaps(range) }) { return XCTFail(source.debugDescription) }
+                removed.subtract(range)
+            }
+            // A quote-only comment row also loses its structural quote prefix.
+            for index in removed where bytes[index] > 32 {
+                let start = bytes[..<index].lastIndex { $0 == 10 || $0 == 13 }.map { $0 + 1 } ?? 0
+                let end = bytes[index...].firstIndex { $0 == 10 || $0 == 13 } ?? bytes.count
+                guard bytes[index] == 62, bytes[start...index].allSatisfy({ $0 == 62 || $0 == 32 || $0 == 9 }),
+                      (start..<end).allSatisfy({ position in removed.contains(position) || ranges.comments.contains(where: { $0.contains(position) }) }) else {
+                    return XCTFail("Removed prose: " + source.debugDescription)
+                }
+            }
+        }
+    }
+
     func testSettingsAndReload() throws {
         let fixture = try Fixture(vault: false)
         defer { fixture.remove() }

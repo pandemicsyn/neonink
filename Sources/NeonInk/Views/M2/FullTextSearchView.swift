@@ -656,6 +656,8 @@ enum SearchPassage {
     static func match(_ result: SearchResultRowItem, in text: NSString, from start: Int) -> NSRange? {
         let segments = result.snippetSegments()
         guard let token = segments.first(where: \.isHighlighted)?.text, !token.isEmpty else { return nil }
+        // A visual line break occupies the same UTF-16 width as the indexed space.
+        let text = text.replacingOccurrences(of: "\u{2028}", with: " ") as NSString
         let low = max(0, min(text.length, start))
         var scope = NSRange(location: low, length: text.length - low)
         let options: NSString.CompareOptions = [.caseInsensitive, .diacriticInsensitive]

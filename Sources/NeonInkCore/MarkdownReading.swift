@@ -27,6 +27,9 @@ package struct MarkdownDialect: Equatable, Sendable {
 
 /// Deletions only. Visible offsets at a join belong to the following visible
 /// character. Original positions inside a deletion collapse to that join.
+/// For folding, parse `text` directly and map offsets from that parse.
+/// LoadedDocument.parsedDocument uses a separate body-only copy which can
+/// also contain extra lines after standalone HTML breaks.
 package struct MarkdownProjection: Sendable {
     package let text: String
     private struct Gap: Sendable {
@@ -97,6 +100,13 @@ package struct MarkdownProjection: Sendable {
                     for i in line..<next { hidden[i] = true }
                 }
             } else {
+                // Never join visible fragments from different source lines.
+                if continues {
+                    for i in end..<next { hidden[i] = false }
+                }
+                if insideBlock {
+                    for i in line..<prefix { hidden[i] = false }
+                }
                 for i in prefix..<first { hidden[i] = true }
                 if hidden[last..<end].contains(true) {
                     for i in last..<end { hidden[i] = true }

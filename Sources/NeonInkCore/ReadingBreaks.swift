@@ -18,7 +18,7 @@ struct ReadingBreaks: ASTPlugin {
         func visit(_ node: any Markup, depth: Int) {
             if let block = node as? HTMLBlock, let range = node.range,
                range.upperBound.line > range.lowerBound.line,
-               let first = block.rawHTML.split(separator: "\n").first, isBreak(String(first).trimmingCharacters(in: .whitespaces)) {
+               let first = block.rawHTML.split(whereSeparator: Self.isLineEnding).first, isBreak(String(first).trimmingCharacters(in: .whitespaces)) {
                 starts.insert(integersIn: (range.lowerBound.line - 1)..<range.upperBound.line)
             } else if depth < 128 {
                 for child in node.children { visit(child, depth: depth + 1) }
@@ -26,12 +26,17 @@ struct ReadingBreaks: ASTPlugin {
         }
         visit(Document(parsing: source), depth: 0)
         guard !starts.isEmpty else { return source }
-        let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let lines = source.split(omittingEmptySubsequences: false, whereSeparator: isLineEnding)
         var inBreak = false
         return lines.enumerated().map { index, line in
             if starts.contains(index), index == 0 || !starts.contains(index - 1) { inBreak = true }
-            if inBreak, starts.contains(index), isBreak(String(line.drop { $0 == ">" || $0 == " " || $0 == "\t" }).trimmingCharacters(in: .whitespaces)) {
-                return String(line) + "\n"
+            if inBreak, starts.contains(index), let tag = line.firstIndex(of: "<"),
+               line[..<tag].allSatisfy({ $0.isNumber || "> \t-+*.)".contains($0) }),
+               isBreak(String(line[tag...]).trimmingCharacters(in: .whitespaces)) {
+                // Preserve quote depth. List markers become continuation
+                // indentation so the inserted line never starts another item.
+                let prefix = line[..<tag].map { $0 == ">" || $0 == "\t" ? $0 : " " }
+                return String(line) + "\n" + String(prefix)
             }
             inBreak = false
             return String(line)
@@ -56,6 +61,10 @@ struct ReadingBreaks: ASTPlugin {
             leaves.append(Leaf(text: value, replacement: breaks ? "\u{2028}" : nil))
         }
         collect(Document(parsing: source), depth: 0)
+    }
+
+    private static func isLineEnding(_ character: Character) -> Bool {
+        character == "\n" || character == "\r" || character == "\r\n"
     }
 
     private static func isBreak(_ value: String) -> Bool {

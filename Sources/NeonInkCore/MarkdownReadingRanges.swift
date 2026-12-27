@@ -14,7 +14,7 @@ package struct MarkdownReadingRanges: Sendable {
     }
 
     /// A link title is prose. Stop protecting the destination at whitespace.
-    private static let destinations = try! NSRegularExpression(pattern: #"(?i)(?:\]\([ \t]*|\b[a-z][a-z0-9+.\-]{0,31}://|\bwww\.)[^\s)>]+"#)
+    private static let destinations = try! NSRegularExpression(pattern: #"(?i)(?:\b[a-z][a-z0-9+.\-]{0,31}://|\bwww\.)[^\s)>]+"#)
 
     package init(in source: String) {
         let bytes = Array(source.utf8)
@@ -29,7 +29,31 @@ package struct MarkdownReadingRanges: Sendable {
         var spans: [Int: Span] = [:]
         var ignored = Array(repeating: false, count: bytes.count)
         var boundaries = Set<Int>()
+        var missingHTML = Set<String>()
+        // MarkdownKit's MathExtractionPlugin can cross paragraphs only
+        // between bare $$ siblings separated by plain text paragraphs.
+        func displayPairs(_ parent: any Markup) {
+            var opener: Int?
+            for child in parent.children {
+                guard let paragraph = child as? Paragraph, let range = paragraph.range,
+                      paragraph.children.allSatisfy({ $0 is Markdown.Text || $0 is SoftBreak || $0 is LineBreak || $0 is InlineHTML }) else {
+                    opener = nil
+                    continue
+                }
+                let start = offset(range.lowerBound), end = offset(range.upperBound)
+                guard start < end else { opener = nil; continue }
+                let text = String(decoding: bytes[start..<end], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                if text == "$$", bytes[start] == 36 {
+                    if let prior = opener {
+                        spans[prior] = Span(kind: .math, end: start + 2)
+                        opener = nil
+                    } else { opener = start }
+                } else if text.hasPrefix("$$"), text.hasSuffix("$$") { opener = nil }
+            }
+        }
         func visit(_ node: any Markup, depth: Int) {
+            if node is Document || node is BlockQuote || node is ListItem { displayPairs(node) }
+            if let html = node as? InlineHTML, node.range == nil { missingHTML.insert(html.rawHTML) }
             if let range = node.range {
                 let start = offset(range.lowerBound), end = offset(range.upperBound)
                 if node is Paragraph || node is Heading || node is Markdown.Table.Cell { boundaries.insert(start) }
@@ -47,7 +71,40 @@ package struct MarkdownReadingRanges: Sendable {
             if depth < 128 { for child in node.children { visit(child, depth: depth + 1) } }
         }
         visit(Document(parsing: source, options: [.disableSmartOpts]), depth: 0)
-        if bytes.contains(47) || bytes.contains(93) || bytes.contains(46) {
+        // An interrupting table can leave preceding HTML leaves without
+        // ranges. Only protect tags actually seen by the Markdown parser.
+        var cursor = 0
+        while cursor < bytes.count {
+            let start = cursor
+            cursor += 1
+            if bytes[start] == 60, !missingHTML.isEmpty {
+                while cursor < bytes.count, bytes[cursor] != 62, bytes[cursor] != 60, !bytes[cursor].isEOL { cursor += 1 }
+                if cursor < bytes.count, bytes[cursor] == 62,
+                   missingHTML.contains(String(decoding: bytes[start...cursor], as: UTF8.self)) {
+                    for j in start...cursor { ignored[j] = true }
+                }
+            } else if bytes[start] == 93, cursor < bytes.count, bytes[cursor] == 40 {
+                cursor += 1
+                while cursor < bytes.count, bytes[cursor].isIndent { cursor += 1 }
+                let destination = cursor
+                let angle = cursor < bytes.count && bytes[cursor] == 60
+                var depth = 0
+                while cursor < bytes.count, !bytes[cursor].isEOL {
+                    let b = bytes[cursor]
+                    if b == 92, cursor + 1 < bytes.count, !bytes[cursor + 1].isEOL { cursor += 2; continue }
+                    if angle {
+                        if b == 62 { cursor += 1; break }
+                    } else {
+                        if b.isIndent || (b == 41 && depth == 0) { break }
+                        if b == 40 { depth += 1 }
+                        if b == 41 { depth -= 1 }
+                    }
+                    cursor += 1
+                }
+                for j in destination..<cursor { ignored[j] = true }
+            }
+        }
+        if bytes.contains(47) || bytes.contains(46) {
             var priorUnit = 0, priorByte = 0
             let text = source as NSString
             for match in Self.destinations.matches(in: source, range: NSRange(location: 0, length: text.length)) {
@@ -61,19 +118,20 @@ package struct MarkdownReadingRanges: Sendable {
         // Index the next compatible closer for each opener as we encounter
         // it. An unmatched opener must never consume the rest of the block.
         var ticks: [Int: (index: Int, block: Int)] = [:]
-        var inlineDollars: [Int] = []
+        var inlineDollar: Int?
         var displayDollar: Int?
         var percent: (index: Int, standalone: Bool)?
         var block = 0, prefix = true, i = 0
         while i < bytes.count {
-            if boundaries.contains(i) { block += 1 }
+            if boundaries.contains(i) { block += 1; displayDollar = nil }
             let b = bytes[i]
             if b.isEOL {
                 if prefix {
                     if percent?.standalone == false { percent = nil }
+                    displayDollar = nil
                     block += 1
                 }
-                inlineDollars.removeAll(keepingCapacity: true)
+                inlineDollar = nil
                 prefix = true
                 i += b == 13 && i + 1 < bytes.count && bytes[i + 1] == 10 ? 2 : 1
                 continue
@@ -83,17 +141,24 @@ package struct MarkdownReadingRanges: Sendable {
             if let span = spans[i], span.kind == .code {
                 i = span.end
                 block += 1
-                inlineDollars.removeAll(keepingCapacity: true)
+                inlineDollar = nil
                 continue
             }
             if ignored[i] { i += 1; continue }
-            if b == 92, i + 1 < bytes.count, !bytes[i + 1].isEOL { i += 2; continue }
-            if b == 96 {
+            // Escaping a backtick prevents it opening code in prose, but
+            // the same run can close a span where backslashes are literal.
+            let escapedTick = b == 92 && i + 1 < bytes.count && bytes[i + 1] == 96
+            if b == 92, !escapedTick, i + 1 < bytes.count, !bytes[i + 1].isEOL { i += 2; continue }
+            if escapedTick { i += 1 }
+            if b == 96 || escapedTick {
                 var end = i + 1
-                while end < bytes.count, bytes[end] == b { end += 1 }
+                while end < bytes.count, bytes[end] == 96 { end += 1 }
                 let width = end - i
                 if let prior = ticks[width], prior.block == block { spans[prior.index] = Span(kind: .code, end: end) }
-                ticks[width] = (i, block)
+                if escapedTick {
+                    ticks[width] = nil
+                    if width > 1 { ticks[width - 1] = (i + 1, block) }
+                } else { ticks[width] = (i, block) }
                 i = end
                 continue
             }
@@ -104,10 +169,10 @@ package struct MarkdownReadingRanges: Sendable {
                 i += 2
             } else if b == 36 {
                 if i > 0, bytes[i - 1] > 32, i + 1 == bytes.count || !(48...57).contains(bytes[i + 1]) {
-                    for start in inlineDollars { spans[start] = Span(kind: .math, end: i + 1) }
-                    inlineDollars.removeAll(keepingCapacity: true)
+                    if let start = inlineDollar { spans[start] = Span(kind: .math, end: i + 1) }
+                    inlineDollar = nil
                 }
-                if i + 1 < bytes.count, bytes[i + 1] > 32 { inlineDollars.append(i) }
+                if i + 1 < bytes.count, bytes[i + 1] > 32 { inlineDollar = i }
                 i += 1
             } else if b == 37, doubled {
                 if let prior = percent { spans[prior.index] = Span(kind: .comment, end: i + 2) }
