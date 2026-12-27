@@ -1159,15 +1159,19 @@ public final class AppStore {
                 var indexScheduled = false
                 defer {
                     if !reviewSucceeded, let changes = reader.observed,
-                       !changes.modified.isEmpty || !changes.renamed.isEmpty,
+                       !changes.modified.isEmpty || !changes.renamed.isEmpty || !changes.added.isEmpty || !changes.removed.isEmpty,
                        let live = library(for: libraryID), live.pendingReviewReset == nil,
                        let root = publication.library.rootIdentity, live.rootIdentity?.matches(root) == true {
                         // Publication already exposed this change. Preserve the
                         // observation even if cancellation preempted the Inbox.
-                        workspaceMoves[libraryID, default: WorkspaceMoveReceipt(generation: checkpointGenerations[libraryID], root: publication.library.rootIdentity)]
-                            .deferChanges(changes, in: snapshot, operation: reader.operation, at: reader.stagedAt)
-                        readingPositions.setDeferred(workspaceMoves[libraryID]?.deferred ?? [], in: libraryID)
-                        saveImmediately()
+                        let count = workspaceMoves[libraryID]?.deferred.count ?? 0
+                        workspaceMoves[libraryID, default: WorkspaceMoveReceipt(generation: checkpointGenerations[libraryID], root: root)]
+                            .deferChanges(changes, in: snapshot, previous: reader.prior, activeExclusions: publication.library.exclusions,
+                                          operation: reader.operation, at: reader.stagedAt)
+                        if let receipts = workspaceMoves[libraryID]?.deferred, receipts.count > count {
+                            readingPositions.setDeferred(receipts, in: libraryID)
+                            saveImmediately()
+                        }
                     }
                     if !reader.positionMoves.isEmpty { readingPositions.endMove(in: libraryID) }
                     // Publication already advanced the catalog. A cancelled

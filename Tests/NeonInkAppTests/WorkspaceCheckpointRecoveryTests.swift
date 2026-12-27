@@ -295,7 +295,7 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         }
     }
 
-    private func pause(_ fixture: Fixture) async throws -> URL {
+    private func pause(_ fixture: Fixture, withFeedback: Bool = false) async throws -> URL {
         let seed = fixture.open()
         defer { seed.shutdownMonitoring() }
         await seed.ensureMonitoringEventLoopStarted().value
@@ -306,6 +306,14 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         _ = try await revisions.approveByHuman(for: current, expected: DocumentRevisionAuthority(reviewState: current))
         let approved = await revisions.isRevisionApproved(for: current)
         XCTAssertTrue(approved)
+        if withFeedback {
+            let source = "# First\nAAA"
+            let anchor = try captureAnchor(in: source, quote: "AAA", surface: .markdownSource, revision: sha256(source))
+            _ = try await seed.privateNoteStore.createNote(documentID: fixture.first, anchor: anchor, body: "Original note")
+            _ = try await seed.sharedCommentStore.startThread(documentID: fixture.first, anchor: anchor, body: "Original thread")
+            _ = try await seed.reviewInboxStore?.markRead(documentID: fixture.first, expectedRevision: current.currentRevision, sourceText: source)
+            _ = try await seed.reviewInboxStore?.applyReviewRequest(documentID: fixture.first, expectedRevision: current.currentRevision)
+        }
         seed.saveImmediately()
         let directory = fixture.persistence.reviewStorageDirectoryURL
         let backup = directory.deletingLastPathComponent().appending(path: "Paused")
@@ -335,6 +343,51 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         let settled = await waitUntil { store.latestSnapshotsByLibrary[id] != nil && !store.isPublishingSnapshot(for: id) }
         XCTAssertTrue(settled)
         return store
+    }
+
+    func testDeletedMoveDestinationLosesItsSubmissionAndSharedThreadsBeforePathReuse() async throws {
+        enum Reuse: CaseIterable { case identical, different, movedOntoPath }
+        for reuse in Reuse.allCases {
+            let sample = try await fixture()
+            let id = DocumentID(libraryID: sample.library.id, relativePath: "Moved.md")
+            let backup = try await pause(sample, withFeedback: true)
+            do {
+                let store = sample.open()
+                defer { store.shutdownMonitoring() }
+                await store.ensureMonitoringEventLoopStarted().value
+                let folder = sample.library.rootURL
+                let path = folder.appending(path: id.relativePath)
+                try FileManager.default.moveItem(at: folder.appending(path: sample.first.relativePath), to: path)
+                let moved = try await publish(sample, in: store, after: sample.initial)
+                try FileManager.default.removeItem(at: path)
+                let deleted = try await publish(sample, in: store, after: moved)
+                switch reuse {
+                case .identical: try writeUTF8("# First\nAAA", to: id.relativePath, in: folder)
+                case .different: try writeUTF8("# Another file", to: id.relativePath, in: folder)
+                case .movedOntoPath:
+                    try FileManager.default.moveItem(at: folder.appending(path: sample.second.relativePath), to: path)
+                }
+                _ = try await publish(sample, in: store, after: deleted)
+                store.saveImmediately()
+                let receipts = sample.persistence.load().workspaceMoves[id.libraryID]?.deferred ?? []
+                XCTAssertEqual(receipts.flatMap(\.deletedDocuments), [id])
+            }
+            try resume(sample, backup: backup)
+            let reopened = await restore(sample)
+            defer { reopened.shutdownMonitoring() }
+            let raw = await reopened.reviewInboxStore?.documentState(for: id)
+            let state = try XCTUnwrap(raw)
+            XCTAssertFalse(state.isPendingInInbox)
+            XCTAssertNil(state.lastReviewRequestedRevision)
+            XCTAssertNil(state.lastReadRevision)
+            let retained = await reopened.reviewInboxStore?.retainedLastReadSource(for: id)
+            XCTAssertNil(retained)
+            let notes = try await reopened.privateNoteStore.notes(for: id)
+            XCTAssertEqual(notes.map(\.body), reuse == .identical ? ["Original note"] : [])
+            let visible = try await reopened.sharedCommentStore.threads(for: id)
+            XCTAssertTrue(visible.isEmpty)
+            try await assertCanApproveCurrent(id, in: reopened)
+        }
     }
 
     func testDebouncedDraftFollowsMoveWhenInboxIsOffline() async throws {

@@ -341,19 +341,25 @@ final class ReadingPositionRecoveryTests: XCTestCase, AppStoreFactoryTestSupport
 
     func testTwoQuitsWithAReusedPathKeepBothVisitsUntilTheirOwnMoveCommits() async throws {
         let (store, persistence, inbox, library) = try workspace()
-        let snapshot = try await scanSnapshot(for: library)
         func id(_ name: String) -> DocumentID { DocumentID(libraryID: library.id, relativePath: name + ".md") }
         let a = id("A"), b = id("B"), c = id("C")
         let original = ReadingAnchor(snippet: "A, now at B")
         let replacement = ReadingAnchor(snippet: "A different note at B")
         var receipt = WorkspaceMoveReceipt(generation: nil)
         let first = UUID()
-        receipt.deferChanges(.init(libraryID: library.id, renamed: [a: b]), in: snapshot, operation: first, at: Date())
+        try FileManager.default.moveItem(at: library.rootURL.appending(path: a.relativePath), to: library.rootURL.appending(path: b.relativePath))
+        let moved = try await scanSnapshot(for: library)
+        receipt.deferChanges(.init(libraryID: library.id, renamed: [a: b]), in: moved, operation: first, at: Date())
         store.readingPositions.beginMove([a: b], in: library.id, operationID: first)
         store.readingPositions.record(original, for: b)
         store.shutdownMonitoring()
 
-        receipt.deferChanges(.init(libraryID: library.id, renamed: [b: c]), in: snapshot, operation: UUID(), at: Date())
+        try FileManager.default.moveItem(at: library.rootURL.appending(path: b.relativePath), to: library.rootURL.appending(path: c.relativePath))
+        try writeUTF8("A different note at B", to: b.relativePath, in: library.rootURL)
+        let reusedPaths = try await scanSnapshot(for: library)
+        receipt.deferChanges(LibraryReconciler.reconcile(previous: moved, current: reusedPaths), in: reusedPaths, previous: moved.baseline,
+                             operation: UUID(), at: Date())
+        XCTAssertEqual(receipt.deferred.flatMap(\.renamedDocuments).map(\.to), [b, c])
         let offline = ReadingPositions(persistence: persistence)
         offline.setDeferred(receipt.deferred, in: library.id)
         try await offline.recoverIfNeeded(in: library.id, inbox: nil)

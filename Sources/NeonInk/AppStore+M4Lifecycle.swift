@@ -229,7 +229,9 @@ extension AppStore {
             }
             guard isCurrent() else { return false }
         }
-        guard !delta.isEmpty else { return false }
+        // An imported addition can turn out to be an unchanged note that
+        // returned to scope. Its receipt still needs an acknowledgment.
+        guard !delta.isEmpty || operationID != nil else { return false }
         if let operationID {
             guard await reviewInboxStore?.pendingRename(for: libraryID)?.renameOperationID == operationID,
                   isCurrent() else { return false }
@@ -253,7 +255,7 @@ extension AppStore {
         // 1. RevisionReviewStore (atomic batch renames/swaps + tracked deletions/recreations/changes).
         // Other participants can still commit when one is unavailable. In particular
         // the editor must follow a live move even if an annotation write failed.
-        var allCommitted = revisionReviewStore != nil && positionsCommitted
+        var allCommitted = (revisionReviewStore != nil || delta.isEmpty) && positionsCommitted
         if let revisionReviewStore {
             let mutatedRevisionStore = await reconcileRevisionReviewStore(
                 revisionReviewStore,
