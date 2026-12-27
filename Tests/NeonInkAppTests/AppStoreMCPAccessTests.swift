@@ -6,7 +6,7 @@ import Synchronization
 import XCTest
 
 @MainActor
-final class AppStoreMCPAccessTests: XCTestCase {
+final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
     // MARK: - Helpers
 
     private func makeStore(appSupportDir: URL) throws -> (store: AppStore, persistence: PersistenceStore) {
@@ -141,8 +141,12 @@ final class AppStoreMCPAccessTests: XCTestCase {
         XCTAssertFalse(String(decoding: grant, as: UTF8.self).contains("automaticReview"))
         let queue = MCPReviewQueue(stateURL: persistence.fileURL)
         try queue.submit(library: library, path: "plan.md", revision: revision, requestedAt: Date(), isAutomatic: true)
-        await original.drainMCPReviewQueue()
-        XCTAssertTrue(queue.hasAcknowledged(libraryID: library.id, path: "plan.md", revision: revision))
+        // Requests stay pending until the first scan sets a baseline, so one early drain isn't enough.
+        let applied = await waitUntil {
+            await original.drainMCPReviewQueue()
+            return queue.hasAcknowledged(libraryID: library.id, path: "plan.md", revision: revision)
+        }
+        XCTAssertTrue(applied)
         await original.agentServer.revokeToken()
         original.shutdownMonitoring()
 
@@ -179,7 +183,7 @@ final class AppStoreMCPAccessTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
         let (store, persistence) = try makeStore(appSupportDir: workspace.appendingPathComponent("Support"))
         defer { store.shutdownMonitoring() }
-        let activity = AgentActivityStore(stateURL: persistence.fileURL)
+        let activity = AgentEditStore(stateURL: persistence.fileURL)
         let handler = store.makeMCPToolHandler()
         var ids = [UUID]()
         for name in ["A", "B"] {

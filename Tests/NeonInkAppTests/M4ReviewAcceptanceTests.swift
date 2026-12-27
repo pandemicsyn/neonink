@@ -549,7 +549,7 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         var harness = try await M4Harness.make(prefix: "QuietBatch", automaticReview: nil)
         defer { harness.cleanup() }
         let id = harness.library.id
-        let activity = AgentActivityStore(stateURL: harness.stateURL)
+        let activity = AgentEditStore(stateURL: harness.stateURL)
         XCTAssertTrue(try activity.records().isEmpty)
         let metadata = ReviewSubmissionMetadata(message: "  Cleanup  ", agent: "  Helper  ",
                                                 session: ReviewSessionReference(provider: "test", id: "session-1"))
@@ -611,7 +611,7 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         XCTAssertEqual(rows.map(\.isModifiedSinceSubmission), [true])
         let status = await harness.revisionReviewStore.currentApprovalStatus(for: edited)
         XCTAssertEqual(status, .invalidatedByChange(previousApproval: receipt, current: DocumentRevisionAuthority(reviewState: edited)))
-        let activity = AgentActivityStore(stateURL: harness.stateURL)
+        let activity = AgentEditStore(stateURL: harness.stateURL)
         let record = try XCTUnwrap(activity.records().last)
         XCTAssertEqual(record.operation, .update)
         XCTAssertEqual(record.previousRevision, created.resultingRevision)

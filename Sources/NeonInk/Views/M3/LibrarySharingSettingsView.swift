@@ -102,9 +102,8 @@ struct LibrarySharingSettingsView: View {
         return preview
     }
 
-    private var automaticReviewChanged: Bool {
-        automaticReview != store.automaticReviewLibraryIDs.contains(library.id)
-    }
+    private var savedAutomaticReview: Bool { store.automaticReviewLibraryIDs.contains(library.id) }
+    private var automaticReviewChanged: Bool { automaticReview != savedAutomaticReview }
 
     private var canSave: Bool {
         guard selectedLevel == .off || verified != nil else { return false }
@@ -164,8 +163,9 @@ struct LibrarySharingSettingsView: View {
         .task(id: request) { await verify(request) }
         .onChange(of: current) { _, value in
             selectedLevel = value
-            automaticReview = store.automaticReviewLibraryIDs.contains(library.id)
+            automaticReview = savedAutomaticReview
         }
+        .onChange(of: savedAutomaticReview) { _, value in automaticReview = value }
         .onChange(of: store.mcpAccessStoreError) { _, _ in selectedLevel = .off }
         .onChange(of: isOffline) { _, offline in if offline { selectedLevel = .off } }
         .sheet(item: $editingExclusions, onDismiss: {

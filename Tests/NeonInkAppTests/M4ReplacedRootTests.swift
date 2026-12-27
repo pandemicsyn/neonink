@@ -787,6 +787,14 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
             XCTAssertEqual(retainedBefore?.text, planAText)
             XCTAssertEqual(store.reviewInboxEntries.map(\.documentID), [planDocID])
 
+            let edits = AgentEditStore(stateURL: store.mcpAccessStore.stateURL)
+            try FileManager.default.createDirectory(at: edits.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode([lib.id, UUID()].map {
+                AgentEdit(id: UUID(), libraryID: $0, path: "plan.md", operation: .update, previousRevision: nil,
+                          resultingRevision: planARev, timestamp: Date(), metadata: nil)
+            }).write(to: edits.fileURL)
+            XCTAssertEqual(try edits.records().count, 2)
+
             let scanner = LibrarySnapshotScanner()
             let snapA = try await scanner.scanSnapshot(for: lib).get()
 
@@ -837,6 +845,9 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
 
             XCTAssertEqual(store.library(for: lib.id)?.rootIdentity, expectedIdentityB)
             XCTAssertTrue(store.reviewInboxEntries.isEmpty, "Path \(path): old Inbox entries must be cleared.")
+            let remaining = try edits.records()
+            XCTAssertEqual(remaining.count, 1, "Path \(path): other libraries keep their edits.")
+            XCTAssertFalse(remaining.contains { $0.libraryID == lib.id }, "Path \(path): old agent edits must be cleared.")
 
             let oldOnlyState = await reviewStore.documentState(for: oldOnlyDocID)
             XCTAssertNil(oldOnlyState, "Path \(path): old directory files must not linger as deleted tombstones.")

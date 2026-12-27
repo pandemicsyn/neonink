@@ -57,7 +57,7 @@ public extension AppStore {
         mcpRescanScheduledLibraryIDs.remove(libraryID)
         mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: libraryID)
         let queue = mcpReviewQueue
-        let activity = AgentActivityStore(stateURL: mcpAccessStore.stateURL)
+        let activity = AgentEditStore(stateURL: mcpAccessStore.stateURL)
         return await Task.detached(priority: .utility) {
             let cleared = (try? activity.removeLibrary(libraryID)) != nil
             return (try? queue.removeLibrary(libraryID)) != nil && cleared

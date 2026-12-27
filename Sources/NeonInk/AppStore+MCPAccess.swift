@@ -117,7 +117,9 @@ public extension AppStore {
         do {
             // Finish purging the old queue before the new grant can accept submissions.
             if didReplaceRoot {
-                try Self.resetReplacementQueue(mcpReviewQueue, for: libraryID)
+                try Self.resetReplacementQueue(
+                    mcpReviewQueue, edits: AgentEditStore(stateURL: mcpAccessStore.stateURL), for: libraryID
+                )
                 // Requests accepted under the new grant must survive an interrupted Inbox reset.
                 libraries[targetIndex].pendingReviewReset = .inboxOnly
                 try persistCurrentState()

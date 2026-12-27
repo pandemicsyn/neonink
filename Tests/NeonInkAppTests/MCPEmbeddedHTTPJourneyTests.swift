@@ -379,7 +379,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             let quiet = try await cli(["create", report, "--stdin", "--apply"], input: "<html>Original</html>")
             XCTAssertEqual(quiet["review_queued"] as? Bool, false)
             XCTAssertNil(quiet["review_warning"])
-            let records = try AgentActivityStore(stateURL: workspace.fixture.stateURL).records()
+            let records = try AgentEditStore(stateURL: workspace.fixture.stateURL).records()
             XCTAssertEqual(records.map(\.path), ["cli.md", "reports/benchmark.html"])
             XCTAssertEqual(records.first?.metadata?.session?.id.lowercased(), library.lowercased())
             XCTAssertNil(records.last?.metadata)

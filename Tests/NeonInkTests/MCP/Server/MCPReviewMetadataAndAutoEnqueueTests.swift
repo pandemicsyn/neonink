@@ -104,7 +104,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
     func testActivityFailureDoesNotAffectEitherSaveOutcome() async throws {
         let fixture = try makeFixture()
         defer { fixture.cleanup() }
-        let activity = AgentActivityStore(stateURL: fixture.stateURL)
+        let activity = AgentEditStore(stateURL: fixture.stateURL)
         try FileManager.default.createDirectory(at: activity.fileURL, withIntermediateDirectories: true)
         for automatic in [false, true] {
             let id = fixture.readWriteLibrary.id
@@ -122,14 +122,14 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         let fixture = try makeFixture(automaticReview: nil)
         defer { fixture.cleanup() }
         let id = fixture.readWriteLibrary.id
-        let activity = AgentActivityStore(stateURL: fixture.stateURL)
+        let activity = AgentEditStore(stateURL: fixture.stateURL)
         let seeded = (0..<1000).map { index in
-            AgentActivity(id: UUID(), libraryID: id, path: "\(index).md", operation: .create, previousRevision: nil,
-                          resultingRevision: sha256("Saved"), timestamp: Date(), metadata: nil)
+            AgentEdit(id: UUID(), libraryID: id, path: "\(index).md", operation: .create, previousRevision: nil,
+                      resultingRevision: sha256("Saved"), timestamp: Date(), metadata: nil)
         }
         try JSONEncoder().encode(seeded).write(to: activity.fileURL)
         let notified = expectation(description: "Saved activity is readable")
-        let observer = NotificationCenter.default.addObserver(forName: AgentActivityStore.didChange, object: nil, queue: nil) { notice in
+        let observer = NotificationCenter.default.addObserver(forName: AgentEditStore.didChange, object: nil, queue: nil) { notice in
             guard notice.object as? URL == activity.fileURL else { return }
             XCTAssertEqual(try? activity.records().last?.path, "Plans/Latest.md")
             notified.fulfill()
@@ -148,7 +148,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
     func testConcurrentActivityWritersRecoverFromCorruptSnapshot() async throws {
         let fixture = try makeFixture(automaticReview: nil)
         defer { fixture.cleanup() }
-        let activity = AgentActivityStore(stateURL: fixture.stateURL)
+        let activity = AgentEditStore(stateURL: fixture.stateURL)
         try Data("broken".utf8).write(to: activity.fileURL)
         XCTAssertTrue(try activity.records().isEmpty)
         let handler = fixture.handler
@@ -359,7 +359,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertTrue(queuedPairs.contains("Reports/Benchmark.html@\(htmlRev1)"))
         XCTAssertTrue(queuedPairs.contains("Reports/Benchmark.html@\(htmlRev2)"))
         XCTAssertEqual(allPending.count, 5)
-        let activity = try AgentActivityStore(stateURL: fixture.stateURL).records()
+        let activity = try AgentEditStore(stateURL: fixture.stateURL).records()
         XCTAssertEqual(activity.count, 5)
         XCTAssertEqual(Set(activity.map { "\($0.path)@\($0.resultingRevision)" }), queuedPairs)
         XCTAssertEqual(activity.first?.metadata, pendingAfterCreate.first?.metadata)
@@ -528,7 +528,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         }
 
         XCTAssertTrue(try fixture.reviewQueue.pendingRequests().isEmpty)
-        XCTAssertTrue(try AgentActivityStore(stateURL: fixture.stateURL).records().isEmpty)
+        XCTAssertTrue(try AgentEditStore(stateURL: fixture.stateURL).records().isEmpty)
     }
 
     // MARK: - Duplicate Automatic Followed by Explicit Enrichment
@@ -772,7 +772,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
                                    Data((saved ? "New" : original).utf8))
                     if operation == .queueFailed { try FileManager.default.removeItem(at: blocker) }
                     XCTAssertEqual(try fixture.reviewQueue.pendingRequests().count, automatic && operation == .saved ? 1 : 0)
-                    XCTAssertEqual(try AgentActivityStore(stateURL: fixture.stateURL).records().count, saved ? 1 : 0)
+                    XCTAssertEqual(try AgentEditStore(stateURL: fixture.stateURL).records().count, saved ? 1 : 0)
                 }
             }
         }

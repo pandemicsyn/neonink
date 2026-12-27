@@ -481,6 +481,7 @@ extension AppStore {
         cleanReplacementResetTasks.removeValue(forKey: libraryID)?.cancel()
         let generation = monitoringGeneration
         let queue = mcpReviewQueue
+        let edits = AgentEditStore(stateURL: mcpAccessStore.stateURL)
         let identity = libraries[index].rootIdentity
         cleanReplacementResetTasks[libraryID] = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
@@ -492,7 +493,7 @@ extension AppStore {
             do {
                 if !queueAlreadyReset {
                     try await Task.detached(priority: .utility) {
-                        try Self.resetReplacementQueue(queue, for: libraryID)
+                        try Self.resetReplacementQueue(queue, edits: edits, for: libraryID)
                     }.value
                 }
                 guard !Task.isCancelled, self.monitoringGeneration == generation,
@@ -530,7 +531,9 @@ extension AppStore {
         }
     }
 
-    nonisolated static func resetReplacementQueue(_ queue: MCPReviewQueue, for libraryID: UUID) throws {
+    /// The old folder's agent edits must not appear beside files in its replacement.
+    nonisolated static func resetReplacementQueue(_ queue: MCPReviewQueue, edits: AgentEditStore, for libraryID: UUID) throws {
+        try edits.removeLibrary(libraryID)
         try queue.removeLibrary(libraryID)
         guard try queue.pendingRequests(forLibraryID: libraryID).isEmpty else {
             throw CocoaError(.fileWriteUnknown)

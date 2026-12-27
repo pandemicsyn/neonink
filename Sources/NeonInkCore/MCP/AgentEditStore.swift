@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 /// Local history of committed agent edits. Attribution is supplied by the client.
-public struct AgentActivity: Codable, Identifiable, Equatable, Sendable {
+public struct AgentEdit: Codable, Identifiable, Equatable, Sendable {
     public enum Operation: String, Codable, Sendable {
         case create, update
     }
@@ -19,8 +19,8 @@ public struct AgentActivity: Codable, Identifiable, Equatable, Sendable {
 
 /// Retains the last 1,000 edits across libraries. A missing or malformed snapshot starts empty.
 /// Observe didChange in the embedded server process, then reload records off the main actor.
-public struct AgentActivityStore: Sendable {
-    public static let didChange = Notification.Name("NeonInk.AgentActivityStore.didChange")
+public struct AgentEditStore: Sendable {
+    public static let didChange = Notification.Name("NeonInk.AgentEditStore.didChange")
     // Serialize local writers before acquiring the cross-process file lock.
     private static let writer = NSLock()
     private static let limit = 1000
@@ -34,18 +34,18 @@ public struct AgentActivityStore: Sendable {
     }
 
     /// Oldest first. Atomic replacement lets readers take a snapshot without blocking a writer.
-    public func records() throws -> [AgentActivity] {
+    public func records() throws -> [AgentEdit] {
         guard let directory = try AppStateFileStorage.openBaseDirectory(at: fileURL.deletingLastPathComponent(), createIfMissing: false) else { return [] }
         defer { close(directory) }
         return try load(directory)
     }
 
-    private func load(_ directory: Int32) throws -> [AgentActivity] {
+    private func load(_ directory: Int32) throws -> [AgentEdit] {
         do {
             guard let file = try AppStateFileStorage.readBoundedRegularFile(
                 inDirectoryFD: directory, name: fileURL.lastPathComponent, fullPath: fileURL.path, maxBytes: Self.maxBytes
             ) else { return [] }
-            return try JSONDecoder().decode([AgentActivity].self, from: file.data)
+            return try JSONDecoder().decode([AgentEdit].self, from: file.data)
         } catch is DecodingError {
             return []
         } catch AppStateFileStorageError.exceedsLimit {
@@ -54,10 +54,10 @@ public struct AgentActivityStore: Sendable {
     }
 
     package func append(_ result: DocumentWriteResult, metadata: ReviewSubmissionMetadata?) throws {
-        let record = AgentActivity(id: UUID(), libraryID: result.libraryID, path: result.path,
-                                   operation: result.operation == .create ? .create : .update,
-                                   previousRevision: result.previousRevision, resultingRevision: result.revision,
-                                   timestamp: Date(), metadata: metadata)
+        let record = AgentEdit(id: UUID(), libraryID: result.libraryID, path: result.path,
+                               operation: result.operation == .create ? .create : .update,
+                               previousRevision: result.previousRevision, resultingRevision: result.revision,
+                               timestamp: Date(), metadata: metadata)
         try update { records in
             // A delayed writer must not restore history after library removal has finished.
             guard try access.isRegistered(result.libraryID) else { return false }
@@ -74,13 +74,13 @@ public struct AgentActivityStore: Sendable {
         }
     }
 
-    private func update(_ mutate: (inout [AgentActivity]) throws -> Bool) throws {
+    private func update(_ mutate: (inout [AgentEdit]) throws -> Bool) throws {
         if try Self.writer.withLock({ try withFileLock(mutate) }) {
             NotificationCenter.default.post(name: Self.didChange, object: fileURL)
         }
     }
 
-    private func withFileLock(_ mutate: (inout [AgentActivity]) throws -> Bool) throws -> Bool {
+    private func withFileLock(_ mutate: (inout [AgentEdit]) throws -> Bool) throws -> Bool {
         guard let directory = try AppStateFileStorage.openBaseDirectory(at: fileURL.deletingLastPathComponent(), createIfMissing: true) else {
             throw CocoaError(.fileWriteUnknown)
         }
