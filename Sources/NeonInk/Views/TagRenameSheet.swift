@@ -286,7 +286,14 @@ struct TagRenameSheet: View {
         }.disabled(task != nil)
         TextField("New tag name", text: $name).disabled(task != nil)
             .focused($nameFocused)
-            .onAppear { nameFocused = true }
+            .task {
+                // Give AppKit a chance to move focus off Back before asking for the field.
+                guard task == nil else { return }
+                await Task.yield()
+                guard !Task.isCancelled, task == nil, preview == nil, error == nil else { return }
+                nameFocused = true
+            }
+            .onDisappear { nameFocused = false }
         if !name.isEmpty, rename == nil { Text("Use letters, numbers, hyphens or underscores. Separate nested tags with a slash.").fixedSize(horizontal: false, vertical: true) }
     }
 
