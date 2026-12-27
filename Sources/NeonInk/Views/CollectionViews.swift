@@ -176,14 +176,6 @@ struct CollectionEditor: View {
                 if !renameOnly {
                     TextField("Search", text: $draft.query, prompt: Text("Words, tags or filters"))
                         .autocorrectionDisabled()
-                        .textInputSuggestions {
-                            if let input = TagInput(draft.query) {
-                                ForEach(input.filterChoices, id: \.name) { choice in
-                                    Text("\(choice.name) · \(choice.detail)")
-                                        .textInputCompletion(input.replacing(in: draft.query, with: choice.name).0)
-                                }
-                            }
-                        }
                     Picker("Library", selection: $draft.scope) {
                         Text("All Libraries").tag(FullTextSearchScope.allLibraries)
                         if let id = draft.scope.libraryID, store.library(for: id) == nil {
