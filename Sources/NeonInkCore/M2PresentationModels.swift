@@ -786,6 +786,16 @@ public enum ReviewInboxPresentationFilter: String, CaseIterable, Identifiable, H
     public static let defaultFilter: ReviewInboxPresentationFilter = .needsReview
 
     public var id: String { rawValue }
+
+    package var title: String {
+        switch self {
+        case .needsReview: "Needs Review"
+        case .unread: "Unread"
+        case .readPending: "Read Pending"
+        case .reviewed: "Reviewed"
+        case .all: "All"
+        }
+    }
 }
 
 public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
@@ -989,6 +999,17 @@ public struct ReviewInboxPresentationCounts: Equatable, Sendable {
     public let reviewed: Int
     /// Total entries in scope (`needsReview + reviewed`).
     public var total: Int { needsReview + reviewed }
+
+    /// The number of entries `filteredEntries` returns for the same filter and scope.
+    package func count(for filter: ReviewInboxPresentationFilter) -> Int {
+        switch filter {
+        case .needsReview: needsReview
+        case .unread: unreadNeedsReview
+        case .readPending: readNeedsReview
+        case .reviewed: reviewed
+        case .all: total
+        }
+    }
 
     public init(
         needsReview: Int,

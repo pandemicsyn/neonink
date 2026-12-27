@@ -146,7 +146,8 @@ enum ReviewPresentationMapper {
             sharedAudienceNotice: sharedNotice,
             fileName: docID.fileName,
             location: store.displayLocation(docID),
-            agentAccessEnabled: store.mcpAccessStoreError == nil && store.mcpGrantStatus(for: docID.libraryID).effectiveLevel != .off
+            agentAccessEnabled: store.mcpAccessStoreError == nil && store.mcpGrantStatus(for: docID.libraryID).effectiveLevel != .off,
+            libraryName: store.libraryLabel(for: docID.libraryID)
         )
     }
 
@@ -490,11 +491,11 @@ enum ReviewPresentationMapper {
         }
         switch store.mcpAccessLevel(for: libraryID) {
         case .off:
-            return "Library sharing is Off. Saved as shared feedback, visible to agents only if you share this library."
+            return "Agents can’t read this library. They’ll see saved comments only if you turn on access later."
         case .readOnly:
-            return "Visible to authorized agents with read-only access on this library."
+            return "Once you save, agents with access to this library can read this comment."
         case .readWrite:
-            return "Shared with authorized agents on this library (agents can read and reply)."
+            return "Once you save, agents with access to this library can read this comment and reply."
         }
     }
 }

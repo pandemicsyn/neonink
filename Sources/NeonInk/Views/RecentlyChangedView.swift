@@ -1,3 +1,4 @@
+import AppKit
 import NeonInkCore
 import NeonInkRendering
 import SwiftUI
@@ -120,7 +121,7 @@ struct RecentlyChangedView: View {
         .background(colors.listBackground.swiftUIColor)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(currentItems.indices.contains(keyboardSelection.index)
-            ? "Changes, \(currentItems[keyboardSelection.index].summary), \(keyboardSelection.index + 1) of \(currentItems.count)"
+            ? "Changes, \(currentItems[keyboardSelection.index].summary(library: libraryLabel)), \(keyboardSelection.index + 1) of \(currentItems.count)"
             : "Changes, no visible documents")
         .modifier(DocumentListKeyHandler(
             pane: .recentlyChanged,
@@ -156,6 +157,10 @@ struct RecentlyChangedView: View {
                 keyboardSelection.index = M2KeyboardNavigation.clampedIndex(keyboardSelection.index, count: newCount) ?? 0
             }
         }
+    }
+
+    private func libraryLabel(_ item: RecentlyChangedRowItem) -> String {
+        libraries.first { $0.id == item.documentID.libraryID }?.displayName ?? item.libraryName
     }
 
     private func syncKeyboardSelection(with currentItems: [RecentlyChangedRowItem]) {
@@ -291,14 +296,16 @@ struct RecentlyChangedView: View {
                                 .font(.callout.weight(.semibold)).foregroundStyle(colors.mutedText.swiftUIColor)
                                 .padding(.top, 6).padding(.leading, 8).accessibilityAddTraits(.isHeader)
                         }
-                        let library = libraries.first { $0.id == item.documentID.libraryID }?.displayName ?? item.libraryName
+                        let library = libraryLabel(item)
                         RecentlyChangedRow(
                             item: item,
                             libraryLabel: library,
                             isKeyboardSelected: item.id == keyboardSelectedID,
                             isOpenInReader: item.available && item.files.isEmpty && selectedDocumentID == item.documentID,
                             location: store?.documentLocations.subtitle(item.documentID, library: isAllLibrariesScope ? library : nil) ?? item.relativePath,
-                            colors: colors
+                            sessionLibrary: libraryLabel,
+                            colors: colors,
+                            onReconnect: { onReconnectLibrary(item.documentID.libraryID) }
                         ) {
                             keyboardSelection.index = index
                             onOpenDocument(item)
@@ -436,7 +443,7 @@ struct RecentlyChangedView: View {
     private var footer: some View {
         HStack(spacing: 12) {
             M2KeyHint(key: "↑↓", label: "Navigate", colors: colors)
-            M2KeyHint(key: "⏎", label: "Open", colors: colors)
+            M2KeyHint(key: "⏎", label: "Open or expand", colors: colors)
             Spacer(minLength: 4)
         }
         .padding(.horizontal, 12)
@@ -453,20 +460,18 @@ private struct RecentlyChangedRow: View {
     let isKeyboardSelected: Bool
     let isOpenInReader: Bool
     let location: String
+    let sessionLibrary: (RecentlyChangedRowItem) -> String
     let colors: ThemePaletteColors
+    let onReconnect: () -> Void
     let onSelect: () -> Void
 
     @Environment(AppStore.self) private var store: AppStore?
     @State private var isHovered: Bool = false
     @State private var retainedRevision: String?
+    @State private var copiedPath = false
 
     private var fullTimestamp: String? {
         RecentlyChangedPresentation.fullTimestampDescription(for: item.modifiedAt)
-    }
-
-    private var status: String? {
-        if item.available { return nil }
-        return item.superseded ? "Changed since this edit" : "Unavailable"
     }
 
     private var accessibilitySummary: String {
@@ -479,7 +484,8 @@ private struct RecentlyChangedRow: View {
         }
         if let name = item.agentName { parts.append(name) }
         if item.editCount > 1 { parts.append("\(item.editCount) edits") }
-        if let status { parts.append(status) }
+        if item.superseded { parts.append("changed since this edit") }
+        if let status = item.availability.status { parts.append(status) }
         parts.append("in \(libraryLabel)")
         parts.append("path \(item.relativePath)")
         return parts.joined(separator: ", ")
@@ -487,46 +493,102 @@ private struct RecentlyChangedRow: View {
 
     var body: some View {
         if let session = item.session, !item.files.isEmpty {
-            let expanded = store?.recentChanges.expanded.contains(session) == true
-            Button(action: onSelect) {
-                HStack(spacing: 6) {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
-                    Text(item.agentName ?? "Agent").font(.headline).lineLimit(1)
-                    Text(item.files.count == 1 ? "1 file" : "\(item.files.count) files").fixedSize()
-                    Spacer(minLength: 0)
-                    if let date = item.modifiedAt {
-                        Text(date, format: .dateTime.hour().minute()).monospacedDigit().fixedSize()
-                    }
-                }.font(.callout).foregroundStyle(colors.text.swiftUIColor).padding(8).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-            .accessibilityHint(expanded ? "Hide files in this session" : "Show files in this session")
-            .accessibilityAddTraits(isKeyboardSelected ? .isSelected : [])
-            .overlay { if isKeyboardSelected { RoundedRectangle(cornerRadius: 8).stroke(colors.accent.swiftUIColor) } }
+            sessionButton(expanded: store?.recentChanges.expanded.contains(session) == true)
         } else {
-            VStack(alignment: .leading, spacing: 0) {
-                fileButton.disabled(!item.available && !item.superseded)
-                if let store, store.canCompareChange(item) {
-                    let revision = store.inbox.comparableRevisions[item.documentID]
-                    let inReader = store.currentDocumentID == item.documentID && store.canCompareCurrentDocumentChanges
-                    Group {
-                        if inReader || (revision != nil && retainedRevision == revision) {
-                            Button("Compare with Last Read Version") { store.compareChange(item) }
-                                .buttonStyle(.link).font(.callout).padding(.horizontal, 8).padding(.bottom, 6)
-                        } else {
-                            Color.clear.frame(height: 0)
-                        }
-                    }
-                    .task(id: inReader ? nil : revision) {
-                        // Retention metadata may outlive the source file. Check only visible candidates.
-                        guard !inReader, let revision, let review = store.reviewInboxStore else { return }
-                        let source = await review.retainedLastReadSource(for: item.documentID)
-                        guard !Task.isCancelled else { return }
-                        retainedRevision = source != nil && source?.revision != revision ? revision : nil
-                    }
+            fileRow.padding(.leading, item.session == nil ? 0 : 12)
+        }
+    }
+
+    private func sessionButton(expanded: Bool) -> some View {
+        let title = item.sessionTitle(library: sessionLibrary)
+        let detail = item.sessionDetail(library: sessionLibrary)
+        return Button(action: onSelect) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: expanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(verbatim: detail).font(.callout).lineLimit(3).multilineTextAlignment(.leading)
+                        .foregroundStyle(colors.mutedText.swiftUIColor)
                 }
-            }.padding(.leading, item.session == nil ? 0 : 12)
+                Spacer(minLength: 0)
+                if let date = item.modifiedAt {
+                    Text(date, format: .dateTime.hour().minute()).monospacedDigit().fixedSize()
+                }
+            }.font(.callout).foregroundStyle(colors.text.swiftUIColor).padding(8).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("""
+        \(title)
+        \(item.sessionLibraries(library: sessionLibrary).joined(separator: ", "))
+        Agents supply their own names and titles. Neon Ink doesn’t verify them.
+        """)
+        .accessibilityLabel([title, detail, fullTimestamp].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        .accessibilityHint(expanded ? "Hide files in this session" : "Show files in this session")
+        .accessibilityAddTraits(isKeyboardSelected ? .isSelected : [])
+        .overlay { selectionOutline }
+    }
+
+    /// The file and its secondary action share one outline, so the action can’t read as belonging to the next row.
+    private var fileRow: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            fileButton.disabled(!item.available && !item.superseded)
+            secondaryAction
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(colors.rowBackground(selected: isOpenInReader, hovered: isHovered), in: RoundedRectangle(cornerRadius: 8))
+        .overlay { selectionOutline }
+        .onHover { isHovered = $0 }
+    }
+
+    @ViewBuilder
+    private var selectionOutline: some View {
+        if isKeyboardSelected { RoundedRectangle(cornerRadius: 8).stroke(colors.accent.swiftUIColor) }
+    }
+
+    @ViewBuilder
+    private var secondaryAction: some View {
+        switch item.availability {
+        case .current:
+            if let store, store.canCompareChange(item) { compareButton(store) }
+        case .missing:
+            Button(copiedPath ? "Copied" : "Copy Relative Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(item.relativePath, forType: .string)
+                copiedPath = true
+            }
+            .modifier(RowLink())
+            .help(item.relativePath)
+            .accessibilityLabel(copiedPath ? "Copied path for \(item.fileName)" : "Copy relative path for \(item.fileName)")
+            .task(id: copiedPath) {
+                guard copiedPath, await (try? Task.sleep(for: .seconds(1.6))) != nil else { return }
+                copiedPath = false
+            }
+        case .offline:
+            Button("Reconnect Folder…", action: onReconnect).modifier(RowLink()).accessibilityLabel("Reconnect \(libraryLabel)")
+        case .superseded, .unread, .checking:
+            EmptyView()
+        }
+    }
+
+    private func compareButton(_ store: AppStore) -> some View {
+        let revision = store.inbox.comparableRevisions[item.documentID]
+        let inReader = store.readerComparisonMatches(item)
+        return Group {
+            if inReader || (revision != nil && retainedRevision == revision) {
+                Button("Compare with Last Read Version") { store.compareChange(item) }
+                    .modifier(RowLink())
+                    .accessibilityLabel("Compare \(item.fileName) with last read version")
+            } else {
+                Color.clear.frame(height: 0)
+            }
+        }
+        .task(id: inReader ? nil : revision) {
+            // Retention metadata may outlive the source file. Check only visible candidates.
+            guard !inReader, let revision, let review = store.reviewInboxStore else { return }
+            let source = await review.retainedLastReadSource(for: item.documentID)
+            guard !Task.isCancelled else { return }
+            retainedRevision = source != nil && source?.revision != revision ? revision : nil
         }
     }
 
@@ -538,7 +600,10 @@ private struct RecentlyChangedRow: View {
                     Text(item.fileName).font(.headline).lineLimit(1).truncationMode(.middle)
                     if let name = item.agentName, item.session == nil { Text(name).font(.callout).lineLimit(1) }
                     if item.editCount > 1 { Text("\(item.editCount) edits").font(.callout) }
-                    if let status { Text(status).font(.callout) }
+                    if let status = item.availability.status {
+                        Text(status).font(.callout)
+                            .foregroundStyle(item.superseded ? colors.accent.swiftUIColor : colors.text.swiftUIColor)
+                    }
                     Text(location).font(.callout).lineLimit(1).truncationMode(.middle)
                         .foregroundStyle(isOpenInReader ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
                 }
@@ -556,13 +621,18 @@ private struct RecentlyChangedRow: View {
             }
             .foregroundStyle(colors.text.swiftUIColor)
             .padding(8)
-            .background(colors.rowBackground(selected: isOpenInReader, hovered: isHovered), in: RoundedRectangle(cornerRadius: 8))
-            .overlay { if isKeyboardSelected { RoundedRectangle(cornerRadius: 8).stroke(colors.accent.swiftUIColor) } }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).onHover { isHovered = $0 }
+        .buttonStyle(.plain)
         .accessibilityLabel(accessibilitySummary).accessibilityValue(isOpenInReader ? "Open" : "")
         .accessibilityAddTraits(isKeyboardSelected ? .isSelected : [])
-        .help([item.relativePath, fullTimestamp].compactMap { $0 }.joined(separator: " · "))
+        .help([item.availability.help, [item.relativePath, fullTimestamp].compactMap { $0 }.joined(separator: " · ")]
+            .compactMap { $0 }.joined(separator: "\n"))
+    }
+}
+
+private struct RowLink: ViewModifier {
+    func body(content: Content) -> some View {
+        content.buttonStyle(.link).font(.callout).padding(.horizontal, 8).padding(.bottom, 8)
     }
 }

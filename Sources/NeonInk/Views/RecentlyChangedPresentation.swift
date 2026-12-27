@@ -10,10 +10,14 @@ public struct RecentlyChangedRowItem: Identifiable, Hashable, Sendable {
     var sessionDate: Date?
     var sectionDate: Date? { sessionDate ?? modifiedAt }
     var editCount = 1
-    /// The file on disk is this recorded edit, or the row is the file itself.
-    var available = true
-    /// The file is still here, but its contents no longer match this recorded edit.
-    var superseded = false
+    /// Title and operation supplied with the recorded edit. Neither identifies who made it.
+    var suppliedTitle: String?
+    var operation: AgentEdit.Operation?
+    /// The version this edit saved. A row for the file itself has none.
+    var revision: String?
+    var availability = ChangeAvailability.current
+    var available: Bool { availability == .current }
+    var superseded: Bool { availability == .superseded }
     public let documentID: DocumentID
     public let title: String
     public let fileName: String
@@ -270,6 +274,8 @@ public enum RecentlyChangedPresentation {
 
         for item in allItems {
             let libraryID = item.documentID.libraryID
+            // A single offline library has its own reconnect state instead of a list.
+            if item.availability == .offline { continue }
             itemsByLibraryID[libraryID, default: []].append(item)
 
             let lowered = item.fileName.lowercased()
@@ -310,6 +316,11 @@ public enum RecentlyChangedPresentation {
             availableLibraries: libraries
         )
 
+        // Sessions stay readable while one library is offline. With none connected, reconnecting comes first.
+        if effectiveScope == .allLibraries, libraries.allSatisfy(\.isOffline) {
+            return .allLibrariesOffline
+        }
+
         if case .library(let libID) = effectiveScope,
            let scopedLibrary = libraries.first(where: { $0.id == libID }) {
             if scopedLibrary.isOffline {
@@ -339,10 +350,6 @@ public enum RecentlyChangedPresentation {
 
         if !visibleItems.isEmpty {
             return nil
-        }
-
-        if libraries.allSatisfy(\.isOffline) {
-            return .allLibrariesOffline
         }
 
         let hasOnlineScanningLibrary = libraries.contains { !$0.isOffline && scanningLibraryIDs.contains($0.id) }

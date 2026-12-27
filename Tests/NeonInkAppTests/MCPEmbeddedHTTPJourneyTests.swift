@@ -405,6 +405,20 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         let compared = await waitUntil { store.isDocumentChangesPresented }
         XCTAssertTrue(compared)
         XCTAssertEqual(store.currentDocumentComparison?.priorText, "First")
+        XCTAssertTrue(store.readerComparisonMatches(direct))
+        var stale = direct
+        stale.revision = saved.resultingRevision
+        XCTAssertFalse(store.canCompareChange(stale), "An agent row never offers a later save’s comparison")
+        // The reader keeps an earlier version until it reloads. Never attach that comparison to a newer row.
+        let comparison = try XCTUnwrap(store.currentDocumentComparison)
+        store.currentDocumentComparison = DocumentChangeComparisonContext(
+            documentID: doc, title: comparison.title, relativePath: comparison.relativePath, format: comparison.format,
+            priorRevision: comparison.priorRevision, currentRevision: "earlier", priorText: "First", currentText: "Between",
+            priorCapturedAt: nil, unavailableReason: nil, detectedWhileOpen: false
+        )
+        XCTAssertTrue(store.canCompareCurrentDocumentChanges)
+        XCTAssertFalse(store.readerComparisonMatches(direct))
+        store.currentDocumentComparison = comparison
         store.showOnlyChangesSinceReading = false
         store.openRecentlyChangedItem(earlier)
         let reopened = await waitUntil { !store.isDocumentChangesPresented && store.currentDocumentID == doc && store.currentDocumentRevision != nil }
@@ -418,7 +432,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         }
         XCTAssertTrue(moved)
         let missing = try XCTUnwrap(store.recentFeed.first { $0.documentID == doc })
-        XCTAssertFalse(missing.superseded)
+        XCTAssertEqual(missing.availability, .missing)
         XCTAssertFalse(store.canOpenChange(missing))
         XCTAssertFalse(store.canOpenChange(earlier))
         XCTAssertFalse(store.canCompareChange(missing))

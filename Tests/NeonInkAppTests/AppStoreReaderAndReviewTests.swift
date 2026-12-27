@@ -1630,6 +1630,48 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         XCTAssertEqual(store.reviewInboxCounts.needsReview, 1)
     }
 
+    func testInboxFilterCountsMatchTheirListsAndPendingStaysSeparate() {
+        let library = UUID(), other = UUID()
+        func entry(_ path: String, _ read: ReviewInboxReadState, _ review: ReviewInboxReviewState, in id: UUID) -> ReviewInboxRowItem {
+            ReviewInboxRowItem(documentID: .init(libraryID: id, relativePath: path), title: "Label the contact sheets", libraryName: "Proofs",
+                               target: .init(revision: path, revisionGeneration: 1, submittedGeneration: 1), readState: read, reviewState: review)
+        }
+        let reviewed = [entry("Print 1.md", .read, .reviewed, in: library), entry("Print 3.md", .unread, .reviewed, in: library)]
+        let mixed = reviewed + [entry("a.md", .unread, .needsReview, in: library), entry("b.md", .read, .needsReview, in: library),
+                                entry("c.md", .read, .needsReview, in: other)]
+        for (entries, scope) in [(reviewed, nil), (mixed, nil), (mixed, library), (mixed, other)] as [([ReviewInboxRowItem], UUID?)] {
+            let counts = ReviewInboxPresentation.counts(for: entries, scopeLibraryID: scope)
+            for filter in ReviewInboxPresentationFilter.allCases {
+                XCTAssertEqual(counts.count(for: filter),
+                               ReviewInboxPresentation.filteredEntries(entries, filter: filter, scopeLibraryID: scope).count, "\(filter)")
+            }
+        }
+        let done = ReviewInboxPresentation.counts(for: reviewed)
+        XCTAssertEqual(ReviewInboxView.filterLabel(.reviewed, counts: done, zeroIsKnown: true), "Reviewed · 2")
+        XCTAssertEqual(ReviewInboxView.filterLabel(.needsReview, counts: done, zeroIsKnown: true), "Needs Review · 0")
+        XCTAssertEqual(ReviewInboxView.pendingSummary(done, zeroIsKnown: true), "No pending requests")
+        XCTAssertEqual(ReviewInboxView.pendingSummary(ReviewInboxPresentation.counts(for: mixed), zeroIsKnown: false), "3 pending")
+        // Requests may still be out of reach. Keep counts that match the list and leave out the zeros.
+        XCTAssertEqual(ReviewInboxView.filterLabel(.reviewed, counts: done, zeroIsKnown: false), "Reviewed · 2")
+        XCTAssertEqual(ReviewInboxView.filterLabel(.needsReview, counts: done, zeroIsKnown: false), "Needs Review")
+        XCTAssertNil(ReviewInboxView.pendingSummary(done, zeroIsKnown: false))
+
+        let online = SearchLibraryOption(id: library, displayName: "Proofs")
+        let offline = SearchLibraryOption(id: other, displayName: "Studio", isOffline: true)
+        func known(_ scope: FullTextSearchScope, libraries: [SearchLibraryOption], baseline: Bool = true, error: String? = nil) -> Bool {
+            ReviewInboxView.zeroIsKnown(libraries: libraries, scope: scope, hasConnectedLibraries: true,
+                                        baselineEstablished: baseline, errorMessage: error)
+        }
+        XCTAssertTrue(known(.allLibraries, libraries: [online]))
+        XCTAssertTrue(known(.library(library), libraries: [online, offline]))
+        XCTAssertFalse(known(.allLibraries, libraries: [online, offline]))
+        XCTAssertFalse(known(.library(other), libraries: [online, offline]))
+        XCTAssertFalse(known(.library(UUID()), libraries: [online, offline]))
+        XCTAssertFalse(known(.allLibraries, libraries: [offline]))
+        XCTAssertFalse(known(.allLibraries, libraries: [online], baseline: false))
+        XCTAssertFalse(known(.allLibraries, libraries: [online], error: "Can’t read Inbox"))
+    }
+
     func testReviewInboxOfflineScopeLabelsAndStatesDistinguishOfflineFromClearInbox() {
         let onlineID = UUID()
         let offlineID = UUID()

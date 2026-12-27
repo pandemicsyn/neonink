@@ -534,6 +534,7 @@ public struct ReviewDocumentContext: Equatable, Hashable, Sendable {
     public let fileName: String
     public let location: String
     public let agentAccessEnabled: Bool
+    public let libraryName: String
 
     public init(
         documentID: String,
@@ -547,7 +548,8 @@ public struct ReviewDocumentContext: Equatable, Hashable, Sendable {
         sharedAudienceNotice: String? = nil,
         fileName: String? = nil,
         location: String = "",
-        agentAccessEnabled: Bool = false
+        agentAccessEnabled: Bool = false,
+        libraryName: String = ""
     ) {
         self.documentID = documentID
         self.title = title
@@ -561,6 +563,7 @@ public struct ReviewDocumentContext: Equatable, Hashable, Sendable {
         self.fileName = fileName ?? title
         self.location = location
         self.agentAccessEnabled = agentAccessEnabled
+        self.libraryName = libraryName
     }
 
     public var privateNoteCount: Int {
