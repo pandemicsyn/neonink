@@ -62,83 +62,206 @@ public actor ReviewInboxStore {
         try storage.commit(ReviewChanges(dequeue: (libraryID, operationID)))
     }
 
-    /// Import path permutations and intervening edits when the Inbox couldn't
-    /// commit. The complete scan immediately following this step verifies
-    /// contents and membership. Do not replay a swap when the app stopped
-    /// between committing this transaction and retiring its registry receipt.
+    /// Import published changes in order before the complete recovery scan.
+    /// Each committed prefix remains identifiable even after participants have
+    /// acknowledged it and removed its rows from the pending queue.
     package func stageDeferredChanges(_ receipts: [ReviewReconcileSummary], in libraryID: UUID) throws {
         guard !receipts.isEmpty else { return }
         try storage.prepare()
         let committed = storage.libraries[libraryID]?.record
-        let completed = receipts.lastIndex { receipt in
-            guard let id = receipt.renameOperationID else { return false }
-            return id == committed?.lastWorkspaceMove || id == committed?.lastPublishedMove
+        var operations: Set<UUID> = []
+        var start = 0
+        for (index, receipt) in receipts.enumerated() {
+            guard receipt.libraryID == libraryID, receipt.importedFromWorkspace == true,
+                  let operation = receipt.renameOperationID, operations.insert(operation).inserted else {
+                throw ReviewStoreError.requiresFullReconciliation
+            }
+            if operation == committed?.lastWorkspaceMove || operation == committed?.lastPublishedMove { start = index + 1 }
         }
-        for receipt in receipts.dropFirst((completed ?? -1) + 1) {
-            let moves = receipt.renamedDocuments
-            guard receipt.libraryID == libraryID, let operation = receipt.renameOperationID,
-                  receipt.importedFromWorkspace == true, let date = receipt.renameStagedAt,
-                  receipt.addedDocuments.isEmpty, receipt.deletedDocuments.isEmpty,
-                  receipt.changedDocuments.allSatisfy({ $0.libraryID == libraryID }),
-                  Set(moves.map(\.from)).count == moves.count, Set(moves.map(\.to)).count == moves.count,
-                  moves.allSatisfy({ $0.from.libraryID == libraryID && $0.to.libraryID == libraryID && $0.from != $0.to })
-            else { throw ReviewStoreError.requiresFullReconciliation }
+        for receipt in receipts.dropFirst(start) {
+            try storage.commit(deferredChanges(for: receipt))
+        }
+    }
 
-            // All sources must be read before publishing any destination, including
-            // in a swap. A fresh Inbox can still have private records to move.
-            var library = storage.libraries[libraryID]?.record ?? PersistedLibraryRecord(libraryID: libraryID)
-            library.lastWorkspaceMove = operation
-            library.needsAuthorityRecovery = true
-            var changes = ReviewChanges(library: library)
-            var authorities: [String: DocumentRevisionAuthority] = [:]
-            for move in moves {
-                guard var record = storage.document(move.from), record.presence == .present || record.presence == .disconnected else { continue }
-                changes.removed.insert(move.from)
-                record.id = move.to
-                record.format = move.to.format
-                record.title = (move.to.fileName as NSString).deletingPathExtension
+    private func deferredChanges(for receipt: ReviewReconcileSummary) throws -> ReviewChanges {
+        let libraryID = receipt.libraryID
+        let moves = receipt.renamedDocuments
+        let sources = Set(moves.map(\.from)), targets = Set(moves.map(\.to))
+        var added = Set(receipt.addedDocuments), changed = Set(receipt.changedDocuments)
+        let deleted = Set(receipt.deletedDocuments)
+        let incoming = targets.union(added).union(changed)
+        guard let date = receipt.renameStagedAt,
+              sources.count == moves.count, targets.count == moves.count,
+              added.count == receipt.addedDocuments.count, changed.count == receipt.changedDocuments.count, deleted.count == receipt.deletedDocuments.count,
+              moves.allSatisfy({ $0.from != $0.to && $0.from.libraryID == libraryID }),
+              incoming.allSatisfy({ $0.libraryID == libraryID }), deleted.allSatisfy({ $0.libraryID == libraryID }),
+              deleted.isDisjoint(with: incoming), deleted.isDisjoint(with: sources),
+              added.isDisjoint(with: targets), added.isDisjoint(with: changed),
+              changed.isDisjoint(with: sources.subtracting(targets)),
+              receipt.stagedAuthorities?.values.allSatisfy(\.isValidRevision) != false,
+              added.union(changed).allSatisfy({ receipt.stagedAuthorities?[$0.relativePath] != nil })
+        else { throw ReviewStoreError.requiresFullReconciliation }
+
+        var library = storage.libraries[libraryID]?.record ?? PersistedLibraryRecord(libraryID: libraryID)
+        library.lastWorkspaceMove = receipt.renameOperationID
+        library.needsAuthorityRecovery = true
+        var updates = ReviewChanges(library: library)
+        let byTarget = Dictionary(uniqueKeysWithValues: moves.map { ($0.to, $0) })
+        var restored: [DocumentID] = []
+        // Read all sources from the original projection, including in swaps.
+        // A new file at a vacated source must never inherit the moved record.
+        for id in incoming.sorted(by: { $0.relativePath < $1.relativePath }) {
+            let move = byTarget[id]
+            let observed = receipt.stagedAuthorities?[id.relativePath]
+            var original = storage.document(move?.from ?? id)
+            if let move {
+                if original?.presence == .present || original?.presence == .disconnected {
+                    updates.removed.insert(move.from)
+                } else {
+                    original = nil
+                }
+            } else if sources.contains(id) {
+                original = nil
+            }
+
+            var record: PersistedDocumentRecord
+            let oldRevision = original?.currentRevision
+            if var existing = original, existing.presence != .deleted {
+                // A previously excluded file returning to scope can appear as an
+                // addition to the monitor. Its original review still belongs to it.
+                added.remove(id)
+                if let observed, existing.observeRevision(observed.revision, at: date) {
+                    changed.insert(id)
+                }
+                existing.lastSeenAt = date
+                record = existing
+            } else if let observed {
+                // A fresh Inbox has no rows to move. Seed just the observed paths
+                // without declaring the library baselined or inventing any requests.
+                let document = deferredDocument(id, revision: observed.revision)
+                if let original {
+                    record = recreated(original, with: document, at: date)
+                    added.insert(id)
+                    changed.remove(id)
+                } else {
+                    let origin: ReviewDocumentOrigin = added.contains(id) && library.isBaselined ? .addedAfterBaseline : .baseline
+                    record = PersistedDocumentRecord(document, origin: origin, at: date)
+                    if changed.contains(id) {
+                        record.previousRevision = receipt.stagedPreviousRevisions?[id.relativePath]
+                        record.revisionGeneration = 1
+                        record.lastChangedAt = date
+                    }
+                }
+            } else {
+                // An untracked placeholder can overwrite a tracked destination.
+                // With no known revision, keep only its downstream move receipt.
+                updates.removed.insert(id)
+                continue
+            }
+            record.presence = library.connectionState.isConnected ? .present : .disconnected
+            record.excludedAt = nil
+            if let move {
+                record.id = id
+                record.format = id.format
+                record.title = (id.fileName as NSString).deletingPathExtension
                 record.renamedFrom = move.from
                 record.lastRenamedAt = date
-                changes.documents[move.to] = record
-                authorities[move.to.relativePath] = .init(revision: record.currentRevision, revisionGeneration: record.revisionGeneration)
                 if record.hasSubmission {
-                    changes.history.append(.init(
-                        libraryID: libraryID, documentID: move.to, documentFormat: record.format, timestamp: date,
-                        kind: .documentRenamed(from: move.from, to: move.to, matchedByFilesystemIdentity: move.matchedByFilesystemIdentity, contentChanged: false)
+                    updates.history.append(.init(
+                        libraryID: libraryID, documentID: id, documentFormat: record.format, timestamp: date,
+                        kind: .documentRenamed(from: move.from, to: id, matchedByFilesystemIdentity: move.matchedByFilesystemIdentity,
+                                               contentChanged: changed.contains(id))
                     ))
                 }
             }
-            // The file can already have reverted by the time we reopen.
-            // Apply this observation even behind an earlier blocked move or
-            // while the library record is still marked disconnected.
-            var previous: [String: String] = [:]
-            for id in receipt.changedDocuments {
-                guard let observed = receipt.stagedAuthorities?[id.relativePath],
-                      observed.isValidRevision else { throw ReviewStoreError.requiresFullReconciliation }
-                guard var record = changes.documents[id] ?? (changes.removed.contains(id) ? nil : storage.document(id)),
-                      record.presence != .deleted else {
-                    authorities[id.relativePath] = observed
-                    continue
+            if original?.presence == .excluded {
+                restored.append(id)
+                if record.hasSubmission {
+                    updates.history.append(.init(
+                        libraryID: libraryID, documentID: id, documentFormat: record.format, timestamp: date,
+                        kind: .documentRestoredFromExcluded(revision: record.currentRevision, contentChanged: oldRevision != record.currentRevision)
+                    ))
                 }
-                let former = record.currentRevision
-                if record.observeRevision(observed.revision, at: date) {
-                    changes.documents[id] = record
-                    if record.hasSubmission {
-                        changes.history.append(.init(
-                            libraryID: libraryID, documentID: id, documentFormat: record.format, timestamp: date,
-                            kind: .documentChanged(fromRevision: former, toRevision: observed.revision)
-                        ))
-                    }
-                }
-                previous[id.relativePath] = former
-                authorities[id.relativePath] = .init(revision: record.currentRevision, revisionGeneration: record.revisionGeneration)
+            } else if record.hasSubmission, let oldRevision, oldRevision != record.currentRevision {
+                updates.history.append(.init(
+                    libraryID: libraryID, documentID: id, documentFormat: record.format, timestamp: date,
+                    kind: .documentChanged(fromRevision: oldRevision, toRevision: record.currentRevision)
+                ))
             }
-            changes.removed.subtract(changes.documents.keys)
-            var queued = receipt
-            queued.stagedAuthorities = authorities
-            queued.stagedPreviousRevisions = previous
-            changes.enqueue = queued
-            try storage.commit(changes)
+            updates.documents[id] = record
+        }
+        updates.removed.subtract(updates.documents.keys)
+
+        for id in receipt.deletedDocuments {
+            var record = storage.document(id)
+            if let prior = receipt.stagedAuthorities?[id.relativePath] {
+                if record == nil {
+                    record = PersistedDocumentRecord(deferredDocument(id, revision: prior.revision), origin: .baseline, at: date)
+                } else if record?.presence != .deleted {
+                    _ = record?.observeRevision(prior.revision, at: date)
+                }
+            }
+            if let record { delete(record, at: date, updates: &updates) }
+        }
+
+        let renamed = moves.map { move in
+            ReviewRenamedDocument(from: move.from, to: move.to, matchedByFilesystemIdentity: move.matchedByFilesystemIdentity,
+                                  contentChanged: changed.contains(move.to))
+        }
+        var queued = ReviewReconcileSummary(
+            libraryID: libraryID, wasInitialBaseline: false, reconnectedFromDisconnected: false, baselinedDocuments: [],
+            addedDocuments: added.sorted { $0.relativePath < $1.relativePath }, changedDocuments: changed.sorted { $0.relativePath < $1.relativePath },
+            renamedDocuments: renamed, deletedDocuments: receipt.deletedDocuments, excludedDocuments: [], restoredDocuments: restored,
+            unchangedCount: 0, reconciledAt: receipt.reconciledAt
+        )
+        queued.importedFromWorkspace = true
+        queued.renameOperationID = receipt.renameOperationID
+        queued.renameStagedAt = date
+        var authorities: [String: DocumentRevisionAuthority] = [:]
+        var former: [String: String] = [:]
+        for (id, record) in updates.documents {
+            authorities[id.relativePath] = .init(revision: record.currentRevision, revisionGeneration: record.revisionGeneration)
+            former[id.relativePath] = receipt.stagedPreviousRevisions?[id.relativePath] ?? record.previousRevision
+        }
+        queued.stagedAuthorities = authorities
+        queued.stagedPreviousRevisions = former
+        updates.enqueue = queued
+        return updates
+    }
+
+    /// The complete scan fills in size, dates and filesystem identity.
+    private func deferredDocument(_ id: DocumentID, revision: String) -> ReviewSnapshotDocument {
+        ReviewSnapshotDocument(id: id, title: (id.fileName as NSString).deletingPathExtension, contentRevision: revision)
+    }
+
+    /// Even identical bytes start a new generation with no submission or read history.
+    private func recreated(
+        _ prior: PersistedDocumentRecord, with document: ReviewSnapshotDocument, at date: Date
+    ) -> PersistedDocumentRecord {
+        var record = PersistedDocumentRecord(document, origin: prior.origin, at: date)
+        record.baselineRevision = prior.baselineRevision
+        record.firstSeenAt = prior.firstSeenAt
+        record.revisionGeneration = prior.revisionGeneration &+ 1
+        record.lastChangedAt = date
+        return record
+    }
+
+    private func delete(_ document: PersistedDocumentRecord, at date: Date, updates: inout ReviewChanges) {
+        var record = document
+        record.presence = .deleted
+        record.deletedAt = document.deletedAt ?? date
+        record.excludedAt = nil
+        record.submission = nil
+        if record.retainedSource != nil {
+            record.retainedSource = nil
+            record.retainedSourceUnavailableReason = .documentUnavailable(.deleted)
+        }
+        updates.documents[record.id] = record
+        if document.hasSubmission {
+            updates.history.append(.init(
+                libraryID: record.id.libraryID, documentID: record.id, documentFormat: record.format,
+                timestamp: date, kind: .documentDeleted(lastRevision: record.currentRevision)
+            ))
         }
     }
 
@@ -465,31 +588,13 @@ public actor ReviewInboxStore {
             let oldID = record.id
             let oldPresence = record.presence
             let oldRevision = record.currentRevision
-            let oldGeneration = record.revisionGeneration
-            let contentChanged = record.observe(incoming, at: timestamp)
-
-            // Recreation starts a new generation even when the bytes are identical.
             if oldPresence == .deleted {
-                record.renamedFrom = nil
-                record.lastRenamedAt = nil
-                record.submission = nil
-                record.lastReadRevision = nil
-                record.lastReadGeneration = nil
-                record.lastReadAt = nil
-                record.lastReviewedRevision = nil
-                record.lastReviewedGeneration = nil
-                record.lastReviewedAt = nil
-                record.previousRevision = nil
-                record.currentRevision = incoming.contentRevision
-                record.revisionGeneration = oldGeneration &+ 1
-                record.lastChangedAt = timestamp
-                record.retainedSource = nil
-                record.retainedSourceUnavailableReason = nil
                 addedDocuments.append(incoming.id)
-                updates.documents[incoming.id] = record
+                updates.documents[incoming.id] = recreated(record, with: incoming, at: timestamp)
                 continue
             }
 
+            let contentChanged = record.observe(incoming, at: timestamp)
             if contentChanged { changedDocuments.append(incoming.id) }
 
             if let rename {
@@ -571,26 +676,8 @@ public actor ReviewInboxStore {
                         ))
                     }
                 } else {
-                    let hadSubmission = oldRecord.hasSubmission
-                    let lastRevision = oldRecord.currentRevision
-                    oldRecord.presence = .deleted
-                    oldRecord.deletedAt = timestamp
-                    oldRecord.submission = nil
-                    if oldRecord.retainedSource != nil {
-                        oldRecord.retainedSource = nil
-                        oldRecord.retainedSourceUnavailableReason = .documentUnavailable(.deleted)
-                    }
-                    updates.documents[oldRecord.id] = oldRecord
+                    delete(oldRecord, at: timestamp, updates: &updates)
                     deletedDocuments.append(oldRecord.id)
-                    if hadSubmission {
-                        updates.history.append(ReviewHistoryEvent(
-                            libraryID: snapshot.libraryID,
-                            documentID: oldRecord.id,
-                            documentFormat: oldRecord.format,
-                            timestamp: timestamp,
-                            kind: .documentDeleted(lastRevision: lastRevision)
-                        ))
-                    }
                 }
 
             case .deleted, .excluded:
