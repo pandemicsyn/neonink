@@ -1,0 +1,205 @@
+import Darwin
+import Foundation
+
+package struct TagRenamePreview: Sendable {
+    package struct Row: Identifiable, Sendable, Equatable {
+        package let id: String
+        package let count: Int
+        package let before: String
+        package let after: String
+        fileprivate let revision: String
+        fileprivate let inode: UInt64
+    }
+
+    package let library: LibraryRecord
+    package let rename: TagRename
+    package private(set) var rows = [Row]()
+    package private(set) var skipped = [String: String]()
+    package private(set) var merge = false
+    package private(set) var collections = [TagCollectionChange]()
+    package private(set) var incompleteCoverage = false
+    package private(set) var unfinished = Set<String>()
+    /// A retry can omit open edits from skipped, but must still leave them alone.
+    package let blocked: Set<String>
+    package struct Retry: Sendable {
+        let paths: Set<String>
+        let merge: Bool
+        let incompleteCoverage: Bool
+    }
+
+    package func retry(_ result: LinkImpact.MoveResult) -> Retry {
+        Retry(paths: Set(result.remaining).union(unfinished), merge: merge, incompleteCoverage: incompleteCoverage)
+    }
+
+    private let retryScope: Retry?
+    private var revisions = [String: String]()
+
+    /// The preview read this exact version, and applying it checks again. Notes
+    /// to update don't count. Undoing back to that version restores the old tag.
+    package func checked(_ path: String, revision: String) -> Bool {
+        revisions[path] == revision && !rows.contains { $0.id == path }
+    }
+
+    package init(library: LibraryRecord, rename: TagRename, stateURL: URL, blocked: Set<String> = [], retry: Retry? = nil,
+                 searches: [SavedSearch] = [], onlyLibrary: Bool = false) throws {
+        self.library = library
+        self.rename = rename
+        self.blocked = blocked
+        retryScope = retry
+        merge = retry?.merge ?? false
+        try Task.checkCancellation()
+        try ICloudDrive.withoutMaterializing {
+            let root = try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
+            defer { root.close() }
+            guard library.rootIdentity != nil, ICloudDrive.current.metadata(at: library.rootURL).isLocal else { throw ItemOperationError.unavailable }
+            let drafts = EditorDraftStore(stateURL: stateURL)
+            var skipped = [String: String]()
+            let listing = LibraryFileSystem.scanLibrary(library) { url, path, info, excluded in
+                guard info.isDirectory == true || DocumentFormat.from(fileExtension: (path as NSString).pathExtension) == .markdown else { return false }
+                if excluded {
+                    skipped[path] = "Excluded from this library"
+                    return false
+                }
+                let status = ICloudDrive.current.metadata(at: url)
+                if ICloudDrive.logicalName(forPlaceholder: url.lastPathComponent) != nil || status.needsDownload {
+                    skipped[path] = "Not downloaded from iCloud"
+                    return false
+                }
+                guard status.isLocal else {
+                    skipped[path] = "Unavailable"
+                    return false
+                }
+                return true
+            }
+            try Task.checkCancellation()
+            let items = try listing.get()
+            let target = MarkdownMetadata.key(rename.new)
+            for item in items where item.format == .markdown {
+                try Task.checkCancellation()
+                let path = item.relativePath
+                do {
+                    let file = try Self.read(path, library: library, root: root)
+                    revisions[path] = file.revision
+                    let metadata = MarkdownMetadata.extract(from: file.text)
+                    if retry == nil, target != rename.old, metadata.tagPaths.contains(target) { merge = true }
+                    if let retry, !retry.paths.contains(path) {
+                        if metadata.tags.contains(where: { rename.replacement($0) != nil }) { incompleteCoverage = true }
+                        continue
+                    }
+                    if blocked.contains(path) {
+                        skipped[path] = "Unsaved changes or an edit in progress"
+                        continue
+                    }
+                    guard let change = try rename.rewrite(file.text, metadata: metadata) else { continue }
+                    guard file.writable else {
+                        skipped[path] = "Read-only file or folder"
+                        continue
+                    }
+                    try drafts.requireNoDraft(item.id)
+                    rows.append(Row(id: path, count: change.count, before: change.before, after: change.after, revision: file.revision, inode: file.inode))
+                } catch is EditorDraftStore.RepairDraft {
+                    skipped[path] = "Unsaved changes"
+                } catch is TagRename.Unsafe {
+                    skipped[path] = "Check the tags or YAML header manually"
+                } catch DocumentReadError.fileTooLarge {
+                    skipped[path] = "Too large to edit safely"
+                } catch {
+                    skipped[path] = "Couldn’t read a complete UTF-8 note safely"
+                }
+            }
+            try Task.checkCancellation()
+            let beta = Set(try drafts.betaRepairPaths(rows.map(\.id), in: library.id))
+            for path in beta { skipped[path] = "Unsaved changes" }
+            rows.removeAll { beta.contains($0.id) }
+            self.skipped = skipped
+            incompleteCoverage = incompleteCoverage || retry?.incompleteCoverage == true || !skipped.isEmpty || !blocked.isEmpty
+            if let retry {
+                unfinished = retry.paths.subtracting(rows.map(\.id)).filter { skipped[$0] != nil || revisions[$0] == nil }
+                for path in unfinished where skipped[path] == nil { self.skipped[path] = "No longer available" }
+                if !unfinished.isEmpty { incompleteCoverage = true }
+            }
+            collections = searches.compactMap {
+                TagCollectionChange($0, rename: rename, library: library.id, coversAll: onlyLibrary && !incompleteCoverage)
+            }
+            rows.sort { $0.id < $1.id }
+        }
+    }
+
+    private static func read(_ path: String, library: LibraryRecord, root: PinnedFileAccess.PinnedRoot) throws
+        -> (text: String, revision: String, inode: UInt64, writable: Bool) {
+        var info = stat()
+        guard fstatat(root.fd, path, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0,
+              info.st_nlink == 1, info.st_flags & UInt32(SF_DATALESS) == 0 else { throw ItemOperationError.changed }
+        let document = try PinnedFileAccess.readRawUnderPinnedRoot(
+            pinnedRoot: root, library: library, path: path, components: path.unicodeScalars.split(separator: "/").map(String.init),
+            format: .markdown, maxBytes: DocumentWriteLimits.default.maxInputBytes
+        )
+        guard document.path == path, let text = String(data: document.data, encoding: .utf8),
+              text.utf8.elementsEqual(document.data), !text.utf8.contains(0) else { throw ItemOperationError.changed }
+        let url = library.rootURL.appendingPathComponent(path)
+        let writable = info.st_mode & 0o222 != 0 && FileManager.default.isWritableFile(atPath: url.path)
+            && FileManager.default.isWritableFile(atPath: url.deletingLastPathComponent().path)
+        return (text, document.revision, info.st_ino, writable)
+    }
+
+    package struct Stale: LocalizedError {
+        let path: String?
+        var reason: String?
+        package var errorDescription: String? {
+            let subject = path.map { "“\($0)”" } ?? "This library"
+            if let reason { return "\(subject) — \(reason). Nothing was saved. Preview the changes again." }
+            return "\(subject) changed. Nothing was saved. Preview the changes again."
+        }
+    }
+
+    package func apply(stateURL: URL, openNote: String?, beforeWrite: (String) throws -> Void = { _ in }) throws -> LinkImpact.MoveResult {
+        try ICloudDrive.withoutMaterializing {
+            let fresh = try Self(library: library, rename: rename, stateURL: stateURL, blocked: blocked, retry: retryScope)
+            guard revisions == fresh.revisions, rows == fresh.rows, skipped == fresh.skipped else {
+                let path = Set(revisions.keys).union(fresh.revisions.keys).sorted().first { revisions[$0] != fresh.revisions[$0] }
+                throw Stale(path: path ?? rows.first { !fresh.rows.contains($0) }?.id)
+            }
+            let root = try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
+            defer { root.close() }
+            let drafts = EditorDraftStore(stateURL: stateURL)
+            let authorize = HumanMarkdownReadService.makeStateReauthorizer(libraryID: library.id, stateURL: stateURL)
+            var result = LinkImpact.MoveResult()
+            for (index, row) in rows.enumerated() {
+                do {
+                    try Task.checkCancellation()
+                    try beforeWrite(row.id)
+                    try Task.checkCancellation()
+                    let file = try Self.read(row.id, library: library, root: root)
+                    guard file.revision == row.revision, file.inode == row.inode, file.writable,
+                          let change = try rename.rewrite(file.text, metadata: .extract(from: file.text)) else { throw ItemOperationError.changed }
+                    let write = try HumanMarkdownSaveService.save(library: library, path: row.id, expectedRevision: row.revision,
+                                                                  data: change.data, stateURL: stateURL) {
+                        try Task.checkCancellation()
+                        let live = try authorize()
+                        guard live.rootIdentity == library.rootIdentity, live.rootPath == library.rootPath,
+                              live.exclusions == library.exclusions, live.pendingReviewReset == nil else { throw ItemOperationError.changed }
+                        try drafts.requireNoDraft(DocumentID(libraryID: library.id, relativePath: row.id))
+                        var info = stat()
+                        guard fstatat(root.fd, row.id, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0,
+                              info.st_ino == row.inode, info.st_nlink == 1, info.st_flags & UInt32(SF_DATALESS) == 0 else { throw ItemOperationError.changed }
+                        return live
+                    }
+                    if row.id == openNote { result.openNote = (write, change.data) }
+                } catch {
+                    if error is CancellationError || Task.isCancelled {
+                        guard index > 0 else { throw CancellationError() }
+                        for pending in rows[index...] {
+                            result.remaining.append(pending.id)
+                            result.failureReasons[pending.id] = "Cancelled before saving"
+                        }
+                        break
+                    }
+                    if index == 0 { throw Stale(path: row.id, reason: LinkImpact.remainingReason(for: error)) }
+                    result.remaining.append(row.id)
+                    result.failureReasons[row.id] = LinkImpact.remainingReason(for: error)
+                }
+            }
+            return result
+        }
+    }
+}

@@ -151,6 +151,8 @@ struct TagBrowser: View {
         let retry: Int
     }
 
+    @State private var renaming: RenameRequest?
+    private struct RenameRequest: Identifiable { let id: String }
     @State private var retry = 0
     @State private var lastFocus: Focus = .tags
 
@@ -235,6 +237,9 @@ struct TagBrowser: View {
         .task(id: Request(key: key, retry: retry)) {
             await model.load(key, store: store)
         }
+        .sheet(item: $renaming) { request in
+            TagRenameSheet(store: store, tag: request.id, scope: model.scope)
+        }
         .onChange(of: focus) { if let focus { lastFocus = focus } }
     }
 
@@ -262,7 +267,11 @@ struct TagBrowser: View {
                 }
                 return .handled
             }
-            .onKeyPress(.return) {
+            .onKeyPress(keys: [.return]) { press in
+                if press.modifiers.contains(.option), let name = model.selected {
+                    renaming = RenameRequest(id: name)
+                    return .handled
+                }
                 focusMatches()
                 return .handled
             }
@@ -296,6 +305,7 @@ struct TagBrowser: View {
                     Text((model.tree.documents[name]?.count ?? 0).formatted()).monospacedDigit().font(.callout)
                 }.frame(height: 30).contentShape(Rectangle())
             }.accessibilityLabel(name)
+                .accessibilityAction(named: "Rename Tag") { renaming = RenameRequest(id: name) }
                 .accessibilityValue(SidebarView.documentCountLabel(model.tree.documents[name]?.count ?? 0))
                 .accessibilityAddTraits(selected ? .isSelected : [])
         }
@@ -309,7 +319,10 @@ struct TagBrowser: View {
                 RoundedRectangle(cornerRadius: 6).strokeBorder(colors.accent.swiftUIColor)
             }
         }
-        .help(name)
+        .contextMenu {
+            Button("Rename Tag…") { renaming = RenameRequest(id: name) }
+        }
+        .help("#\(name) · Rename Tag (⌥Return)")
     }
 
     @ViewBuilder private var documents: some View {

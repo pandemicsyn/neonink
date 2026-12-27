@@ -139,16 +139,18 @@ extension AppStore {
     }
 
     func checkCollectionDay(now: Date = Date(), calendar: Calendar = .current) {
-        if collectionResults.calendarChanged(now: now, calendar: calendar) { refreshCollection() }
+        if collectionResults.calendarChanged(now: now, calendar: calendar) {
+            refreshCollection(time: SearchTime(now: now, calendar: calendar, timeZone: calendar.timeZone))
+        }
     }
 
-    func refreshCollection(reset: Bool = false) {
+    func refreshCollection(reset: Bool = false, time: SearchTime? = nil) {
         let search = middlePane == .documents ? activeCollection : nil
         guard search != nil || collectionResults.task != nil || reset else { return }
         let connected = search?.connected(libraries, offline: offlineLibraryIDs) ?? []
         collectionResults.refresh(reset: reset, search: search, rebuilding: isRebuildingSearchIndex) { [searchCoordinator] in
             guard let search, !connected.isEmpty else { return [] }
-            return try await searchCoordinator.collectionMatches(search.query, in: connected)
+            return try await searchCoordinator.collectionMatches(search.query, in: connected, time: time ?? .live)
         }
     }
 }

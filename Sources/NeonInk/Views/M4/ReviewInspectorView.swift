@@ -83,7 +83,8 @@ public struct ReviewInspectorView: View {
             }
         }
         .onKeyPress(.escape) {
-            handleEscapeKey()
+            // The sheet's keys arrive here too. Leave them to its Keep Private button.
+            conversion == nil ? handleEscapeKey() : .ignored
         }
     }
 

@@ -151,7 +151,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
 
         let accessStore = MCPAccessStore(stateURL: stateURL)
         try accessStore.setAccessLevel(.readOnly, for: readOnlyLib.id)
-        try accessStore.setAccessLevel(.readWrite, for: readWriteLib.id)
+        try accessStore.setAccessLevel(.readWrite, for: readWriteLib.id, automaticReview: true)
 
         let reviewQueue = MCPReviewQueue(stateURL: stateURL)
         return TempWorkspace(
@@ -312,7 +312,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
 
             await fixture.grant(nil)
             try await denied(args, "service_unavailable")
-            try workspace.accessStore.setAccessLevel(.readWrite, for: id)
+            try workspace.accessStore.setAccessLevel(.readWrite, for: id, automaticReview: true)
             let saved = try await client.callTool("create_document", arguments: save)
             XCTAssertEqual(saved.payload["review_queued"]?.boolValue, true)
             let revised = try await client.callTool("update_section", arguments: edit)
@@ -383,7 +383,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             let events = recorder.snapshot()
             XCTAssertTrue(
                 events.contains { event in
-                    if case .request(let method, let tool, _, let status, _) = event {
+                    if case .request(let method, let tool, _, let status, _, _) = event {
                         return method == "tools/call" && tool == "list_libraries" && status == 200
                     }
                     return false
@@ -710,7 +710,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             XCTAssertEqual(staleReview.payload["error"]?.objectValue?["code"]?.stringValue, "conflict")
 
             let outcomes = recorder.snapshot().compactMap { event -> MCPToolOutcome? in
-                guard case .request(_, _, _, 200, let outcome) = event else { return nil }
+                guard case .request(_, _, _, 200, let outcome, _) = event else { return nil }
                 return outcome
             }
             XCTAssertEqual(outcomes, [.previewed, .saved, .failed, .failed])

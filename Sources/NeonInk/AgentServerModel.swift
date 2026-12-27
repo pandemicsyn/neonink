@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkCore
+import struct NeonInkDesktop.DesktopEndpoint
 import NeonInkMCP
 import Observation
 import ServiceManagement
@@ -26,12 +27,18 @@ extension MCPHTTPService: AgentEndpoint {}
 @MainActor
 @Observable
 final class AgentServerModel {
-    typealias Factory = @MainActor (MCPLiveToolHandler, String, @escaping MCPHTTPObserver) -> any AgentEndpoint
+    typealias Factory = @MainActor (MCPLiveToolHandler, String, String?, @escaping MCPHTTPObserver) -> any AgentEndpoint
 
     private weak var store: AppStore?
     private let defaults: UserDefaults
     private let preferencesKey: String
     private let tokens: any MCPTokenStore
+    private let desktop: ClaudeDesktop
+    private let endpointFile: URL
+    private var publishedDesktopEndpoint = false
+    private(set) var desktopPaired: Bool
+    private(set) var desktopCleanupNeeded: Bool
+    private(set) var revocationPending: Bool
     private let makeService: Factory
     private var service: (any AgentEndpoint)?
     private var stopping: Task<Void, Never>?
@@ -56,6 +63,49 @@ final class AgentServerModel {
     private(set) var activity: [AgentActivity] = []
     let canLaunchAtLogin: Bool
 
+    enum SetupProblem { case token, version }
+
+    enum SetupCheck: Equatable {
+        case idle
+        case waiting(since: ContinuousClock.Instant, problem: SetupProblem?)
+        case confirmed(at: Date, reportedName: String?)
+    }
+
+    private(set) var setupCheck = SetupCheck.idle
+
+    var setupRequirement: String? {
+        if isBusy { return "Updating the server…" }
+        if revocationPending { return "Choose Revoke Again before starting the server." }
+        if !enabled { return "Turn on the server above. Neon Ink creates a token in Keychain if needed." }
+        if isPaused { return "Choose Resume above to restore access for all clients." }
+        if !hasToken { return "Unlock Keychain and retry, or create a token." }
+        if !isRunning { return "Check the server error above and try again." }
+        return nil
+    }
+
+    func beginSetupCheck() {
+        guard setupRequirement == nil else { return }
+        setupCheck = .waiting(since: .now, problem: nil)
+    }
+
+    /// Start watching when setup appears, but keep a result from earlier in this session.
+    func showSetupCheck() {
+        if setupCheck == .idle { beginSetupCheck() }
+    }
+
+    private func observeSetup(_ observation: MCPSetupObservation?, client: String?) {
+        guard case .waiting(let since, _) = setupCheck else { return }
+        switch observation {
+        case .rejected(let started) where started >= since:
+            setupCheck = .waiting(since: since, problem: .token)
+        case .unsupportedVersion(let started) where started >= since:
+            setupCheck = .waiting(since: since, problem: .version)
+        case .succeeded(let started, let date) where started >= since:
+            setupCheck = .confirmed(at: date, reportedName: client)
+        default: break
+        }
+    }
+
     var endpoint: String { "http://127.0.0.1:\(port)/mcp" }
     var statusText: String {
         if isBusy { return "Updating…" }
@@ -73,8 +123,9 @@ final class AgentServerModel {
         store: AppStore,
         defaults: UserDefaults = .standard,
         tokens: (any MCPTokenStore)? = nil,
-        makeService: @escaping Factory = { handler, token, observer in
-            MCPHTTPService(handler: handler, token: token, onEvent: observer)
+        desktop: ClaudeDesktop? = nil,
+        makeService: @escaping Factory = { handler, token, desktopToken, observer in
+            MCPHTTPService(handler: handler, token: token, desktopToken: desktopToken, onEvent: observer)
         }
     ) {
         let file = store.persistence.fileURL.standardizedFileURL
@@ -85,6 +136,12 @@ final class AgentServerModel {
         self.defaults = defaults
         self.preferencesKey = key
         self.tokens = tokens ?? KeychainMCPTokenStore(stateURL: file)
+        self.desktop = desktop ?? .live(state: file)
+        let cleanup = preferences?["desktopCleanupNeeded"] as? Bool ?? false
+        self.desktopCleanupNeeded = cleanup
+        self.desktopPaired = !cleanup && preferences?["desktopPaired"] as? Bool == true
+        self.revocationPending = preferences?["revocationPending"] as? Bool ?? false
+        self.endpointFile = DesktopEndpoint.location(state: file)
         self.makeService = makeService
         self.enabled = preferences?["enabled"] as? Bool ?? false
         self.hasToken = preferences?["hasToken"] as? Bool ?? false
@@ -96,15 +153,20 @@ final class AgentServerModel {
     }
 
     private func savePreferences() {
-        defaults.set(["enabled": enabled, "port": port, "hasToken": hasToken], forKey: preferencesKey)
+        defaults.set([
+            "enabled": enabled, "port": port, "hasToken": hasToken, "desktopPaired": desktopPaired,
+            "desktopCleanupNeeded": desktopCleanupNeeded, "revocationPending": revocationPending
+        ], forKey: preferencesKey)
     }
 
-    private enum TokenAction { case load, createIfMissing, rotate, revoke }
+    private enum TokenAction { case load, createIfMissing, rotate, revoke, pair, disconnect }
 
     func startIfEnabled() async {
         guard !didStart else { return }
         didStart = true
-        if enabled { await transition {} }
+        if revocationPending { await revokeToken() }
+        else if desktopCleanupNeeded { await disconnectDesktop() }
+        else if enabled { await transition {} }
     }
 
     func setEnabled(_ value: Bool) async {
@@ -133,8 +195,34 @@ final class AgentServerModel {
 
     func revokeToken() async {
         await transition(.revoke) {
+            revocationPending = true
             enabled = false
             isPaused = false
+        }
+    }
+
+    func connectDesktop(startServer: Bool) async {
+        await transition(.pair, allowStart: startServer) {}
+    }
+
+    func disconnectDesktop() async {
+        await transition(.disconnect) {}
+    }
+
+    private func forgetDesktop() async {
+        desktopPaired = false
+        desktopCleanupNeeded = true
+        savePreferences()
+        // Disable verification even when one Keychain is locked. Attempt both removals.
+        let removed = await Task.detached { [desktop] in
+            let server = (try? desktop.tokens.remove()) != nil
+            let helper = (try? desktop.updateHelper(nil)) != nil
+            return server && helper
+        }.value
+        desktopCleanupNeeded = !removed
+        savePreferences()
+        if !removed {
+            errorMessage = "Claude Desktop access is off. Unlock Keychain and retry removing the credentials."
         }
     }
 
@@ -142,6 +230,7 @@ final class AgentServerModel {
     /// calls can prompt, so they never run on the UI thread.
     private func transition(
         _ action: TokenAction = .load,
+        allowStart: Bool = false,
         change: () -> Void
     ) async {
         guard !terminating else { return }
@@ -161,16 +250,49 @@ final class AgentServerModel {
         }
         guard !terminating else { return }
         errorMessage = nil
+        if desktopCleanupNeeded && action == .pair {
+            await forgetDesktop()
+            guard !desktopCleanupNeeded, !terminating else { return }
+        }
+        if revocationPending && action != .revoke && action != .disconnect {
+            errorMessage = "The server is off. Unlock Keychain and choose Revoke Again before starting it."
+            return
+        }
+        var openExtension: (@MainActor @Sendable () async throws -> Void)?
+        if action == .pair {
+            guard allowStart || isRunning else {
+                errorMessage = "The server stopped. Connect again to confirm starting it."
+                return
+            }
+            do {
+                openExtension = try await desktop.prepare()
+            } catch {
+                errorMessage = (error as? DesktopAvailability.Block)?.localizedDescription ?? (error as? ClaudeDesktop.SetupError ?? .archive).localizedDescription
+                return
+            }
+            guard !terminating else { return }
+            enabled = true
+            isPaused = false
+        }
         change()
         savePreferences()
         await stopListening()
         if action == .rotate || action == .revoke { clearTokenCopy() }
         guard !terminating else { return }
 
+        if (desktopPaired || desktopCleanupNeeded) && (action == .revoke || action == .disconnect) {
+            await forgetDesktop()
+        }
+        if revocationPending && action == .disconnect {
+            // Removing Claude's credentials must not hide the general token that is still waiting.
+            errorMessage = [errorMessage, "The server is off. Choose Revoke Again to remove the server token."]
+                .compactMap { $0 }.joined(separator: " ")
+        }
         let token: String?
         do {
             if action == .revoke {
                 try await Task.detached { [tokens] in try tokens.remove() }.value
+                revocationPending = false
                 hasToken = false
                 savePreferences()
                 return
@@ -179,12 +301,15 @@ final class AgentServerModel {
             token = try await Task.detached { [tokens] () throws -> String? in
                 if action == .rotate { return try tokens.replace() }
                 if let saved = try tokens.load() { return saved }
-                return action == .createIfMissing ? try tokens.replace() : nil
+                return action == .createIfMissing || action == .pair ? try tokens.replace() : nil
             }.value
             hasToken = token != nil
             savePreferences()
         } catch {
-            errorMessage = "Couldn’t access the server token in Keychain. The server is stopped. Check Keychain access and try again."
+            let failure = revocationPending
+                ? "The server is off. Unlock Keychain and choose Revoke Again to remove the server token."
+                : "Couldn’t access the server token in Keychain. The server is stopped. Check Keychain access and try again."
+            errorMessage = [errorMessage, failure].compactMap { $0 }.joined(separator: " ")
             return
         }
 
@@ -194,8 +319,62 @@ final class AgentServerModel {
             return
         }
 
+        let endpoint = DesktopEndpoint(port: port)
+        var bearer: String?
+        if action == .pair || desktopPaired {
+            if action == .pair {
+                // If the app quits partway through, the next launch removes what was saved.
+                desktopCleanupNeeded = true
+                savePreferences()
+            }
+            do {
+                let secret = try await Task.detached { [desktop] in
+                    if action == .pair {
+                        let secret = try desktop.tokens.replace()
+                        try desktop.updateHelper(secret)
+                        return secret
+                    }
+                    guard let secret = try desktop.tokens.load() else { throw ClaudeDesktop.SetupError.keychain }
+                    return secret
+                }.value
+                bearer = endpoint.bearer(secret: secret)
+            } catch {
+                if action == .pair { await forgetDesktop() }
+                errorMessage = (error as? DesktopAvailability.Block)?.localizedDescription ?? ClaudeDesktop.SetupError.keychain.localizedDescription
+            }
+        }
+        guard !terminating else {
+            if action == .pair, bearer != nil { await forgetDesktop() }
+            return
+        }
+        await listen(store: store, token: token, desktopToken: bearer)
+        guard bearer != nil else { return }
+        let listened = isRunning
+        do {
+            guard listened else { throw CancellationError() }
+            try FileManager.default.createDirectory(at: endpointFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(endpoint).write(to: endpointFile, options: .atomic)
+            publishedDesktopEndpoint = true
+            if let openExtension {
+                try await openExtension()
+                desktopPaired = true
+                desktopCleanupNeeded = false
+                savePreferences()
+            }
+        } catch {
+            await stopListening()
+            if action == .pair { await forgetDesktop() }
+            if errorMessage == nil {
+                errorMessage = (error as? ClaudeDesktop.SetupError)?.localizedDescription
+                    ?? "Couldn’t save the local connection. Check available disk space and reconnect Claude Desktop."
+            }
+            if listened, !terminating { await listen(store: store, token: token, desktopToken: nil) }
+        }
+    }
+
+    private func listen(store: AppStore, token: String, desktopToken: String?) async {
         let current = generation
-        let next = makeService(store.makeMCPToolHandler(), token) { [weak self] event in
+        let next = makeService(store.makeMCPToolHandler(), token, desktopToken) { [weak self] event in
             Task { @MainActor in
                 guard let self, self.generation == current else { return }
                 self.record(event)
@@ -214,7 +393,12 @@ final class AgentServerModel {
     }
 
     private func stopListening() async {
+        setupCheck = .idle
         generation += 1
+        if publishedDesktopEndpoint {
+            try? FileManager.default.removeItem(at: endpointFile)
+            publishedDesktopEndpoint = false
+        }
         if isRunning { store?.researchService.invalidateAgentRequests() }
         isRunning = false
         activeSubscriptions = 0
@@ -249,7 +433,8 @@ final class AgentServerModel {
         switch event {
         case .subscriptions(let count):
             activeSubscriptions = count
-        case .request(let method, let tool, let client, let status, let outcome):
+        case .request(let method, let tool, let client, let status, let outcome, let setup):
+            observeSetup(setup, client: client)
             activity.insert(AgentActivity(client: client, method: method, tool: tool, status: status, outcome: outcome), at: 0)
             if activity.count > 100 { activity.removeLast() }
         }

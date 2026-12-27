@@ -16,6 +16,12 @@ final class AgentUILogicTests: XCTestCase {
         try files.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
         try files.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
         XCTAssertTrue(files.createFile(atPath: helper.path, contents: Data(), attributes: [.posixPermissions: 0o755]))
+        XCTAssertEqual(CLIInstallation.helper(app: app), helper)
+        XCTAssertNil(CLIInstallation.helper(app: home.appendingPathComponent("Moved.app")))
+        let translocated = home.appendingPathComponent("AppTranslocation/Neon Ink.app")
+        try files.createDirectory(at: translocated.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(at: app, to: translocated)
+        XCTAssertNil(CLIInstallation.helper(app: translocated))
         try Data("existing".utf8).write(to: link)
         _ = CLIInstallation.install(app: app, home: home)
         XCTAssertEqual(try Data(contentsOf: link), Data("existing".utf8))
@@ -187,7 +193,7 @@ final class AgentUILogicTests: XCTestCase {
         XCTAssertEqual(scope([:]).label, "0 libraries shared")
         let grants: [UUID: MCPGrantStatus] = [libA.id: .active(.readOnly), libB.id: .active(.readWrite)]
         XCTAssertEqual(scope(grants).label, "2 libraries shared")
-        XCTAssertEqual(scope(grants).detail, "Any app with this token gets the access shown below.")
+        XCTAssertEqual(scope(grants).detail, "Pause stops all clients and keeps your permissions.")
         let setup = AgentServicePresentation.setupStep(for: .generic)
         XCTAssertTrue(setup.contains(MCPClientConfiguration.tokenEnvironmentVariable))
         XCTAssertTrue(setup.contains("Authorization"))
@@ -204,7 +210,8 @@ final class AgentUILogicTests: XCTestCase {
         )
         for client in MCPClientConfiguration.allCases {
             XCTAssertFalse(AgentServicePresentation.setupStep(for: client).isEmpty)
-            XCTAssertTrue(client.snippet(port: 7483).contains(MCPClientConfiguration.tokenEnvironmentVariable))
+            XCTAssertTrue(AgentServicePresentation.tokenStep(for: client).contains(MCPClientConfiguration.tokenEnvironmentVariable))
+            XCTAssertTrue(client.snippet(port: 7483, helper: "/neonink").contains(MCPClientConfiguration.tokenEnvironmentVariable))
         }
         XCTAssertEqual(
             AgentServicePresentation.libraryStatusBadge(
@@ -333,7 +340,9 @@ final class AgentUILogicTests: XCTestCase {
         }
         XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("HTML JavaScript") }, [.privacy])
         XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("font size") }, [.reading])
-        XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("mcp") }, [.agents])
+        for query in ["mcp", "Claude", "Claude Desktop", "extension"] {
+            XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches(query) }, [.agents])
+        }
         XCTAssertNil(AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk"]))
         XCTAssertNil(AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk", "--open-settings"]))
         XCTAssertNil(AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk", "--open-settings", "unknown"]))

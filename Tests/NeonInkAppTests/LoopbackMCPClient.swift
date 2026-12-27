@@ -70,7 +70,8 @@ final class LoopbackMCPClient: Sendable {
         toolName: String? = nil,
         params: [String: MCP.Value] = [:],
         authorization: String? = nil,
-        includeDefaultAuth: Bool = true
+        includeDefaultAuth: Bool = true,
+        protocolVersion: String = LoopbackMCPClient.protocolVersion
     ) async throws -> RawHTTPResponse {
         let id = nextID.withLock { current -> Int in
             let assigned = current
@@ -80,7 +81,7 @@ final class LoopbackMCPClient: Sendable {
 
         var mergedParams = params
         mergedParams["_meta"] = .object([
-            "io.modelcontextprotocol/protocolVersion": .string(Self.protocolVersion),
+            "io.modelcontextprotocol/protocolVersion": .string(protocolVersion),
             "io.modelcontextprotocol/clientCapabilities": .object([:]),
             "io.modelcontextprotocol/clientInfo": .object([
                 "name": .string(clientName),
@@ -99,7 +100,7 @@ final class LoopbackMCPClient: Sendable {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
-        request.setValue(Self.protocolVersion, forHTTPHeaderField: "MCP-Protocol-Version")
+        request.setValue(protocolVersion, forHTTPHeaderField: "MCP-Protocol-Version")
         request.setValue(method, forHTTPHeaderField: "Mcp-Method")
         if let toolName {
             request.setValue(toolName, forHTTPHeaderField: "Mcp-Name")

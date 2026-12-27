@@ -160,6 +160,7 @@ public struct EditorPane: View {
                     onSaveAfterReview: actions.onSaveAfterConflictReview,
                     onUseDiskVersion: actions.onUseDiskVersion
                 )
+                .environment(\.completionSource, nil)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 newNoteName

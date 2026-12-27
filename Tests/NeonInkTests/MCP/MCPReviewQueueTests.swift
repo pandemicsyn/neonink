@@ -2491,7 +2491,7 @@ final class MCPReviewQueueTests: XCTestCase {
         )
 
         let accessStore = MCPAccessStore(stateURL: stateURL)
-        try accessStore.setAccessLevel(.readWrite, for: library.id)
+        try accessStore.setAccessLevel(.readWrite, for: library.id, automaticReview: true)
         let queue = MCPReviewQueue(stateURL: stateURL)
 
         let textA = "# Plan\n\nRevision A.\n"

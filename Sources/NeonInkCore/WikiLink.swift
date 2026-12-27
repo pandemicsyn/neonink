@@ -167,6 +167,8 @@ struct WikiPlugin: ASTPlugin {
                 }
             }
             let raw = String(decoding: bytes.dropFirst(startByte).prefix(lengthInSource), as: UTF8.self)
+            // MarkdownKit maps raw HTML comments to text leaves too.
+            if raw.drop(while: { $0 == " " || $0 == "\t" }).hasPrefix("<!--") { return .unchanged }
             let matches = WikiLink.matches(raw)
             func prose(_ displayed: String, source: String, followsWiki: Bool = false) -> [MarkdownNode] {
                 guard includeTags else { return [TextNode(range: nil, text: displayed)] }

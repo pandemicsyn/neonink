@@ -23,6 +23,11 @@ public struct FullTextSearchView: View {
     @State private var localCursor: SearchCursor?
     @State private var visibleAnchor: String?
     @State private var preview: SearchResultRowItem?
+    @State private var collectionDraft: SavedSearch?
+
+    /// SwiftUI sends a sheet's keys to the view that presents it too. Leave
+    /// them alone so the sheet's fields and Cancel button can act.
+    private var showsSheet: Bool { preview != nil || collectionDraft != nil }
 
     private func libraryLabel(for row: SearchResultRowItem) -> String {
         libraries.first { $0.id == row.documentID.libraryID }?.displayName ?? row.libraryName
@@ -67,26 +72,41 @@ public struct FullTextSearchView: View {
         return TagInput(query)
     }
 
+    static func suggestionScope(state: FullTextSearchState, rebuilding: Bool, libraryID: UUID?,
+                                libraries: [LibraryRecord], offline: Set<UUID>) -> [LibraryRecord] {
+        if rebuilding { return [] }
+        if case .error = state { return [] }
+        if case .indexing = state { return [] }
+        return libraries.filter { !offline.contains($0.id) && (libraryID == nil || $0.id == libraryID) }
+    }
+
+    private var suggestionLibraries: [LibraryRecord] {
+        guard let store else { return [] }
+        return Self.suggestionScope(state: state, rebuilding: store.isRebuildingSearchIndex, libraryID: effectiveScope.libraryID,
+                                    libraries: store.libraries, offline: store.offlineLibraryIDs)
+    }
+
     private var inventoryKey: TagInventoryKey? {
         // The field can publish its next caret before its next edit. Keep the
         // scoped inventory alive even when that caret falls beyond a token.
-        guard TagInput(query, anyToken: true) != nil, let store, !store.isRebuildingSearchIndex else { return nil }
-        if case .error = state { return nil }
-        let libraryID = effectiveScope.libraryID
-        let connected = store.libraries.filter {
-            !store.offlineLibraryIDs.contains($0.id) && (libraryID == nil || $0.id == libraryID)
-        }
+        guard TagInput(query, anyToken: true) != nil, let store else { return nil }
+        let connected = suggestionLibraries
         guard !connected.isEmpty else { return nil }
         return TagInventoryKey(libraries: connected, revision: store.tagInventoryRevision)
     }
 
-    private var choices: [TagSuggestion] {
+    private var choices: [SearchChoice] {
+        if let input = tagInput, input.filter != nil { return suggestionLibraries.isEmpty ? [] : input.filterChoices }
         guard let key = inventoryKey, loadedKey?.sameScope(as: key) == true else { return [] }
-        return tagInput?.options(inventory) ?? []
+        return tagInput?.options(inventory).map {
+            SearchChoice(name: $0.name, detail: $0.count == 1 ? "1 note" : "\($0.count) notes")
+        } ?? []
     }
 
     private var completing: Bool {
-        guard let input = tagInput, !input.isHash, inventoryKey != nil else { return false }
+        guard let input = tagInput, !input.isHash else { return false }
+        if input.filter != nil { return !choices.isEmpty }
+        guard inventoryKey != nil else { return false }
         return input.unfinished || !choices.isEmpty
     }
 
@@ -95,6 +115,7 @@ public struct FullTextSearchView: View {
             return "Search titles, headings and paragraphs. Press Return to open the selected result."
         }
         let literal = "Control Return searches for \(input.token) as text."
+        if input.filter != nil { return "Use the arrow keys and Return to insert a filter. \(literal)" }
         if !hasChoices {
             let suggestion = input.isNegative ? "Try -tag:archived to exclude a tag." : "Try tag:travel to find a tag."
             return "\(suggestion) \(literal)"
@@ -120,9 +141,8 @@ public struct FullTextSearchView: View {
         let index = M2KeyboardNavigation.movedIndex(current: tagCursor, delta: delta, count: options.count)
         let option = options[index]
         selectedTag = option.name
-        let count = option.count == 1 ? "1 note" : "\(option.count) notes"
         NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested,
-                             userInfo: [.announcement: "\(option.name), \(count)", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+                             userInfo: [.announcement: "\(option.name), \(option.detail)", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         return .handled
     }
 
@@ -212,6 +232,12 @@ public struct FullTextSearchView: View {
             footer
         }
         .background(colors.listBackground.swiftUIColor)
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            if DocumentSearchQuery(parsing: query).dependsOnCurrentDay { store?.executeSearchNow() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            if DocumentSearchQuery(parsing: query).hasDateFilter { store?.executeSearchNow() }
+        }
         .task(id: inventoryKey) {
             guard let key = inventoryKey, let store else { loadedKey = nil; return }
             let items = try? await store.searchCoordinator.tagSuggestions(in: key.libraries)
@@ -239,9 +265,14 @@ public struct FullTextSearchView: View {
                 }
             }.padding(24).frame(width: 510)
         }
+        // Presented here, not from the scope bar, which goes away with the last library.
+        .sheet(item: $collectionDraft) { draft in
+            if let store { CollectionEditor(store: store, draft: draft) }
+        }
         .onChange(of: query) { localCursor = nil; visibleAnchor = nil }
         .onChange(of: scope) { localCursor = nil; visibleAnchor = nil }
         .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+            if showsSheet { return .ignored }
             let delta = key.key == .upArrow ? -1 : 1
             if isQueryFocused && completing { return moveTag(delta) }
             guard isQueryFocused, !currentResults.isEmpty else { return .ignored }
@@ -253,6 +284,7 @@ public struct FullTextSearchView: View {
             return .handled
         }
         .onKeyPress(.escape) {
+            if showsSheet { return .ignored }
             if !query.isEmpty {
                 clearQuery()
                 return .handled
@@ -417,8 +449,8 @@ public struct FullTextSearchView: View {
             .lineLimit(1)
             .frame(minWidth: 0, maxWidth: .infinity)
 
-            if let store {
-                SaveCollectionButton(store: store, query: query, scope: effectiveScope)
+            if store != nil {
+                SaveCollectionButton(query: query, scope: effectiveScope, draft: $collectionDraft)
             }
             if !completing, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, case .results = state,
                resultCount > 0 || indexingProgress == nil {
@@ -509,7 +541,7 @@ public struct FullTextSearchView: View {
                 systemImage: "text.magnifyingglass",
                 tint: colors.accent.swiftUIColor,
                 title: "Search inside your documents",
-                message: "Find phrases in titles, headings and paragraphs in \(scopedLibrary?.displayName ?? "all connected libraries").",
+                message: "Try has:task for unfinished tasks or has:attachment for local files. Type modified: to choose a date.",
                 colors: colors
             )
 
@@ -565,8 +597,8 @@ public struct FullTextSearchView: View {
                 systemImage: "doc.text.magnifyingglass",
                 title: "No matches for “\(query.trimmingCharacters(in: .whitespacesAndNewlines))” in \(scopeName)",
                 message: canBroadenToAllLibraries
-                    ? "Try another word or search all libraries."
-                    : "Try fewer words or check which files are excluded.",
+                    ? "Remove a filter, try another word or search all libraries."
+                    : "Try fewer words or filters, or check which files are excluded.",
                 colors: colors
             ) {
                 HStack(spacing: 8) {
@@ -649,7 +681,7 @@ extension WorkspaceMiddlePane {
         switch self {
         case .documents: "Documents"
         case .search: "Search"
-        case .recentlyChanged: "Recently Changed"
+        case .recentlyChanged: "Changes"
         case .reviewInbox: "Inbox"
         }
     }

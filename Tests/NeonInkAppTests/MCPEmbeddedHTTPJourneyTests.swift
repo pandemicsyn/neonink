@@ -190,7 +190,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         }
         XCTAssertTrue(baselined, "Initial baselines must complete for both libraries.")
 
-        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: sharedLibraryID))
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: sharedLibraryID, automaticReview: true))
         XCTAssertEqual(store.mcpAccessLevel(for: privateLibraryID), .off)
         return (store, reviewStore, privateLibraryID, sharedLibraryID)
     }
@@ -289,6 +289,141 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         }
     }
 
+    func testChangesCleanupAndExplicitInboxRequests() async throws {
+        let workspace = try await bootstrapBaselinedWorkspace(prefix: "ChangesCleanup")
+        let store = workspace.store
+        defer {
+            store.shutdownMonitoring()
+            try? FileManager.default.removeItem(at: workspace.fixture.baseDir)
+        }
+        let id = workspace.sharedLibraryID
+        let url = workspace.fixture.stateURL
+        let handler = MCPLiveToolHandler(accessStore: MCPAccessStore(stateURL: url), reviewQueue: MCPReviewQueue(stateURL: url))
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: id, automaticReview: false))
+        let meta = ReviewSubmissionMetadata(agent: "Tidy", session: .init(provider: "example", id: "cleanup"))
+        var revisions: [String] = []
+        for index in 0..<100 {
+            let saved = try await handler.createDocument(.init(libraryID: id, path: "note-\(index).md", content: "# Note \(index)", preview: false, meta: meta))
+            XCTAssertEqual(saved.reviewQueued, false)
+            revisions.append(saved.resultingRevision)
+        }
+        let scanned = await rescanAndWaitForRevision(store: store, reviewStore: workspace.reviewStore, libraryID: id,
+                                                     documentID: .init(libraryID: id, relativePath: "note-99.md"),
+                                                     expectedRevision: revisions[99], timeoutSeconds: 15)
+        XCTAssertTrue(scanned)
+        XCTAssertFalse(store.showsInboxRow)
+        XCTAssertEqual(store.reviewInboxCounts.needsReview, 0)
+        store.selectReviewInbox()
+        XCTAssertTrue(store.showsInboxRow)
+        store.selectRecentlyChanged(scope: .library(id))
+        XCTAssertFalse(store.showsInboxRow)
+        let grouped = await waitUntil {
+            store.recentFeed.contains { $0.files.count == 100 && $0.files.allSatisfy(\.available) }
+        }
+        XCTAssertTrue(grouped)
+        let groups = store.recentFeed.filter { !$0.files.isEmpty }
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertFalse(store.recentFeed.contains { $0.files.isEmpty && $0.fileName.hasPrefix("note-") })
+        let group = try XCTUnwrap(groups.first)
+        XCTAssertEqual(group.agentName, "Tidy")
+        store.openRecentlyChangedItem(group)
+        XCTAssertEqual(store.recentFeed.filter { $0.files.isEmpty && $0.agentName != nil }.count, 100)
+        store.openRecentlyChangedItem(group)
+
+        for index in 0..<2 {
+            _ = try await handler.requestReview(.init(libraryID: id, path: "note-\(index).md", expectedRevision: revisions[index]))
+        }
+        await store.drainMCPReviewQueue()
+        let pending = await waitUntil {
+            await store.refreshReviewInboxFromStore()
+            return store.reviewInboxCounts.needsReview == 2
+        }
+        XCTAssertTrue(pending)
+        XCTAssertTrue(store.showsInboxRow)
+        XCTAssertEqual(Set(store.reviewInboxEntries.map(\.documentID.relativePath)), ["note-0.md", "note-1.md"])
+        store.selectReviewInbox()
+        store.markInboxEntriesReviewed(store.reviewInboxEntries)
+        let cleared = await waitUntil { store.reviewInboxCounts.needsReview == 0 }
+        XCTAssertTrue(cleared)
+        XCTAssertTrue(store.showsInboxRow)
+        store.selectRecentlyChanged()
+        XCTAssertFalse(store.showsInboxRow)
+
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: id, automaticReview: true))
+        var revision = try await handler.createDocument(.init(libraryID: id, path: "auto.html", content: "First", preview: false, meta: meta)).resultingRevision
+        for index in 1...3 {
+            revision = try await handler.replaceReport(.init(libraryID: id, path: "auto.html", expectedRevision: revision,
+                                                             content: "Edit \(index)", preview: false, meta: meta)).resultingRevision
+        }
+        let auto = DocumentID(libraryID: id, relativePath: "auto.html")
+        let delivered = await rescanAndWaitForRevision(store: store, reviewStore: workspace.reviewStore, libraryID: id, documentID: auto, expectedRevision: revision)
+        XCTAssertTrue(delivered)
+        let automatic = await waitUntil {
+            store.reviewInboxCounts.needsReview == 1 && store.recentFeed.first(where: { !$0.files.isEmpty })?.files.first?.editCount == 4
+        }
+        XCTAssertTrue(automatic)
+        XCTAssertEqual(store.reviewInboxEntries.filter { !$0.isReviewed }.map(\.documentID), [auto])
+    }
+
+    func testChangesAfterDirectEditAndMove() async throws {
+        let workspace = try await bootstrapBaselinedWorkspace(prefix: "ChangesMove")
+        let store = workspace.store
+        defer {
+            store.shutdownMonitoring()
+            try? FileManager.default.removeItem(at: workspace.fixture.baseDir)
+        }
+        let id = workspace.sharedLibraryID
+        let url = workspace.fixture.stateURL
+        let handler = MCPLiveToolHandler(accessStore: MCPAccessStore(stateURL: url), reviewQueue: MCPReviewQueue(stateURL: url))
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: id, automaticReview: false))
+        let doc = DocumentID(libraryID: id, relativePath: "note.md")
+        let saved = try await handler.createDocument(.init(libraryID: id, path: doc.relativePath, content: "First", preview: false, meta: .init(agent: "Tidy")))
+        let scanned = await rescanAndWaitForRevision(store: store, reviewStore: workspace.reviewStore, libraryID: id,
+                                                     documentID: doc, expectedRevision: saved.resultingRevision)
+        XCTAssertTrue(scanned)
+        store.selectRecentlyChanged()
+        let ready = await waitUntil { store.recentFeed.contains { $0.documentID == doc && $0.agentName == "Tidy" && $0.available } }
+        XCTAssertTrue(ready)
+        let row = try XCTUnwrap(store.recentFeed.first { $0.documentID == doc })
+        XCTAssertFalse(store.canCompareChange(row))
+        _ = try await workspace.reviewStore.markRead(documentID: doc, expectedRevision: saved.resultingRevision, sourceText: "First")
+        let file = workspace.fixture.sharedRoot.appendingPathComponent(doc.relativePath)
+        try Data("Second".utf8).write(to: file)
+        _ = await store.changeMonitor.rescan(libraryID: id, forceFullHash: true)
+        let changed = await waitUntil { store.recentFeed.contains { $0.documentID == doc && $0.agentName == nil && store.canCompareChange($0) } }
+        XCTAssertTrue(changed)
+        // The earlier edit still leads to the file, but only its current row offers a comparison.
+        let earlier = try XCTUnwrap(store.recentFeed.first { $0.documentID == doc && $0.agentName == "Tidy" })
+        XCTAssertTrue(earlier.superseded)
+        XCTAssertFalse(store.canCompareChange(earlier))
+        XCTAssertTrue(store.canOpenChange(earlier))
+        store.showOnlyChangesSinceReading = true
+        XCTAssertEqual(store.recentFeed.map(\.documentID), [doc])
+        let direct = try XCTUnwrap(store.recentFeed.first)
+        XCTAssertNil(direct.agentName)
+        store.compareChange(direct)
+        let compared = await waitUntil { store.isDocumentChangesPresented }
+        XCTAssertTrue(compared)
+        XCTAssertEqual(store.currentDocumentComparison?.priorText, "First")
+        store.showOnlyChangesSinceReading = false
+        store.openRecentlyChangedItem(earlier)
+        let reopened = await waitUntil { !store.isDocumentChangesPresented && store.currentDocumentID == doc && store.currentDocumentRevision != nil }
+        XCTAssertTrue(reopened)
+        XCTAssertNotEqual(store.currentDocumentRevision, saved.resultingRevision)
+        try FileManager.default.moveItem(at: file, to: workspace.fixture.sharedRoot.appendingPathComponent("moved.md"))
+        _ = await store.changeMonitor.rescan(libraryID: id, forceFullHash: true)
+        let moved = await waitUntil {
+            store.recentFeed.contains { $0.fileName == "moved.md" && $0.agentName == nil } &&
+                store.recentFeed.filter { $0.documentID == doc }.count == 1
+        }
+        XCTAssertTrue(moved)
+        let missing = try XCTUnwrap(store.recentFeed.first { $0.documentID == doc })
+        XCTAssertFalse(missing.superseded)
+        XCTAssertFalse(store.canOpenChange(missing))
+        XCTAssertFalse(store.canOpenChange(earlier))
+        XCTAssertFalse(store.canCompareChange(missing))
+    }
+
     func testCommandLineParity() async throws {
         let workspace = try await bootstrapBaselinedWorkspace(prefix: "CLIJourney")
         defer {
@@ -374,8 +509,15 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertEqual(state.submissionMetadata?.agent, "codex")
             XCTAssertEqual(state.submissionMetadata?.session?.id.lowercased(), library.lowercased())
             _ = try await cli(["review", library + ":cli.md", "--revision", current])
+            XCTAssertTrue(workspace.store.setMCPAccessLevel(.readWrite, for: workspace.sharedLibraryID, automaticReview: false))
             let report = library + ":reports/benchmark.html"
-            _ = try await cli(["create", report, "--stdin", "--apply"], input: "<html>Original</html>")
+            let quiet = try await cli(["create", report, "--stdin", "--apply"], input: "<html>Original</html>")
+            XCTAssertEqual(quiet["review_queued"] as? Bool, false)
+            XCTAssertNil(quiet["review_warning"])
+            let records = try AgentEditStore(stateURL: workspace.fixture.stateURL).records()
+            XCTAssertEqual(records.map(\.path), ["cli.md", "reports/benchmark.html"])
+            XCTAssertEqual(records.first?.metadata?.session?.id.lowercased(), library.lowercased())
+            XCTAssertNil(records.last?.metadata)
             let metadata = try await cli(["metadata", report])
             let reportRevision = try XCTUnwrap(metadata["revision"] as? String)
             _ = try await cli(["replace", report, "--revision", reportRevision, "--stdin"], input: "<html>Preview</html>")
@@ -392,6 +534,125 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertEqual(try String(contentsOf: workspace.fixture.reportURL, encoding: .utf8), "<html>Revised</html>")
             _ = try await cli(["research", "test", "--library", workspace.privateLibraryID.uuidString, "--objective", "test"], status: 77)
         }
+    }
+
+    /// Run the command from the copied example, with only the variables it forwards.
+    func testHelperServesClientsWithOlderHandshakes() async throws {
+        let workspace = try await bootstrapBaselinedWorkspace(prefix: "HelperJourney")
+        defer {
+            workspace.store.shutdownMonitoring()
+            try? FileManager.default.removeItem(at: workspace.fixture.baseDir)
+        }
+        let app = workspace.fixture.baseDir.appendingPathComponent("QA Apps/Neon Ink.app")
+        let helper = app.appendingPathComponent("Contents/Helpers/neonink")
+        try FileManager.default.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(
+            at: Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("NeonInkCLI"), to: helper
+        )
+        XCTAssertEqual(CLIInstallation.helper(app: app), helper)
+        XCTAssertTrue(workspace.store.setMCPAccessLevel(.readOnly, for: workspace.sharedLibraryID))
+        try await withEmbeddedService(for: workspace.store) { _, client, token in
+            let port = try XCTUnwrap(client.endpoint.port)
+            let example = MCPClientConfiguration.stdio.snippet(port: port, helper: helper.path)
+            let root = try JSONSerialization.jsonObject(with: Data(example.utf8)) as? [String: Any]
+            let server = try XCTUnwrap((root?["mcpServers"] as? [String: Any])?["neonink"] as? [String: Any])
+            let command = try XCTUnwrap(server["command"] as? String)
+            let arguments = try XCTUnwrap(server["args"] as? [String])
+            let library = workspace.sharedLibraryID.uuidString
+            let requests = [
+                #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"older","version":"1"}}}"#,
+                #"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"progressToken":0}}}"#,
+                #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_libraries","arguments":{}}}"#,
+                #"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create_document","arguments":{"library_id":"\#(library)","path":"blocked.md","content":"Blocked","preview":false}}}"#
+            ]
+            let replies = try await Task.detached {
+                let process = Process(), input = Pipe(), output = Pipe()
+                process.executableURL = URL(fileURLWithPath: command)
+                process.arguments = arguments
+                process.environment = ["NEON_INK_MCP_PORT": String(port), "NEON_INK_MCP_TOKEN": token]
+                process.standardInput = input
+                process.standardOutput = output
+                try process.run()
+                let watchdog = Task {
+                    try await Task.sleep(for: .seconds(30))
+                    process.terminate()
+                }
+                defer { watchdog.cancel() }
+                var replies: [String] = []
+                for request in requests {
+                    try input.fileHandleForWriting.write(contentsOf: Data((request + "\n").utf8))
+                    var line = Data()
+                    while line.last != 10 {
+                        let bytes = output.fileHandleForReading.availableData
+                        if bytes.isEmpty { break }
+                        line.append(bytes)
+                    }
+                    replies.append(String(decoding: line, as: UTF8.self))
+                }
+                try input.fileHandleForWriting.close()
+                process.waitUntilExit()
+                XCTAssertEqual(process.terminationStatus, 0)
+                return replies
+            }.value
+            XCTAssertTrue(replies[0].contains("2025-06-18"), replies[0])
+            for tool in MCPToolName.allCases { XCTAssertTrue(replies[1].contains("\"\(tool.rawValue)\""), tool.rawValue) }
+            XCTAssertTrue(replies[2].contains("Shared Workspace"), replies[2])
+            XCTAssertFalse(replies[2].contains("Private Vault"))
+            XCTAssertTrue(replies[3].contains("write_access_required"), replies[3])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: workspace.fixture.sharedRoot.appendingPathComponent("blocked.md").path))
+
+            if let codex = ProcessInfo.processInfo.environment["NEONINK_QA_CODEX"], !codex.isEmpty {
+                try await self.checkCodex(codex, config: MCPClientConfiguration.codex.snippet(port: port, helper: helper.path),
+                                          token: token, home: workspace.fixture.baseDir.appendingPathComponent("Codex Home"))
+            }
+        }
+    }
+
+    /// Opt-in check with an installed Codex. Uses an empty home and stops after listing tools. No login or model call.
+    private func checkCodex(_ codex: String, config: String, token: String, home: URL) async throws {
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try config.write(to: home.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        let status = try await Task.detached {
+            let process = Process(), input = Pipe(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: codex)
+            process.arguments = ["app-server"]
+            process.environment = ["HOME": home.path, "CODEX_HOME": home.path, "PATH": "/usr/bin:/bin", "NEON_INK_MCP_TOKEN": token]
+            process.standardInput = input
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            let watchdog = Task {
+                try await Task.sleep(for: .seconds(45))
+                process.terminate()
+            }
+            defer {
+                try? input.fileHandleForWriting.close()
+                process.terminate()
+                process.waitUntilExit()
+                watchdog.cancel()
+            }
+            func send(_ text: String) throws { try input.fileHandleForWriting.write(contentsOf: Data((text + "\n").utf8)) }
+            try send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"qa","version":"1"}}}"#)
+            var buffer = Data()
+            while true {
+                let bytes = output.fileHandleForReading.availableData
+                if bytes.isEmpty { return "" }
+                buffer.append(bytes)
+                while let end = buffer.firstIndex(of: 10) {
+                    let line = Data(buffer[..<end])
+                    buffer = Data(buffer[buffer.index(after: end)...])
+                    let id = (try? JSONSerialization.jsonObject(with: line) as? [String: Any])?["id"] as? Int
+                    if id == 1 {
+                        try send(#"{"method":"initialized"}"#)
+                        try send(#"{"id":2,"method":"mcpServerStatus/list","params":{}}"#)
+                    } else if id == 2 {
+                        return String(decoding: line, as: UTF8.self)
+                    }
+                }
+            }
+        }.value
+        XCTAssertTrue(status.contains("\"toolsError\":null"), String(status.prefix(600)))
+        for tool in MCPToolName.allCases { XCTAssertTrue(status.contains("\"\(tool.rawValue)\""), tool.rawValue) }
     }
 
     // MARK: - 1. Full Embedded HTTP Journey (Window Closed -> Live Reader Diff -> HTML Re-Review -> Quit & Relaunch)
@@ -461,7 +722,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(retainedR1?.text, fixture.initialPlanText)
 
         // Grant explicit Read & Write access ONLY to Shared Workspace; keep Private Vault Off.
-        XCTAssertTrue(store1.setMCPAccessLevel(.readWrite, for: sharedLibraryID))
+        XCTAssertTrue(store1.setMCPAccessLevel(.readWrite, for: sharedLibraryID, automaticReview: true))
         XCTAssertEqual(store1.mcpAccessLevel(for: privateLibraryID), .off)
         XCTAssertEqual(store1.mcpAccessLevel(for: sharedLibraryID), .readWrite)
 
@@ -1253,7 +1514,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 XCTAssertEqual(revokedRead.payload["error"]?.objectValue?["code"]?.stringValue, "access_denied")
 
                 // Re-grant readWrite before quitting so session 2 can revise the reviewed report.
-                XCTAssertTrue(store1.setMCPAccessLevel(.readWrite, for: sharedLibraryID))
+                XCTAssertTrue(store1.setMCPAccessLevel(.readWrite, for: sharedLibraryID, automaticReview: true))
                 await service1.notifyLibrariesChanged()
 
                 client1.invalidate()

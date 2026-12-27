@@ -13,6 +13,14 @@ final class NeonInkMCPToolsTests: XCTestCase {
     private let sampleThreadID = FakeMCPToolHandler.sampleThreadID
     private let sampleRevision = String(repeating: "a", count: 64)
 
+    func testSearchDescriptionAdvertisesFilters() throws {
+        let search = try XCTUnwrap(MCPToolCatalog.tools().first { $0.name == "search" })
+        let description = try XCTUnwrap(search.description)
+        for example in ["has:task", "has:attachment", "modified:7d"] {
+            XCTAssertTrue(description.contains(example))
+        }
+    }
+
     // MARK: - Helpers
 
     private func assertSuccessPayloadMatchesStructured(

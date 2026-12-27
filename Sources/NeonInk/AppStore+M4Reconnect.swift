@@ -238,7 +238,23 @@ extension AppStore {
                 return .blocked
             }
             if didReplaceRoot {
+                // Save the new folder first. Until then a delayed agent write still matches the old
+                // registration and could be recorded again after its history was cleared.
+                let previous = libraries[liveIndex]
                 libraries[liveIndex].rootIdentity = candidateIdentity
+                libraries[liveIndex].pendingReviewReset = .queueAndInbox
+                do {
+                    try persistCurrentState()
+                } catch {
+                    libraries[liveIndex].rootIdentity = previous.rootIdentity
+                    libraries[liveIndex].pendingReviewReset = previous.pendingReviewReset
+                    librariesNeedingFreshScan.insert(libraryID)
+                    await markLibraryOfflineForMissingRoot(
+                        libraryID: libraryID,
+                        message: "Couldn’t open the new folder for “\(previous.displayName)” because Neon Ink couldn’t save your library settings: \(error.localizedDescription) Choose Refresh to try again."
+                    )
+                    return .blocked
+                }
                 clearStaleStateAfterCleanRootReplacement(for: libraryID, restartMonitor: restartMonitorOnCleanReplacement)
                 saveImmediately()
                 await cleanReplacementResetTasks[libraryID]?.value
@@ -482,6 +498,7 @@ extension AppStore {
         cleanReplacementResetTasks.removeValue(forKey: libraryID)?.cancel()
         let generation = monitoringGeneration
         let queue = mcpReviewQueue
+        let edits = AgentEditStore(stateURL: mcpAccessStore.stateURL)
         let identity = libraries[index].rootIdentity
         cleanReplacementResetTasks[libraryID] = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
@@ -493,11 +510,13 @@ extension AppStore {
             do {
                 if !queueAlreadyReset {
                     try await Task.detached(priority: .utility) {
-                        try Self.resetReplacementQueue(queue, for: libraryID)
+                        try Self.resetReplacementQueue(queue, edits: edits, for: libraryID)
                     }.value
                 }
                 guard !Task.isCancelled, self.monitoringGeneration == generation,
                       let live = self.library(for: libraryID), live.rootIdentity == identity else { return }
+                // The library stays out of Changes until it's published, after its saved edits are gone.
+                self.recentChanges.forgetEdits(in: libraryID)
                 guard let inbox = self.reviewInboxStore else { throw CocoaError(.fileReadUnknown) }
                 try await inbox.removeLibrary(libraryID)
                 guard !Task.isCancelled, self.monitoringGeneration == generation,
@@ -531,7 +550,9 @@ extension AppStore {
         }
     }
 
-    nonisolated static func resetReplacementQueue(_ queue: MCPReviewQueue, for libraryID: UUID) throws {
+    /// The old folder's agent edits must not appear beside files in its replacement.
+    nonisolated static func resetReplacementQueue(_ queue: MCPReviewQueue, edits: AgentEditStore, for libraryID: UUID) throws {
+        try edits.removeLibrary(libraryID)
         try queue.removeLibrary(libraryID)
         guard try queue.pendingRequests(forLibraryID: libraryID).isEmpty else {
             throw CocoaError(.fileWriteUnknown)

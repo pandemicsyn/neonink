@@ -16,7 +16,7 @@ public struct MarkdownMetadata: Sendable, Equatable {
         return String(source[range.upperBound...])
     }
 
-    private static func frontmatter(_ source: String) -> (range: Range<String.Index>, mapping: Node.Mapping)? {
+    static func frontmatter(_ source: String) -> (range: Range<String.Index>, mapping: Node.Mapping)? {
         let bytes = source.utf8
         var cursor = bytes.startIndex
         if bytes.starts(with: "\u{FEFF}".utf8) { bytes.formIndex(&cursor, offsetBy: 3) }
@@ -161,7 +161,7 @@ public struct MarkdownMetadata: Sendable, Equatable {
         pattern: #"\[\[[^\[\]\r\n]*\]\]|(?<![^\s(\[{"'“‘*])#([\p{L}\p{M}\p{N}_/-]+)"#
     )
 
-    private static func inlineTags(in body: String, add: (String) -> Void) {
+    static func inlineTags(in body: String, add: (String) -> Void) {
         guard MarkdownPrefilter.hasTagCandidate(body) else { return }
         let protected = literalHash.stringByReplacingMatches(in: body, range: NSRange(body.startIndex..., in: body), withTemplate: "＃")
         func visit(_ node: any Markup, depth: Int) {

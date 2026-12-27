@@ -328,6 +328,21 @@ final class MCPHTTPRouterTests: XCTestCase {
             ]
         )
 
+        XCTAssertEqual(recorder.observations.map { $0 != nil }, [true, false, true])
+        await router.stop()
+    }
+
+    func testManualSetupExcludesDesktopEvenWhenItReportsTheSameName() async throws {
+        let recorder = MCPEventRecorder()
+        let router = MCPHTTPRouter(handler: FakeMCPToolHandler(), token: Self.validToken, desktopToken: "paired", onEvent: recorder.observer)
+        for token in ["paired", "wrong", Self.validToken] {
+            _ = await router.handle(try makeDiscoverRequest(authorization: "Bearer \(token)", clientName: "codex"), port: Self.testPort)
+        }
+        let observations = recorder.observations
+        XCTAssertNil(observations[0])
+        guard case .rejected = observations[1], case .succeeded = observations[2] else {
+            return XCTFail("Expected rejection followed by general-token success")
+        }
         await router.stop()
     }
 
@@ -434,7 +449,7 @@ final class MCPHTTPRouterTests: XCTestCase {
         }
         XCTAssertEqual(events[8], .request(method: DiscoverServer.name, tool: nil, client: "agent-clean", status: 200))
 
-        guard case .request(let method, let tool, let boundedClient, let status, _) = events[9] else {
+        guard case .request(let method, let tool, let boundedClient, let status, _, _) = events[9] else {
             return XCTFail("Expected request event for combining-mark test")
         }
         XCTAssertEqual(method, DiscoverServer.name)
@@ -451,9 +466,13 @@ final class MCPHTTPRouterTests: XCTestCase {
 
     func testRejectsLegacyInitializeAndLegacyProtocolVersions() async throws {
         let factoryCalls = Mutex(0)
+        let setups = Mutex<[MCPSetupObservation?]>([])
         let router = MCPHTTPRouter(
             token: Self.validToken,
-            onEvent: { _ in },
+            desktopToken: "paired",
+            onEvent: { event in
+                if case .request(_, _, _, _, _, let setup) = event { setups.withLock { $0.append(setup) } }
+            },
             keepAliveInterval: nil
         ) {
             factoryCalls.withLock { $0 += 1 }
@@ -496,6 +515,19 @@ final class MCPHTTPRouterTests: XCTestCase {
         XCTAssertEqual(legacyVersionResp.statusCode, 400)
         let legacyError = try XCTUnwrap(try decodeJSON(legacyVersionResp.bodyData)["error"] as? [String: Any])
         XCTAssertEqual(legacyError["code"] as? Int, MCPError.Code.unsupportedProtocolVersion.rawValue)
+
+        // Setup hears about an old version only from a client that has the shared token.
+        for (token, expected) in [(Self.validToken, true), ("paired", false), ("wrong", false)] {
+            let request = MCP.HTTPRequest(
+                method: "POST",
+                headerFields: makeHeaders(authorization: "Bearer " + token, protocolVersion: "2025-06-18"),
+                body: legacyInitBody,
+                path: "/mcp"
+            )
+            _ = await router.handle(request, port: Self.testPort)
+            let last = setups.withLock { $0.last ?? nil }
+            if case .unsupportedVersion = last { XCTAssertTrue(expected, token) } else { XCTAssertFalse(expected, token) }
+        }
 
         // 3. Legacy MCP-Session-Id header on POST -> 400
         let legacySessionReq = MCP.HTTPRequest(
@@ -951,7 +983,7 @@ final class MCPHTTPRouterTests: XCTestCase {
 
         // Pre-auth rejections must never parse body or expose client/method/tool.
         for event in recorder.recorded {
-            guard case .request(let method, let tool, let client, let status, _) = event else {
+            guard case .request(let method, let tool, let client, let status, _, _) = event else {
                 XCTFail("Unexpected non-request event: \(event)")
                 continue
             }

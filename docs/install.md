@@ -42,7 +42,7 @@ To try a revision, [connect an agent](mcp.md#set-up-access) and grant **Read & W
 
 > Can you use Neon Ink to read my shared question in Iceland/Shoot-Plan.md, reply in the thread and preview a one-sentence addition to “Scout the shore”? Keep the heading and wait for me before saving.
 
-If the preview looks right, ask the agent to save through Neon Ink. Open the submission in **Inbox** and choose **Compare with Review Version** in **Review**. Read the reply and choose **Resolve** if it answers your question. Choose **Approve** when you’re happy with this revision. A later edit clears approval.
+If the preview looks right, ask the agent to save through Neon Ink and request review of the saved revision. Open the submission in **Inbox** and choose **Compare with Review Version** in **Review**. Read the reply and choose **Resolve** if it answers your question. Choose **Approve** when you’re happy with this revision. A later edit clears approval.
 
 ## Privacy and updates
 

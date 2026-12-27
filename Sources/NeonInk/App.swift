@@ -651,7 +651,7 @@ struct NeonInkCommands: Commands {
             }
             .keyboardShortcut("i", modifiers: [.command, .shift])
 
-            Button("Recently Changed") {
+            Button("Changes") {
                 coordinator.showPane(.recentlyChanged, in: store)
                 openMainReaderWindow()
             }
