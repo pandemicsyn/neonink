@@ -18,6 +18,23 @@ final class DocumentPipelineTests: XCTestCase {
         return (library, id, file)
     }
 
+    func testChangesCannotOpenAReplacementAtTheRecordedPath() async throws {
+        let (library, id, file) = try fixture()
+        let original = try DocumentLoader.load(documentID: id, in: library)
+        try Data("# Replacement".utf8).write(to: file, options: .atomic)
+        let pipeline = DocumentPipeline()
+        var rejected = false
+        pipeline.load(id, in: library, intent: .open(userInitiated: true), reviewStore: nil,
+                      expectedRevision: original.contentRevision, selection: { id }, prepare: { _ in true },
+                      validate: { true }, failed: { rejected = $0 is DocumentPipeline.OpenError }) { _, _ in
+            XCTFail("Published a different file")
+        }
+        await pipeline.task?.value
+        XCTAssertTrue(rejected)
+        XCTAssertNil(pipeline.document)
+        XCTAssertNil(pipeline.receipt)
+    }
+
     func testSupersededReadCannotPublishEvenForSameSelection() async throws {
         let (library, id, _) = try fixture()
         let pipeline = DocumentPipeline()

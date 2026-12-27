@@ -8,6 +8,8 @@ import Observation
 /// Reloads retain the last good document until a replacement passes both guards.
 @MainActor @Observable
 final class DocumentPipeline {
+    enum OpenError: Error { case changeUnavailable }
+
     enum Intent {
         case open(userInitiated: Bool)
         case reload
@@ -72,6 +74,7 @@ final class DocumentPipeline {
     func load(
         _ id: DocumentID, in library: LibraryRecord, intent: Intent,
         reviewStore: ReviewInboxStore?, comparison: DocumentChangeComparisonContext? = nil,
+        expectedRevision: String? = nil,
         selection: @escaping @MainActor () -> DocumentID?,
         prepare: @escaping @MainActor (UInt64) async -> Bool,
         validate: @escaping @MainActor () async -> Bool,
@@ -115,6 +118,10 @@ final class DocumentPipeline {
                 )
                 guard current(), await validate(), current(), let self else { return }
                 let loaded = result.document
+                // A path may have been reused between the scan and the click.
+                if let expectedRevision, loaded.contentRevision != expectedRevision {
+                    throw OpenError.changeUnavailable
+                }
                 self.isLoading = false
                 self.document = loaded
                 self.revision = loaded.contentRevision

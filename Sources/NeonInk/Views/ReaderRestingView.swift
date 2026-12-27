@@ -211,7 +211,7 @@ struct ReaderRestingView: View {
             Text("When a file changes after you’ve read it, you’ll see it here.")
             Button("Show All Changes") { store.showOnlyChangesSinceReading = false }
         case .noRecent(let name, let broaden):
-            Text("No recent changes").font(.title2).accessibilityAddTraits(.isHeader)
+            Text("No changes yet").font(.title2).accessibilityAddTraits(.isHeader)
             Text(name.map { "Markdown and HTML files in “\($0)” will appear here." }
                 ?? "Markdown and HTML files in your connected libraries will appear here.")
             if broaden {

@@ -11,6 +11,8 @@ struct DocumentOpenRequest {
     var targetAnchor: ReadingAnchor?
     var targetSlug: String?
     var keepMiddlePane = false
+    var compareLastRead = false
+    var expectedChangeRevision: String?
     var userInitiated = true
     var passage: SearchResultRowItem?
     var navigation: NavigationEntry?

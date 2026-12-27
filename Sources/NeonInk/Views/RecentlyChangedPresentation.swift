@@ -1,10 +1,17 @@
 import Foundation
 import NeonInkCore
 
-/// Presentation row model for the Recently Changed middle pane, derived directly
-/// from existing catalog `DocumentItem` modification dates without extra storage.
+/// A catalog file, a recorded edit or an expandable session.
 public struct RecentlyChangedRowItem: Identifiable, Hashable, Sendable {
-    public var id: DocumentID { documentID }
+    var editID: UUID?
+    var agentName: String?
+    var session: ChangeSession?
+    var files: [Self] = []
+    var sessionDate: Date?
+    var sectionDate: Date? { sessionDate ?? modifiedAt }
+    var editCount = 1
+    var available = true
+    var matchedRevision: String?
     public let documentID: DocumentID
     public let title: String
     public let fileName: String
@@ -54,7 +61,7 @@ public enum RecentlyChangedEmptyStateKind: Equatable, Sendable {
     case noDocuments(scopedLibraryName: String?, canBroadenToAllLibraries: Bool)
 }
 
-/// Immutable, `Sendable` per-library catalog input for building Recently Changed snapshots off the main actor.
+/// Immutable, `Sendable` per-library catalog input for building Changes snapshots off the main actor.
 public struct RecentlyChangedLibraryInput: Sendable {
     public let libraryID: UUID
     public let displayName: String
@@ -67,7 +74,7 @@ public struct RecentlyChangedLibraryInput: Sendable {
     }
 }
 
-/// Pre-sorted, scope-indexed Recently Changed results computed in a single pass so scope switches
+/// Pre-sorted, scope-indexed Changes results computed in a single pass so scope switches
 /// and UI updates stay O(1) without re-sorting or recomputing duplicate filename sets.
 public struct RecentlyChangedSnapshot: Equatable, Sendable {
     public let allItems: [RecentlyChangedRowItem]
@@ -203,15 +210,16 @@ public enum RecentlyChangedPresentation {
 
     /// Pure `Sendable` snapshot builder suitable for running off the main actor.
     public static func buildSnapshot(
-        from inputs: [RecentlyChangedLibraryInput]
+        from inputs: [RecentlyChangedLibraryInput], agentRows: [RecentlyChangedRowItem] = []
     ) -> RecentlyChangedSnapshot {
         let totalCount = inputs.reduce(0) { $0 + $1.items.count }
-        guard totalCount > 0 else { return .empty }
+        guard totalCount > 0 || !agentRows.isEmpty else { return .empty }
 
-        var allItems: [RecentlyChangedRowItem] = []
-        allItems.reserveCapacity(totalCount)
+        var allItems = agentRows
+        let matched = Set(agentRows.lazy.filter(\.available).map(\.documentID))
+        allItems.reserveCapacity(totalCount + agentRows.count - matched.count)
         for input in inputs {
-            for item in input.items {
+            for item in input.items where !matched.contains(item.id) {
                 allItems.append(RecentlyChangedRowItem(item: item, libraryName: input.displayName))
             }
         }
@@ -221,7 +229,7 @@ public enum RecentlyChangedPresentation {
         allSeen.reserveCapacity(allItems.count)
         var allDuplicates: Set<String> = []
 
-        if inputs.count == 1, let onlyLibraryID = inputs.first?.libraryID {
+        if agentRows.isEmpty, inputs.count == 1, let onlyLibraryID = inputs.first?.libraryID {
             for item in allItems {
                 let lowered = item.fileName.lowercased()
                 if !allSeen.insert(lowered).inserted {
@@ -271,6 +279,10 @@ public enum RecentlyChangedPresentation {
             }
         }
 
+        if agentRows.contains(where: { $0.session != nil }) {
+            allItems = grouped(allItems)
+            itemsByLibraryID = itemsByLibraryID.mapValues(grouped)
+        }
         return RecentlyChangedSnapshot(
             allItems: allItems,
             allDuplicateFileNames: allDuplicates,

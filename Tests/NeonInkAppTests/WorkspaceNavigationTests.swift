@@ -490,6 +490,25 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertNil(resumed.persistence.load().pinnedInspector)
     }
 
+    func testInboxSidebarWaitsForRestoredRequestsAndKeepsSelection() throws {
+        let store = try makeStore()
+        let id = file("Aurora.md").id
+        store.middlePane = .recentlyChanged
+        store.inbox.awaitingInitialScan.insert(id.libraryID)
+        store.reviewInboxEntries = [.init(documentID: id, title: "Aurora", libraryName: field.displayName,
+                                          target: .init(revision: "r", revisionGeneration: 1, submittedGeneration: 1),
+                                          readState: .unread, reviewState: .needsReview, isReviewRequested: true)]
+        XCTAssertFalse(store.showsInboxRow)
+        store.inbox.awaitingInitialScan.remove(id.libraryID)
+        XCTAssertTrue(store.showsInboxRow)
+        XCTAssertEqual(store.middlePane, .recentlyChanged)
+        store.reviewInboxEntries = []
+        XCTAssertFalse(store.showsInboxRow)
+        XCTAssertEqual(store.middlePane, .recentlyChanged)
+        store.selectReviewInbox()
+        XCTAssertTrue(store.showsInboxRow)
+    }
+
     func testInboxAnnouncementUsesTheCurrentReturnTargetAfterFocusMoves() throws {
         let store = try makeStore()
         let reviewed = ReviewInboxRowItem(

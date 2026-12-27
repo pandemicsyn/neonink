@@ -1,6 +1,6 @@
 import Foundation
 @testable import NeonInk
-import NeonInkCore
+@testable import NeonInkCore
 import XCTest
 
 private actor RecentlyChangedAsyncBuildGate {
@@ -61,7 +61,7 @@ private actor RecentlyChangedAsyncBuildGate {
 }
 
 @MainActor
-final class RecentlyChangedTests: XCTestCase {
+final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
     // MARK: - Helpers
 
     @discardableResult
@@ -100,6 +100,56 @@ final class RecentlyChangedTests: XCTestCase {
             autoLaunchRestore: false
         )
         return (store, persistence, reviewStore)
+    }
+
+    func testActivityRefreshWithoutNotificationGroupsByAgentAndSessionAcrossLibraries() async throws {
+        let root = try makeTempDirectory(prefix: "ChangesHistory")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let libraries = try ["Notes", "Project"].map { name in
+            let folder = root.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(name.utf8).write(to: folder.appendingPathComponent("note.md"))
+            return LibraryRecord(displayName: name, rootPath: folder.path)
+        }
+        let (store, persistence, _) = try makeStore(appSupportDir: root.appendingPathComponent("State"), libraries: libraries)
+        defer { store.shutdownMonitoring() }
+        for library in libraries {
+            let snapshot = try await scanSnapshot(for: library)
+            await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        }
+        store.selectRecentlyChanged()
+        XCTAssertEqual(store.recentFeed.count, 2)
+        let file = AgentEditStore(stateURL: persistence.fileURL).fileURL
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        func edit(_ index: Int, _ agent: String, _ session: String?) throws -> AgentEdit {
+            let id = DocumentID(libraryID: libraries[index].id, relativePath: "note.md")
+            let revision = try XCTUnwrap(store.latestSnapshotsByLibrary[id.libraryID]?.documents[id]?.revision)
+            return AgentEdit(id: UUID(), libraryID: id.libraryID, path: id.relativePath, operation: .update,
+                             previousRevision: nil, resultingRevision: revision, timestamp: Date(),
+                             metadata: .init(agent: agent, session: session.flatMap { .init(provider: "example", id: $0) }))
+        }
+        let records = try [edit(0, "A", nil), edit(0, "A", nil), edit(0, "B", "one"), edit(0, "A", "one"), edit(1, "A", "one")]
+        // A separate process replaces activity.json without posting to this NotificationCenter.
+        try JSONEncoder().encode(records).write(to: file, options: .atomic)
+        await store.applySuccessfulSnapshot(try scanSnapshot(for: libraries[0]), reconciliation: nil, isInitialBaseline: false)
+        let loaded = await waitUntil { store.recentFeed.count == 4 }
+        XCTAssertTrue(loaded)
+        XCTAssertEqual(store.recentFeed.filter { $0.files.isEmpty }.count, 2)
+        XCTAssertEqual(store.recentFeed.first { $0.agentName == "B" }?.files.count, 1)
+        let group = try XCTUnwrap(store.recentFeed.first { $0.files.count == 2 })
+        XCTAssertEqual(group.agentName, "A")
+        XCTAssertTrue(group.files.allSatisfy(\.available))
+        XCTAssertEqual(Set(store.recentFeed.map(\.id)).count, 4)
+        store.recentChanges.scope = .library(libraries[1].id)
+        XCTAssertEqual(store.recentFeed.map(\.files.count), [1])
+        store.offlineLibraryIDs.insert(libraries[1].id)
+        store.invalidateRecentlyChangedItems(purgeStaleCache: true)
+        XCTAssertTrue(store.recentFeed.isEmpty)
+        store.removeLibrary(id: libraries[1].id)
+        await store.lastRemoveLibraryTask?.value
+        let removed = await waitUntil { store.recentFeed.first { $0.agentName == "A" && !$0.files.isEmpty }?.files.count == 1 }
+        XCTAssertTrue(removed)
+        XCTAssertFalse(store.canOpenChange(try XCTUnwrap(group.files.first { $0.documentID.libraryID == libraries[1].id })))
     }
 
     // MARK: - 1. Pure Sorting, Deterministic Ties & Duplicate Filenames

@@ -2,8 +2,7 @@ import NeonInkCore
 import NeonInkRendering
 import SwiftUI
 
-/// Themed middle pane browsing Markdown and HTML documents across connected libraries
-/// ordered by catalog file modification date (newest first), with no review controls.
+/// File changes and recorded agent sessions across connected libraries.
 struct RecentlyChangedView: View {
     private let items: [RecentlyChangedRowItem]
     private let libraries: [SearchLibraryOption]
@@ -84,7 +83,9 @@ struct RecentlyChangedView: View {
         }
 
         VStack(spacing: 0) {
-            header(documentCount: currentItems.count, showCount: currentEmptyKind == nil || readerExplains)
+            header(documentCount: store?.showOnlyChangesSinceReading == true
+                ? currentItems.count(where: { $0.sessionDate == nil })
+                : store?.recentChanges.visibleItems.count ?? currentItems.count, showCount: currentEmptyKind == nil || readerExplains)
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)
@@ -119,17 +120,22 @@ struct RecentlyChangedView: View {
         .background(colors.listBackground.swiftUIColor)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(currentItems.indices.contains(keyboardSelection.index)
-            ? "Recently Changed, \(currentItems[keyboardSelection.index].relativePath), \(keyboardSelection.index + 1) of \(currentItems.count)"
-            : "Recently Changed, no visible documents")
+            ? "Changes, \(currentItems[keyboardSelection.index].summary), \(keyboardSelection.index + 1) of \(currentItems.count)"
+            : "Changes, no visible documents")
         .modifier(DocumentListKeyHandler(
             pane: .recentlyChanged,
             rows: currentEmptyKind == nil ? currentItems : [],
             selection: keyboardSelection,
-            sameIdentity: { $0.documentID == $1.documentID }
+            sameIdentity: { $0.id == $1.id }
         ) { item in
             onOpenDocument(item)
             return true
         })
+        .onReceive(NotificationCenter.default.publisher(for: AgentEditStore.didChange)) { notification in
+            if let store, notification.object as? URL == store.recentChanges.activity?.fileURL {
+                store.recentChanges.reloadHistory()
+            }
+        }
         .onAppear {
             if !keyboardSelection.hasInitialSelection && !currentItems.isEmpty {
                 syncKeyboardSelection(with: currentItems)
@@ -154,7 +160,7 @@ struct RecentlyChangedView: View {
 
     private func syncKeyboardSelection(with currentItems: [RecentlyChangedRowItem]) {
         if let selectedDocumentID,
-           let matchIndex = currentItems.firstIndex(where: { $0.documentID == selectedDocumentID }) {
+           let matchIndex = currentItems.firstIndex(where: { $0.files.isEmpty && $0.available && $0.documentID == selectedDocumentID }) {
             keyboardSelection.index = matchIndex
         } else {
             keyboardSelection.index = M2KeyboardNavigation.clampedIndex(keyboardSelection.index, count: currentItems.count) ?? 0
@@ -171,7 +177,7 @@ struct RecentlyChangedView: View {
                     .foregroundStyle(colors.accent.swiftUIColor)
                     .accessibilityHidden(true)
 
-                Text("Recently Changed")
+                Text("Changes").help("Agents supply their own names and session details. Neon Ink doesn’t verify them.")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .lineLimit(1)
@@ -186,7 +192,7 @@ struct RecentlyChangedView: View {
                     .controlSize(.mini)
                     .accessibilityLabel(isScanningInScope ? "Scanning libraries" : "Checking for changes")
             } else if showCount {
-                let countLabel = documentCount == 1 ? "1 document" : "\(documentCount) documents"
+                let countLabel = documentCount == 1 ? "1 entry" : "\(documentCount) entries"
                 ViewThatFits(in: .horizontal) {
                     Text(countLabel).fixedSize()
                     Text(documentCount, format: .number).monospacedDigit()
@@ -217,7 +223,7 @@ struct RecentlyChangedView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Refresh Libraries (⌘R)")
-                .accessibilityLabel("Refresh Recently Changed")
+                .accessibilityLabel("Refresh Changes")
             }
         }
         .padding(.horizontal, 12)
@@ -273,25 +279,25 @@ struct RecentlyChangedView: View {
         now: Date
     ) -> some View {
         let safeIndex = M2KeyboardNavigation.clampedIndex(keyboardSelection.index, count: items.count) ?? 0
-        let keyboardSelectedID: DocumentID? = items.indices.contains(safeIndex) ? items[safeIndex].id : nil
+        let keyboardSelectedID = items.indices.contains(safeIndex) ? items[safeIndex].id : nil
         let isAllLibrariesScope = (effectiveScope == .allLibraries)
 
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 5) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        if index == 0 || !Self.sameDay(items[index - 1].modifiedAt, item.modifiedAt) {
+                        if index == 0 || !Self.sameDay(items[index - 1].sectionDate, item.sectionDate) {
                             Text(Self.dayLabel(item.modifiedAt, relativeTo: now))
                                 .font(.callout.weight(.semibold)).foregroundStyle(colors.mutedText.swiftUIColor)
                                 .padding(.top, 6).padding(.leading, 8).accessibilityAddTraits(.isHeader)
                         }
-                        let library = libraries.first { $0.id == item.id.libraryID }?.displayName ?? item.libraryName
+                        let library = libraries.first { $0.id == item.documentID.libraryID }?.displayName ?? item.libraryName
                         RecentlyChangedRow(
                             item: item,
                             libraryLabel: library,
                             isKeyboardSelected: item.id == keyboardSelectedID,
-                            isOpenInReader: selectedDocumentID == item.documentID,
-                            location: store?.documentLocations.subtitle(item.id, library: isAllLibrariesScope ? library : nil) ?? item.relativePath,
+                            isOpenInReader: item.available && item.files.isEmpty && selectedDocumentID == item.documentID,
+                            location: store?.documentLocations.subtitle(item.documentID, library: isAllLibrariesScope ? library : nil) ?? item.relativePath,
                             colors: colors
                         ) {
                             keyboardSelection.index = index
@@ -318,7 +324,7 @@ struct RecentlyChangedView: View {
                 systemImage: "folder.badge.plus",
                 tint: colors.accent.swiftUIColor,
                 title: "No libraries connected",
-                message: "Add a local folder to browse recently modified Markdown and HTML files.",
+                message: "Add a folder to see changes to Markdown and HTML files.",
                 colors: colors
             ) {
                 Button {
@@ -395,7 +401,7 @@ struct RecentlyChangedView: View {
                 systemImage: "exclamationmark.triangle.fill",
                 tint: .orange,
                 title: "All libraries are offline",
-                message: "Reconnect a library folder from the sidebar to browse recently modified documents.",
+                message: "Reconnect a library folder from the sidebar to see file changes.",
                 colors: colors
             )
 
@@ -450,7 +456,9 @@ private struct RecentlyChangedRow: View {
     let colors: ThemePaletteColors
     let onSelect: () -> Void
 
+    @Environment(AppStore.self) private var store: AppStore?
     @State private var isHovered: Bool = false
+    @State private var retainedRevision: String?
 
     private var fullTimestamp: String? {
         RecentlyChangedPresentation.fullTimestampDescription(for: item.modifiedAt)
@@ -464,17 +472,68 @@ private struct RecentlyChangedRow: View {
         if let fullTimestamp {
             parts.append("modified \(fullTimestamp)")
         }
+        if let name = item.agentName { parts.append(name) }
+        if item.editCount > 1 { parts.append("\(item.editCount) edits") }
+        if !item.available { parts.append("Unavailable") }
         parts.append("in \(libraryLabel)")
         parts.append("path \(item.relativePath)")
         return parts.joined(separator: ", ")
     }
 
     var body: some View {
+        if let session = item.session, !item.files.isEmpty {
+            let expanded = store?.recentChanges.expanded.contains(session) == true
+            Button(action: onSelect) {
+                HStack(spacing: 6) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
+                    Text(item.agentName ?? "Agent").font(.headline).lineLimit(1)
+                    Text(item.files.count == 1 ? "1 file" : "\(item.files.count) files").fixedSize()
+                    Spacer(minLength: 0)
+                    if let date = item.modifiedAt {
+                        Text(date, format: .dateTime.hour().minute()).monospacedDigit().fixedSize()
+                    }
+                }.font(.callout).padding(8).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .accessibilityHint(expanded ? "Hide files in this session" : "Show files in this session")
+            .accessibilityAddTraits(isKeyboardSelected ? .isSelected : [])
+            .overlay { if isKeyboardSelected { RoundedRectangle(cornerRadius: 8).stroke(colors.accent.swiftUIColor) } }
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                fileButton.disabled(!item.available)
+                if let store, store.canCompareChange(item) {
+                    let revision = store.inbox.comparableRevisions[item.documentID]
+                    let inReader = store.currentDocumentID == item.documentID && store.canCompareCurrentDocumentChanges
+                    Group {
+                        if inReader || (revision != nil && retainedRevision == revision) {
+                            Button("Compare with Last Read Version") { store.compareChange(item) }
+                                .buttonStyle(.link).font(.callout).padding(.horizontal, 8).padding(.bottom, 6)
+                        } else {
+                            Color.clear.frame(height: 0)
+                        }
+                    }
+                    .task(id: revision) {
+                        // Retention metadata may outlive the source file. Check only visible candidates.
+                        guard !inReader, let revision, let review = store.reviewInboxStore else { return }
+                        let source = await review.retainedLastReadSource(for: item.documentID)
+                        guard !Task.isCancelled else { return }
+                        retainedRevision = source != nil && source?.revision != revision ? revision : nil
+                    }
+                }
+            }.padding(.leading, item.session == nil ? 0 : 12)
+        }
+    }
+
+    private var fileButton: some View {
         Button(action: onSelect) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if item.format == .html { HTMLFileIcon() }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.fileName).font(.headline).lineLimit(1).truncationMode(.middle)
+                    if let name = item.agentName, item.session == nil { Text(name).font(.callout).lineLimit(1) }
+                    if item.editCount > 1 { Text("\(item.editCount) edits").font(.callout) }
+                    if !item.available { Text("Unavailable").font(.callout) }
                     Text(location).font(.callout).lineLimit(1)
                         .foregroundStyle(isOpenInReader ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
                 }
@@ -483,6 +542,9 @@ private struct RecentlyChangedRow: View {
                     if let date = item.modifiedAt {
                         Text(date, format: .dateTime.hour().minute()).monospacedDigit().font(.callout)
                             .help(fullTimestamp ?? "")
+                    }
+                    if let date = item.modifiedAt, let sessionDate = item.sessionDate, !RecentlyChangedView.sameDay(date, sessionDate) {
+                        Text(date, format: .dateTime.month().day()).font(.caption)
                     }
                     if isOpenInReader { Text("Open").font(.caption.weight(.medium)) }
                 }.fixedSize().frame(minWidth: 62, alignment: .trailing)
