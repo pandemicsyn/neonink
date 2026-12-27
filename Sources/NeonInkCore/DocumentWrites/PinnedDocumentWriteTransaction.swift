@@ -460,7 +460,7 @@ enum PinnedDocumentWriteTransaction {
             DocumentReplacement(libraryID: library.id, previous: replacedIdentity, current: tempToCommit.identity).record()
         }
 
-        let result = DocumentWriteResult(
+        var result = DocumentWriteResult(
             libraryID: library.id,
             path: resultPath,
             format: target.format,
@@ -473,6 +473,7 @@ enum PinnedDocumentWriteTransaction {
             diff: prepared.diff,
             filesystemIdentity: tempToCommit.identity
         )
+        result.fileVersion = tempToCommit.version
         hooks.afterCommit?(result)
         return result
     }
@@ -492,6 +493,8 @@ enum PinnedDocumentWriteTransaction {
     struct StagedTempFile {
         let name: String
         let identity: FilesystemIdentity
+        /// Read after the last write. Renaming the file into place doesn't change it.
+        let version: DocumentFileVersion?
     }
 
     private static func runPreview(
@@ -730,12 +733,14 @@ enum PinnedDocumentWriteTransaction {
             throw DocumentWriteError.ioFailure(operation: "fsync", errno: err)
         }
 
+        let version = DocumentFileStat.read(tempFD)?.version
+
         // Close before final reauthorization/revalidation/rename and check delayed write errors (ENOSPC/EIO).
         fdOpen = false
         try closeSyncedFile(tempFD)
 
         succeeded = true
-        return StagedTempFile(name: tempName, identity: identity)
+        return StagedTempFile(name: tempName, identity: identity, version: version)
     }
 
     /// Both operations publish exclusively. A hard link keeps the staging name

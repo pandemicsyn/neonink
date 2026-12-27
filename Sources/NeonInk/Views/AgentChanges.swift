@@ -28,7 +28,8 @@ public extension RecentlyChangedRowItem {
 
 extension RecentlyChangedPresentation {
     /// Match only the final write at a path. An older write can have identical
-    /// bytes after a revert. Never use timestamps to identify an author.
+    /// bytes after a revert, and so can a later save outside Neon Ink. Never use
+    /// timestamps to identify an author.
     static func agentRows(
         _ records: [AgentEdit], names: [UUID: String], snapshots: [UUID: LibrarySnapshot]
     ) -> [RecentlyChangedRowItem] {
@@ -59,7 +60,9 @@ extension RecentlyChangedPresentation {
             row.editID = edit.id
             row.agentName = edit.metadata?.agent ?? "Agent"
             row.session = session
-            row.available = latest && document?.revision == edit.resultingRevision
+            row.available = latest && document.map {
+                $0.revision == edit.resultingRevision && !edit.wasSavedOver(by: $0)
+            } == true
             row.superseded = !row.available && document != nil
             rows.append(row)
         }

@@ -246,6 +246,8 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         _ = try await second.value
         XCTAssertEqual(try activity.records().map(\.previousRevision), [revisions[0], revisions[1]])
         XCTAssertEqual(try activity.records().map(\.resultingRevision), [revisions[1], revisions[2]])
+        let saved = try XCTUnwrap(activity.records().last?.savedFile)
+        XCTAssertEqual(saved.version, DocumentFileStat.verifiable(at: file)?.version)
     }
 
     func testConcurrentActivityWritersRecoverFromCorruptSnapshot() async throws {
