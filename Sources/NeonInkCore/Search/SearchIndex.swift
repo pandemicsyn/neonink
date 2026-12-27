@@ -12,6 +12,8 @@ public struct SearchRecord: Sendable, Equatable {
     public let body: String
     public let outboundLinks: [String]
     public internal(set) var metadata = MarkdownMetadata()
+    var facts: SearchContentFacts?
+    var modifiedAt: Date?
     var candidates: [SearchLinkCandidate] = []
     var references: [String: [IndexedLinkReference]] = [:]
     var resolvedHrefs: [String: String] = [:]
@@ -227,9 +229,9 @@ public actor SearchIndex {
     public func search(
         _ query: String,
         allowedLibraryIDs: Set<UUID>,
-        limit: Int = 100
+        limit: Int = 100, time: SearchTime = .live
     ) throws -> [SearchResult] {
-        try search(DocumentSearchQuery(parsing: query), allowedLibraryIDs: allowedLibraryIDs, limit: limit)
+        try search(DocumentSearchQuery(parsing: query), allowedLibraryIDs: allowedLibraryIDs, limit: limit, time: time)
     }
 
     /// Searches only within currently connected libraries (optionally restricted to `allowedLibraryIDs`).
@@ -237,10 +239,10 @@ public actor SearchIndex {
         _ query: String,
         in libraries: [LibraryRecord],
         allowedLibraryIDs: Set<UUID>? = nil,
-        limit: Int = 100
+        limit: Int = 100, time: SearchTime = .live
     ) throws -> [SearchResult] {
         let scoped = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
-        return try connectedResults(query, libraries: libraries, scope: scoped, limit: limit, result: { $0 }) { plan in
+        return try connectedResults(query, libraries: libraries, scope: scoped, limit: limit, time: time, result: { $0 }) { plan in
             try results("SELECT d.library, d.path, d.revision, d.title " + plan.sql, bindings: plan.bindings)
         }
     }
@@ -249,16 +251,16 @@ public actor SearchIndex {
     public func searchWithSnippets(
         _ query: String,
         allowedLibraryIDs: Set<UUID>,
-        limit: Int = 100
+        limit: Int = 100, time: SearchTime = .live
     ) throws -> [SearchSnippetResult] {
         let filters = DocumentSearchQuery(parsing: query)
-        guard let plan = Self.selection(filters, scope: allowedLibraryIDs, limit: limit) else { return [] }
+        guard let plan = Self.selection(filters, scope: allowedLibraryIDs, limit: limit, time: time) else { return [] }
         return try snippets(plan)
     }
 
     private func snippets(_ plan: Selection) throws -> [SearchSnippetResult] {
         if !plan.hasText {
-            return try tagResults(plan)
+            return try filterResults(plan)
         }
 
         let startMarker = "\u{1E}"
@@ -343,10 +345,10 @@ public actor SearchIndex {
         _ query: String,
         in libraries: [LibraryRecord],
         allowedLibraryIDs: Set<UUID>? = nil,
-        limit: Int = 100
+        limit: Int = 100, time: SearchTime = .live
     ) throws -> [SearchSnippetResult] {
         let scoped = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
-        return try connectedResults(query, libraries: libraries, scope: scoped, limit: limit, result: { $0.result }, fetch: snippets)
+        return try connectedResults(query, libraries: libraries, scope: scoped, limit: limit, time: time, result: { $0.result }, fetch: snippets)
     }
 
     private static func extractMatchedHeading(
@@ -489,6 +491,7 @@ public actor SearchIndex {
     struct IndexedDocument: Sendable {
         let revision: String
         let excerptSourceRevision: String?
+        let modified: Int64?
 
         func matches(_ scanned: DocumentSnapshot, maxFileBytes: Int) -> Bool {
             guard scanned.fileVersion != nil else { return false }
@@ -500,17 +503,23 @@ public actor SearchIndex {
     func indexedDocuments(for libraryID: UUID) throws -> [String: IndexedDocument] {
         var revisions: [String: IndexedDocument] = [:]
         try database.run(
-            "SELECT path, revision, excerpt_source_revision FROM documents WHERE library = ?",
+            "SELECT path, revision, excerpt_source_revision, modified FROM documents WHERE library = ?",
             [libraryID.uuidString]
         ) { statement in
             let path = SearchDatabase.text(statement, 0)
             let source = SearchDatabase.text(statement, 2)
             revisions[path] = IndexedDocument(
                 revision: SearchDatabase.text(statement, 1),
-                excerptSourceRevision: source.isEmpty ? nil : source
+                excerptSourceRevision: source.isEmpty ? nil : source,
+                modified: sqlite3_column_type(statement, 3) == SQLITE_NULL ? nil : SearchDatabase.int64(statement, 3)
             )
         }
         return revisions
+    }
+
+    func updateModification(_ item: DocumentItem) throws {
+        try database.run("UPDATE documents SET modified = ? WHERE library = ? AND path = ?",
+                         bindings: [.timestamp(item.modifiedAt), .text(item.id.libraryID.uuidString), .text(item.relativePath)])
     }
 
     func setExcerptSourceRevision(_ revision: String, for id: DocumentID) throws {
@@ -708,8 +717,10 @@ public actor SearchIndex {
     private func replace(_ record: SearchRecord) throws {
         try erase(record.libraryID, record.relativePath)
         try database.run(
-            "INSERT INTO documents(library, path, revision, title) VALUES (?, ?, ?, ?)",
-            [record.libraryID.uuidString, record.relativePath, record.revision, record.title]
+            "INSERT INTO documents(library, path, revision, title, modified, task, attachment) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            bindings: [.text(record.libraryID.uuidString), .text(record.relativePath), .text(record.revision), .text(record.title),
+                       .timestamp(record.modifiedAt), record.facts.map { .text($0.task) } ?? .null,
+                       record.facts.map { .int64($0.attachment ? 1 : 0) } ?? .null]
         )
         let rowID = database.lastID
         try insertMetadata(record.metadata, source: rowID)
@@ -778,7 +789,7 @@ public actor SearchIndex {
         let db = try SearchDatabase(url: databaseURL)
         try db.run("PRAGMA foreign_keys = ON")
 
-        let currentVersion: Int64 = 5
+        let currentVersion: Int64 = 6
         if verifyExisting {
             var checkResult: String?
             try db.run("PRAGMA quick_check(1)") { statement in
@@ -801,7 +812,7 @@ public actor SearchIndex {
                 guard version == currentVersion else {
                     throw SearchDatabaseError(code: SQLITE_FORMAT, message: "Unsupported search index version.")
                 }
-                try db.run("SELECT id, library, path, revision, title, excerpt_source_revision FROM documents LIMIT 0")
+                try db.run("SELECT id, library, path, revision, title, excerpt_source_revision, modified, task, attachment FROM documents LIMIT 0")
                 try db.run("SELECT source, tag FROM document_tags LIMIT 0")
                 try db.run("SELECT source, position, alias FROM document_aliases LIMIT 0")
                 try db.run("SELECT title, headings, body FROM content_fts LIMIT 0")
@@ -819,10 +830,14 @@ public actor SearchIndex {
                 CREATE TABLE IF NOT EXISTS documents (
                     id INTEGER PRIMARY KEY, library TEXT NOT NULL, path TEXT NOT NULL,
                     revision TEXT NOT NULL, title TEXT NOT NULL, excerpt_source_revision TEXT,
+                    modified INTEGER, task TEXT, attachment INTEGER,
                     UNIQUE(library, path)
                 )
                 """
             )
+            try db.run("CREATE INDEX IF NOT EXISTS documents_by_date ON documents(library, modified)")
+            try db.run("CREATE INDEX IF NOT EXISTS documents_with_tasks ON documents(library, path) WHERE task <> ''")
+            try db.run("CREATE INDEX IF NOT EXISTS documents_with_attachments ON documents(library, path) WHERE attachment = 1")
             try prepareMetadata(db)
             try db.run("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(title, headings, body)")
             try db.run(

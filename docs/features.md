@@ -166,6 +166,16 @@ Search for `#travel` to see text matches. Choose **Search tag travel** (Control-
 
 Type `tag:` or `-tag:` and use the arrow keys and Return to insert a tag. Continue typing to add another filter. For example, complete `tag:travel`, press Space and add `-tag:archived`. Counts cover the chosen scope before other filters apply. Press Control-Return while suggestions are open to search for the operator as text.
 
+Type `has:` or `modified:` to see more filters. Use the arrow keys and Return to choose one. Try `tag:travel has:task -has:attachment modified:7d film` to find travel notes about film with unfinished tasks and no local attachments, last changed today or in the previous six days.
+
+- `has:task` finds unchecked Markdown list items like `- [ ] Pack film`, including numbered and nested tasks. Use `-has:task` for documents without unfinished tasks. HTML files have no Markdown tasks.
+- `has:attachment` finds local links and images like `[Guide](guide.pdf)`, `![Map](images/map.png)` and `![[Part.stl]]`. HTML links and images count too. Neon Ink uses the filename extension, so missing files count. Web links, headings, extensionless names and links to Markdown or HTML files don’t.
+- `modified:today`, `modified:yesterday` and `modified:7d` use the file’s last change in your local time zone. Use `modified:2026-12-26` for one day or `modified:2026-12-01..2026-12-26` for both dates and the days between them. Leave one end open with `modified:2026-12-01..` or `modified:..2026-12-26`.
+
+Each filter must match. Put a minus sign before a filter to exclude matches, as in `-modified:today`. Use double quotes to search for literal text like `"has:task"`. Incomplete or invalid filters count as text.
+
+Search skips files stored only in iCloud. When Neon Ink can only index an excerpt or can’t parse a Markdown file, the file can still match a date. It won’t match either form of a task or attachment filter.
+
 Neon Ink reads inline tags and the YAML `tags` and `aliases` properties at the beginning of Markdown files. Use a single value or a list. Quote YAML values that start with `#`. Properties stay in the source and out of the reading outline. You can use `&` and `*` as punctuation in text and comments. Neon Ink treats malformed or deeply nested headers, headers over 64 KiB and headers that use YAML anchors or alias references as ordinary Markdown. Rebuilding search restores the local index from your files.
 
 The sidebar follows the folders you see in Finder. Add `#travel/iceland` and `#photography` to `Trips/Iceland.md` and either tag search finds the same file. Search for `tag:travel tag:photography` to require both.
@@ -174,7 +184,7 @@ The sidebar follows the folders you see in Finder. Add `#travel/iceland` and `#p
 
 - **Save a search.** Combine tags with text, library and reading filters. Save the filters as a smart collection that updates as notes change. Favorites and saved searches stay in local app data.
 
-**Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Preview tag renames and merges. Filter by unfinished tasks, date and attachments in searches and smart collections.
+**Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Preview tag renames and merges.
 
 **Proposed controls.** Let the tag picker edit the YAML list. Show search filters as removable chips.
 

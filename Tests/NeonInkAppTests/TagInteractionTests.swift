@@ -5,6 +5,23 @@ import XCTest
 
 @MainActor
 final class TagInteractionTests: XCTestCase {
+    func testFilterChoicesRespectCaretNegationAndLiteralSearch() throws {
+        let query = "tag:travel -HaS:a blue"
+        let caret = try XCTUnwrap(query.range(of: "-HaS:a")).upperBound
+        let input = try XCTUnwrap(TagInput(query, caret: caret))
+        XCTAssertEqual(input.filterChoices.map(\.name), ["-has:attachment"])
+        let (result, position) = input.replacing(in: query, with: input.filterChoices.first?.name)
+        XCTAssertEqual(result, "tag:travel -has:attachment blue")
+        XCTAssertEqual(result[position...], " blue")
+        XCTAssertEqual(input.replacing(in: query, with: nil).0, #"tag:travel "-HaS:a" blue"#)
+        XCTAssertNil(TagInput(#""has:""#))
+        XCTAssertNil(TagInput("has:", anyToken: true))
+        XCTAssertEqual(TagInput("modified:")?.filterChoices.map(\.name), ["modified:today", "modified:yesterday", "modified:7d"])
+        XCTAssertEqual(TagInput("modified:today")?.filterChoices.count, 0)
+        XCTAssertEqual(TagInput("has:foo")?.filterChoices.count, 0)
+        XCTAssertTrue(FullTextSearchView.queryAccessibilityHint(completing: true, input: input, hasChoices: true).contains("Control Return"))
+    }
+
     func testExplicitChoiceOnlyForOneValidHashtag() throws {
         for input in ["#", "##heading", "#123", "#travel/", "#travel and", "\"#travel\"", "word#travel", "#travel.", "`#code`", "\"word tag:\""] {
             XCTAssertNil(TagInput(input), input)

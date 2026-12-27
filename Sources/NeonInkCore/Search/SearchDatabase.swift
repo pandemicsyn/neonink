@@ -31,6 +31,12 @@ public struct SearchDatabaseError: Error, Equatable, LocalizedError, Sendable {
 enum SQLiteBinding {
     case text(String)
     case int64(Int64)
+    case null
+
+    static func timestamp(_ date: Date?) -> Self {
+        guard let date else { return .null }
+        return .int64(Int64(floor(date.timeIntervalSince1970)))
+    }
 }
 
 /// Owned exclusively by `SearchIndex`. Statements never escape a synchronous operation.
@@ -118,6 +124,8 @@ final class SearchDatabase {
                         UInt8(SQLITE_UTF8)
                     )
                 }
+            case .null:
+                code = sqlite3_bind_null(statement, index)
             case .int64(let value):
                 code = sqlite3_bind_int64(statement, index, value)
             }

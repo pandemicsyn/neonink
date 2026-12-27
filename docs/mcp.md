@@ -178,6 +178,8 @@ All wire names and fields use `snake_case`, and every tool schema rejects unknow
 
 **Find notes by tag.** Try `tag:travel -tag:archived blue hour` to find travel notes about blue hour and skip archived ones. A parent matches descendants, so `tag:travel` finds `#Travel/Iceland`. Combine `tag:travel tag:photo` to require both. Use `is:untagged` for documents without tags, including HTML. Search for `"tag:travel"` in double quotes to find those literal words. Tag-only matches have an empty snippet and no line or section target.
 
+Search also accepts [task, attachment and date filters](features.md#tags-and-smart-collections) such as `has:task -has:attachment modified:7d` within the same shared libraries and paths.
+
 `list_tags` reads inline tags and YAML `tags` from saved Markdown. Each row in `tags` has a normalized `path` and a `document_count`. A file tagged with both `#Travel/Iceland` and `#Travel/Norway` counts once under `travel`. Results sort by path. Use a case-insensitive `prefix` such as `tra` or `travel/` (up to 512 UTF-8 bytes). The response includes `total_count` before pagination. Set `limit` from 1 to 500 (default 100) and `offset` from 0 to 100,000 (default 0).
 
 For both tools, `incomplete: true` means some files could not be checked. `truncated: true` means more results matched than the page could show. Both can be true at once.

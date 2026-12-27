@@ -225,7 +225,7 @@ private struct SearchDocumentPreparation: Sendable {
         }
         let record = SearchRecord.make(
             item: item, library: library, revision: revision,
-            source: loaded.source, discoveredPaths: paths
+            source: loaded.source, discoveredPaths: paths, truncated: loaded.isTruncatedExcerpt
         )
         return .replace(record, excerptSource: excerptSource)
     }
@@ -323,6 +323,7 @@ public extension SearchIndex {
 
         let existingRevision = try indexedRevision(libraryID: library.id, relativePath: canonicalPath)
         if !forceReindex, existingRevision == revision {
+            try updateModification(item)
             return false
         }
 
@@ -330,7 +331,7 @@ public extension SearchIndex {
             item: item,
             library: library,
             revision: revision,
-            source: loaded.source
+            source: loaded.source, discoveredPaths: [], truncated: loaded.isTruncatedExcerpt
         )
         let wasNewlyAdded = (existingRevision == nil)
 
@@ -437,6 +438,9 @@ public extension SearchIndex {
                     deleted += 1
                 }
             case .unchanged(let source):
+                if existing[path]?.modified != item.modifiedAt.map({ Int64(floor($0.timeIntervalSince1970)) }) {
+                    try updateModification(item)
+                }
                 unchanged += 1
                 if let source { try setExcerptSourceRevision(source, for: item.id) }
             case .replace(let record, let source):

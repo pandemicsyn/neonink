@@ -80,13 +80,18 @@ public struct FullTextSearchView: View {
         return TagInventoryKey(libraries: connected, revision: store.tagInventoryRevision)
     }
 
-    private var choices: [TagSuggestion] {
+    private var choices: [SearchChoice] {
+        if let input = tagInput, input.filter != nil { return input.filterChoices }
         guard let key = inventoryKey, loadedKey?.sameScope(as: key) == true else { return [] }
-        return tagInput?.options(inventory) ?? []
+        return tagInput?.options(inventory).map {
+            SearchChoice(name: $0.name, detail: $0.count == 1 ? "1 note" : "\($0.count) notes")
+        } ?? []
     }
 
     private var completing: Bool {
-        guard let input = tagInput, !input.isHash, inventoryKey != nil else { return false }
+        guard let input = tagInput, !input.isHash else { return false }
+        if input.filter != nil { return !choices.isEmpty && !libraries.isEmpty }
+        guard inventoryKey != nil else { return false }
         return input.unfinished || !choices.isEmpty
     }
 
@@ -95,6 +100,7 @@ public struct FullTextSearchView: View {
             return "Search titles, headings and paragraphs. Press Return to open the selected result."
         }
         let literal = "Control Return searches for \(input.token) as text."
+        if input.filter != nil { return "Use the arrow keys and Return to insert a filter. \(literal)" }
         if !hasChoices {
             let suggestion = input.isNegative ? "Try -tag:archived to exclude a tag." : "Try tag:travel to find a tag."
             return "\(suggestion) \(literal)"
@@ -120,9 +126,8 @@ public struct FullTextSearchView: View {
         let index = M2KeyboardNavigation.movedIndex(current: tagCursor, delta: delta, count: options.count)
         let option = options[index]
         selectedTag = option.name
-        let count = option.count == 1 ? "1 note" : "\(option.count) notes"
         NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested,
-                             userInfo: [.announcement: "\(option.name), \(count)", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+                             userInfo: [.announcement: "\(option.name), \(option.detail)", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         return .handled
     }
 
@@ -212,6 +217,12 @@ public struct FullTextSearchView: View {
             footer
         }
         .background(colors.listBackground.swiftUIColor)
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            if DocumentSearchQuery(parsing: query).dependsOnCurrentDay { store?.executeSearchNow() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            if DocumentSearchQuery(parsing: query).hasDateFilter { store?.executeSearchNow() }
+        }
         .task(id: inventoryKey) {
             guard let key = inventoryKey, let store else { loadedKey = nil; return }
             let items = try? await store.searchCoordinator.tagSuggestions(in: key.libraries)
@@ -506,7 +517,7 @@ public struct FullTextSearchView: View {
                 systemImage: "text.magnifyingglass",
                 tint: colors.accent.swiftUIColor,
                 title: "Search inside your documents",
-                message: "Find phrases in titles, headings and paragraphs in \(scopedLibrary?.displayName ?? "all connected libraries").",
+                message: "Try has:task for unfinished tasks or has:attachment for local files. Type modified: to choose a date.",
                 colors: colors
             )
 
@@ -562,8 +573,8 @@ public struct FullTextSearchView: View {
                 systemImage: "doc.text.magnifyingglass",
                 title: "No matches for “\(query.trimmingCharacters(in: .whitespacesAndNewlines))” in \(scopeName)",
                 message: canBroadenToAllLibraries
-                    ? "Try another word or search all libraries."
-                    : "Try fewer words or check which files are excluded.",
+                    ? "Remove a filter, try another word or search all libraries."
+                    : "Try fewer words or filters, or check which files are excluded.",
                 colors: colors
             ) {
                 HStack(spacing: 8) {
