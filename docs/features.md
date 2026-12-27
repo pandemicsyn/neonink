@@ -17,7 +17,8 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - **Open one file.** Choose **File → Open…** (⌘O) or use **Open With → Neon Ink** in Finder. Choose a file ending in `.md`, `.markdown`, `.mdown` or `.mkd`. Your default Markdown app stays the same.
 - **Open a file on its own.** A file in one connected library opens there. A file outside your libraries or excluded from a library opens in its own window. Opening it this way keeps nearby images and notes private. Choose **Edit** to start writing. Neon Ink saves changes directly to the file. If another app saved first, compare the two versions before deciding what to keep.
 - **If a file can’t be saved**, choose **Keep a Copy** when closing the window to keep your edits privately in Neon Ink. Reopen the file and choose **Review Changes** to recover them. If you add the folder as a library in between, Finder and note links still take you to the window with your unsaved changes.
-- **Future ideas.** Collapsible sections, split views, one-click code copy, expandable wide tables and image zoom.
+- **Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Fold headings and nested lists without changing the file.
+- **Future ideas.** Split views, one-click code copy, expandable wide tables and image zoom.
 
 ## Collect a web page
 
@@ -62,7 +63,7 @@ If Neon Ink can’t tell where the link belongs, choose **Copy** and paste it yo
 - [Organize files and folders](#create-and-organize-files-and-folders), [open an Obsidian vault](#import-obsidian-vaults), [import from Bear](#import-from-bear) or [search by tag](#tags-and-smart-collections).
 - **Favorites.** Click the star beside the title or press ⌘D to keep a document handy. You can also right-click a document in the list and choose **Add to Favorites**, even before downloading it from iCloud. Choose **Favorites** in the sidebar to filter starred documents across libraries by name or path. Removing a star leaves the document open.
 - Stars stay in local app data, outside your folders and private from agents. They follow files and folders you move or rename in Neon Ink. Copies start without a star. Offline and excluded documents stay out of the list. Removing a library clears its stars. If another editor replaces a file when saving, you may need to star it again.
-- **Planned for milestone 7.** Pins and [smart collections](#tags-and-smart-collections).
+- **Planned for milestone 7.** Save searches as [smart collections](#tags-and-smart-collections).
 - **Future ideas.** Recents, YAML frontmatter filters, broken-link and unlinked-mention discovery, templates, daily notes and global quick capture.
 
 ### iCloud Drive
@@ -128,7 +129,7 @@ Once indexing finishes, follow wiki links by name, alias or path. Choose **Brows
 
 - Respect the vault’s line breaks, render `<br>` as a break, hide `%% comments %%` while reading and show their changes in source comparisons. Preserve unfamiliar properties and plugin blocks when editing, without running plugin code.
 
-**Follow-up candidates.** Suggest notes and headings as you type `[[`, style callouts and highlights, preview embedded notes, sections and blocks in place, jump to a specific PDF page and play local audio and video.
+**Follow-up candidates.** Style callouts and highlights, preview embedded notes, sections and blocks in place and play local audio and video.
 
 ### Import from Bear
 
@@ -171,9 +172,11 @@ The sidebar follows the folders you see in Finder. Add `#travel/iceland` and `#p
 
 **Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
 
-- **Save a search.** Combine tags with text, library and reading filters. Save the filters as a smart collection that updates as notes change. Favorites, pins and saved searches stay in local app data.
+- **Save a search.** Combine tags with text, library and reading filters. Save the filters as a smart collection that updates as notes change. Favorites and saved searches stay in local app data.
 
-**Proposed controls.** Suggest tags as you type `#`. Let the tag picker edit the YAML list. Show search filters as removable chips.
+**Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Preview tag renames and merges. Filter by unfinished tasks, date and attachments in searches and smart collections.
+
+**Proposed controls.** Let the tag picker edit the YAML list. Show search filters as removable chips.
 
 ## Inbox and review
 
@@ -239,7 +242,7 @@ Diagrams render locally with a bundled copy of Mermaid. Turning off JavaScript i
 | Format | Ideas for future versions |
 | --- | --- |
 | SVG and images | Scalable illustrations, image galleries, zoom and metadata |
-| PDF | Native PDFKit viewer |
+| PDF | [Native previews, page links and search in scans](../ROADMAP.md#10-extended-file-handling) |
 | CSV and TSV | Sortable, filterable tables |
 | JSON and YAML | Collapsible structured data explorer |
 | Source code | Syntax-highlighted file viewer |
@@ -278,7 +281,8 @@ Neon Ink opens editable Markdown in **Live** by default. Inbox reviews, links to
 - **Preserve untouched bytes.** Atomic, revision-checked saves keep UTF-8 BOMs, line endings (LF, CRLF, CR or mixed), trailing newlines and untouched lines byte-for-byte. Opening and closing a document without edits leaves its bytes unchanged.
 - **Recover unsaved edits.** If a save fails, Neon Ink keeps a private recovery copy outside your library folders. Choose **Review Changes** in the reader, then **Restore Changes…** or **Discard Changes…** in the editor. Restoring your changes leaves the file untouched until you edit it or choose **Save**.
 - **Reconcile conflicting edits.** If the file changes while you’re editing, choose **Compare with Saved File** or **Later**. Choosing **Later** keeps your edits and reading status. **Diff** opens at the first change. Choose **Use Saved Change** on individual changes, undo a merge, or switch to **Edit Text**. Review the result and check the confirmation before **Save Changes to File**. Another change to the saved file requires a fresh review. **Discard Changes and Use Saved File…** requires separate confirmation.
-- **Future ideas.** Typewriter mode, slash commands, automatic list continuation, editing cells directly in the rendered grid, link and filename completion, pasted image management, frontmatter editing, local revision history and HTML or PDF export.
+- **Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Get suggestions for notes and headings as you type `[[` and tags as you type `#`. Paste images or drop images and STL files into a note.
+- **Future ideas.** Typewriter mode, slash commands, automatic list continuation, editing cells directly in the rendered grid, frontmatter editing, local revision history and HTML or PDF export.
 
 ## Agent tools
 
@@ -330,5 +334,6 @@ Finder Quick Look, a Share extension, Spotlight, Apple Shortcuts, Services and m
 - **Core v1 workflow.** Reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML previews, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
 - **Organize your library.** [Manage files and folders](#create-and-organize-files-and-folders), [open an Obsidian vault](#import-obsidian-vaults), [import from Bear](#import-from-bear) or [find notes by tag](#tags-and-smart-collections).
 - **Research.** [Collect a web page](#collect-a-web-page) or [cite a source](#find-sources-for-a-passage).
-- **Follow-up candidates.** PDF, structured data and additional embeds.
+- **Next milestones.** [Changes and optional agent review](../ROADMAP.md#85-working-with-agents), [everyday editing](../ROADMAP.md#9-writing-and-everyday-editing) and [PDF previews and text recognition](../ROADMAP.md#10-extended-file-handling).
+- **Follow-up candidates.** Structured data and additional embeds.
 - **Longer term.** Knowledge graph, semantic search across your notes and iPhone and iPad clients.

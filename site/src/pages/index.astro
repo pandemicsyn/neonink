@@ -12,9 +12,9 @@ const description = 'Read and edit Markdown on your Mac. Open folders you alread
 const shotSizes = '(min-width: 1264px) 1200px, calc(100vw - 4rem)';
 const shotWidths = [640, 960, 1200, 1600];
 
-const firstOpen = roadmap.milestones.findIndex((m) => m.done < m.total);
+const firstUnstarted = roadmap.milestones.findIndex((m) => m.done === 0 && m.total > 0);
 const milestones = roadmap.milestones.map((m, i) => {
-	const state = m.done === m.total ? 'done' : i === firstOpen ? 'next' : 'planned';
+	const state = m.done === m.total ? 'done' : m.done > 0 || i === firstUnstarted ? 'next' : 'planned';
 	const nextLabel = m.done > 0 ? 'In progress' : 'Up next';
 	const filled = m.total ? Math.round((m.done / m.total) * 6) : 0;
 	return {
@@ -246,7 +246,7 @@ const cardStyle = (c: Record<string, string>) =>
 					{
 						milestones.map((m) => (
 							<li class:list={['milestone', m.state]}>
-								<span class="num">0{m.number}</span>
+								<span class="num">{m.number.padStart(2, '0')}</span>
 								<span class="m-title">{m.title}</span>
 								<span
 									class="ticks"

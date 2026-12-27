@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import repoDocs, { rewriteLinks } from './repo-docs.mjs';
+import repoDocs, { parseRoadmap, rewriteLinks } from './repo-docs.mjs';
+
+test('keep decimal milestones in order and count only their own tasks', () => {
+	const { milestones } = parseRoadmap([
+		'## 8. Research', '- [x] Collect',
+		'## 8.5. Working with agents', '### Changes', '- [ ] Group edits',
+		'## 9. Writing', '- [x] Links', '- [ ] Tags',
+		'## 10. Files', '- [ ] Preview PDFs',
+		'## Updates', '- [x] Check for updates',
+	].join('\n'));
+	assert.deepEqual(milestones, [
+		{ number: '8', title: 'Research', done: 1, total: 1 },
+		{ number: '8.5', title: 'Working with agents', done: 0, total: 1 },
+		{ number: '9', title: 'Writing', done: 1, total: 2 },
+		{ number: '10', title: 'Files', done: 0, total: 1 },
+	]);
+});
 
 test('rewrite real links and images while preserving Markdown examples', () => {
 	const example = '[Inspect the hook](models/hook.stl)';

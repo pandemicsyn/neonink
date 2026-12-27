@@ -2,6 +2,8 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
+**Up next** is [working with agents](#85-working-with-agents). We’ll finish [smart collections and Obsidian compatibility](#7-navigate-and-organize-your-workspace) alongside it. [Writing and everyday editing](#9-writing-and-everyday-editing) and [extended file handling](#10-extended-file-handling) follow.
+
 **The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. [1.0 beta 2](docs/releases.md) added side-by-side HTML comparison and improved reading, navigation and review. [1.0 beta 3](docs/releases.md) added [Live Preview](docs/features.md#writing), guided setup, [themed landscapes](docs/themes.md#empty-reader) and in-app release notes. [1.0 beta 4](docs/releases.md) sped up revision comparisons and tightened checks on agent access. [1.0 beta 5](docs/releases.md) brings file and folder management, Obsidian and Bear imports, nested tags, wiki links, Finder and command-line opening. [1.0 beta 6](docs/releases.md) added on-demand downloads from iCloud Drive and clearer previews for moves and renames. [1.0 beta 7](docs/releases.md) brings Favorites, faster link previews and two new read-only [agent tools](docs/mcp.md#tools).
 
 [1.0 beta 8](docs/releases.md) added [research and source collection](#8-research-and-save-sources). Save a web page as Markdown, search from a passage with Exa and cite a source in your note. Neon Ink also remembers your reading mode when you reopen the same note.
@@ -86,7 +88,7 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 
 ## 7. Navigate and organize your workspace
 
-The folder tree on disk stays at the center of navigation. Start with [creating and organizing files and folders](docs/features.md#create-and-organize-files-and-folders) inside a library. [1.0 beta 5](docs/releases.md) includes the first group of changes below. [1.0 beta 6](docs/releases.md) adds [iCloud Drive support](docs/features.md#icloud-drive). [1.0 beta 7](docs/releases.md) adds [Favorites](#favorites-and-collections), faster move and rename previews and more ways for agents to find notes. Pins and smart collections remain open. The [interface and workflow findings](https://neonink.app/audit/) guide the changes to the existing reader. Side-by-side HTML comparison shipped in [1.0 beta 2](docs/releases.md).
+The folder tree on disk stays at the center of navigation. Start with [creating and organizing files and folders](docs/features.md#create-and-organize-files-and-folders) inside a library. [1.0 beta 5](docs/releases.md) includes the first group of changes below. [1.0 beta 6](docs/releases.md) adds [iCloud Drive support](docs/features.md#icloud-drive). [1.0 beta 7](docs/releases.md) adds [Favorites](#favorites-and-collections), faster move and rename previews and more ways for agents to find notes. The [interface and workflow findings](https://neonink.app/audit/) guide the changes to the existing reader. Side-by-side HTML comparison shipped in [1.0 beta 2](docs/releases.md).
 
 - [x] Create a Markdown note or a subfolder at the library root or inside any writable folder. Show empty folders and open a new note ready to type.
 - [x] [Create a Markdown file immediately](docs/features.md#create-and-organize-files-and-folders) and save as you type in Live Preview, Source and files opened from Finder. Keep recovered drafts private until you choose to save or edit them. The [new note tests](Tests/NeonInkAppTests/NewNoteTests.swift) cover naming, keyboard navigation, Undo, conflicts and saves during a rename.
@@ -104,6 +106,7 @@ The folder tree on disk stays at the center of navigation. Start with [creating 
 - [x] Follow wiki links to notes and headings from the reader and Live Preview. Use the same targets for backlinks. Offer a choice when multiple paths match.
 - [x] Use the same wiki link resolution rules in rename previews. Show changed choices and aliases, and leave wiki links for manual review.
 - [x] Show embedded local images at the requested size and offer a way to open or reveal other file attachments. Keep lookups inside the library and respect exclusions.
+- [ ] Respect an [Obsidian vault’s line breaks](docs/features.md#import-obsidian-vaults) and render `<br>` as a break. Hide `%% comments %%` in Read and show edits to them in source comparisons. Preserve unfamiliar properties and plugin blocks through edits without running plugin code.
 
 **Automated checks** cover [creation](Tests/NeonInkAppTests/LibraryCreationTests.swift), [file operations](Tests/NeonInkTests/LibraryItemOperationTests.swift), [move previews and repairs](Tests/NeonInkAppTests/LinkImpactTests.swift), [creation, navigation and read state](Tests/NeonInkAppTests/WorkspaceCreationJourneyTests.swift), [drafts, notes and reading positions](Tests/NeonInkAppTests/LibraryItemLifecycleTests.swift), [vault discovery](Tests/NeonInkAppTests/ObsidianVaultTests.swift), [Bear conversion](Tests/NeonInkTests/BearImportTests.swift), [tag queries](Tests/NeonInkTests/Search/TagSearchTests.swift), [wiki links and images](Tests/NeonInkTests/WikiTests.swift) and [search and backlinks after folder changes](Tests/NeonInkTests/LibraryOrganizationSearchTests.swift). We also tested a vault created in Obsidian 1.15.1 and two TextBundles exported by Bear 3.0.7. The original Markdown, attachments and export files stayed byte-for-byte identical.
 
@@ -129,16 +132,17 @@ The [MCP guide](docs/mcp.md) covers the 15 tools in beta 7 and the [web research
 ### Favorites and collections
 
 - [x] Star a Markdown note or HTML file and find it in Favorites across libraries. Keep stars in local app data, private from agents.
-- [ ] Pin frequently used documents.
-- [ ] Save smart collections outside the source folders.
+- [ ] Save a search that combines tags, text, library and reading filters as a [smart collection](docs/features.md#tags-and-smart-collections). Update matches as notes change. Keep saved searches private on this Mac, outside the library folders.
 
 The [Favorites tests](Tests/NeonInkAppTests/FavoritesTests.swift) cover private storage, drafts, library changes, renames and Trash recovery. The build passed `script/verify` on a Mac mini. We starred two notes named Aurora and an HTML file, filtered by library, removed a star while reading and reopened the app in Favorites. Every sample file kept its original bytes.
 
-**Ready when** someone can create a subfolder and a note, copy the folder, move and rename the original with a link preview, then trash the copy and undo it. From setup or **Add Library**, they can open an Obsidian vault in place or convert a Bear backup. A Bear note with two tags appears once on disk and opens from either tag. They can follow a wiki link to a heading, see an embedded image and open an attachment. In both a regular folder and an Obsidian vault on iCloud Drive, they can open one cloud-only note, download an embedded image and view both offline without fetching unrelated files. They can open a loose Markdown file from Finder, follow a deep link to a library heading and return to the loose file with their edits intact. They can find a pinned note through a tag collection and compare rendered HTML revisions and source without changing approval. These actions never grant additional agent access.
+**Ready when** someone can create a subfolder and a note, copy the folder, move and rename the original with a link preview, then trash the copy and undo it. From setup or **Add Library**, they can open an Obsidian vault in place or convert a Bear backup. A Bear note with two tags appears once on disk and opens from either tag. They can follow a wiki link to a heading, see an embedded image and open an attachment. In both a regular folder and an Obsidian vault on iCloud Drive, they can open one cloud-only note, download an embedded image and view both offline without fetching unrelated files. They can open a loose Markdown file from Finder, follow a deep link to a library heading and return to the loose file with their edits intact. They can compare rendered HTML revisions and source without changing approval. These actions never grant additional agent access.
+
+After a rename and relaunch, the same note still appears in Favorites and a saved `tag:travel` collection. Removing the travel tag takes it out of the collection and leaves the star in place. Editing a paragraph in a vault preserves nearby comments, line breaks and plugin blocks.
 
 ## 8. Research and save sources
 
-Select a claim in a migration plan, find the original documentation and cite it without losing your place. Use **Collect** to save a useful article alongside your notes and read it offline.
+**Complete.** [1.0 beta 8](docs/releases.md#10-beta-8) introduced Collect and research. Select a claim in a migration plan, find the original documentation and cite it without losing your place. Use **Collect** to save a useful article alongside your notes and read it offline.
 
 ### Collect a web page as Markdown
 
@@ -163,11 +167,51 @@ Select a claim in a migration plan, find the original documentation and cite it 
 
 **Research Selection** passed `script/verify`. [Inspector tests](Tests/NeonInkAppTests/ResearchInspectorTests.swift) cover query edits, cancellation and placement. Use **Copy** when a passage can’t be matched safely.
 
-**Mac walkthrough.** We saved a tagged article without a key, searched from a sample note, cited NASA and undid the edit. Removing the key switched Collect back to **On My Mac**. After [the display fixes](https://github.com/pandemicsyn/neonink/pull/130), we checked the bookmark button in the app and verified dates and excerpts in both views with sample results. [Presentation tests](Tests/NeonInkAppTests/ResearchPresentationTests.swift) and [excerpt tests](Tests/NeonInkAppTests/ResearchExcerptTests.swift) passed in `script/verify`. VoiceOver navigation still needs a manual check.
+**Mac walkthrough.** We saved a tagged article without a key, searched from a sample note, cited NASA and undid the edit. Removing the key switched Collect back to **On My Mac**. After [the display fixes](https://github.com/pandemicsyn/neonink/pull/130), we checked the bookmark button in the app and verified dates and excerpts in both views with sample results. [Presentation tests](Tests/NeonInkAppTests/ResearchPresentationTests.swift) and [excerpt tests](Tests/NeonInkAppTests/ResearchExcerptTests.swift) passed in `script/verify`. We waived the separate manual VoiceOver walkthrough for this milestone.
 
 **Agent research** passed `script/verify`. [Local HTTP tests](Tests/NeonInkAppTests/MCPHTTPEndToEndTests.swift) check independent permissions, cancellation and bounded results with synthetic sources.
 
 **Ready when** someone can save an article without an API key, then save a key, search from a passage and cite a primary source. Exa defaults to on for current and future libraries unless the reader turns it off for a library. That choice survives key changes. Collect offers Exa first where enabled and still saves a permitted article natively if the budget runs out. Saved notes reopen offline after the key is removed. An agent with only library access cannot spend research credits.
+
+## 8.5. Working with agents
+
+Ask Codex to tidy a folder of notes. See what changed when you’re ready. If the agent needs a second opinion on one paragraph, that request should stand out.
+
+### Changes and optional review
+
+- [ ] Turn **Recently Changed** into **Changes**, a chronological record of edits. Group agent edits by session when a session reference is available. Show direct file edits without guessing who made them. Offer comparisons when an earlier version is available.
+- [ ] Send routine agent saves to Changes. By default, only an explicit review request goes to **Inbox**. Let people opt into automatic requests for each writable library. Keep preview, conflict and permission checks in both modes.
+- [ ] Hide the Inbox sidebar entry when there’s nothing pending. Keep reviewed items accessible from the menu and keyboard. Preserve existing requests through upgrades and flag later edits to a requested revision.
+- [ ] Keep comments, comparisons and optional approval available on demand. Only a person can approve a specific revision. A later edit clears that approval. Saving, reading and clearing a request never imply approval.
+
+### Connect an agent
+
+- [ ] Offer **Connect Claude Desktop** in Settings. Open a desktop extension that uses the bundled helper. Keep credentials in Keychain and let people finish setup without a terminal, manual token copying or editing a configuration file.
+- [ ] Simplify setup for Codex and other clients. Show what each connection can access, verify it and explain how to pause or revoke access. Keep new libraries private and research spending a separate choice.
+
+**Ready when** a cleanup across 100 notes leaves a quiet Inbox. Two explicit requests surface just those two notes. In a library with automatic requests enabled, repeated saves to one note leave one pending item. A new Claude Desktop connection sees only shared libraries, respects read-only access and stops working when revoked.
+
+## 9. Writing and everyday editing
+
+Stay in the editor while linking notes, adding files and working through long outlines.
+
+- [ ] Suggest notes and headings after `[[` and tags after `#`. Show folder paths for duplicate names, support keyboard selection and leave code alone.
+- [ ] Paste images and drop images or STL files into a note. Reuse files already in the library. Copy outside files to a predictable attachment folder without overwriting existing files. Insert relative Markdown references that show images or open the [3D viewer](docs/features.md#stl-models).
+- [ ] Fold headings and nested lists in Read and Live. Remember folds locally and reveal hidden targets when using Find, the outline or a link. Folding leaves the Markdown untouched.
+- [ ] Preview the files affected by a tag rename or merge. Update inline tags and YAML tags safely, preserve code and keep saved searches useful.
+- [ ] Add filters for unfinished tasks, dates and attachments. Combine them with text and tags in searches and smart collections.
+
+**Ready when** someone can link to the right heading in one of two notes with the same name, paste a screenshot, drop a model and follow a link into a folded section. A saved search finds unfinished tasks after a tag merge and the same attachments open from the folder in Finder.
+
+## 10. Extended file handling
+
+Find a passage in a scan alongside the note that references it and jump straight to the right page.
+
+- [ ] Preview PDFs in Neon Ink with native selection, page navigation, Find and links to specific pages.
+- [ ] Index embedded PDF text and use on-device text recognition for scanned pages, image attachments and pages that mix scans with selectable text. Show matching pages in library search.
+- [ ] Keep the index outside library folders. Respect locked files and exclusions, refresh changed files and remove stale results. Leave cloud-only files in iCloud until opened. Keep the originals and agent permissions unchanged.
+
+**Ready when** a search finds text in a regular PDF, a scan, a scan with a selectable footer and a screenshot. Opening a PDF match lands on the right page. Replacing or excluding a file removes its old matches without requiring a manual rebuild.
 
 ## Updates and What’s New in 1.0 beta 3
 
@@ -179,6 +223,8 @@ Select a claim in a migration plan, find the original documentation and cite it 
 **Verified locally** with `script/verify`, including signed feed tests and [update and reader tests](Tests/NeonInkAppTests/AppUpdaterTests.swift). We also [tested a live update](RELEASING.md#sparkle-updates) from signed beta 6 to beta 7. The reminders appeared in the sidebar and menu bar, and the update preserved the open note and both libraries.
 
 ## Decisions to revisit
+
+Document pins are deferred. Starred notes are already easy to reach in Favorites across libraries. Revisit pins if people need different notes at the top of individual lists.
 
 Native Mac tabs are deferred. Revisit restoring open documents, the active tab and reading positions together.
 
