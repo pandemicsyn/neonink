@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import MarkdownKit
 @testable import NeonInkCore
 import NeonInkRendering
@@ -203,6 +203,30 @@ final class ObsidianReadingTests: XCTestCase {
         let trailing = "🪐%%é%%"
         let projection = MarkdownDialect(hidesComments: true).projection(of: trailing)
         XCTAssertEqual(projection.originalUTF8Offset(forVisible: projection.text.utf8.count), trailing.utf8.count)
+    }
+
+    @MainActor func testQuoteLinesAlignAfterABreakOrWrap() async throws {
+        let fixture = try Fixture(vault: false)
+        defer { fixture.remove() }
+        let long = String(repeating: "Wait by the blue gate. ", count: 12)
+        let loaded = try fixture.load("> Shelter below.<br>**Keep dry.**\n>\n> " + long + "\n\nAshore")
+        let rendered = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: loaded.outline, snapshot: AppearancePreferences.default.snapshot(for: .light), contentWidth: 400)
+        let storage = NSTextStorage(attributedString: rendered.attributedString)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude))
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        let text = storage.string as NSString
+        func left(_ index: Int) -> CGFloat { layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: NSRange(location: index, length: 1), actualCharacterRange: nil), in: container).minX }
+        XCTAssertEqual(left(text.range(of: "Shelter").location), left(text.range(of: "Keep").location), accuracy: 0.5)
+
+        let start = text.range(of: "Wait").location
+        var line = NSRange()
+        layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: start), effectiveRange: &line)
+        let next = layout.characterIndexForGlyph(at: NSMaxRange(line))
+        XCTAssertLessThan(next, text.range(of: "Ashore").location)
+        XCTAssertEqual(left(start), left(next), accuracy: 0.5)
     }
 
     /// Compare with a direct search for the next backtick run of equal width.
