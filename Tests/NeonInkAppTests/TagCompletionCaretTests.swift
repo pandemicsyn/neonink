@@ -67,12 +67,18 @@ final class TagCompletionCaretTests: XCTestCase {
             XCTFail("Search field did not settle for \(store.searchQuery)", line: line)
         }
 
+        func typeAurora() throws {
+            for (character, code) in zip("Aurora", [0, 32, 15, 31, 15, 0] as [UInt16]) {
+                window.sendEvent(try key(code, String(character), character == "A" ? .shift : []))
+            }
+        }
+
         func complete(_ before: String, suffix: String = "", event: NSEvent? = nil, hold: Bool = false) async throws {
             window.sendEvent(try event ?? key(36, "\r"))
             try await settle {
                 guard let editor = window.firstResponder as? NSTextView else { return false }
-                return store.searchQuery == before + suffix && editor.string == before + suffix
-                    && editor.selectedRange() == NSRange(location: before.utf16.count, length: 0)
+                return store.searchQuery == before + " " + suffix && editor.string == before + " " + suffix
+                    && editor.selectedRange() == NSRange(location: before.utf16.count + 1, length: 0)
             }
             if hold {
                 try await settle { !store.searchState.results.isEmpty }
@@ -81,11 +87,10 @@ final class TagCompletionCaretTests: XCTestCase {
                 XCTAssertTrue(opened.isEmpty)
             }
             let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
-            XCTAssertEqual(editor.string, before + suffix)
-            XCTAssertEqual(editor.selectedRange(), NSRange(location: before.utf16.count, length: 0))
-            window.sendEvent(try key(49, " "))
-            try await settle { store.searchQuery == before + " " + suffix }
-            XCTAssertEqual(store.searchQuery, before + " " + suffix)
+            XCTAssertEqual(editor.string, before + " " + suffix)
+            try typeAurora()
+            try await settle { store.searchQuery == before + " Aurora" + suffix }
+            XCTAssertEqual(store.searchQuery, before + " Aurora" + suffix)
         }
 
         try await settle { window.firstResponder is NSTextView }
@@ -142,14 +147,17 @@ final class TagCompletionCaretTests: XCTestCase {
         try await settle()
         let literal = try key(36, "\r", .control)
         try await settle { window.performKeyEquivalent(with: literal) }
-        try await settle { store.searchQuery == "\"tag:trav\" tag:film" }
+        try await settle { store.searchQuery == "\"tag:trav\"  tag:film" }
+        try await settle { (window.firstResponder as? NSTextView)?.selectedRange() == NSRange(location: 11, length: 0) }
+        try typeAurora()
+        try await settle { store.searchQuery == "\"tag:trav\" Aurora tag:film" }
 
         store.replaceSearchQuery("#travel", scope: .allLibraries)
         // This shortcut is registered only once the indexed tag is available.
         let shortcut = try key(36, "\r", .control)
         try await settle { window.performKeyEquivalent(with: shortcut) }
-        try await settle { editor.string == "tag:travel" }
-        XCTAssertEqual(editor.selectedRange(), NSRange(location: 10, length: 0))
+        try await settle { editor.string == "tag:travel " }
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 11, length: 0))
         // A transfer replaces even an existing long selection. Canonically
         // equivalent spellings can have different field-editor offsets.
         for text in ["tag:café/film", "tag:cafe\u{301}/film", "tag:"] {
@@ -183,8 +191,8 @@ final class TagCompletionCaretTests: XCTestCase {
         store.replaceSearchQuery("tag:", scope: .allLibraries)
         try await settle { editor.string == "tag:" }
         XCTAssertTrue(window.performKeyEquivalent(with: try key(36, "\r", .control)))
-        try await settle { editor.string == "\"tag:\"" }
-        XCTAssertEqual(editor.selectedRange(), NSRange(location: 6, length: 0))
+        try await settle { editor.string == "\"tag:\" " }
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 7, length: 0))
 
         store.replaceSearchQuery("tag:trav", scope: .allLibraries)
         try await settle { editor.string == "tag:trav" }

@@ -94,12 +94,17 @@ final class SearchFilterChoiceTests: XCTestCase {
     }
 
     func testKeyboardChoosesFilterItsOppositeAndLiteralText() async throws {
-        try await start(["Open.md": "- [ ] Pack", "Done.md": "- [x] Pack", "Syntax.md": "Type has: to filter"])
+        try await start(["Open.md": "- [ ] Pack", "Done.md": "- [x] Pack", "Aurora.md": "- [ ] Aurora", "Syntax.md": "Type has: to filter"])
         try await replace("has:")
         try press(36, "\r")
-        try await settle { self.store.searchQuery == "has:task" }
+        try await settle { self.store.searchQuery == "has:task " }
         let open = try await rows()
-        XCTAssertEqual(open, ["Open.md"])
+        XCTAssertEqual(Set(open), ["Open.md", "Aurora.md"])
+        // The next word starts a new term without pressing Space first.
+        try typeAurora()
+        try await settle { self.store.searchQuery == "has:task Aurora" }
+        let both = try await rows()
+        XCTAssertEqual(both, ["Aurora.md"])
 
         try await replace("has:")
         for _ in 0..<2 {
@@ -107,15 +112,54 @@ final class SearchFilterChoiceTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(40))
         }
         try press(36, "\r")
-        try await settle { self.store.searchQuery == "-has:task" }
+        try await settle { self.store.searchQuery == "-has:task " }
         let others = try await rows()
         XCTAssertEqual(Set(others), ["Done.md", "Syntax.md"])
 
         try await replace("has:")
         try await settle { (try? self.literalKey()) == true }
-        try await settle { self.store.searchQuery == "\"has:\"" }
+        try await settle { self.store.searchQuery == "\"has:\" " }
         let literal = try await rows()
         XCTAssertEqual(literal, ["Syntax.md"])
+        try typeAurora()
+        try await settle { self.store.searchQuery == "\"has:\" Aurora" }
+    }
+
+    private func typeAurora() throws {
+        for (character, code) in zip("Aurora", [0, 32, 15, 31, 15, 0] as [UInt16]) {
+            try press(code, String(character), character == "A" ? .shift : [])
+        }
+    }
+
+    func testSavingAfterAChoiceLeavesOutItsSpace() async throws {
+        try await start(["Trip.md": "#travel\n- [ ] Pack"])
+        for query in ["has: film", "tag:travel has:"] {
+            try await replace(query)
+            let end = try XCTUnwrap(query.range(of: "has:")).upperBound
+            (window.firstResponder as? NSTextView)?.setSelectedRange(NSRange(location: end.utf16Offset(in: query), length: 0))
+            try await Task.sleep(for: .milliseconds(60))
+            try press(36, "\r")
+            let expected = query.replacingOccurrences(of: "has:", with: "has:task")
+            try await settle { self.store.searchQuery.count == expected.count + 1 }
+            let sheet = try await openSaveSheet()
+            let name = try XCTUnwrap(sheet.firstResponder as? NSTextView)
+            name.insertText(query, replacementRange: name.selectedRange())
+            try await Task.sleep(for: .milliseconds(100))
+            try pressReturnToSave(in: sheet)
+            try await finishClosing()
+            XCTAssertEqual(store.savedSearches.last?.query, expected)
+            store.selectSearch(scope: .library(library.id))
+        }
+    }
+
+    /// A text field passes Return to the default button through the app's
+    /// current event, so take the key from the queue like the app does.
+    private func pressReturnToSave(in sheet: NSWindow) throws {
+        try NSApp.postEvent(XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: sheet.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        )), atStart: true)
+        try sheet.sendEvent(XCTUnwrap(NSApp.nextEvent(matching: .keyDown, until: .now, inMode: .default, dequeue: true)))
     }
 
     private func literalKey() throws -> Bool {
@@ -153,15 +197,15 @@ final class SearchFilterChoiceTests: XCTestCase {
         try await settle { self.window.attachedSheet == nil && self.store.searchQuery != query }
         let calendar = SearchTime.live.calendar
         let start = try XCTUnwrap(calendar.date(byAdding: .day, value: -6, to: Date()))
-        let expected = try "tag:travel " + XCTUnwrap(DateFilterSheet.filter(prefix: "modified:", start: start, end: Date(), calendar: calendar))
+        let expected = try "tag:travel " + XCTUnwrap(DateFilterSheet.filter(prefix: "modified:", start: start, end: Date(), calendar: calendar)) + " "
         XCTAssertEqual(store.searchQuery, expected)
         XCTAssertNil(DocumentSearchQuery.unfinishedFilter(in: store.searchQuery))
-        // The caret returns to the end of the new filter, ready for another word.
+        // The caret returns after the new filter, ready for another word.
         try await settle {
             (self.window.firstResponder as? NSTextView).map { $0.string == expected && $0.selectedRange() == NSRange(location: expected.utf16.count, length: 0) } == true
         }
-        try press(49, " ")
-        try await settle { self.store.searchQuery == expected + " " }
+        try typeAurora()
+        try await settle { self.store.searchQuery == expected + "Aurora" }
     }
 
     private func openSaveSheet(line: UInt = #line) async throws -> NSWindow {
@@ -228,13 +272,7 @@ final class SearchFilterChoiceTests: XCTestCase {
         let name = try XCTUnwrap(sheet.firstResponder as? NSTextView)
         name.insertText("Trips", replacementRange: name.selectedRange())
         try await Task.sleep(for: .milliseconds(100))
-        // A text field passes Return to the default button through the app's
-        // current event, so take the key from the queue like the app does.
-        try NSApp.postEvent(XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: sheet.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
-        )), atStart: true)
-        try sheet.sendEvent(XCTUnwrap(NSApp.nextEvent(matching: .keyDown, until: .now, inMode: .default, dequeue: true)))
+        try pressReturnToSave(in: sheet)
         try await finishClosing()
         XCTAssertEqual(store.savedSearches.map(\.name), ["Trips"])
         XCTAssertEqual(store.middlePane, .documents)

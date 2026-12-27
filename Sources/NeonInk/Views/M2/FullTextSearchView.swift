@@ -65,6 +65,7 @@ public struct FullTextSearchView: View {
 
     @FocusState private var isQueryFocused: Bool
     @State private var querySelection: TextSelection?
+    @State private var addedSpaces = AddedSpaces()
 
     @State private var selectedTag: String?
     private var tagCursor: Int {
@@ -163,10 +164,18 @@ public struct FullTextSearchView: View {
     private func insertDates(_ value: String, for draft: DateFilterDraft) {
         dateDraft = nil
         guard query.utf8.elementsEqual(draft.query.utf8) else { return }
-        let (updated, caret) = draft.input.replacing(in: query, with: value)
-        query = updated
+        let (updated, caret) = insert(value, for: draft.input)
         queryReturn?.query = updated
         queryReturn?.caret = updated.utf8.distance(from: updated.startIndex, to: caret)
+    }
+
+    /// The binding can still read its old text until the next update, so use
+    /// the returned query with the caret.
+    private func insert(_ name: String?, for input: TagInput) -> (query: String, caret: String.Index) {
+        let (updated, caret, added) = input.replacing(in: query, with: name)
+        if added { addedSpaces.add(before: caret, in: updated) }
+        query = updated
+        return (updated, caret)
     }
 
     private func rememberQuery(at caret: String.Index) {
@@ -184,20 +193,26 @@ public struct FullTextSearchView: View {
         }
         let responder = (store?.itemReaderWindow ?? NSApp.keyWindow)?.firstResponder
         if responder is NSText, !isQueryFocused { return }
+        focusQuery(at: saved.caret, in: saved.query, request: saved.focusRequest)
+    }
+
+    private func focusQuery(at caret: Int, in expected: String, request: Int?) {
         isQueryFocused = true
         // Focusing a field selects all of it, so the next key would replace the search.
         DispatchQueue.main.async {
             // A search sent here meanwhile stays selected, ready to replace.
-            guard store?.queryFocusRequest == saved.focusRequest, query.utf8.elementsEqual(saved.query.utf8), isQueryFocused else { return }
-            querySelection = TextSelection(insertionPoint: query.utf8.index(query.startIndex, offsetBy: saved.caret))
+            guard store?.queryFocusRequest == request, query.utf8.elementsEqual(expected.utf8), isQueryFocused else { return }
+            querySelection = TextSelection(insertionPoint: query.utf8.index(query.startIndex, offsetBy: caret))
         }
     }
 
     private func chooseTag(_ name: String?, for input: TagInput) {
-        let (updated, position) = input.replacing(in: query, with: name)
-        query = updated
-        querySelection = TextSelection(insertionPoint: position)
-        isQueryFocused = true
+        let focused = liveCaret != nil
+        let (updated, caret) = insert(name, for: input)
+        querySelection = TextSelection(insertionPoint: caret)
+        if !focused {
+            focusQuery(at: updated.utf8.distance(from: updated.startIndex, to: caret), in: updated, request: store?.queryFocusRequest)
+        }
     }
 
     private func moveTag(_ delta: Int) -> KeyPress.Result {
@@ -338,7 +353,7 @@ public struct FullTextSearchView: View {
         .sheet(item: $dateDraft, onDismiss: resumeQuery) { draft in
             DateFilterSheet(prefix: (draft.input.isNegative ? "-" : "") + "modified:") { insertDates($0, for: draft) }
         }
-        .onChange(of: query) { localCursor = nil; visibleAnchor = nil }
+        .onChange(of: query) { localCursor = nil; visibleAnchor = nil; addedSpaces.update(to: query) }
         .onChange(of: scope) { localCursor = nil; visibleAnchor = nil }
         .onKeyPress(keys: [.upArrow, .downArrow]) { key in
             if showsSheet { return .ignored }
@@ -520,7 +535,7 @@ public struct FullTextSearchView: View {
             .help(scopedLibrary?.displayName ?? "All Libraries")
 
             if store != nil, !completing {
-                SaveCollectionButton(query: query, scope: effectiveScope, draft: Binding {
+                SaveCollectionButton(query: addedSpaces.removed(from: query), scope: effectiveScope, draft: Binding {
                     collectionDraft
                 } set: {
                     // SwiftUI moves the selection to the start once the field loses focus.
