@@ -84,14 +84,16 @@ final class EditorModelHint: NSObject {
 
     func preview() { _ = view?.previewSelectedModel() }
 
-    @objc func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    /// This isn't an NSResponder, so Swift would export these as `mouseEnteredWith:`
+    /// and AppKit would raise an exception. Spell out the names AppKit sends.
+    @objc(mouseEntered:) func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
 
-    @objc func mouseMoved(with event: NSEvent) {
+    @objc(mouseMoved:) func mouseMoved(with event: NSEvent) {
         pointer = event.locationInWindow
         refresh()
     }
 
-    @objc func mouseExited(with event: NSEvent) {
+    @objc(mouseExited:) func mouseExited(with event: NSEvent) {
         pointer = nil
         refresh()
     }
