@@ -8,6 +8,12 @@ import SwiftUI
 ///
 /// Distinct from `QuickOpenSheet` (`⌘K`), which performs filename/path jumping.
 public struct FullTextSearchView: View {
+    /// Keep literal searches such as "has:" readable without a second set of quotes.
+    static func noMatchesTitle(for query: String) -> String {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.contains("\"") ? "No matches for \(text)" : "No matches for “\(text)”"
+    }
+
     @Binding private var query: String
     @Binding private var scope: FullTextSearchScope
 
@@ -628,7 +634,7 @@ public struct FullTextSearchView: View {
             let scopeName = scopedLibrary.map { "“\($0.displayName)”" } ?? "your libraries"
             M2EmptyStateView(
                 systemImage: "doc.text.magnifyingglass",
-                title: "No matches for “\(query.trimmingCharacters(in: .whitespacesAndNewlines))” in \(scopeName)",
+                title: "\(Self.noMatchesTitle(for: query)) in \(scopeName)",
                 message: canBroadenToAllLibraries
                     ? "Remove a filter, try another word or search all libraries."
                     : "Try fewer words or filters, or check which files are excluded.",

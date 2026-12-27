@@ -84,6 +84,12 @@ final class SearchFilterChoiceTests: XCTestCase {
         return store.searchState.results.map(\.relativePath)
     }
 
+    func testNoMatchesKeepsTheLiteralQueryReadable() {
+        XCTAssertEqual(FullTextSearchView.noMatchesTitle(for: " dawn "), "No matches for “dawn”")
+        XCTAssertEqual(FullTextSearchView.noMatchesTitle(for: "\"has:\" "), "No matches for \"has:\"")
+        XCTAssertEqual(FullTextSearchView.noMatchesTitle(for: "dawn \"modified:\""), "No matches for dawn \"modified:\"")
+    }
+
     func testKeyboardChoosesFilterItsOppositeAndLiteralText() async throws {
         try await start(["Open.md": "- [ ] Pack", "Done.md": "- [x] Pack", "Syntax.md": "Type has: to filter"])
         try await replace("has:")
