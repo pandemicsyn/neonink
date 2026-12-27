@@ -88,8 +88,16 @@ final class AgentUILogicTests: XCTestCase {
             notice(["Notes"], limit: true, serving: false),
             one + " Searches are paused because they would exceed this month’s limit."
         )
-        XCTAssertTrue(notice([], disconnected: 1).hasPrefix("Exa spending is on for 1 disconnected library. After you reconnect"))
-        XCTAssertEqual(notice(["Notes"], disconnected: 2), one + " It’s also on for 2 disconnected libraries.")
+        let offline = notice([], disconnected: 1)
+        XCTAssertTrue(offline.hasPrefix("Exa spending is on for 1 offline library."))
+        let mixed = notice(["Notes"], disconnected: 2)
+        XCTAssertTrue(mixed.hasPrefix("Exa spending is on for Notes and 2 offline libraries."))
+        for message in [offline, mixed] {
+            XCTAssertTrue(message.contains("same folder comes back online"))
+            XCTAssertTrue(message.contains("Reconnect Folder turns off agent access and spending"))
+            XCTAssertTrue(message.contains("even with Read Only access"))
+        }
+        XCTAssertFalse(one.contains("Reconnect Folder"))
         // Unreadable settings block every search, whatever was saved.
         XCTAssertTrue(notice(["Notes"], unreadable: true).contains("agents can’t use Exa"))
 

@@ -12,25 +12,25 @@ extension AppStore {
         researchService.eligible(for: id, search: true) && !offlineLibraryIDs.contains(id)
     }
 
-    /// The reader's separate choice to let every connected agent spend Exa credits here. Sharing
-    /// a library never turns this on. The choice can outlast a disconnected folder.
+    /// The saved choice survives an offline folder, but doesn't apply to a replacement at the same path.
     func allowsAgentSpending(in id: UUID) -> Bool {
-        researchService.enabled(for: id) && researchService.agentsEnabled(for: id, sharingID: mcpSharingIDsByLibrary[id])
+        switch mcpGrantStatus(for: id) {
+        case .active, .inactiveRootUnavailable:
+            researchService.enabled(for: id) && researchService.agentsEnabled(for: id, sharingID: mcpSharingIDsByLibrary[id])
+        case .off, .invalidatedRootMismatch:
+            false
+        }
     }
 
     var agentReachableLibraries: [LibraryRecord] {
         libraries.filter { mcpGrantStatus(for: $0.id).effectiveLevel != .off && !offlineLibraryIDs.contains($0.id) }
     }
 
-    /// Shared folders that can come back with their saved access and Exa choice.
+    /// The original folder can come back in place. Reconnect Folder explicitly revokes access.
     var disconnectedSpendingCount: Int {
         libraries.count { library in
-            guard allowsAgentSpending(in: library.id) else { return false }
-            switch mcpGrantStatus(for: library.id) {
-            case .inactiveRootUnavailable: return true
-            case .active: return offlineLibraryIDs.contains(library.id)
-            case .off, .invalidatedRootMismatch: return false
-            }
+            allowsAgentSpending(in: library.id)
+                && (offlineLibraryIDs.contains(library.id) || mcpGrantStatus(for: library.id).isBlocked)
         }
     }
 

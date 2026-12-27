@@ -111,7 +111,7 @@ struct ResearchSettingsView: View {
             }))
             .accessibilityLabel("Let agents spend my Exa credits in \(library.displayName)")
             .disabled(!shared && !service.agentsEnabled(for: id))
-            detail(shared ? "Any connected agent with access to this library can spend your credits. Agents choose their own searches and goals and can send note text to Exa without asking you. Saving notes still requires write access." : "Share this library in Agents before allowing agents to search.")
+            detail(shared ? "With this on, any connected agent can spend your credits and send note text to Exa without asking. This includes Claude Desktop and agents with Read Only access. Saving notes still requires Read & Write." : "Share this library in Agents before allowing agents to search.")
         }
     }
 

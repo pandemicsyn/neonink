@@ -116,7 +116,7 @@ final class AgentServerModelTests: XCTestCase {
         func replace(with key: String?) { self.key = key }
     }
 
-    func testSpendingNoticeFollowsTheSeparateChoiceThroughPauseReplacementAndErrors() async throws {
+    private func spendingFixture() async throws -> (AppStore, UUID, URL) {
         let (store, defaults, tokens) = try fixture()
         store.researchService = ExaResearchService(
             stateURL: store.persistence.fileURL, keys: ResearchKeys(),
@@ -134,6 +134,52 @@ final class AgentServerModelTests: XCTestCase {
         let id = try XCTUnwrap(store.addLibrary(url: folder)).id
         try await research.replaceKey(with: "example-key")
         await server.setEnabled(true)
+        await store.lastMonitoringTask?.value
+        return (store, id, folder)
+    }
+
+    func testSpendingFollowsTheOriginalFolderButExplicitReconnectTurnsItOff() async throws {
+        let (store, id, folder) = try await spendingFixture()
+        let moved = folder.deletingLastPathComponent().appendingPathComponent("Moved")
+        XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: id))
+        try store.researchService.setAgents(true, for: id)
+        let online = store.agentSpendingNotice
+
+        try FileManager.default.moveItem(at: folder, to: moved)
+        store.refreshMCPAccessState()
+        XCTAssertEqual(store.mcpGrantStatus(for: id), .inactiveRootUnavailable(configuredLevel: .readOnly))
+        XCTAssertTrue(store.allowsAgentSpending(in: id))
+        XCTAssertTrue(store.agentSpendingNotice.contains("1 offline library"))
+        XCTAssertTrue(store.agentSpendingNotice.contains("Reconnect Folder turns off"))
+
+        // A different folder at the same path must not display the original spending grant.
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        store.refreshMCPAccessState()
+        XCTAssertEqual(store.mcpGrantStatus(for: id), .invalidatedRootMismatch(configuredLevel: .readOnly))
+        XCTAssertFalse(store.allowsAgentSpending(in: id))
+        XCTAssertTrue(store.agentSpendingNotice.hasPrefix("Agents can’t spend"))
+        try FileManager.default.removeItem(at: folder)
+
+        try FileManager.default.moveItem(at: moved, to: folder)
+        store.refreshMCPAccessState()
+        XCTAssertEqual(store.agentSpendingNotice, online)
+        XCTAssertTrue(store.allowsAgentSpending(in: id))
+
+        try FileManager.default.moveItem(at: folder, to: moved)
+        store.reconnectLibrary(id: id, to: moved)
+        await store.lastMonitoringTask?.value
+        XCTAssertEqual(store.library(for: id)?.rootPath, LibraryFileSystem.canonicalDirectoryURL(for: moved).path)
+        XCTAssertEqual(store.mcpGrantStatus(for: id), .off)
+        XCTAssertFalse(store.allowsAgentSpending(in: id))
+        XCTAssertTrue(store.agentSpendingNotice.hasPrefix("Agents can’t spend"))
+        XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: id))
+        XCTAssertFalse(store.researchService.agentsEnabled(for: id))
+    }
+
+    func testSpendingNoticeFollowsTheSeparateChoiceThroughPauseReplacementAndErrors() async throws {
+        let (store, id, _) = try await spendingFixture()
+        let research = store.researchService
+        let server = store.agentServer
 
         // A saved key and a shared library don't let agents spend.
         XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: id))
@@ -166,7 +212,7 @@ final class AgentServerModelTests: XCTestCase {
         try research.setAgents(true, for: id)
         store.offlineLibraryIDs.insert(id)
         XCTAssertTrue(store.agentReachableLibraries.isEmpty)
-        XCTAssertTrue(store.agentSpendingNotice.hasPrefix("Exa spending is on for 1 disconnected library."))
+        XCTAssertTrue(store.agentSpendingNotice.hasPrefix("Exa spending is on for 1 offline library."))
         store.offlineLibraryIDs.remove(id)
         XCTAssertEqual(store.agentSpendingNotice, on)
         let access = store.mcpAccessStore.accessFileURL
