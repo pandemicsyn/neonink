@@ -114,11 +114,11 @@ package struct TagRenamePreview: Sendable {
                         continue
                     }
                     guard let change = try rename.rewrite(file.text, metadata: metadata) else { continue }
-                    written[path] = DocumentRevisionHasher.sha256Hex(data: change.data)
                     guard file.writable else {
                         skipped[path] = "Read-only file or folder"
                         continue
                     }
+                    written[path] = DocumentRevisionHasher.sha256Hex(data: change.data)
                     try drafts.requireNoDraft(item.id)
                     rows.append(Row(id: path, count: change.count, before: change.before, after: change.after, revision: file.revision, inode: file.inode))
                 } catch is EditorDraftStore.RepairDraft {
