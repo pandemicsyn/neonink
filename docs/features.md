@@ -125,9 +125,11 @@ If the vault is already inside a library, expand **Full paths** to check both lo
 
 Once indexing finishes, follow wiki links by name, alias or path. Choose **Browse tags** and select the vault to [find notes by tag](#tags-and-smart-collections). Before you [rename or move a note](#create-and-organize-files-and-folders), check which links will break or open a different file. The same links and embeds work in other Markdown libraries. When you compare saved revisions, Neon Ink shows the saved reference. Approving a revision covers only that note.
 
-**Still planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
+In **Read**, Neon Ink keeps single line breaks in a vault unless you turn on **Strict line breaks** in Obsidian. Reopen the note after changing that setting. In any Markdown library, `<br>`, `<br/>` and `<br />` start a new line, including inside table cells.
 
-- Respect the vault’s line breaks, render `<br>` as a break, hide `%% comments %%` while reading and show their changes in source comparisons. Preserve unfamiliar properties and plugin blocks when editing, without running plugin code.
+In a vault, **Read** hides paired `%% comments %%`. Switch to **Live** or **Source** to see and edit them. Comments still appear in searches and revision comparisons. They’re part of the revision you approve and can be read by agents with access to the note.
+
+Editing a paragraph leaves other properties, comments and plugin blocks in place. You can read fenced Dataview and Tasks queries as code. Neon Ink doesn’t run Obsidian plugins or templates.
 
 **Follow-up candidates.** Style callouts and highlights, preview embedded notes, sections and blocks in place and play local audio and video.
 

@@ -15,6 +15,8 @@ public enum PassageParagraphResolver {
         let fullRange: NSRange
     }
 
+    private static let breakRegex = try! NSRegularExpression(pattern: #"(?i)(?<!\\)<br(?: ?/)?>"#)
+
     private static let markdownImageRegex: NSRegularExpression = {
         try! NSRegularExpression(pattern: #"!\[([^\]]*)\]\([^)]*\)"#, options: [])
     }()
@@ -455,6 +457,7 @@ public enum PassageParagraphResolver {
             } else {
                 line = maskedLine.replacingOccurrences(of: "\\|", with: "|")
             }
+            line = replaceRegex(breakRegex, in: line, template: " ")
             line = replaceRegex(markdownImageRegex, in: line, template: "$1")
             line = replaceRegex(markdownLinkRegex, in: line, template: "$1")
             for regex in markdownInlineEmphasisRegexes {

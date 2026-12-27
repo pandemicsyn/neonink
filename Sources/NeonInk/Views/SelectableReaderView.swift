@@ -39,6 +39,17 @@ final class NeonInkLayoutManager: NSLayoutManager {
 
 final class NeonInkTextView: NSTextView {
     weak var passageActions: PassageSelectionController?
+    var isReadingMarkdown = true
+
+    override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        if isReadingMarkdown, type == .string, let textStorage {
+            let selection = (textStorage.string as NSString).substring(with: selectedRange())
+            if selection.contains("\u{2028}") {
+                return pasteboard.setString(selection.replacingOccurrences(of: "\u{2028}", with: "\n"), forType: type)
+            }
+        }
+        return super.writeSelection(to: pasteboard, type: type)
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = super.menu(for: event) ?? NSMenu()
@@ -483,6 +494,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 textView.appearance = appearance
             }
 
+            textView.isReadingMarkdown = !view.isSourceMode
             let desiredLabel = Self.accessibilityLabel(
                 documentName: view.documentID?.fileName ?? view.documentURL?.lastPathComponent,
                 isSourceMode: view.isSourceMode

@@ -1775,6 +1775,111 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertFalse(editor.hasRecoverableDraft)
     }
 
+    func testVaultLineSpacingCopyFindAndReload() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent(".obsidian")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let library = LibraryRecord(displayName: "Vault", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "note.md")
+        try writeUTF8("Meet\nat dusk.\n\nBring a battery.\n\n| h |\n|---|\n| a<br>b |", to: id.relativePath, in: root)
+        let loaded = try await WorkspaceDocument.read(id, in: library).document
+        let rendering = DocumentRendering()
+        let layout = DocumentRendering.Layout(width: 440, theme: AppearancePreferences.default.snapshot(for: .light))
+        rendering.render(loaded, layout: layout, wiki: nil, imagesChanged: { _ in }, isCurrent: { true }, ready: { _, _ in })
+        await rendering.task?.value
+        let rendered = try XCTUnwrap(rendering.current(for: loaded))
+        let text = rendered.attributedString.string
+        let first = (text as NSString).paragraphRange(for: NSRange(location: 0, length: 1))
+        XCTAssertEqual((text as NSString).substring(with: first).trimmingCharacters(in: .newlines), "Meet\u{2028}at dusk.")
+        XCTAssertEqual(ReaderFind(text: text, query: "Meet at", caseSensitive: true).matches(), [NSRange(location: 0, length: 7)])
+        let view = NeonInkTextView()
+        view.string = text
+        view.setSelectedRange(NSRange(location: 0, length: text.utf16.count))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(view.writeSelection(to: board, type: .string))
+        let copy = try XCTUnwrap(board.string(forType: .string))
+        XCTAssertTrue(copy.contains("Meet\nat dusk."))
+        XCTAssertTrue(copy.contains("a\nb"))
+        XCTAssertFalse(copy.contains("\u{2028}"))
+        try Data(#"{"strictLineBreaks":true}"#.utf8).write(to: folder.appendingPathComponent("app.json"))
+        let reloaded = try await WorkspaceDocument.read(id, in: library).document
+        XCTAssertEqual(loaded.contentRevision, reloaded.contentRevision)
+        XCTAssertFalse(rendering.canKeep(layout, for: reloaded))
+        XCTAssertNil(rendering.current(for: reloaded))
+    }
+
+    func testVaultPassageJumpAndReviewAnchor() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".obsidian"), withIntermediateDirectories: false)
+        let source = "%%\n# Wrong section\n%%\n# Correct\n\nFirst%%🪐%%<BR />second\n\n# Other\n\nFirst<br>second"
+        let library = LibraryRecord(displayName: "Vault", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "note.md")
+        try writeUTF8(source, to: id.relativePath, in: root)
+        let loaded = try await WorkspaceDocument.read(id, in: library).document
+        let rendered = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: loaded.outline,
+                                                             snapshot: AppearancePreferences.default.snapshot(for: .light), contentWidth: 480)
+        let passage = loaded.dialect.passage(in: source, atUTF16Offset: (source as NSString).range(of: "second").location)
+        let target = PassageParagraphJumpTarget(sourceText: passage.text, sourceUTF16Offset: passage.offset)
+        let match = try XCTUnwrap(PassageParagraphResolver.resolve(target: target, in: rendered))
+        let visible = rendered.attributedString.string
+        let range = (visible as NSString).range(of: "First\u{2028}second")
+        XCTAssertEqual(match.utf16Range.location, range.location)
+        guard case .captured(let anchor) = DocumentReviewAnchorEngine.captureUnambiguousAnchor(
+            in: visible, range: range, surface: .renderedMarkdown, revision: loaded.contentRevision
+        ) else { return XCTFail("Could not capture visible passage") }
+        XCTAssertEqual(anchor.quote, "First\u{2028}second")
+        XCTAssertTrue(DocumentReviewAnchorEngine.verifiesOriginalQuote(anchor, in: visible, revision: loaded.contentRevision))
+        XCTAssertNil(ResearchCitation.target(in: source, visible: visible, selection: range))
+    }
+
+    func testVaultParagraphSavePreservesOtherBytes() async throws {
+        for live in [true, false] {
+            let workspace = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: workspace) }
+            let root = workspace.appendingPathComponent("Vault")
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
+            let library = LibraryRecord(displayName: "Vault", rootPath: root.path)
+            let store = try makeStore(appSupportDir: workspace, libraries: [library]).store
+            let id = DocumentID(libraryID: library.id, relativePath: "Note.md")
+            let original = """
+            ---
+            custom: { nested: [one, two] }
+            ---
+            %% résumé  \nmore %%
+            > [!tip] Read  \n> carefully ^tip
+
+            Change this paragraph.
+
+            ```dataview
+            TABLE file.name
+            ```
+            ```dataviewjs
+            dv.list([])
+            ```
+            ```tasks
+            not done
+            ```
+            <% tp.file.title %>  \nend ^id
+            """.replacingOccurrences(of: "\n", with: "\r\n").replacingOccurrences(of: "%%\r\n>", with: "%%\n>") + (live ? "\r\n" : "")
+            let url = try writeUTF8(original, to: id.relativePath, in: root)
+            await openAndLoad(id, in: store)
+            let editor = store.sourceEditor
+            editor.selectMode(live ? .live : .source)
+            let opened = await waitUntil { editor.isEditing && editor.paneState != nil }
+            XCTAssertTrue(opened)
+            XCTAssertTrue(editor.text.contains("%% résumé"))
+            editor.text = editor.text.replacingOccurrences(of: "Change this", with: "Updated")
+            editor.save()
+            let saved = await editor.flushPendingDraft()
+            XCTAssertTrue(saved)
+            XCTAssertEqual(try Data(contentsOf: url), Data(original.replacingOccurrences(of: "Change this", with: "Updated").utf8))
+            await flushDocumentWork(store)
+        }
+    }
+
     func testHumanSavePreservesBOMAndCRLFPreservesEditorOnReloadAndNeverSubmitsToInbox() async throws {
         let workspace = try makeTempDirectory(prefix: "EditorHumanSave")
         defer { try? FileManager.default.removeItem(at: workspace) }

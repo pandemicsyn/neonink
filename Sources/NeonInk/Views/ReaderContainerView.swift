@@ -1112,7 +1112,10 @@ struct ReaderContainerView: View {
                     selectableReaderBody(loaded: loaded, isSourceMode: true)
                 }
             case .richMarkdown:
-                if store.openingMode == nil {
+                if loaded.onlyHiddenComments, store.openingMode == nil {
+                    ContentUnavailableView("This note only contains comments", systemImage: "text.bubble",
+                                           description: Text("Switch to Live or Source to see and edit them."))
+                } else if store.openingMode == nil {
                     selectableReaderBody(loaded: loaded, isSourceMode: false)
                 } else {
                     colors.readerBackground.swiftUIColor
