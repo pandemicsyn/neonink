@@ -515,27 +515,84 @@ final class AgentServerModelTests: XCTestCase {
             try await signedJourney(identity: identity, keychain: true)
         }
 
-        private func signedJourney(identity: String, keychain: Bool) async throws {
+        /// Opt in with an installed Developer ID identity. Pairing and packaging use the shipped team
+        /// requirement. The helper keeps its synthetic secret in temporary storage and never uses Keychain.
+        /// Only codesign reaches the signing key, so macOS may ask before it signs.
+        func testDeveloperIDHelperWithoutKeychain() async throws {
+            let environment = ProcessInfo.processInfo.environment
+            guard let identity = environment["NEONINK_QA_DEVELOPER_ID"], !identity.isEmpty else {
+                throw XCTSkip("Set NEONINK_QA_DEVELOPER_ID and NEONINK_QA_TEAM_ID to check the shipped signing requirement.")
+            }
+            let team = try XCTUnwrap(environment["NEONINK_QA_TEAM_ID"], "Set NEONINK_QA_TEAM_ID to the expected team.")
+            _ = try XCTUnwrap(team.wholeMatch(of: /[A-Z0-9]{10}/), "Use the 10-character Team ID.")
+            try await signedJourney(identity: identity, keychain: false, team: team)
+        }
+
+        /// The shipped requirement refuses an ad hoc helper before sending it anything.
+        func testShippedRequirementRefusesAdHocHelper() throws {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try assertRefusesAdHocHelper(in: root, team: "ABCDE12345")
+        }
+
+        private func sign(_ helper: URL, identity: String) throws {
+            try run("/usr/bin/codesign", ["--force", "--identifier", ClaudeDesktop.helperIdentifier, "--options", "runtime",
+                                          "--timestamp=none", "--sign", identity, helper.path])
+        }
+
+        private func run(_ tool: String, _ arguments: [String]) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: tool)
+            process.arguments = arguments
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { throw CocoaError(.executableLoad, userInfo: [NSLocalizedDescriptionKey: "\(tool) failed"]) }
+        }
+
+        private func assertRefusesAdHocHelper(in root: URL, team: String) throws {
+            let helper = root.appendingPathComponent("ad-hoc")
+            try FileManager.default.copyItem(at: Self.builtHelper, to: helper)
+            try sign(helper, identity: "-")
+            try assertRefuses(helper, in: root, team: team)
+        }
+
+        /// Checks both the file and the running process. The secret is valid, so a helper that received it would save it.
+        private func assertRefuses(_ helper: URL, in root: URL, team: String) throws {
+            let requirement = try XCTUnwrap(ClaudeDesktop.helperRequirement(team: team))
+            XCTAssertFalse(ClaudeDesktop.verifiedHelper(helper, requirement: requirement))
+            let state = root.appendingPathComponent("\(UUID().uuidString)/state.json")
+            try FileManager.default.createDirectory(at: state.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let environment = ["NEONINK_DESKTOP_QA_STATE": state.path]
+            let secret = LoopbackMCPClient.makeBearerToken()
+            XCTAssertThrowsError(try Self.runQAHelper(helper, secret: secret, environment: environment, team: team)) {
+                XCTAssertEqual($0 as? DesktopAvailability.Block, .invalidHelper)
+            }
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: state.deletingLastPathComponent().path), [])
+        }
+
+        private static var builtHelper: URL {
+            Bundle(for: AgentServerModelTests.self).bundleURL.deletingLastPathComponent().appendingPathComponent("NeonInkCLI")
+        }
+
+        private func signedJourney(identity: String, keychain: Bool, team: String? = nil) async throws {
             let files = FileManager.default
             let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             let helper = root.appendingPathComponent("Neon Ink.app/Contents/Helpers/neonink")
             try files.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
             defer { try? files.removeItem(at: root) }
-            let binary = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("NeonInkCLI")
-            try files.copyItem(at: binary, to: helper)
-            func run(_ tool: String, _ arguments: [String]) throws {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: tool)
-                process.arguments = arguments
-                try process.run()
-                process.waitUntilExit()
-                XCTAssertEqual(process.terminationStatus, 0, tool)
+            try files.copyItem(at: Self.builtHelper, to: helper)
+            try sign(helper, identity: identity)
+            let shipped = try team.map { try XCTUnwrap(ClaudeDesktop.helperRequirement(team: $0)) }
+            if let team {
+                try assertRefuses(helper, in: root, team: team == "ABCDE12345" ? "ABCDE12346" : "ABCDE12345")
+                try assertRefusesAdHocHelper(in: root, team: team)
             }
-            try run("/usr/bin/codesign", ["--force", "--identifier", ClaudeDesktop.helperIdentifier, "--options", "runtime",
-                                          "--timestamp=none", "--sign", identity, helper.path])
 
             // Launch what Claude would launch: the command from the manifest in the unpacked extension.
-            let package = try ClaudeDesktop.archive(helper: helper, version: "1.2.3", icon: Data([0])) { _ in true }
+            let package = try ClaudeDesktop.archive(helper: helper, version: "1.2.3", icon: Data([0])) { copy in
+                shipped.map { ClaudeDesktop.verifiedHelper(copy, requirement: $0) } ?? true
+            }
             defer { try? files.removeItem(at: package.deletingLastPathComponent()) }
             let installed = root.appendingPathComponent("Extension")
             try run("/usr/bin/unzip", ["-q", package.path, "-d", installed.path])
@@ -544,12 +601,17 @@ final class AgentServerModelTests: XCTestCase {
             let launch = try XCTUnwrap(server["mcp_config"] as? [String: Any])
             let command = try XCTUnwrap(launch["command"] as? String).replacingOccurrences(of: "${__dirname}", with: installed.path)
             try run("/usr/bin/codesign", ["--verify", "--strict", command])
-            try await desktopJourney(signedHelper: helper, keychain: keychain, launch: URL(fileURLWithPath: command),
+            if let shipped { XCTAssertTrue(ClaudeDesktop.verifiedHelper(URL(fileURLWithPath: command), requirement: shipped)) }
+            try await desktopJourney(signedHelper: helper, keychain: keychain, team: team, launch: URL(fileURLWithPath: command),
                                      arguments: XCTUnwrap(launch["args"] as? [String]))
         }
     #endif
 
-    private nonisolated static func runQAHelper(_ helper: URL, secret: String?, environment: [String: String]) throws {
+    private nonisolated static func runQAHelper(_ helper: URL, secret: String?, environment: [String: String], team: String? = nil) throws {
+        if let team {
+            guard let shipped = ClaudeDesktop.helperRequirement(team: team) else { throw ClaudeDesktop.SetupError.keychain }
+            return try ClaudeDesktop.runHelper(helper, secret: secret, requirement: shipped, environment: environment)
+        }
         var requirement: SecRequirement?
         let expression = "identifier \"\(ClaudeDesktop.helperIdentifier)\""
         guard SecRequirementCreateWithString(expression as CFString, [], &requirement) == errSecSuccess,
@@ -558,7 +620,7 @@ final class AgentServerModelTests: XCTestCase {
     }
 
     private func desktopJourney(
-        signedHelper: URL?, keychain: Bool = false, launch: URL? = nil, arguments: [String] = []
+        signedHelper: URL?, keychain: Bool = false, team: String? = nil, launch: URL? = nil, arguments: [String] = []
     ) async throws {
         let (store, defaults, general) = try fixture()
         let state = store.persistence.fileURL
@@ -616,7 +678,7 @@ final class AgentServerModelTests: XCTestCase {
             if let signedHelper {
                 try? input.fileHandleForWriting.close()
                 if process.isRunning { process.terminate() }
-                XCTAssertNoThrow(try Self.runQAHelper(signedHelper, secret: nil, environment: qaEnvironment))
+                XCTAssertNoThrow(try Self.runQAHelper(signedHelper, secret: nil, environment: qaEnvironment, team: team))
             }
         }
         let watchdog = Task {
@@ -625,7 +687,7 @@ final class AgentServerModelTests: XCTestCase {
         }
         defer { watchdog.cancel() }
         let desktop = ClaudeDesktop(tokens: server, updateHelper: { secret in
-            if let signedHelper { try Self.runQAHelper(signedHelper, secret: secret, environment: qaEnvironment) }
+            if let signedHelper { try Self.runQAHelper(signedHelper, secret: secret, environment: qaEnvironment, team: team) }
             helper.token.withLock { $0 = secret }
         }, prepare: { {} })
         var model = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop)

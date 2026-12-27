@@ -149,14 +149,14 @@ struct ClaudeDesktop: Sendable {
     static let helperIdentifier = "neonink"
     private static let strict = SecCSFlags(rawValue: kSecCSStrictValidate)
 
-    private static func helperRequirement(team: String) -> SecRequirement? {
+    static func helperRequirement(team: String) -> SecRequirement? {
         var requirement: SecRequirement?
         let expression = "anchor apple generic and identifier \"\(helperIdentifier)\" and certificate leaf[subject.OU] = \"\(team)\""
         guard SecRequirementCreateWithString(expression as CFString, [], &requirement) == errSecSuccess else { return nil }
         return requirement
     }
 
-    private static func verifiedHelper(_ helper: URL, requirement: SecRequirement) -> Bool {
+    static func verifiedHelper(_ helper: URL, requirement: SecRequirement) -> Bool {
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(helper as CFURL, [], &code) == errSecSuccess, let code else { return false }
         return SecStaticCodeCheckValidity(code, strict, requirement) == errSecSuccess
