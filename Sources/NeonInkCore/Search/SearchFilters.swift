@@ -135,17 +135,31 @@ struct SearchContentFacts: Equatable, Sendable {
     var task = ""
     var attachment = false
 
+    /// Avoid Launch Services registrations that vary with installed apps.
+    /// .com and .app are deliberately absent. A bare .zip is an archive.
+    private static let attachmentExtensions: Set<String> = [
+        "avif", "bmp", "gif", "heic", "heif", "ico", "jpeg", "jpg", "jxl", "png", "psd", "svg", "tif", "tiff", "webp",
+        "3mf", "gltf", "glb", "obj", "ply", "step", "stl", "usdz",
+        "csv", "doc", "docx", "epub", "key", "numbers", "ods", "odt", "pages", "pdf", "ppt", "pptx", "rtf", "txt", "xls", "xlsx",
+        "aac", "aiff", "flac", "m4a", "mp3", "ogg", "wav", "avi", "m4v", "mkv", "mov", "mp4", "webm",
+        "7z", "bz2", "dmg", "gz", "rar", "tar", "tgz", "xz", "zip", "json", "xml", "yaml", "yml"
+    ]
+
     mutating func inspect(_ href: String) {
         guard !attachment else { return }
         let target = WikiLink.decode(href)?.path ?? href.trimmingCharacters(in: .whitespacesAndNewlines)
         let raw = String(target.prefix { $0 != "#" && $0 != "?" })
         guard !raw.isEmpty, !raw.hasPrefix("//") else { return }
-        if raw.contains(":"), let url = URL(string: raw), url.scheme != nil {
-            guard url.isFileURL, url.host?.isEmpty != false || url.host == "localhost" else { return }
+        // Reject schemes before URL parsing can fail or repair malformed escapes.
+        if let colon = raw.firstIndex(of: ":"), raw[..<colon].wholeMatch(of: /[A-Za-z][A-Za-z0-9+.-]*/) != nil {
+            guard raw[..<colon].lowercased() == "file",
+                  let url = URL(string: target, encodingInvalidCharacters: false), url.isFileURL,
+                  (url.host ?? "").isEmpty || url.host?.lowercased() == "localhost",
+                  url.user == nil, url.password == nil, url.port == nil, url.path.hasPrefix("/") else { return }
         }
         let path = raw.removingPercentEncoding ?? raw
         guard !path.hasSuffix("/") else { return }
         let ext = (path as NSString).pathExtension
-        attachment = !ext.isEmpty && DocumentFormat.from(fileExtension: ext) == nil
+        attachment = Self.attachmentExtensions.contains(ext.lowercased())
     }
 }

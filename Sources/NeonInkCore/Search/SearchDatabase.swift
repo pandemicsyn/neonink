@@ -33,9 +33,12 @@ enum SQLiteBinding {
     case int64(Int64)
     case null
 
+    static func seconds(_ date: Date?) -> Int64? {
+        date.flatMap { Int64(exactly: floor($0.timeIntervalSince1970)) }
+    }
+
     static func timestamp(_ date: Date?) -> Self {
-        guard let date else { return .null }
-        return .int64(Int64(floor(date.timeIntervalSince1970)))
+        seconds(date).map(int64) ?? .null
     }
 }
 

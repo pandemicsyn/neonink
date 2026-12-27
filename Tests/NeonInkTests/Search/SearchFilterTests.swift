@@ -9,6 +9,57 @@ struct SearchFilterTests {
                        timeZone: #require(TimeZone(identifier: zone)))
     }
 
+    @Test func `attachment classification agrees with pinned reads`() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let clock = try time("2026-03-08T18:00:00Z")
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let positives = ["![[Part.STL]]", "[[archive.zip]]", "[file](assets/x:y.pdf)", "[file](file:///tmp/a.pdf)",
+                         "[image](./images/frame.png)", "[data](./results.csv)"]
+        let negatives = ["[[2026.12.26]]", "[[v1.2 plan]]", "[Site](example.com)", "[Site](example.app)",
+                         "[Site](https://example.com/%ZZ/report.pdf)", "![x](data:image/png;%ZZ,foo.png)",
+                         "[Site](custom+v1://%ZZ/file.pdf)", "[file](file://other/tmp/a.pdf)",
+                         "[file](file:///tmp/%ZZ/a.pdf)", "  <!-- ![[photo.png]] -->", "[[unknown.xyzzy]]"]
+        var expected = Set<String>()
+        var all = Set<String>()
+        for (i, source) in (positives + negatives).enumerated() {
+            let path = "Note-\(i).md"
+            try writeUTF8(source, to: path, in: root)
+            if i < positives.count { expected.insert(path) }
+            all.insert(path)
+        }
+        _ = try await index.syncLibrary(library)
+        for (filter, paths) in [("has:attachment", expected), ("-has:attachment", all.subtracting(expected))] {
+            let indexed = try await index.search(filter, in: [library], time: clock)
+            let pinned = try MCPReadService.search(query: filter, in: [library], time: clock)
+            #expect(Set(indexed.map(\.relativePath)) == paths)
+            #expect(Set(pinned.hits.map(\.path)) == paths)
+        }
+    }
+
+    @Test func `task source lines`() {
+        for separator in ["\u{85}", "\u{2028}", "\u{2029}"] {
+            for newline in ["\n", "\r", "\r\n"] {
+                for task in ["> - [ ] Ship", "- [ ] Ship [x]"] {
+                    let source = "one\(separator)two\(newline)\(newline)\(task)"
+                    let result = MarkdownRecordExtractor.extract(source: source, fallbackTitle: "") { _ in }
+                    #expect(result.facts?.task.hasPrefix("Ship") == true, "Source: \(source)")
+                }
+            }
+        }
+    }
+
+    @Test func `invalid dates bind null`() {
+        for seconds in [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude, -.greatestFiniteMagnitude, Double(Int64.max)] {
+            let date = Date(timeIntervalSince1970: seconds)
+            #expect(SQLiteBinding.seconds(date) == nil)
+            guard case .null = SQLiteBinding.timestamp(date) else { Issue.record("Expected NULL"); continue }
+        }
+        #expect(SQLiteBinding.seconds(Date(timeIntervalSince1970: -0.1)) == -1)
+    }
+
     @Test func grammar() {
         let query = DocumentSearchQuery(parsing: #"TAG:travel -tag:old Has:TASK -HAS:attachment -MODIFIED:7D "blue hour""#)
         #expect(query.text == #""blue hour""#)

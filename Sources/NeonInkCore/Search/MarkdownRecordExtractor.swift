@@ -1,4 +1,5 @@
 import Foundation
+import Markdown
 import MarkdownKit
 
 enum MarkdownRecordExtractor {
@@ -41,6 +42,7 @@ enum MarkdownRecordExtractor {
         var slugs = MarkdownSource.HeadingSlugs()
         var order = 0
         var facts = SearchContentFacts()
+        var missingDestination = false
 
         func collectInlineText(_ node: MarkdownNode) -> String {
             var text = ""
@@ -53,9 +55,10 @@ enum MarkdownRecordExtractor {
                     if let source = image.source {
                         facts.inspect(source)
                         if includeImages { recordLink(source) }
-                    }
+                    } else { missingDestination = true }
                     text += image.altText ?? ""
                 } else {
+                    if let link = node as? LinkNode, link.destination == nil { missingDestination = true }
                     if let link = node as? LinkNode,
                        let href = link.destination?.trimmingCharacters(in: .whitespacesAndNewlines), !href.isEmpty {
                         facts.inspect(href)
@@ -89,7 +92,7 @@ enum MarkdownRecordExtractor {
         // cmark checks the whole line, so a quote prefix can hide the marker
         // and a later "[x]" can mark an unchecked item complete. Only inspect
         // the source at a parser-confirmed list item, never arbitrary lines.
-        lazy var lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        lazy var lines = source.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
         func unfinished(_ item: ListItemNode) -> Bool {
             if item.checkbox == .unchecked { return true }
             if item.checkbox == .none {
@@ -219,6 +222,20 @@ enum MarkdownRecordExtractor {
         }
 
         visitBlock(documentNode)
+
+        // MarkdownKit strips even a colon after a path separator. Consult
+        // swift-markdown only for the presence flag, never to open a link.
+        if missingDestination, !facts.attachment, source.utf8.contains(58), source.utf8.contains(47) {
+            func inspectPaths(_ node: any Markup, depth: Int) {
+                guard depth < 128, !facts.attachment else { return }
+                if let href = (node as? Markdown.Link)?.destination ?? (node as? Markdown.Image)?.source,
+                   let colon = href.firstIndex(of: ":"), href[..<colon].contains("/") {
+                    facts.inspect(href)
+                }
+                for child in node.children { inspectPaths(child, depth: depth + 1) }
+            }
+            inspectPaths(Markdown.Document(parsing: source, options: [.disableSmartOpts]), depth: 0)
+        }
 
         let title = firstH1 ?? fallbackTitle
         let body = bodySegments.joined(separator: "\n")

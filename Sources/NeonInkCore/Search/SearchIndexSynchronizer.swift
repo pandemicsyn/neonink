@@ -438,7 +438,7 @@ public extension SearchIndex {
                     deleted += 1
                 }
             case .unchanged(let source):
-                if existing[path]?.modified != item.modifiedAt.map({ Int64(floor($0.timeIntervalSince1970)) }) {
+                if existing[path]?.modified != SQLiteBinding.seconds(item.modifiedAt) {
                     try updateModification(item)
                 }
                 unchanged += 1

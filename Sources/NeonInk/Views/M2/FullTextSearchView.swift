@@ -67,21 +67,31 @@ public struct FullTextSearchView: View {
         return TagInput(query)
     }
 
+    static func suggestionScope(state: FullTextSearchState, rebuilding: Bool, libraryID: UUID?,
+                                libraries: [LibraryRecord], offline: Set<UUID>) -> [LibraryRecord] {
+        if rebuilding { return [] }
+        if case .error = state { return [] }
+        if case .indexing = state { return [] }
+        return libraries.filter { !offline.contains($0.id) && (libraryID == nil || $0.id == libraryID) }
+    }
+
+    private var suggestionLibraries: [LibraryRecord] {
+        guard let store else { return [] }
+        return Self.suggestionScope(state: state, rebuilding: store.isRebuildingSearchIndex, libraryID: effectiveScope.libraryID,
+                                    libraries: store.libraries, offline: store.offlineLibraryIDs)
+    }
+
     private var inventoryKey: TagInventoryKey? {
         // The field can publish its next caret before its next edit. Keep the
         // scoped inventory alive even when that caret falls beyond a token.
-        guard TagInput(query, anyToken: true) != nil, let store, !store.isRebuildingSearchIndex else { return nil }
-        if case .error = state { return nil }
-        let libraryID = effectiveScope.libraryID
-        let connected = store.libraries.filter {
-            !store.offlineLibraryIDs.contains($0.id) && (libraryID == nil || $0.id == libraryID)
-        }
+        guard TagInput(query, anyToken: true) != nil, let store else { return nil }
+        let connected = suggestionLibraries
         guard !connected.isEmpty else { return nil }
         return TagInventoryKey(libraries: connected, revision: store.tagInventoryRevision)
     }
 
     private var choices: [SearchChoice] {
-        if let input = tagInput, input.filter != nil { return input.filterChoices }
+        if let input = tagInput, input.filter != nil { return suggestionLibraries.isEmpty ? [] : input.filterChoices }
         guard let key = inventoryKey, loadedKey?.sameScope(as: key) == true else { return [] }
         return tagInput?.options(inventory).map {
             SearchChoice(name: $0.name, detail: $0.count == 1 ? "1 note" : "\($0.count) notes")
@@ -90,7 +100,7 @@ public struct FullTextSearchView: View {
 
     private var completing: Bool {
         guard let input = tagInput, !input.isHash else { return false }
-        if input.filter != nil { return !choices.isEmpty && !libraries.isEmpty }
+        if input.filter != nil { return !choices.isEmpty }
         guard inventoryKey != nil else { return false }
         return input.unfinished || !choices.isEmpty
     }

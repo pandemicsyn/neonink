@@ -789,7 +789,7 @@ public actor SearchIndex {
         let db = try SearchDatabase(url: databaseURL)
         try db.run("PRAGMA foreign_keys = ON")
 
-        let currentVersion: Int64 = 6
+        let currentVersion: Int64 = 7
         if verifyExisting {
             var checkResult: String?
             try db.run("PRAGMA quick_check(1)") { statement in

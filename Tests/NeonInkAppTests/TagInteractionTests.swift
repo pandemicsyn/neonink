@@ -5,6 +5,20 @@ import XCTest
 
 @MainActor
 final class TagInteractionTests: XCTestCase {
+    func testSuggestionScopePreservesUnavailableStates() {
+        let library = LibraryRecord(displayName: "Notes", rootPath: "/tmp/Notes")
+        let other = LibraryRecord(displayName: "Other", rootPath: "/tmp/Other")
+        func scope(_ state: FullTextSearchState, rebuilding: Bool = false, offline: Set<UUID> = [], id: UUID? = nil) -> [LibraryRecord] {
+            FullTextSearchView.suggestionScope(state: state, rebuilding: rebuilding, libraryID: id, libraries: [library, other], offline: offline)
+        }
+        XCTAssertTrue(scope(.idle, rebuilding: true).isEmpty)
+        XCTAssertTrue(scope(.indexing(progress: nil, message: nil)).isEmpty)
+        XCTAssertTrue(scope(.error("Unavailable")).isEmpty)
+        XCTAssertTrue(scope(.idle, offline: [library.id, other.id]).isEmpty)
+        XCTAssertTrue(scope(.idle, offline: [library.id], id: library.id).isEmpty)
+        XCTAssertEqual(scope(.searching, offline: [library.id]).map(\.id), [other.id])
+    }
+
     func testFilterChoicesRespectCaretNegationAndLiteralSearch() throws {
         let query = "tag:travel -HaS:a blue"
         let caret = try XCTUnwrap(query.range(of: "-HaS:a")).upperBound
