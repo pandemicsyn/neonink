@@ -344,7 +344,7 @@ struct DocumentListView: View {
                     }
                     .onSubmit {
                         // AppKit can end field editing before the submit action runs.
-                        guard let id = Self.selection(in: store.visibleDocuments, preferred: keyboardSelection) else { return }
+                        guard let id = Self.selection(in: store.collectionRows, preferred: keyboardSelection) else { return }
                         isFilterFocused = false
                         store.openDocument(id)
                     }

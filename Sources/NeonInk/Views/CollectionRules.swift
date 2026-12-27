@@ -58,13 +58,21 @@ extension AppStore {
         guard reachable else { return .offline }
         var matches = Set<DocumentID>()
         if search.needsIndex {
+            // Progress names one library at a time, and short syncs report none.
+            guard await !isIndexing(connected) else { return .preparing }
             do {
                 guard let found = try await searchCoordinator.collectionMatches(search.query, in: connected) else { return .preparing }
                 matches = found
             } catch { return .unavailable }
+            guard await !isIndexing(connected) else { return .preparing }
         }
         if let obstacle = countObstacle(for: search) { return obstacle }
         return .ready(members(of: search, matches: matches).count)
+    }
+
+    private func isIndexing(_ libraries: [LibraryRecord]) async -> Bool {
+        for library in libraries where await searchCoordinator.hasPendingWork(for: library.id) { return true }
+        return false
     }
 
     func members(of search: SavedSearch, matches: Set<DocumentID>) -> Set<DocumentID> {
@@ -82,6 +90,10 @@ struct CollectionMatchCount: View {
         let obstacle: CollectionCount?
         let index: Int
         let catalog: UInt64
+        let snapshots: UInt64
+        let read: Set<DocumentID>
+        let changed: Set<DocumentID>
+        let favorites: [DocumentID: DocumentFavorite]
     }
 
     let store: AppStore
@@ -90,15 +102,23 @@ struct CollectionMatchCount: View {
 
     var body: some View {
         let obstacle = store.countObstacle(for: search)
+        let reading = search.reading.status != .any
+        let starred = search.reading.favoritesOnly
         Text((obstacle ?? count).label)
             .task(id: Request(query: search.query, scope: search.scope, reading: search.reading, obstacle: obstacle,
-                              index: store.tagInventoryRevision, catalog: store.documentCatalogRevision)) {
+                              index: store.tagInventoryRevision, catalog: store.documentCatalogRevision,
+                              snapshots: starred ? store.snapshotRevision : 0, read: reading ? store.inbox.readDocuments : [],
+                              changed: reading ? store.changedSinceReading : [], favorites: starred ? store.favorites : [:])) {
                 count = .counting
                 try? await Task.sleep(for: .milliseconds(150))
                 guard !Task.isCancelled else { return }
-                let result = await store.countMatches(search)
-                guard !Task.isCancelled else { return }
-                count = result
+                repeat {
+                    let result = await store.countMatches(search)
+                    guard !Task.isCancelled else { return }
+                    count = result
+                    // An index pass that changes nothing sends no update, so look again.
+                    if result == .preparing { try? await Task.sleep(for: .milliseconds(500)) }
+                } while count == .preparing && !Task.isCancelled
             }
     }
 }

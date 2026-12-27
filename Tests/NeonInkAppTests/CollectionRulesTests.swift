@@ -108,6 +108,7 @@ final class CollectionRulesTests: XCTestCase {
         for (query, after) in [
             ("has:task tag:travel", "# Route Cards\n\n- [x] Blue hour"), // The tag went too.
             ("has:task", "# Route Cards\nNo list any more"), // Deleted, not finished.
+            ("has:task", "# Route Cards\n\n```md\n- [x] Example\n```\n\nText\n\n    - [x] Example"), // Only in code.
             ("has:attachment", "# Route Cards\n- [x] Blue hour") // Never a task rule.
         ] {
             if store == nil { try await start(["Route Cards.md": unfinished]) } else {
@@ -169,6 +170,34 @@ final class CollectionRulesTests: XCTestCase {
         try FileManager.default.moveItem(at: library.rootURL, to: base.appendingPathComponent("Moved"))
         let missing = await store.countMatches(search)
         XCTAssertEqual(missing, .offline)
+    }
+
+    func testCountWaitsForQueuedIndexWork() async throws {
+        try await start(["Route Cards.md": unfinished])
+        let search = SavedSearch(name: "", query: "tag:sky", scope: .library(library.id))
+        let coordinator = store.searchCoordinator
+        let library = library!
+        let (started, start) = AsyncStream.makeStream(of: Void.self)
+        let (released, release) = AsyncStream.makeStream(of: Void.self)
+        await coordinator.setHooks(onRebuildDidScanDisk: {
+            start.yield()
+            for await _ in released { break }
+        })
+        let rebuild = Task { try await coordinator.rebuild(libraries: [library]) }
+        for await _ in started { break }
+        try write(unfinished + "\n#sky", to: "Route Cards.md")
+        try await coordinator.enqueueSync(for: library, reconciliation: nil, forceFullSync: true)
+        store.indexingStatus.receive(nil)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        XCTAssertNil(store.countObstacle(for: search))
+        let waiting = await store.countMatches(search)
+        XCTAssertEqual(waiting, .preparing)
+        release.yield()
+        _ = try await rebuild.value
+        store.indexingStatus.receive(nil)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        let ready = await store.countMatches(search)
+        XCTAssertEqual(ready, .ready(1))
     }
 
     func testRulesNameTheirScopeAndFilters() async throws {

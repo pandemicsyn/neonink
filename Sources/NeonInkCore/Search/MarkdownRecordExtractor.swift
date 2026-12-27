@@ -28,6 +28,15 @@ enum MarkdownRecordExtractor {
         }
     }
 
+    /// Whether the note has a checked task. Examples inside code don't count.
+    static func hasCheckedTask(_ source: String) -> Bool {
+        guard case .parsed(let document, _) = MarkdownSource.parser().parseOutcome(source) else { return false }
+        func checked(_ node: MarkdownNode) -> Bool {
+            (node as? ListItemNode)?.checkbox == .checked || node.children.contains(where: checked)
+        }
+        return checked(document)
+    }
+
     private static func extractFromAST(
         _ documentNode: DocumentNode, source: String,
         fallbackTitle: String,
