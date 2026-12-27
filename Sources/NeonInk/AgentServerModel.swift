@@ -38,7 +38,7 @@ final class AgentServerModel {
     private var publishedDesktopEndpoint = false
     private(set) var desktopPaired: Bool
     private(set) var desktopCleanupNeeded: Bool
-    private var revocationPending: Bool
+    private(set) var revocationPending: Bool
     private let makeService: Factory
     private var service: (any AgentEndpoint)?
     private var stopping: Task<Void, Never>?
@@ -274,6 +274,11 @@ final class AgentServerModel {
         let endpoint = DesktopEndpoint(port: port)
         var bearer: String?
         if action == .pair || desktopPaired {
+            if action == .pair {
+                // If the app quits partway through, the next launch removes what was saved.
+                desktopCleanupNeeded = true
+                savePreferences()
+            }
             do {
                 let secret = try await Task.detached { [desktop] in
                     if action == .pair {
@@ -296,14 +301,16 @@ final class AgentServerModel {
         }
         await listen(store: store, token: token, desktopToken: bearer)
         guard bearer != nil else { return }
+        let listened = isRunning
         do {
-            guard isRunning else { throw CancellationError() }
+            guard listened else { throw CancellationError() }
             try FileManager.default.createDirectory(at: endpointFile.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(endpoint).write(to: endpointFile, options: .atomic)
             publishedDesktopEndpoint = true
             if let openExtension {
                 try await openExtension()
                 desktopPaired = true
+                desktopCleanupNeeded = false
                 savePreferences()
             }
         } catch {
@@ -313,7 +320,7 @@ final class AgentServerModel {
                 errorMessage = (error as? ClaudeDesktop.SetupError)?.localizedDescription
                     ?? "Couldn’t save the local connection. Check available disk space and reconnect Claude Desktop."
             }
-            if !terminating { await listen(store: store, token: token, desktopToken: nil) }
+            if listened, !terminating { await listen(store: store, token: token, desktopToken: nil) }
         }
     }
 

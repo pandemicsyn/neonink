@@ -440,6 +440,62 @@ final class AgentServerModelTests: XCTestCase {
         }
     }
 
+    func testInterruptedPairingRemovesCredentialsOnNextLaunch() async throws {
+        let (store, defaults, general) = try fixture()
+        let server = MemoryTokens(), helper = MemoryTokens()
+        let (reached, signal) = AsyncStream<Void>.makeStream()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let desktop = ClaudeDesktop(tokens: server, updateHelper: { secret in
+            helper.token.withLock { $0 = secret }
+        }, prepare: { {
+            signal.yield()
+            for await _ in gate { break }
+        } })
+        let interrupted = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop) { _, token, _, observer in
+            Endpoint(token: token, observer: observer, fail: false)
+        }
+        let pairing = Task { await interrupted.connectDesktop(startServer: true) }
+        for await _ in reached { break }
+        XCTAssertNotNil(try server.load())
+        XCTAssertNotNil(try helper.load())
+
+        // A second model reads what the interrupted launch left in preferences.
+        var bearers: [String?] = []
+        let relaunched = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop) { _, token, bearer, observer in
+            bearers.append(bearer)
+            return Endpoint(token: token, observer: observer, fail: false)
+        }
+        XCTAssertFalse(relaunched.desktopPaired)
+        await relaunched.startIfEnabled()
+        XCTAssertNil(try server.load())
+        XCTAssertNil(try helper.load())
+        XCTAssertFalse(relaunched.desktopCleanupNeeded)
+        XCTAssertEqual(bearers, [nil])
+        release.yield()
+        await pairing.value
+        await interrupted.shutdown()
+        await relaunched.shutdown()
+    }
+
+    func testPairingOnABusyPortTriesOnce() async throws {
+        let (store, defaults, general) = try fixture()
+        let server = MemoryTokens(), helper = MemoryTokens()
+        let desktop = ClaudeDesktop(tokens: server, updateHelper: { secret in helper.token.withLock { $0 = secret } }, prepare: { {} })
+        var attempts = 0
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop) { _, token, _, observer in
+            attempts += 1
+            return Endpoint(token: token, observer: observer, fail: true)
+        }
+        await model.connectDesktop(startServer: true)
+        XCTAssertEqual(attempts, 1)
+        XCTAssertTrue(model.errorMessage?.contains("port") == true)
+        XCTAssertFalse(model.desktopPaired)
+        XCTAssertFalse(model.desktopCleanupNeeded)
+        XCTAssertNil(try server.load())
+        XCTAssertNil(try helper.load())
+        await model.shutdown()
+    }
+
     func testDesktopBridgeAndServerLifecycle() async throws {
         try await desktopJourney(signedHelper: nil)
     }

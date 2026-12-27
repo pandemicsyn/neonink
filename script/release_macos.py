@@ -67,6 +67,10 @@ def check_sparkle_tools():
         )
 
 
+# Keychain ties the saved CLI token to this signing identifier. Keep it stable across releases.
+HELPER_ID = "neonink"
+
+
 def check_sentry_cli():
     if shutil.which("sentry") is None:
         raise SystemExit(
@@ -247,7 +251,7 @@ def stage_app(stage, version, commit, identity, binary_dir):
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     options = ["--options", "runtime", "--timestamp"] if identity != "-" else []
     helpers = framework / "Versions/Current"
-    run("codesign", "--force", "--sign", identity, *options, "--identifier", "app.neonink.NeonInk.helper", cli)
+    run("codesign", "--force", "--sign", identity, *options, "--identifier", HELPER_ID, cli)
     for target in (helpers / "Autoupdate", helpers / "Updater.app", framework, app):
         run("codesign", "--force", "--sign", identity, *options, target)
     run("codesign", "--verify", "--strict", "--deep", app)

@@ -66,7 +66,7 @@ struct ClaudeDesktop: Sendable {
     static func availability(state: URL) async -> DesktopAvailability.Block? {
         let installed = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.anthropic.claudefordesktop") != nil
         return await Task.detached {
-            let app = Bundle.main.bundleURL
+            let app = Bundle.main.bundleURL.resolvingSymlinksInPath().standardizedFileURL
             let helper = app.appendingPathComponent("Contents/Helpers/neonink")
             let team = signingTeam()
             #if DEBUG
@@ -85,7 +85,7 @@ struct ClaudeDesktop: Sendable {
     }
 
     static func live(state: URL) -> Self {
-        let app = Bundle.main.bundleURL
+        let app = Bundle.main.bundleURL.resolvingSymlinksInPath().standardizedFileURL
         let helper = app.appendingPathComponent("Contents/Helpers/neonink")
         return Self(tokens: KeychainMCPTokenStore(stateURL: state, purpose: .desktopServer), updateHelper: { secret in
             guard let team = signingTeam(), let requirement = helperRequirement(team: team),
@@ -143,7 +143,9 @@ struct ClaudeDesktop: Sendable {
         return team
     }
 
-    static let helperIdentifier = "app.neonink.NeonInk.helper"
+    /// Shipped helpers use this identifier. Keychain ties a saved CLI token to the helper's
+    /// signature, so a new identifier could prompt existing users for access.
+    static let helperIdentifier = "neonink"
     private static let strict = SecCSFlags(rawValue: kSecCSStrictValidate)
 
     private static func helperRequirement(team: String) -> SecRequirement? {
@@ -203,7 +205,8 @@ struct ClaudeDesktop: Sendable {
             try writer.close()
         } catch {
             try? writer.close()
-            if process.isRunning { process.terminate() }
+            // An unverified child may ignore SIGTERM. It has nothing to save.
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
             process.waitUntilExit()
             throw error
         }

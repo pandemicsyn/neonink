@@ -285,7 +285,12 @@ struct AgentSettingsView: View {
 
             Spacer(minLength: 8)
 
-            if agentServer.enabled && !agentServer.isPaused && !agentServer.isRunning {
+            if agentServer.revocationPending {
+                Button("Revoke Again") { Task { await agentServer.revokeToken() } }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    .disabled(agentServer.isBusy)
+            } else if agentServer.enabled && !agentServer.isPaused && !agentServer.isRunning {
                 Button("Retry") {
                     Task {
                         await agentServer.setEnabled(true)
@@ -589,7 +594,7 @@ struct AgentSettingsView: View {
                     Button("Connect Claude Desktop…") { confirmDesktop = true }
                         .disabled(checkingDesktop || desktopBlock != nil)
                 }
-                if agentServer.desktopCleanupNeeded {
+                if agentServer.desktopCleanupNeeded && !agentServer.isBusy {
                     Text("Claude Desktop access is off. Unlock Keychain to remove the remaining credentials.")
                     Button("Retry Removal") { Task { await agentServer.disconnectDesktop() } }
                 }

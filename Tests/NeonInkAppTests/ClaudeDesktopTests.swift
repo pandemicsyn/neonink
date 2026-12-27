@@ -118,7 +118,7 @@ final class ClaudeDesktopTests: XCTestCase {
         let writerFD = pipe.fileHandleForWriting.fileDescriptor
         let apple = try requirement("anchor apple")
         XCTAssertTrue(ClaudeDesktop.verifiedChild(child, requirement: apple))
-        XCTAssertFalse(ClaudeDesktop.verifiedChild(child, requirement: try requirement("identifier \"app.neonink.NeonInk.helper\"")))
+        XCTAssertFalse(ClaudeDesktop.verifiedChild(child, requirement: try requirement("identifier \"neonink\"")))
         XCTAssertThrowsError(try ClaudeDesktop.completePairing(child, writer: pipe.fileHandleForWriting, secret: "test", requirement: apple)) {
             XCTAssertFalse($0 is DesktopAvailability.Block)
         }
@@ -127,6 +127,26 @@ final class ClaudeDesktopTests: XCTestCase {
         let descriptorError = errno
         XCTAssertEqual(descriptorState, -1)
         XCTAssertEqual(descriptorError, EBADF)
+    }
+
+    func testUnverifiedChildThatIgnoresTerminationNeverReceivesTheSecret() throws {
+        let received = FileManager.default.temporaryDirectory.appendingPathComponent("NeonInkPairing-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: received) }
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sh")
+        child.arguments = ["-c", "trap '' TERM; echo ready; cat > \"$0\"; while :; do sleep 1; done", received.path]
+        let input = Pipe(), output = Pipe()
+        child.standardInput = input
+        child.standardOutput = output
+        try child.run()
+        defer { if child.isRunning { kill(child.processIdentifier, SIGKILL) } }
+        XCTAssertEqual(output.fileHandleForReading.availableData, Data("ready\n".utf8))
+        XCTAssertThrowsError(try ClaudeDesktop.completePairing(
+            child, writer: input.fileHandleForWriting, secret: "test", requirement: requirement("identifier \"neonink\"")
+        )) { XCTAssertTrue($0 is DesktopAvailability.Block) }
+        XCTAssertFalse(child.isRunning)
+        XCTAssertEqual(child.terminationReason, .uncaughtSignal)
+        XCTAssertEqual((try? Data(contentsOf: received)) ?? Data(), Data())
     }
 
     func testClosedStdoutExitsWithoutWaitingForStdin() throws {
