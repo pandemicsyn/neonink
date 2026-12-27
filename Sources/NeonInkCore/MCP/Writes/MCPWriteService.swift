@@ -76,6 +76,7 @@ public enum MCPWriteService {
         stateURL: URL?,
         limits: MCPWriteLimits = .default,
         beforeAtomicRename: (@Sendable () throws -> Void)?,
+        afterCommit: (@Sendable (MCPWriteResult) -> Void)? = nil,
         resolveSection: @Sendable (Data, String) throws -> Range<Int>,
         reauthorize: @Sendable () throws -> LibraryRecord
     ) throws -> MCPWriteResult {
@@ -88,7 +89,7 @@ public enum MCPWriteService {
             preview: preview,
             stateURL: stateURL,
             limits: limits,
-            hooks: MCPWriteHooks(beforeAtomicRename: beforeAtomicRename),
+            hooks: MCPWriteHooks(beforeAtomicRename: beforeAtomicRename, afterCommit: afterCommit),
             resolveSection: resolveSection,
             reauthorize: reauthorize
         )

@@ -6,6 +6,9 @@ struct DocumentWriteHooks: Sendable {
     var beforeCommitReauthorize: (@Sendable () throws -> Void)?
     var afterTempFileWriteBeforeSync: (@Sendable () throws -> Void)?
     var beforeAtomicRename: (@Sendable () throws -> Void)?
+    /// Runs for a committed change while the document lock is still held, so records of saves to
+    /// one document stay in commit order. Keep it short. It can't fail the save.
+    var afterCommit: (@Sendable (DocumentWriteResult) -> Void)?
 
     var exclusiveRenameError: Int32?
 
@@ -457,7 +460,7 @@ enum PinnedDocumentWriteTransaction {
             DocumentReplacement(libraryID: library.id, previous: replacedIdentity, current: tempToCommit.identity).record()
         }
 
-        return DocumentWriteResult(
+        let result = DocumentWriteResult(
             libraryID: library.id,
             path: resultPath,
             format: target.format,
@@ -470,6 +473,8 @@ enum PinnedDocumentWriteTransaction {
             diff: prepared.diff,
             filesystemIdentity: tempToCommit.identity
         )
+        hooks.afterCommit?(result)
+        return result
     }
 
     // MARK: - Preparation

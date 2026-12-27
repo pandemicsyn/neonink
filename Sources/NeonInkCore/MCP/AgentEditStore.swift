@@ -19,6 +19,7 @@ public struct AgentEdit: Codable, Identifiable, Equatable, Sendable {
 
 /// Retains the last 1,000 edits across libraries. A missing or malformed snapshot starts empty.
 /// Observe didChange in the embedded server process, then reload records off the main actor.
+/// An agent save posts it while holding its document lock, so observers must return without writing files.
 public struct AgentEditStore: Sendable {
     public static let didChange = Notification.Name("NeonInk.AgentEditStore.didChange")
     // Serialize local writers before acquiring the cross-process file lock.

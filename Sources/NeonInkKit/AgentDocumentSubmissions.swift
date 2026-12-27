@@ -45,6 +45,12 @@ package struct AgentDocumentSubmissions: Sendable {
                 content: content, sectionID: sectionID, preview: preview,
                 stateURL: accessStore.stateURL, limits: limits,
                 beforeAtomicRename: checkLifetime,
+                // The file is already committed, even if the service retires or access changes now.
+                // Record it before the next save to this document can commit.
+                afterCommit: { [stateURL = accessStore.stateURL] in
+                    guard Self.changed($0) else { return }
+                    try? AgentEditStore(stateURL: stateURL).append($0, in: library, metadata: metadata)
+                },
                 resolveSection: MCPReadService.sectionRange,
                 reauthorize: { try refreshedWriteLibrary(library) }
             )
@@ -59,13 +65,10 @@ package struct AgentDocumentSubmissions: Sendable {
             throw error
         }
 
-        let changed = result.applied && !result.preview &&
-            (result.operation == .create || (result.diff.hasChanges && result.previousRevision != result.revision))
+        let changed = Self.changed(result)
         do {
             let outcome: ReviewOutcome
             if changed {
-                // The file is already committed, even if the service retires or access changes now.
-                try? AgentEditStore(stateURL: accessStore.stateURL).append(result, in: library, metadata: metadata)
                 try checkLifetime()
                 beforeAutomaticReview?()
                 if try !refreshedWriteGrant(library).automaticReview {
@@ -96,6 +99,11 @@ package struct AgentDocumentSubmissions: Sendable {
         } catch let error as MCPAccessError where changed {
             throw SavedWriteAccessError(cause: error)
         }
+    }
+
+    private static func changed(_ result: DocumentWriteResult) -> Bool {
+        result.applied && !result.preview &&
+            (result.operation == .create || (result.diff.hasChanges && result.previousRevision != result.revision))
     }
 
     private func refreshedWriteLibrary(_ library: LibraryRecord) throws -> LibraryRecord {
