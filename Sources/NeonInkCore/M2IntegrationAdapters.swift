@@ -1190,9 +1190,10 @@ public actor SearchIndexCoordinator {
                 onLibrarySyncCompleted?(libraryID)
             }
         } catch {
-            // Cancellation belongs to the original caller, not to an edit enqueued by a
-            // different caller. Restore its scope unless an even newer request supplies it.
-            if Task.isCancelled, let claimed, !removedLibraryIDs.contains(libraryID), pendingWorkByLibrary[libraryID] == nil {
+            // Preserve another caller's edit when its worker is cancelled.
+            // A queued folder-only scan cannot recover rolled-back document work.
+            if Task.isCancelled, let claimed, !removedLibraryIDs.contains(libraryID),
+               pendingWorkByLibrary[libraryID]?.advancesGenerationOnly != false {
                 pendingWorkByLibrary[libraryID] = claimed
             }
             if let dbError = error as? SearchDatabaseError, dbError.isCorruption, !requiresRebuildAfterRecovery {

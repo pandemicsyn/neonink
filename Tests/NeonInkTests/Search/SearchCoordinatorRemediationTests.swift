@@ -181,6 +181,63 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         }
     }
 
+    func testFolderOnlyScanCannotDisplaceAClaimedEditWhenTheWorkerIsCancelled() async throws {
+        let workspace = try makeAutoCleaningTempDirectory()
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        for n in 0..<30 { try writeUTF8("Before", to: "\(n).md", in: root, atomic: false) }
+        let scanner = LibrarySnapshotScanner()
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
+        let before = try await scanner.scanSnapshot(for: library).get()
+        _ = try await index.syncLibrary(library, snapshot: before)
+
+        let firstRead = expectation(description: "Original worker is reading")
+        let queuedRead = expectation(description: "Same worker claimed the queued edit")
+        let completed = expectation(description: "Original edit and recovered edit committed")
+        completed.expectedFulfillmentCount = 2
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal(); release.signal() }
+        let waiting = Mutex<Set<String>>(["0.md", "1.md"])
+        await index.observeSyncForTesting { event in
+            guard case .read(let path) = event, waiting.withLock({ $0.remove(path) != nil }) else { return }
+            (path == "0.md" ? firstRead : queuedRead).fulfill()
+            XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+        }
+        await coordinator.setHooks(onLibrarySyncCompleted: { _ in completed.fulfill() })
+
+        try writeUTF8("First", to: "0.md", in: root)
+        let first = try await scanner.scanSnapshot(for: library).get()
+        let worker = Task {
+            try await coordinator.enqueueSync(for: library, reconciliation: LibraryReconciler.reconcile(previous: before, current: first),
+                                              forceFullSync: false, snapshot: first)
+        }
+        await fulfillment(of: [firstRead], timeout: 10)
+        try writeUTF8("Queued", to: "1.md", in: root)
+        let next = try await scanner.scanSnapshot(for: library).get()
+        try await coordinator.enqueueSync(for: library, reconciliation: LibraryReconciler.reconcile(previous: first, current: next),
+                                          forceFullSync: false, snapshot: next)
+        release.signal()
+        await fulfillment(of: [queuedRead], timeout: 10)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("New"), withIntermediateDirectories: false)
+        let folder = try await scanner.scanSnapshot(for: library).get()
+        let empty = LibraryReconciler.reconcile(previous: next, current: folder)
+        XCTAssertTrue(empty.isEmpty)
+        try await coordinator.enqueueSync(for: library, reconciliation: empty, forceFullSync: false, snapshot: folder)
+        worker.cancel()
+        release.signal()
+        do {
+            try await worker.value
+            XCTFail("The queued transaction should have rolled back")
+        } catch LibraryScanError.cancelled {}
+        await fulfillment(of: [completed], timeout: 10)
+        let revisions = try await index.indexedRevisions(for: library.id)
+        XCTAssertEqual(revisions["0.md"], sha256("First"))
+        XCTAssertEqual(revisions["1.md"], sha256("Queued"))
+        let pending = await coordinator.hasPendingWork()
+        XCTAssertFalse(pending)
+    }
+
     func testQueuedScannerPatchesRequireAContinuousChainIncludingSilentEchoes() async throws {
         for skipMiddle in [false, true] {
             let workspace = try makeAutoCleaningTempDirectory()
