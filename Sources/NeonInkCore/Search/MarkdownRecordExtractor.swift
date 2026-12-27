@@ -35,10 +35,9 @@ enum MarkdownRecordExtractor {
         guard case .parsed(let document, _) = MarkdownSource.parser().parseOutcome(body) else { return false }
         lazy var lines = sourceLines(body)
         func checked(_ node: MarkdownNode) -> Bool {
-            if let item = node as? ListItemNode {
-                if item.checkbox == .checked { return true }
-                if item.checkbox == .none, opens(item, with: ["[x]", "[X]"]), ["x", "X"].contains(taskMark(item, in: lines)) { return true }
-            }
+            if let item = node as? ListItemNode,
+               item.checkbox == .checked || (item.checkbox == .none && opens(item, with: ["[x]", "[X]"])),
+               ["x", "X"].contains(taskMark(item, in: lines)) { return true }
             return node.children.contains(where: checked)
         }
         return checked(document)

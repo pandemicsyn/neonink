@@ -36,8 +36,10 @@ public struct FullTextSearchView: View {
     /// Where typing resumes when a sheet closes without leaving Search.
     private struct QueryReturn {
         var query: String
-        var caret: String.Index
+        /// A UTF-8 offset, because an index belongs to one string.
+        var caret: Int
         let document: DocumentID?
+        let focusRequest: Int?
     }
 
     /// SwiftUI sends a sheet's keys to the view that presents it too. Leave
@@ -164,11 +166,12 @@ public struct FullTextSearchView: View {
         let (updated, caret) = draft.input.replacing(in: query, with: value)
         query = updated
         queryReturn?.query = updated
-        queryReturn?.caret = caret
+        queryReturn?.caret = updated.utf8.distance(from: updated.startIndex, to: caret)
     }
 
     private func rememberQuery(at caret: String.Index) {
-        queryReturn = QueryReturn(query: query, caret: caret, document: store?.currentDocumentID)
+        queryReturn = QueryReturn(query: query, caret: query.utf8.distance(from: query.startIndex, to: caret),
+                                  document: store?.currentDocumentID, focusRequest: store?.queryFocusRequest)
     }
 
     /// Give the field back its caret once the sheet has gone. Saving a
@@ -180,12 +183,13 @@ public struct FullTextSearchView: View {
             guard store.middlePane == .search, store.currentDocumentID == saved.document, !store.hasPendingReaderOpen else { return }
         }
         let responder = (store?.itemReaderWindow ?? NSApp.keyWindow)?.firstResponder
-        if let text = responder as? NSText, !(text.isFieldEditor && text.string.utf8.elementsEqual(query.utf8)) { return }
+        if responder is NSText, !isQueryFocused { return }
         isQueryFocused = true
         // Focusing a field selects all of it, so the next key would replace the search.
         DispatchQueue.main.async {
-            guard query.utf8.elementsEqual(saved.query.utf8), isQueryFocused else { return }
-            querySelection = TextSelection(insertionPoint: min(saved.caret, query.endIndex))
+            // A search sent here meanwhile stays selected, ready to replace.
+            guard store?.queryFocusRequest == saved.focusRequest, query.utf8.elementsEqual(saved.query.utf8), isQueryFocused else { return }
+            querySelection = TextSelection(insertionPoint: query.utf8.index(query.startIndex, offsetBy: saved.caret))
         }
     }
 
@@ -520,7 +524,7 @@ public struct FullTextSearchView: View {
                     collectionDraft
                 } set: {
                     // SwiftUI moves the selection to the start once the field loses focus.
-                    rememberQuery(at: liveCaret ?? query.endIndex)
+                    if $0 != nil { rememberQuery(at: liveCaret ?? query.endIndex) }
                     collectionDraft = $0
                 })
             }
