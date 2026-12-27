@@ -589,7 +589,12 @@ struct NeonInkCommands: Commands {
                 .keyboardShortcut("d", modifiers: .command)
                 .disabled(favoriteTarget == nil)
                 Divider()
-                if let itemTarget, store.noteDrafts.active == nil {
+                // Read the store directly. A scene value can stay empty after a
+                // sheet or alert closes, although the row still has focus.
+                if let id = store.focusedCollection {
+                    CollectionCommands(store: store, id: id)
+                    Divider()
+                } else if let itemTarget, store.noteDrafts.active == nil {
                     LibraryItemActions(store: store, target: itemTarget, requiresFocus: true)
                     Divider()
                 }

@@ -36,6 +36,7 @@ extension AppStore {
         switch documentScope {
         case .allLibraries: "your libraries"
         case .favorites: "Favorites"
+        case .collection: activeCollection?.name ?? "Collections"
         case .library(let id): "“\(libraryLabel(for: id))”"
         case .folder(_, let path): "“\(path)”"
         }
@@ -53,7 +54,7 @@ extension AppStore {
 
         switch middlePane {
         case .documents:
-            if selectedSidebar == .favorites && visibleDocuments.isEmpty { return .listGuidance(.clearing) }
+            if (selectedSidebar == .favorites || activeCollection != nil) && visibleDocuments.isEmpty { return .listGuidance(.clearing) }
             let selected = selectedSidebar.libraryID
             let candidates = libraries.filter { selected == nil || $0.id == selected }
             if let id = selected, offlineLibraryIDs.contains(id) { return .reconnect(id) }
