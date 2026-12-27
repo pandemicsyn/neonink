@@ -227,6 +227,7 @@ public final class AppStore {
 
     public var mcpAccessLevelsByLibrary: [UUID: MCPAccessLevel] = [:]
     var automaticReviewLibraryIDs: Set<UUID> = []
+    var mcpSharingIDsByLibrary: [UUID: UUID] = [:]
     public var mcpGrantStatusesByLibrary: [UUID: MCPGrantStatus] = [:]
     public var mcpAccessStoreError: MCPAccessError?
     public var mcpAccessStoreErrorMessage: String?

@@ -160,8 +160,10 @@ public struct MCPAccessStore: Sendable {
     /// sharing IDs existed. A revoke and re-share always creates a fresh ID.
     package func sharingID(for id: UUID) throws -> UUID? {
         guard let grant = try loadGrants()[id] else { return nil }
-        return grant.sharingID ?? grant.libraryID
+        return Self.sharingID(of: grant)
     }
+
+    private static func sharingID(of grant: PersistedMCPAccessGrant) -> UUID { grant.sharingID ?? grant.libraryID }
 
     // MARK: - App Grant Management APIs
 
@@ -309,7 +311,9 @@ public struct MCPAccessStore: Sendable {
         let automatic = Set(result.keys.filter {
             result[$0]?.effectiveLevel == .readWrite && grants[$0]?.automaticReview == true
         })
-        return MCPAccessDiagnostics(statusByLibraryID: result, error: nil, automaticReviewLibraryIDs: automatic)
+        var diagnostics = MCPAccessDiagnostics(statusByLibraryID: result, error: nil, automaticReviewLibraryIDs: automatic)
+        diagnostics.sharingIDs = grants.mapValues(Self.sharingID)
+        return diagnostics
     }
 
     // MARK: - Strict State & Grant Loading

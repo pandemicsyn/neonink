@@ -134,6 +134,32 @@ enum AgentServicePresentation {
         let tone: LibraryBadgeTone
     }
 
+    /// Describes the reader's existing Exa choice before another agent connects.
+    static func spendingNotice(
+        libraryNames: [String], disconnected: Int, settingsUnreadable: Bool, limitReached: Bool, serving: Bool
+    ) -> String {
+        if settingsUnreadable {
+            return "Neon Ink can’t read your research settings, so agents can’t use Exa. Check Settings → Research."
+        }
+        guard let first = libraryNames.first else {
+            guard disconnected == 0 else {
+                return "Exa spending is on for \(disconnected) disconnected \(disconnected == 1 ? "library" : "libraries"). After you reconnect, any connected agent can spend your credits and send note text to Exa without asking, even with Read Only access. Change this in Settings → Research."
+            }
+            return "Agents can’t spend Exa credits. You can allow this for each shared library in Settings → Research."
+        }
+        let place = libraryNames.count == 1 ? first : "\(libraryNames.count) shared libraries"
+        var text = "Exa spending is on for \(place). Any connected agent can spend your credits and send note text to Exa without asking, even with Read Only access. Change this in Settings → Research."
+        if disconnected > 0 {
+            text += " It’s also on for \(disconnected) disconnected \(disconnected == 1 ? "library" : "libraries")."
+        }
+        if limitReached {
+            text += " Searches are paused because they would exceed this month’s limit."
+        } else if !serving {
+            text += " Agents can’t search until the server is running."
+        }
+        return text
+    }
+
     static func statusTone(
         enabled: Bool,
         isRunning: Bool,

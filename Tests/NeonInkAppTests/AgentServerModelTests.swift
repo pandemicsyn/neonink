@@ -116,6 +116,77 @@ final class AgentServerModelTests: XCTestCase {
         func replace(with key: String?) { self.key = key }
     }
 
+    func testSpendingNoticeFollowsTheSeparateChoiceThroughPauseReplacementAndErrors() async throws {
+        let (store, defaults, tokens) = try fixture()
+        store.researchService = ExaResearchService(
+            stateURL: store.persistence.fileURL, keys: ResearchKeys(),
+            registeredRoot: { store.library(for: $0)?.rootIdentity },
+            sharingID: { try? store.mcpAccessStore.sharingID(for: $0) },
+            root: { id, _ in store.library(for: id)?.rootIdentity }
+        )
+        let research = store.researchService
+        store.agentServer = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, _, observer in
+            Endpoint(token: token, observer: observer, fail: false)
+        }
+        let server = store.agentServer
+        let folder = store.persistence.fileURL.deletingLastPathComponent().appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let id = try XCTUnwrap(store.addLibrary(url: folder)).id
+        try await research.replaceKey(with: "example-key")
+        await server.setEnabled(true)
+
+        // A saved key and a shared library don't let agents spend.
+        XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: id))
+        XCTAssertTrue(research.enabled(for: id))
+        XCTAssertTrue(!store.allowsAgentSpending(in: id))
+        XCTAssertTrue(store.agentSpendingNotice.hasPrefix("Agents can’t spend Exa credits"))
+
+        try research.setAgents(true, for: id)
+        XCTAssertTrue(store.allowsAgentSpending(in: id))
+        let on = store.agentSpendingNotice
+        XCTAssertTrue(on.hasPrefix("Exa spending is on for Notes."))
+        XCTAssertTrue(on.hasSuffix("Change this in Settings → Research."))
+
+        await server.rotateToken()
+        XCTAssertEqual(store.agentSpendingNotice, on)
+        await server.setPaused(true)
+        XCTAssertEqual(store.agentSpendingNotice, on + " Agents can’t search until the server is running.")
+        await server.setPaused(false)
+        XCTAssertEqual(store.agentSpendingNotice, on)
+
+        try research.setLimit(cents: 0)
+        XCTAssertTrue(store.agentSpendingNotice.hasSuffix("exceed this month’s limit."))
+        try research.setLimit(cents: 500)
+
+        XCTAssertTrue(store.setMCPAccessLevel(.off, for: id))
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: id))
+        XCTAssertTrue(!store.allowsAgentSpending(in: id))
+
+        // A disconnected folder keeps the choice for later. Unreadable permissions block everything.
+        try research.setAgents(true, for: id)
+        store.offlineLibraryIDs.insert(id)
+        XCTAssertTrue(store.agentReachableLibraries.isEmpty)
+        XCTAssertTrue(store.agentSpendingNotice.hasPrefix("Exa spending is on for 1 disconnected library."))
+        store.offlineLibraryIDs.remove(id)
+        XCTAssertEqual(store.agentSpendingNotice, on)
+        let access = store.mcpAccessStore.accessFileURL
+        let grants = try Data(contentsOf: access)
+        try Data("broken".utf8).write(to: access)
+        store.refreshMCPAccessState()
+        XCTAssertNotNil(store.mcpAccessStoreErrorMessage)
+        XCTAssertFalse(store.allowsAgentSpending(in: id))
+        XCTAssertTrue(store.agentSpendingNotice.hasPrefix("Agents can’t spend Exa credits"))
+        try grants.write(to: access)
+        store.refreshMCPAccessState()
+        XCTAssertEqual(store.agentSpendingNotice, on)
+
+        // Another process changed the saved settings, so research stops.
+        try Data("broken".utf8).write(to: store.persistence.fileURL.deletingLastPathComponent().appendingPathComponent("research.json"))
+        XCTAssertThrowsError(try research.setLimit(cents: 100))
+        XCTAssertTrue(!store.allowsAgentSpending(in: id))
+        XCTAssertTrue(store.agentSpendingNotice.contains("can’t read your research settings"))
+    }
+
     func testManualSetupOnlyConfirmsFreshSuccessAndPreservesSharingAndResearch() async throws {
         let (store, defaults, tokens) = try fixture()
         store.researchService = ExaResearchService(

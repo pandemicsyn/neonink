@@ -202,6 +202,7 @@ public extension AppStore {
         let registered = mcpAccessStore.stateURL == persistence.fileURL ? persistence.unchangedLibraries : nil
         let diagnostics = mcpAccessStore.diagnostics(for: libraries, registered: registered)
         automaticReviewLibraryIDs = diagnostics.automaticReviewLibraryIDs
+        mcpSharingIDsByLibrary = diagnostics.sharingIDs
         mcpGrantStatusesByLibrary = diagnostics.statusByLibraryID
         mcpAccessLevelsByLibrary = diagnostics.statusByLibraryID.mapValues(\.effectiveLevel)
         mcpAccessStoreError = diagnostics.error

@@ -71,6 +71,35 @@ final class AgentUILogicTests: XCTestCase {
 
     // MARK: - Service Status & Menu Bar Presentation
 
+    func testSpendingNoticeStatesTheExistingChoiceAndWhatPausesIt() {
+        func notice(_ names: [String], disconnected: Int = 0, unreadable: Bool = false, limit: Bool = false, serving: Bool = true) -> String {
+            AgentServicePresentation.spendingNotice(
+                libraryNames: names, disconnected: disconnected, settingsUnreadable: unreadable, limitReached: limit, serving: serving
+            )
+        }
+        XCTAssertTrue(notice([]).hasPrefix("Agents can’t spend Exa credits"))
+        XCTAssertEqual(notice([], serving: false), notice([]))
+        let one = notice(["Notes"])
+        XCTAssertTrue(one.hasPrefix("Exa spending is on for Notes."))
+        XCTAssertTrue(one.contains("even with Read Only access"))
+        XCTAssertTrue(notice(["Notes", "Notes"]).hasPrefix("Exa spending is on for 2 shared libraries."))
+        XCTAssertEqual(notice(["Notes"], serving: false), one + " Agents can’t search until the server is running.")
+        XCTAssertEqual(
+            notice(["Notes"], limit: true, serving: false),
+            one + " Searches are paused because they would exceed this month’s limit."
+        )
+        XCTAssertTrue(notice([], disconnected: 1).hasPrefix("Exa spending is on for 1 disconnected library. After you reconnect"))
+        XCTAssertEqual(notice(["Notes"], disconnected: 2), one + " It’s also on for 2 disconnected libraries.")
+        // Unreadable settings block every search, whatever was saved.
+        XCTAssertTrue(notice(["Notes"], unreadable: true).contains("agents can’t use Exa"))
+
+        let reach = LibrarySharingViewLogic.reach(spending: false)
+        XCTAssertTrue(reach.contains("Claude Desktop"))
+        XCTAssertTrue(reach.contains("Replacing the token doesn’t change library access"))
+        XCTAssertFalse(reach.contains("Exa"))
+        XCTAssertTrue(LibrarySharingViewLogic.reach(spending: true).hasPrefix(reach + " Agents can also spend your Exa credits"))
+    }
+
     func testStatusToneAndMenuBarSymbolReflectServerState() {
         XCTAssertEqual(
             AgentServicePresentation.statusTone(

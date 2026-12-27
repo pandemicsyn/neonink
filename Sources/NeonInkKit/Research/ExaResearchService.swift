@@ -113,8 +113,14 @@ public final class ExaResearchService: WorkspaceResearch {
 
     public func enabled(for id: UUID) -> Bool { readerGrant(for: id) != nil }
     public func agentsEnabled(for id: UUID) -> Bool {
+        guard state.grants[id]?.sharingID != nil else { return false }
+        return agentsEnabled(for: id, sharingID: sharingID(id))
+    }
+
+    /// Compares with a sharing ID the caller already loaded, for display. Requests check the saved one.
+    package func agentsEnabled(for id: UUID, sharingID: UUID?) -> Bool {
         guard let saved = state.grants[id]?.sharingID else { return false }
-        return saved == sharingID(id)
+        return saved == sharingID
     }
 
     private func acquireLock(suffix: String) throws -> Int32 {
