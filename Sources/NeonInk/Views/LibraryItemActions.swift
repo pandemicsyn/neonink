@@ -14,7 +14,6 @@ struct LibraryTarget: Equatable {
 extension FocusedValues {
     @Entry var favoriteTarget: DocumentID?
     @Entry var libraryTarget: LibraryTarget?
-    @Entry var collectionTarget: UUID?
 }
 
 @MainActor
@@ -182,6 +181,16 @@ struct ItemReaderWindow: NSViewRepresentable {
         weak var store: AppStore?
         private var monitor: Any?
 
+        /// Command Delete in a text field must edit text, even in a sheet or
+        /// another window. Deliver it before the menu can match it.
+        func sendDeleteToText(_ event: NSEvent) -> Bool {
+            guard event.type == .keyDown, event.keyCode == 51, // Delete
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+                  let window = event.window, window.firstResponder is NSText else { return false }
+            window.sendEvent(event)
+            return true
+        }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if let monitor { NSEvent.removeMonitor(monitor) }
@@ -197,6 +206,7 @@ struct ItemReaderWindow: NSViewRepresentable {
                     self?.store?.invalidateItemFocus()
                     return event
                 }
+                if let self, self.sendDeleteToText(event) { return nil }
                 guard let self, let window = self.window, event.window === window, window.isKeyWindow,
                       window.attachedSheet == nil, !(window.firstResponder is NSText),
                       let store = self.store, let target = store.focusedLibraryItem,

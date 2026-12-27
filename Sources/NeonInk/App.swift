@@ -421,7 +421,6 @@ struct NeonInkCommands: Commands {
     @FocusedValue(\.nameFilterActive) private var nameFilterActive
     @FocusedValue(\.favoriteTarget) private var favoriteTarget
     @FocusedValue(\.libraryTarget) private var itemTarget
-    @FocusedValue(\.collectionTarget) private var collectionTarget
     @FocusedValue(\.changeNavigation) private var changes
     let store: AppStore
     let coordinator: AppSceneCoordinator
@@ -590,8 +589,10 @@ struct NeonInkCommands: Commands {
                 .keyboardShortcut("d", modifiers: .command)
                 .disabled(favoriteTarget == nil)
                 Divider()
-                if let collectionTarget {
-                    CollectionCommands(store: store, id: collectionTarget)
+                // Read the store directly. A scene value can stay empty after a
+                // sheet or alert closes, although the row still has focus.
+                if let id = store.focusedCollection {
+                    CollectionCommands(store: store, id: id)
                     Divider()
                 } else if let itemTarget, store.noteDrafts.active == nil {
                     LibraryItemActions(store: store, target: itemTarget, requiresFocus: true)
@@ -1124,7 +1125,6 @@ struct MainContentView: View {
         .background(ItemReaderWindow(store: store).frame(width: 0, height: 0))
         .focusedSceneValue(\.favoriteTarget, store.activeFavoriteTarget)
         .focusedSceneValue(\.libraryTarget, store.focusedLibraryItem)
-        .focusedSceneValue(\.collectionTarget, store.focusedCollection)
         .environment(store)
         .environment(coordinator)
         .background(colors.windowBackground.swiftUIColor)
