@@ -521,8 +521,10 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
                 await flushDocumentWork(store)
             case .openFindRefreshes:
                 // Find repeats its search after a render. The reader didn't ask to move.
+                store.find.clearMatches()
                 store.reRenderPreservingAnchor()
                 await store.renderTask?.value
+                XCTAssertFalse(store.find.matches.isEmpty)
             case .find:
                 store.openFind()
                 store.find.updateQuery("Four line 40.")
