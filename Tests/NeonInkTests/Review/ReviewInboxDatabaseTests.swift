@@ -55,6 +55,82 @@ final class ReviewInboxDatabaseTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.snapshotsDirectoryURL.path))
     }
 
+    func testMissingDatabaseWithRetainedFolderOrSidecarCannotStartAnEmptyInbox() async throws {
+        let root = try makeTempDirectory(prefix: "ReviewMissing")
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let library = UUID()
+        let snapshot = ReviewLibrarySnapshot(libraryID: library, documents: [document(library, "Plan.md")])
+        for name in ["retained", "review.sqlite-journal", "review.sqlite-shm", "review.sqlite-wal"] {
+            let folder = root.appendingPathComponent(name, isDirectory: true)
+            let writer = try ReviewInboxStore(storageDirectoryURL: folder)
+            let leftover = folder.appendingPathComponent(name)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+            let contents = Data("keep this evidence".utf8)
+            if name == "retained" {
+                try fm.createDirectory(at: leftover, withIntermediateDirectories: false)
+            } else {
+                try contents.write(to: leftover)
+            }
+            func checkCorruption(_ error: Error) {
+                guard case ReviewStoreError.corruptedStateFile(let path, _) = error else {
+                    return XCTFail("Expected corruption for \(name), got \(error)")
+                }
+                XCTAssertEqual(path, writer.stateFileURL.path)
+            }
+            XCTAssertThrowsError(try ReviewInboxStore(storageDirectoryURL: folder), "Restart with \(name)", checkCorruption)
+            do {
+                try await writer.reconcile(snapshot)
+                XCTFail("An existing writer must recheck \(name) before its first write.")
+            } catch { checkCorruption(error) }
+            XCTAssertThrowsError(try ReviewDatabase.open(at: writer.stateFileURL, create: true), "Create with \(name)", checkCorruption)
+            XCTAssertEqual(try fm.contentsOfDirectory(atPath: folder.path), [name])
+            if name == "retained" {
+                XCTAssertTrue(try files(writer).isEmpty)
+            } else {
+                XCTAssertEqual(try Data(contentsOf: leftover), contents)
+            }
+
+            // A dangling link is still an entry in the pinned folder.
+            try fm.removeItem(at: leftover)
+            try fm.createSymbolicLink(atPath: leftover.path, withDestinationPath: "missing")
+            XCTAssertThrowsError(try ReviewDatabase.open(at: writer.stateFileURL, create: true), "Linked \(name)", checkCorruption)
+            XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: leftover.path), "missing")
+            XCTAssertEqual(try fm.contentsOfDirectory(atPath: folder.path), [name])
+        }
+    }
+
+    func testMissingDatabaseCannotSweepSavedVersionsOrAcceptWritesOnAnOpenConnection() async throws {
+        let root = try makeTempDirectory(prefix: "ReviewMissingLive")
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Review")
+        let writer = try ReviewInboxStore(storageDirectoryURL: folder)
+        let library = UUID()
+        let plan = document(library, "Plan.md")
+        try await writer.reconcile(.init(libraryID: library, documents: [plan]))
+        _ = try await writer.markRead(documentID: plan.id, expectedRevision: "one", sourceText: "keep")
+        let name = try XCTUnwrap(files(writer).first)
+        let backup = root.appendingPathComponent("parked.sqlite")
+        try fm.moveItem(at: writer.stateFileURL, to: backup)
+        let prior = try Data(contentsOf: backup)
+        do {
+            _ = try await writer.markRead(documentID: plan.id, expectedRevision: "one", sourceText: "replacement")
+            XCTFail("An open connection cannot replace a retained version when the database disappears.")
+        } catch ReviewStoreError.corruptedStateFile {}
+        XCTAssertThrowsError(try ReviewInboxStore(storageDirectoryURL: folder)) {
+            guard case ReviewStoreError.corruptedStateFile = $0 else { return XCTFail("Unexpected error \($0)") }
+        }
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: folder.path), ["retained"])
+        XCTAssertEqual(try files(writer), [name])
+        XCTAssertEqual(try Data(contentsOf: writer.snapshotsDirectoryURL.appendingPathComponent(name)), Data("keep".utf8))
+        XCTAssertEqual(try Data(contentsOf: backup), prior)
+        try fm.moveItem(at: backup, to: writer.stateFileURL)
+        let recovered = try ReviewInboxStore(storageDirectoryURL: folder)
+        let retained = await recovered.retainedLastReadSource(for: plan.id)
+        XCTAssertEqual(retained?.text, "keep")
+    }
+
     func testReceiptsAndIndexedEvictionTouchOnlyTheTargetAndActualVictims() async throws {
         let root = try makeTempDirectory(prefix: "ReviewWork")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -295,6 +371,145 @@ extension ReviewInboxDatabaseTests {
         let reopened = try ReviewInboxStore(storageDirectoryURL: root)
         let finished = await reopened.pendingRename(for: library)
         XCTAssertNil(finished)
+    }
+
+    func testFirstMoveStagesTheWholeMonitorDeltaAndReplaysItBeforeLaterEdits() async throws {
+        let root = try makeTempDirectory(prefix: "ReviewFirstMove")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try ReviewInboxStore(storageDirectoryURL: root)
+        let library = UUID()
+        func id(_ path: String) -> DocumentID { .init(libraryID: library, relativePath: path) }
+        let replacement = document(library, "Draft.md", "new file")
+        let moved = document(library, "Plan.md", "revised plan")
+        let edited = document(library, "Other.md", "edited")
+        let unaffected = document(library, "Notes.md")
+        let deleted = id("Deleted.md")
+        let hidden = id("Private/Notes.md"), excluded = id("Excluded.md")
+        let baseline = LibraryBaseline(libraryID: library, metadata: [
+            .init(documentID: replacement.id, revision: "draft"),
+            .init(documentID: moved.id, revision: "overwritten"),
+            .init(documentID: edited.id, revision: "original"),
+            .init(documentID: deleted, revision: "before deletion"),
+            .init(documentID: hidden, revision: "private"),
+            .init(documentID: excluded, revision: "excluded")
+        ])
+        let changes = LibraryReconciliation(
+            libraryID: library, added: [replacement.id], modified: [edited.id, moved.id],
+            removed: [deleted, hidden, excluded], renamed: [replacement.id: moved.id]
+        )
+        let snapshot = ReviewLibrarySnapshot(
+            libraryID: library, documents: [moved, edited, replacement, unaffected], renames: changes.renamed,
+            excludedDocumentIDs: [excluded], activeExclusions: ["Private"], capturedAt: start
+        )
+        var first = try await store.reconcile(snapshot, stageRenames: true, initialChanges: changes, previous: baseline)
+        let operation = try XCTUnwrap(first.renameOperationID)
+        XCTAssertTrue(first.wasInitialBaseline)
+        XCTAssertEqual(first.baselinedDocuments.count, 4)
+        XCTAssertEqual(first.renamedDocuments, [
+            .init(from: replacement.id, to: moved.id, matchedByFilesystemIdentity: false, contentChanged: true)
+        ])
+        XCTAssertEqual(first.addedDocuments, [replacement.id])
+        XCTAssertEqual(first.changedDocuments, [edited.id, moved.id])
+        XCTAssertEqual(first.deletedDocuments, [deleted])
+        XCTAssertEqual(first.stagedAuthorities, [
+            "Plan.md": .init(revision: "revised plan", revisionGeneration: 1),
+            "Other.md": .init(revision: "edited", revisionGeneration: 1),
+            "Draft.md": .init(revision: "new file", revisionGeneration: 0),
+            "Deleted.md": .init(revision: "before deletion", revisionGeneration: 0)
+        ])
+        XCTAssertEqual(first.stagedPreviousRevisions, ["Plan.md": "draft", "Other.md": "original"])
+        let history = await store.history(forLibraryID: library)
+        XCTAssertEqual(history.map(\.kind), [.libraryBaselined(documentCount: 4)])
+        let counts = await store.counts()
+        XCTAssertEqual(counts.pending, 0)
+        let initial = try ReviewInboxStore(storageDirectoryURL: root)
+        let record = await initial.documentState(for: moved.id)
+        XCTAssertEqual(record?.origin, .baseline)
+        XCTAssertEqual(record?.previousRevision, "draft")
+        XCTAssertEqual(record?.revisionGeneration, 1)
+        let absent = await initial.documentState(for: deleted)
+        XCTAssertNil(absent)
+
+        // A later revert and path reuse must not overwrite the blocked handoff.
+        let reverted = document(library, moved.id.relativePath, "draft")
+        let reused = document(library, deleted.relativePath, "replacement")
+        let next = try await initial.reconcile(.init(
+            libraryID: library, documents: [reverted, edited, replacement, unaffected, reused], capturedAt: start.addingTimeInterval(1)
+        ), stageRenames: true)
+        XCTAssertEqual(next.changedDocuments, [moved.id])
+        XCTAssertEqual(next.addedDocuments, [deleted])
+        XCTAssertEqual(next.stagedAuthorities?["Plan.md"]?.revisionGeneration, 2)
+        XCTAssertEqual(next.stagedPreviousRevisions?["Plan.md"], "revised plan")
+        let resumed = try ReviewInboxStore(storageDirectoryURL: root)
+        first.baselinedDocuments = []
+        let pending = await resumed.pendingRename(for: library)
+        XCTAssertEqual(pending, first)
+        try await resumed.finishRename(operation, for: library)
+        let tail = await resumed.pendingRename(for: library)
+        XCTAssertEqual(tail, next)
+    }
+
+    func testFirstScanWithoutMovesKeepsItsSilentBaselineDespiteAMonitorDelta() async throws {
+        let root = try makeTempDirectory(prefix: "ReviewFirstScan")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try ReviewInboxStore(storageDirectoryURL: root)
+        let library = UUID()
+        let edited = document(library, "Plan.md", "revised")
+        let added = document(library, "Other.md")
+        let deleted = document(library, "Deleted.md")
+        let baseline = LibraryBaseline(libraryID: library, metadata: [
+            .init(documentID: edited.id, revision: "draft"), .init(documentID: deleted.id, revision: "old")
+        ])
+        let changes = LibraryReconciliation(libraryID: library, added: [added.id], modified: [edited.id], removed: [deleted.id])
+        let summary = try await store.reconcile(.init(libraryID: library, documents: [edited, added]),
+                                                stageRenames: true, initialChanges: changes, previous: baseline)
+        XCTAssertTrue(summary.wasInitialBaseline)
+        XCTAssertEqual(summary.baselinedDocuments, [added.id, edited.id])
+        XCTAssertTrue(summary.changedDocuments.isEmpty && summary.addedDocuments.isEmpty && summary.deletedDocuments.isEmpty)
+        XCTAssertNil(summary.renameOperationID)
+        XCTAssertNil(summary.stagedAuthorities)
+        let reopened = try ReviewInboxStore(storageDirectoryURL: root)
+        let record = await reopened.documentState(for: edited.id)
+        XCTAssertEqual(record?.revisionGeneration, 0)
+        XCTAssertNil(record?.previousRevision)
+        let pending = await reopened.pendingRename(for: library)
+        XCTAssertNil(pending)
+    }
+
+    func testInitialMoveKeepsKnownCloudRevisionsAndSkipsExcludedPaths() async throws {
+        let root = try makeTempDirectory(prefix: "ReviewMonitorCloud")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try ReviewInboxStore(storageDirectoryURL: root)
+        let library = UUID()
+        func id(_ path: String) -> DocumentID { .init(libraryID: library, relativePath: path) }
+        var previous = LibrarySnapshot(libraryID: library, rootPath: root.path, documents: [:])
+        previous.pendingPaths["Old.md"] = .init(lastRevision: "before move")
+        previous.pendingPaths["Removed.md"] = .init(lastRevision: "before deletion")
+        previous.pendingPaths["Unknown.md"] = .init()
+        previous.pendingPaths["Downloaded.md"] = .init(lastRevision: "before download")
+        let downloaded = document(library, "Downloaded.md", "now local")
+        let moved = id("Moved.md"), excluded = id("Private/Moved.md")
+        let changes = LibraryReconciliation(
+            libraryID: library, modified: [downloaded.id], removed: [id("Removed.md"), id("Unknown.md")],
+            renamed: [id("Old.md"): moved, id("Private/Source.md"): id("Ignored.md"), id("Other.md"): excluded]
+        )
+        let snapshot = ReviewLibrarySnapshot(
+            libraryID: library, documents: [downloaded], renames: changes.renamed,
+            pendingDocumentIDs: [moved, id("Ignored.md"), excluded], downloadedDocumentIDs: [downloaded.id],
+            activeExclusions: ["Private"]
+        )
+        try await store.reconcile(snapshot, stageRenames: true, initialChanges: changes, previous: previous.baseline)
+        let reopened = try ReviewInboxStore(storageDirectoryURL: root)
+        let pending = await reopened.pendingRename(for: library)
+        XCTAssertEqual(pending?.renamedDocuments.map(\.to), [moved])
+        XCTAssertEqual(pending?.renamedDocuments.first?.contentChanged, false)
+        XCTAssertEqual(pending?.deletedDocuments, changes.removed)
+        XCTAssertEqual(pending?.stagedPreviousRevisions, ["Downloaded.md": "before download"])
+        XCTAssertEqual(pending?.stagedAuthorities, [
+            "Downloaded.md": .init(revision: "now local", revisionGeneration: 1),
+            "Moved.md": .init(revision: "before move", revisionGeneration: 0),
+            "Removed.md": .init(revision: "before deletion", revisionGeneration: 0)
+        ])
     }
 
     func testSwapAndQueuedAuthorityCommitAtomicallyThenSurviveInterruptedAcknowledgement() async throws {

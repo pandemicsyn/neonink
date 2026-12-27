@@ -20,20 +20,37 @@ final class ReviewDatabase {
         sorts = 0
     }
 
-    static func open(at url: URL, create: Bool) throws -> ReviewDatabase? {
-        let directory = url.deletingLastPathComponent()
-        let base: Int32
+    private static func openFolder(at directory: URL, create: Bool) throws -> Int32? {
         do {
-            guard let folder = try AppStateFileStorage.openBaseDirectory(at: directory, createIfMissing: create) else { return nil }
-            base = folder
+            return try AppStateFileStorage.openBaseDirectory(at: directory, createIfMissing: create)
         } catch {
             throw ReviewStoreError.fileAccess(error, operation: "open review folder", url: directory)
         }
+    }
+
+    /// Even an empty retained folder is evidence of a prior Inbox. Never let
+    /// SQLite recover a journal into a fresh database or sweep saved versions.
+    private static func checkMissingDatabase(at url: URL, in base: Int32) throws {
+        let name = url.lastPathComponent
+        let retained = ReviewSnapshotFiles(directory: url.deletingLastPathComponent()).snapshots.lastPathComponent
+        for sibling in [retained, name + "-journal", name + "-shm", name + "-wal"] {
+            var info = stat()
+            if Darwin.fstatat(base, sibling, &info, AT_SYMLINK_NOFOLLOW) == 0 {
+                throw ReviewStoreError.corruptedStateFile(path: url.path, underlyingDescription: "Missing Inbox database.")
+            }
+            guard errno == ENOENT else { throw io(url, "inspect Inbox files") }
+        }
+    }
+
+    static func open(at url: URL, create: Bool) throws -> ReviewDatabase? {
+        let directory = url.deletingLastPathComponent()
+        guard let base = try openFolder(at: directory, create: create) else { return nil }
         defer { Darwin.close(base) }
         let name = url.lastPathComponent
         var info = stat()
         if Darwin.fstatat(base, name, &info, AT_SYMLINK_NOFOLLOW) != 0 {
             guard errno == ENOENT else { throw io(url, "inspect database") }
+            try checkMissingDatabase(at: url, in: base)
             guard create else { return nil }
             try createEmptyDatabase(at: url, in: base)
             guard Darwin.fstatat(base, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw io(url, "inspect database") }
@@ -127,7 +144,12 @@ final class ReviewDatabase {
     func validateFile() throws {
         guard let identity else { return } // In-memory schema template.
         var info = stat()
-        guard Darwin.lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+        let found = Darwin.lstat(url.path, &info) == 0
+        if !found, errno == ENOENT, let base = try Self.openFolder(at: url.deletingLastPathComponent(), create: false) {
+            defer { Darwin.close(base) }
+            try Self.checkMissingDatabase(at: url, in: base)
+        }
+        guard found, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
               Self.identity(of: info) == identity else {
             throw ReviewStoreError.storageIOFailure(operation: "verify database", path: url.path,
                                                     underlyingDescription: "The Inbox database was moved or replaced. Reopen Neon Ink.")

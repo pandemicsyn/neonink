@@ -155,6 +155,48 @@ final class ReviewInboxChangesTests: XCTestCase {
         XCTAssertEqual(offline?.currentRevision, "one")
     }
 
+    func testPartialBatchRejectsSwapsMovesAndDuplicateIdentitiesBeforeCommitting() async throws {
+        let root = try makeTempDirectory(prefix: "InboxPatchIdentities")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try ReviewInboxStore(storageDirectoryURL: root)
+        let library = UUID()
+        func doc(_ path: String, _ number: UInt64) -> ReviewSnapshotDocument {
+            ReviewSnapshotDocument(id: .init(libraryID: library, relativePath: path), title: path,
+                                   contentRevision: "v\(number)", filesystemIdentity: .init(systemNumber: 1, fileNumber: number))
+        }
+        let a = doc("A.md", 1), b = doc("B.md", 2), other = doc("Other.md", 3)
+        try await store.reconcile(.init(libraryID: library, documents: [a, b, other]))
+        _ = try await store.markRead(documentID: a.id, expectedRevision: a.contentRevision, sourceText: "A")
+        let observer = try XCTUnwrap(ReviewDatabase.open(at: store.stateFileURL, create: false))
+        let version = try observer.dataVersion
+        let old = await store.documentState(for: a.id)
+        let swapped = [doc("A.md", 2), doc("B.md", 1)]
+        for batch in [
+            swapped,
+            [doc("A.md", 2), doc("B.md", 4)],
+            [doc("B.md", 4), doc("A.md", 2)],
+            [a, doc("B.md", 1)],
+            [doc("A.md", 4), doc("B.md", 4)]
+        ] {
+            try await mustUseFullScan(store, .init(libraryID: library, documents: batch))
+            let work = await store.persistenceWork
+            XCTAssertEqual(work.commits, 0)
+            XCTAssertEqual(work.documentsWritten, 0)
+        }
+        XCTAssertEqual(try observer.dataVersion, version)
+        let after = await store.documentState(for: a.id)
+        XCTAssertEqual(after, old)
+
+        let full = try await store.reconcile(.init(libraryID: library, documents: swapped + [other]), stageRenames: true)
+        XCTAssertEqual(full.renamedDocuments.map(\.from), [b.id, a.id])
+        XCTAssertNotNil(full.renameOperationID)
+        let reopened = try ReviewInboxStore(storageDirectoryURL: root)
+        let pending = await reopened.pendingRename(for: library)
+        XCTAssertEqual(pending, full)
+        let moved = await reopened.retainedLastReadSource(for: b.id)
+        XCTAssertEqual(moved?.text, "A")
+    }
+
     func testConcurrentStoreMustRecheckDurableRevisionBeforeWritingAReceipt() async throws {
         let root = try makeTempDirectory(prefix: "InboxConcurrent")
         defer { try? FileManager.default.removeItem(at: root) }

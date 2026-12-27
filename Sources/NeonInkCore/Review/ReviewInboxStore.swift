@@ -70,16 +70,26 @@ public actor ReviewInboxStore {
               snapshot.excludedDocumentIDs.isEmpty, snapshot.activeExclusions?.isEmpty != false else {
             throw ReviewStoreError.requiresFullReconciliation
         }
-        return try updateExisting(snapshot, in: library)
+        return try updateExisting(snapshot, in: library, partial: true)
     }
 
-    private func updateExisting(_ snapshot: ReviewLibrarySnapshot, in library: ReviewLibrary) throws -> ReviewReconcileSummary {
+    private func updateExisting(_ snapshot: ReviewLibrarySnapshot, in library: ReviewLibrary, partial: Bool) throws -> ReviewReconcileSummary {
         var updates = ReviewChanges()
         var changed: [DocumentID] = []
+        var identities: Set<FilesystemIdentity> = []
         for incoming in snapshot.documents {
             storage.work.documentsVisited += 1
             guard let original = library.documents[incoming.id.relativePath], original.presence == .present,
                   incoming.format == original.format else { throw ReviewStoreError.requiresFullReconciliation }
+            // On either side of a patch, each identity must belong to only one
+            // path. A move or a hard link needs full reconciliation and receipts.
+            if partial {
+                if let old = original.filesystemIdentity, old != incoming.filesystemIdentity,
+                   !identities.insert(old).inserted { throw ReviewStoreError.requiresFullReconciliation }
+                if let new = incoming.filesystemIdentity, !identities.insert(new).inserted {
+                    throw ReviewStoreError.requiresFullReconciliation
+                }
+            }
             guard !original.matchesObservation(incoming) else { continue }
             var record = original
             if record.observe(incoming, at: snapshot.capturedAt) {
@@ -128,6 +138,18 @@ public actor ReviewInboxStore {
     ///   the inbox for unchanged documents.
     @discardableResult
     public func reconcile(_ snapshot: ReviewLibrarySnapshot, stageRenames: Bool = false) throws -> ReviewReconcileSummary {
+        try reconcile(snapshot, stageRenames: stageRenames, initialChanges: nil, previous: nil)
+    }
+
+    /// A surviving monitor checkpoint can supply the rest of the move batch
+    /// when the Inbox has no baseline of its own. Later scans use Inbox records.
+    /// Initial generations count only changes known to this Inbox. A participant
+    /// with older revision history must account for its last observed generation.
+    @discardableResult
+    package func reconcile(
+        _ snapshot: ReviewLibrarySnapshot, stageRenames: Bool,
+        initialChanges: LibraryReconciliation?, previous: LibraryBaseline?
+    ) throws -> ReviewReconcileSummary {
         try validateSnapshot(snapshot)
 
         try storage.prepare()
@@ -139,17 +161,20 @@ public actor ReviewInboxStore {
                guard let record = current.documents[incoming.id.relativePath] else { return false }
                return record.presence == .present && record.format == incoming.format && record.filesystemIdentity == incoming.filesystemIdentity
            }) {
-            return try updateExisting(snapshot, in: current)
+            return try updateExisting(snapshot, in: current, partial: false)
         }
         // Release all borrowed document dictionaries before publishing the patch.
-        let (updates, summary) = makeFullChanges(snapshot, current: current, stageRenames: stageRenames)
+        let (updates, summary) = makeFullChanges(
+            snapshot, current: current, stageRenames: stageRenames, initialChanges: initialChanges, previous: previous
+        )
         try storage.commit(updates, expiringAt: snapshot.capturedAt)
         rememberSeen(snapshot)
         return summary
     }
 
     private func makeFullChanges(
-        _ snapshot: ReviewLibrarySnapshot, current: ReviewLibrary?, stageRenames: Bool
+        _ snapshot: ReviewLibrarySnapshot, current: ReviewLibrary?, stageRenames: Bool,
+        initialChanges: LibraryReconciliation?, previous: LibraryBaseline?
     ) -> (ReviewChanges, ReviewReconcileSummary) {
         var updates = ReviewChanges()
         var library = current?.record ?? PersistedLibraryRecord(libraryID: snapshot.libraryID)
@@ -192,25 +217,26 @@ public actor ReviewInboxStore {
                 kind: .libraryBaselined(documentCount: baselinedDocs.count)
             ))
 
-            // The monitor baseline can survive an independently lost Inbox. Stage
-            // its verified moves atomically with our new silent baseline so other
-            // stores can recover their own records, even after a crash.
-            let moves = stageRenames ? baselineMoves(snapshot, updates: updates) : []
+            let delta = stageRenames && !snapshot.renames.isEmpty
+                ? baselineDelta(snapshot, changes: initialChanges, previous: previous, updates: &updates)
+                : BaselineDelta()
             var summary = ReviewReconcileSummary(
                 libraryID: snapshot.libraryID,
                 wasInitialBaseline: true,
                 reconnectedFromDisconnected: reconnectedFromDisconnected,
                 baselinedDocuments: baselinedDocs,
-                addedDocuments: [],
-                changedDocuments: [],
-                renamedDocuments: moves,
-                deletedDocuments: [],
+                addedDocuments: delta.added,
+                changedDocuments: delta.modified,
+                renamedDocuments: delta.moves,
+                deletedDocuments: delta.removed,
                 excludedDocuments: [],
                 restoredDocuments: [],
                 unchangedCount: 0,
                 reconciledAt: timestamp
             )
-            if !moves.isEmpty { stage(&summary, pending: [], updates: &updates) }
+            if !delta.moves.isEmpty {
+                stage(&summary, pending: [], updates: &updates, priorAuthorities: delta.priorAuthorities)
+            }
             return (updates, summary)
         }
 
@@ -450,26 +476,78 @@ public actor ReviewInboxStore {
         return (updates, summary)
     }
 
-    private func baselineMoves(_ snapshot: ReviewLibrarySnapshot, updates: ReviewChanges) -> [ReviewRenamedDocument] {
+    private struct BaselineDelta {
+        var moves: [ReviewRenamedDocument] = []
+        var modified: [DocumentID] = []
+        var added: [DocumentID] = []
+        var removed: [DocumentID] = []
+        var priorAuthorities: [String: DocumentRevisionAuthority] = [:]
+    }
+
+    /// Every participant must see the same changes on the first pass and on
+    /// replay. The new Inbox has no records for deleted or cloud-only files.
+    private func baselineDelta(
+        _ snapshot: ReviewLibrarySnapshot, changes: LibraryReconciliation?, previous: LibraryBaseline?, updates: inout ReviewChanges
+    ) -> BaselineDelta {
+        let rules = LibraryFileSystem.ExclusionRules(snapshot.activeExclusions ?? [])
+        func eligible(_ id: DocumentID) -> Bool {
+            id.libraryID == snapshot.libraryID && !snapshot.excludedDocumentIDs.contains(id) && !rules.excludes(id.relativePath)
+        }
+        func previousRevision(_ id: DocumentID) -> String? {
+            guard let previous, previous.libraryID == snapshot.libraryID else { return nil }
+            return previous.documents[id]?.revision ?? previous.pendingPaths[id.relativePath]?.lastRevision
+        }
+
         var byTarget: [DocumentID: DocumentID] = [:]
         var ambiguous: Set<DocumentID> = []
         for (source, target) in snapshot.renames where source != target {
-            guard !snapshot.excludedDocumentIDs.contains(target),
+            guard eligible(source), eligible(target),
                   updates.documents[target] != nil || snapshot.pendingDocumentIDs.contains(target) else { continue }
             if byTarget.updateValue(source, forKey: target) != nil { ambiguous.insert(target) }
         }
-        return byTarget.compactMap { target, source -> ReviewRenamedDocument? in
-            guard !ambiguous.contains(target) else { return nil }
-            return ReviewRenamedDocument(from: source, to: target, matchedByFilesystemIdentity: false, contentChanged: false)
+        for target in ambiguous { byTarget[target] = nil }
+        var delta = BaselineDelta()
+        guard !byTarget.isEmpty else { return delta }
+        if let changes, changes.libraryID == snapshot.libraryID {
+            delta.added = changes.added.filter { eligible($0) && updates.documents[$0] != nil && byTarget[$0] == nil }
+            delta.modified = changes.modified.filter { eligible($0) && updates.documents[$0] != nil }
+            delta.removed = changes.removed.filter {
+                eligible($0) && updates.documents[$0] == nil && !snapshot.pendingDocumentIDs.contains($0) && snapshot.renames[$0] == nil
+            }
+        }
+
+        let modified = Set(delta.modified)
+        delta.moves = byTarget.map { target, source in
+            ReviewRenamedDocument(from: source, to: target, matchedByFilesystemIdentity: false, contentChanged: modified.contains(target))
         }.sorted { $0.to.relativePath < $1.to.relativePath }
+        // A monitor checkpoint supplies revisions, but no Inbox generations.
+        // Keep this observed change distinct from both the baseline and a revert.
+        for id in delta.modified {
+            updates.documents[id]?.previousRevision = previousRevision(byTarget[id] ?? id)
+            updates.documents[id]?.revisionGeneration = 1
+        }
+        for id in delta.removed {
+            if let revision = previousRevision(id) {
+                delta.priorAuthorities[id.relativePath] = DocumentRevisionAuthority(revision: revision, revisionGeneration: 0)
+            }
+        }
+        for (target, source) in byTarget where snapshot.pendingDocumentIDs.contains(target) {
+            if let revision = previousRevision(source) {
+                delta.priorAuthorities[target.relativePath] = DocumentRevisionAuthority(revision: revision, revisionGeneration: 0)
+            }
+        }
+        return delta
     }
 
-    private func stage(_ summary: inout ReviewReconcileSummary, pending: [ReviewReconcileSummary], updates: inout ReviewChanges) {
+    private func stage(
+        _ summary: inout ReviewReconcileSummary, pending: [ReviewReconcileSummary], updates: inout ReviewChanges,
+        priorAuthorities: [String: DocumentRevisionAuthority] = [:]
+    ) {
         summary.renameOperationID = UUID()
         summary.renameStagedAt = Date()
         // A later scan may reuse any of these paths while a participant is
         // blocked. Replay needs this scan's revisions, including deletions.
-        var authorities: [String: DocumentRevisionAuthority] = [:]
+        var authorities = priorAuthorities
         var former: [String: String] = [:]
         for id in summary.addedDocuments + summary.deletedDocuments + summary.changedDocuments + summary.renamedDocuments.map(\.to) {
             guard let record = updates.documents[id] ?? storage.document(id) else { continue }
