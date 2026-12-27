@@ -907,9 +907,9 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
             store.offlineLibraryIDs.contains(id) && store.statusBanner?.message.contains("Refresh") == true
         }
         XCTAssertTrue(paused)
-        // Monitoring has already stopped by the time Refresh is offered.
+        // The folder stays watched, so a plain rescan would report no change. Refresh has to start over.
         let monitoring = await store.changeMonitor.isMonitoring(libraryID: id)
-        XCTAssertFalse(monitoring)
+        XCTAssertTrue(monitoring)
         XCTAssertFalse(names().contains("new.md"))
         XCTAssertEqual(store.library(for: id)?.rootIdentity, library.rootIdentity)
         XCTAssertNil(store.library(for: id)?.pendingReviewReset)
