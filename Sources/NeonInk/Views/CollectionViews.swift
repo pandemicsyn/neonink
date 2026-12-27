@@ -17,7 +17,7 @@ struct SaveCollectionButton: View {
     let store: AppStore
     let query: String
     let scope: FullTextSearchScope
-    @State private var draft: SavedSearch?
+    @Binding var draft: SavedSearch?
 
     var search: SavedSearch { SavedSearch(name: "", query: query, scope: scope) }
 

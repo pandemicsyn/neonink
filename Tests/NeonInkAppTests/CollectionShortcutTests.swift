@@ -170,7 +170,6 @@ final class CollectionShortcutTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
         window.contentView = host
-        store.itemReaderWindow = window
         window.orderBack(nil)
         defer { window.close() }
         let query = "tag:travel has:task film"

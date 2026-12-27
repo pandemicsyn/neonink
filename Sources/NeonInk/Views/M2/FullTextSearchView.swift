@@ -23,6 +23,11 @@ public struct FullTextSearchView: View {
     @State private var localCursor: SearchCursor?
     @State private var visibleAnchor: String?
     @State private var preview: SearchResultRowItem?
+    @State private var collectionDraft: SavedSearch?
+
+    /// SwiftUI sends a sheet's keys to the view that presents it too. Leave
+    /// them alone so the sheet's fields and Cancel button can act.
+    private var showsSheet: Bool { preview != nil || collectionDraft != nil }
 
     private func libraryLabel(for row: SearchResultRowItem) -> String {
         libraries.first { $0.id == row.documentID.libraryID }?.displayName ?? row.libraryName
@@ -263,6 +268,7 @@ public struct FullTextSearchView: View {
         .onChange(of: query) { localCursor = nil; visibleAnchor = nil }
         .onChange(of: scope) { localCursor = nil; visibleAnchor = nil }
         .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+            if showsSheet { return .ignored }
             let delta = key.key == .upArrow ? -1 : 1
             if isQueryFocused && completing { return moveTag(delta) }
             guard isQueryFocused, !currentResults.isEmpty else { return .ignored }
@@ -274,8 +280,7 @@ public struct FullTextSearchView: View {
             return .handled
         }
         .onKeyPress(.escape) {
-            // SwiftUI also sends a sheet's keys here. Let its Cancel button act.
-            if (store?.itemReaderWindow ?? NSApp.keyWindow)?.attachedSheet != nil { return .ignored }
+            if showsSheet { return .ignored }
             if !query.isEmpty {
                 clearQuery()
                 return .handled
@@ -441,7 +446,7 @@ public struct FullTextSearchView: View {
             .frame(minWidth: 0, maxWidth: .infinity)
 
             if let store {
-                SaveCollectionButton(store: store, query: query, scope: effectiveScope)
+                SaveCollectionButton(store: store, query: query, scope: effectiveScope, draft: $collectionDraft)
             }
             if !completing, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, case .results = state,
                resultCount > 0 || indexingProgress == nil {
