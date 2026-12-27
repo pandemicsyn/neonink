@@ -2,7 +2,7 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**Since [1.0 beta 10](docs/releases.md#10-beta-10)** we’ve added [smart collections and vault improvements](#7-navigate-and-organize-your-workspace), [Changes and optional review requests](#85-working-with-agents) and [new writing tools](#9-writing-and-everyday-editing) to the development build.
+**[1.0 beta 11](docs/releases.md#10-beta-11)** adds [smart collections and vault improvements](#7-navigate-and-organize-your-workspace), [Changes and optional review requests](#85-working-with-agents) and [new writing tools](#9-writing-and-everyday-editing).
 
 **Up next** we’ll check [Claude Desktop and Cursor setup](#connect-an-agent) and refine these workflows on the Mac. [PDF previews and text recognition](#10-extended-file-handling) follow.
 
@@ -12,7 +12,7 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 
 [1.0 beta 9](docs/releases.md) added automatic saving in Live Preview and Source. Press **⌘N** to create a file in the selected folder. You can also cite a whole single-line bullet and see feedback beside the source you chose.
 
-**[1.0 beta 10](docs/releases.md) opens large libraries faster.** The outline follows your reading position, and Neon Ink can finish an interrupted rename. Use the [command line](docs/mcp.md#use-the-command-line) to search shared notes, read comments and preview edits from Terminal.
+[1.0 beta 10](docs/releases.md#10-beta-10) sped up opening large libraries. The outline follows your reading position, and Neon Ink can finish an interrupted rename. Use the [command line](docs/mcp.md#use-the-command-line) to search shared notes, read comments and preview edits from Terminal.
 
 ## 1. Read across existing libraries
 

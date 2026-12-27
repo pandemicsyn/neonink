@@ -5,38 +5,42 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Neon Ink</title>
     <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
     <item>
-      <title>Neon Ink 1.0.0-beta.10</title>
-      <pubDate>Sat, 26 Dec 2026 19:52:01 GMT</pubDate>
-      <description sparkle:format="markdown">### Open large libraries faster
+      <title>Neon Ink 1.0.0-beta.11</title>
+      <pubDate>Sun, 27 Dec 2026 18:09:18 GMT</pubDate>
+      <description sparkle:format="markdown">### Link notes as you write
 
-Your notes show up sooner when you reopen Neon Ink. Moving through Quick Open results is faster, and you can keep reading while Find highlights matches in a long note.
+Type `[[` to find a note, `[[#` to link to a heading in the current note, or `#` to pick a tag. When two notes have the same name, the folder paths tell them apart.
 
-### Get back to the right paragraph
+Paste a screenshot or drag an image or STL model into a note. Neon Ink reuses files in your library and makes a copy of anything you add from outside it.
 
-When you reopen a note, the outline picks up at the section you were reading. Links to repeated headings are more reliable, even when a note has two sections called “Setup” and another called “Setup 1”.
+### Make room in long notes
 
-### Keep your work through a rename
+Fold headings and nested lists in Read or Live Preview. Find and the outline open folded sections for you. Your Markdown stays the same.
 
-If Neon Ink quits partway through a rename, it picks up where it left off. Your unsaved changes, comments and review history stay with the renamed note.
+In Obsidian vaults, Read now follows your line break setting and hides `%% comments %%`. Those comments are still in the file and visible to agents with access.
 
-### Use Neon Ink from Terminal
+### Turn a search into a collection
 
-Install `neonink` in **Settings → Agents → Command Line**. You can [search notes, read comments and preview edits](https://neonink.app/mcp/#use-the-command-line) with the same library permissions you give your agents.
+Try `has:task modified:7d` to find notes changed in the past week that still have unfinished tasks. Choose **Save Collection…** to keep the list in your sidebar. It updates as you check things off.
 
-**On your first launch after updating**, search results may be incomplete while Neon Ink rebuilds its index on your Mac. Your files stay where they are.
+You can also [rename or merge a tag](https://neonink.app/features/#tags-and-smart-collections) and see which notes and collections will change before you save.
 
-**If you use MCP**, refresh your agent’s tools. When reading or editing a section, use the section ID from the latest outline and leave out `expected_revision`.
+### Catch up on agent edits when you’re ready
 
-[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.10</description>
-      <sparkle:version>1100.0.10</sparkle:version>
-      <sparkle:shortVersionString>1.0.0-beta.10</sparkle:shortVersionString>
+**Changes** replaces Recently Changed. Routine agent edits now appear there without filling your **Inbox**. Existing requests stay in Inbox. When Inbox is empty, it disappears from the sidebar. Press **⇧⌘I** to open it anytime.
+
+Prefer a request for every edit? In [Settings → Agents](https://neonink.app/mcp/#set-up-access), choose **Manage…** beside a writable library and turn on **Send every agent edit to Inbox**.
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.11</description>
+      <sparkle:version>1100.0.11</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.11</sparkle:shortVersionString>
       <sparkle:channel>beta</sparkle:channel>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.10/NeonInk-1.0.0-beta.10-arm64.dmg" type="application/octet-stream" length="41573055" sparkle:edSignature="97cJJdet8tgVzuT4BkJXuicRTvakQvjVM+xBgzec6LWh6P/yu0ZVwwlHxenMMmo8wWPfwgdQmpMC9qYLcTSzCQ=="></enclosure>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.11/NeonInk-1.0.0-beta.11-arm64.dmg" type="application/octet-stream" length="43564651" sparkle:edSignature="cLajZNQWO72xugqmROf7Di/h20n2ngbuD1A1K2VJb1DXK6F/WGcotUraE8YfszsR7PeE/BrKBbfxBP+9KBjQAw=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: ldlOTPTWsywgwiY/2Z1UmVExxy18/ZXmRsRxfxh1U0wE9cTxXGxva3aNtHcZAtpzopuYpcbNLKsyxRcWbIApAg==
-length: 2670
+edSignature: Gz/oZGCLa0DLwsIzCMEe5AzH/lwXn482USII4/49LK72TNW93UjAKe2QutN6tkcx98Z79OUj4YEFwGHe/5YfBg==
+length: 3010
 -->

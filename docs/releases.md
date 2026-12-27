@@ -1,5 +1,33 @@
 # Release notes
 
+## 1.0 beta 11
+
+### Link notes as you write
+
+Type `[[` to find a note, `[[#` to link to a heading in the current note, or `#` to pick a tag. When two notes have the same name, the folder paths tell them apart.
+
+Paste a screenshot or drag an image or STL model into a note. Neon Ink reuses files in your library and makes a copy of anything you add from outside it.
+
+### Make room in long notes
+
+Fold headings and nested lists in Read or Live Preview. Find and the outline open folded sections for you. Your Markdown stays the same.
+
+In Obsidian vaults, Read now follows your line break setting and hides `%% comments %%`. Those comments are still in the file and visible to agents with access.
+
+### Turn a search into a collection
+
+Try `has:task modified:7d` to find notes changed in the past week that still have unfinished tasks. Choose **Save Collection…** to keep the list in your sidebar. It updates as you check things off.
+
+You can also [rename or merge a tag](features.md#tags-and-smart-collections) and see which notes and collections will change before you save.
+
+### Catch up on agent edits when you’re ready
+
+**Changes** replaces Recently Changed. Routine agent edits now appear there without filling your **Inbox**. Existing requests stay in Inbox. When Inbox is empty, it disappears from the sidebar. Press **⇧⌘I** to open it anytime.
+
+Prefer a request for every edit? In [Settings → Agents](mcp.md#set-up-access), choose **Manage…** beside a writable library and turn on **Send every agent edit to Inbox**.
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.11
+
 ## 1.0 beta 10
 
 ### Open large libraries faster

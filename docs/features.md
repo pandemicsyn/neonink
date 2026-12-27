@@ -4,7 +4,7 @@ The [product vision](../PRODUCT.md) explains who Neon Ink is for. This catalog c
 
 Two workflows should feel equally natural. Open years of existing notes and find a paragraph without setting up an agent. Or ask an agent for a draft, review it in Neon Ink and follow the revisions as they arrive.
 
-This guide includes features in development, such as smart collections, folding and the new agent setup. If your sidebar still says **Recently Changed**, [see what’s in your version](releases.md).
+If your sidebar still says **Recently Changed**, choose **Neon Ink → Check for Updates…** for [smart collections, folding and the new agent setup](releases.md#10-beta-11).
 
 ## Reading
 
@@ -380,7 +380,7 @@ Finder Quick Look, a Share extension, Spotlight, Apple Shortcuts, Services and m
 - **Core v1 workflow.** Reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML previews, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
 - **Organize your library.** [Manage files and folders](#create-and-organize-files-and-folders), [open an Obsidian vault](#import-obsidian-vaults), [import from Bear](#import-from-bear) or [find notes by tag](#tags-and-smart-collections).
 - **Research.** [Collect a web page](#collect-a-web-page) or [cite a source](#find-sources-for-a-passage).
-- **In development.** [Changes and optional agent review](../ROADMAP.md#85-working-with-agents), [smart collections](#tags-and-smart-collections) and [everyday editing](../ROADMAP.md#9-writing-and-everyday-editing).
+- **New in [1.0 beta 11](releases.md#10-beta-11).** [Changes and optional agent review](../ROADMAP.md#85-working-with-agents), [smart collections](#tags-and-smart-collections) and [everyday editing](#writing).
 - **Next milestone.** [PDF previews and text recognition](../ROADMAP.md#10-extended-file-handling).
 - **Follow-up candidates.** Structured data and additional embeds.
 - **Longer term.** Knowledge graph, semantic search across your notes and iPhone and iPad clients.
