@@ -15,7 +15,9 @@ final class MarkdownCompletionTests: XCTestCase {
         for prefix in ["", "(", "‘", " ", "\n", "* ", "> ", "😀 "] {
             XCTAssertEqual(token(prefix + "#travel/ja")?.kind, .tag, prefix)
         }
-        XCTAssertEqual(token("#")?.kind, .tag)
+        for start in ["#", "   #", "> #", "- #", "1. #", "> * #"] { XCTAssertNil(token(start), start) }
+        XCTAssertEqual(token("here #")?.kind, .tag)
+        XCTAssertEqual(token("[[broken\n#ok")?.kind, .tag)
         XCTAssertEqual(token("![[")?.kind, .note)
         XCTAssertEqual(token("[[Note#A")?.kind, .heading("Note"))
         XCTAssertEqual(token("[[#")?.kind, .heading(""))
@@ -26,6 +28,17 @@ final class MarkdownCompletionTests: XCTestCase {
         for input in ["# ", "##", "a#tag", "\\#tag", "\\[[x", "https://site/#a", "[x](#r", "[x]([[", "[x]: #r",
                       "https://site/[[", "[[Note|label", "[[x]]", "[[Note| #t¦]]", "x#"] {
             XCTAssertNil(token(input), input)
+        }
+    }
+
+    func testParagraphContexts() {
+        for input in ["Use \\` then [[", "Use ``a ` b`` then [[", "Use `<!--` then [[", "```\n<!--\n```\n[[",
+                      "Use `open\n\n[[", "one ``two\n` x`` [[", "\u{FEFF}---\r\nkey: value\r\n---\r\n[["] {
+            XCTAssertEqual(token(input)?.kind, .note, input)
+        }
+        for input in ["one `open\n[[", "Use ``open ` [[", "\u{FEFF}---\r\nkey: [[", "Use <!-- x\n[[",
+                      "```\n" + String(repeating: "long line\n", count: 500) + "[["] {
+            XCTAssertNil(token(input), String(input.prefix(30)))
         }
     }
 
@@ -42,6 +55,12 @@ final class MarkdownCompletionTests: XCTestCase {
 
     func testExactReplacements() throws {
         for (input, target, expected) in [
+            ("| [[No¦ | Second |", "Note", "| [[Note]] | Second |"),
+            ("See [[No¦ and #travel", "Note", "See [[Note]] and #travel"),
+            ("See [[No¦ (draft])", "Note", "See [[Note]] (draft])"),
+            ("See [[No¦ and prose]]", "Note", "See [[Note]] and prose]]"),
+            ("[[No¦ then [[Next]]", "Note", "[[Note]] then [[Next]]"),
+            ("😀 [[Cafe\u{301}¦|cafe\u{301}]]", "Café", "😀 [[Café|cafe\u{301}]]"),
             ("😀 [[no¦|A & B]]!", "Folder/Note", "😀 [[Folder/Note|A & B]]!"),
             ("[[no¦]]", "Note", "[[Note]]"),
             ("[[no¦]", "Note", "[[Note]]"),

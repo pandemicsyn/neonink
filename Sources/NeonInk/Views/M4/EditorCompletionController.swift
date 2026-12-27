@@ -5,7 +5,7 @@ import NeonInkRendering
 @MainActor
 final class EditorCompletionController: NSObject {
     private weak var view: MarkdownSourceTextView?
-    private let source: EditorCompletionSource
+    private var source: EditorCompletionSource
     private let provider: EditorCompletionProvider
     private let document: String
     private let theme: ResolvedThemeSnapshot
@@ -14,6 +14,9 @@ final class EditorCompletionController: NSObject {
     private var token: MarkdownCompletion?
     private var caret = 0
     private var dismissed: MarkdownCompletion?
+    private var snapshot: String?
+    private var refreshing = false
+    private var pendingChoice: CompletionRow?
     private var applying = false
     private var rows: [CompletionRow] = []
     private var selected = 0
@@ -28,7 +31,17 @@ final class EditorCompletionController: NSObject {
     }
 
     static func configure(_ view: MarkdownSourceTextView, source: EditorCompletionSource?, document: String, theme: ResolvedThemeSnapshot) {
-        if let current = view.completion, current.document == document, current.source == source, current.theme == theme { return }
+        if let current = view.completion, let source, current.document == document, current.theme == theme,
+           current.source.library?.id == source.library?.id, current.source.path == source.path,
+           current.source.library?.rootPath == source.library?.rootPath, current.source.library?.rootIdentity == source.library?.rootIdentity {
+            if current.source != source {
+                current.source = source
+                if let token = current.token, let text = current.snapshot {
+                    current.lookup(token, text: text, refresh: true)
+                }
+            }
+            return
+        }
         view.completion?.close()
         view.completion = source.map { EditorCompletionController(view: view, source: $0, document: document, theme: theme) }
     }
@@ -48,26 +61,55 @@ final class EditorCompletionController: NSObject {
             dismissed = nil
             return
         }
-        guard next != dismissed else { return }
+        guard next.kind != dismissed?.kind || next.range.location != dismissed?.range.location else { return }
         dismissed = nil
         token = next
         if let window = view.window {
-            NotificationCenter.default.addObserver(self, selector: #selector(dismiss(_:)), name: NSWindow.didResignKeyNotification, object: window)
+            for name in [NSWindow.didResignKeyNotification, NSWindow.didResizeNotification, NSWindow.didMoveNotification, NSWindow.willCloseNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(dismiss(_:)), name: name, object: window)
+            }
         }
+        snapshot = text
+        lookup(next, text: text, refresh: false)
+    }
+
+    private func lookup(_ next: MarkdownCompletion, text: String, refresh: Bool) {
+        request?.cancel()
+        generation &+= 1
+        refreshing = refresh
         let revision = generation
-        request = Task { [weak self, provider] in
-            try? await Task.sleep(for: .milliseconds(65))
+        request = Task { [weak self, provider, source] in
+            if !refresh { try? await Task.sleep(for: .milliseconds(65)) }
             guard !Task.isCancelled else { return }
-            let matches = await provider.results(next, text: text)
-            guard let self, revision == generation, active, view.selectedRange().location == caret,
-                  !matches.isEmpty else { return }
-            rows = matches
-            selected = 0
-            show()
+            let matches = await provider.results(next, text: text, snapshot: source)
+            guard let self, revision == generation else { return }
+            refreshing = false
+            guard active, view?.selectedRange().location == caret, !matches.isEmpty else { close(); return }
+            // A previously unique name or alias may now point at another note.
+            if let previous = rows.first, previous.headingDocument != matches.first?.headingDocument {
+                close()
+                return
+            }
+            let choice = pendingChoice
+            pendingChoice = nil
+            if rows != matches {
+                let label = rows.indices.contains(selected) ? rows[selected].label : nil
+                rows = matches
+                selected = matches.firstIndex { $0.label == label } ?? 0
+                hidePanel()
+                show()
+            }
+            if let choice, let index = rows.firstIndex(of: choice) { accept(index) }
         }
     }
 
+    isolated deinit { close() }
+
     func selectionChanged() {
+        if let dismissed, let view, let storage = view.textStorage {
+            let current = MarkdownCompletion.token(in: storage.mutableString, caret: view.selectedRange().location)
+            if !active || current?.kind != dismissed.kind || current?.range.location != dismissed.range.location { self.dismissed = nil }
+        }
         if !active || view?.selectedRange().location != caret { close() }
     }
 
@@ -79,7 +121,14 @@ final class EditorCompletionController: NSObject {
         request = nil
         token = nil
         rows = []
+        refreshing = false
+        pendingChoice = nil
+        snapshot = nil
         NotificationCenter.default.removeObserver(self)
+        hidePanel()
+    }
+
+    private func hidePanel() {
         if let panel {
             panel.parent?.removeChildWindow(panel)
             panel.orderOut(nil)
@@ -101,6 +150,12 @@ final class EditorCompletionController: NSObject {
             selected = (selected + rows.count - 1) % rows.count
             highlight()
         case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertNewline(_:)):
+            guard let storage = view?.textStorage, NSMaxRange(token.range) <= storage.length else { close(); return false }
+            let existing = storage.mutableString.substring(with: token.range)
+            if existing.utf8.elementsEqual(token.replacement(rows[selected].target).utf8) {
+                close()
+                return false
+            }
             accept(selected)
         default: return false
         }
@@ -110,6 +165,7 @@ final class EditorCompletionController: NSObject {
     @objc private func choose(_ sender: NSButton) { accept(sender.tag) }
 
     private func accept(_ index: Int) {
+        if refreshing, rows.indices.contains(index) { pendingChoice = rows[index]; return }
         defer { close() }
         guard active, let view, let token, rows.indices.contains(index), caret == view.selectedRange().location,
               let storage = view.textStorage, MarkdownCompletion.token(in: storage.mutableString, caret: caret) == token else { return }
@@ -135,6 +191,7 @@ final class EditorCompletionController: NSObject {
         let count = min(rows.count, Int((max(above, below) - 10) / 26))
         guard count > 0, width > 40 else { close(); return }
         rows = Array(rows.prefix(count))
+        selected = min(count - 1, selected)
         let height = CGFloat(count * 26 + 8)
         let x = floor(min(max(anchor.minX, column.minX), column.maxX - width))
         let y = below >= height + 2 ? anchor.minY - height - 2 : anchor.maxY + 2
@@ -165,7 +222,6 @@ final class EditorCompletionController: NSObject {
         panel = popup
         if window.isVisible { window.addChildWindow(popup, ordered: .above) }
         let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(dismiss(_:)), name: NSWindow.didResizeNotification, object: window)
         if let clip = view.enclosingScrollView?.contentView {
             clip.postsBoundsChangedNotifications = true
             center.addObserver(self, selector: #selector(dismiss(_:)), name: NSView.boundsDidChangeNotification, object: clip)

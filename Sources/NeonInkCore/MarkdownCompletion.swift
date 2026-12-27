@@ -20,6 +20,7 @@ package struct MarkdownCompletion: Equatable, Sendable {
         }
     }
 
+    private static let headingStart = try! NSRegularExpression(pattern: #"^(?:[ \t]*(?:>|(?:[-+*]|[0-9]{1,9}[.)])[ \t]+))*[ \t]*$"#)
     private static let wiki = try! NSRegularExpression(pattern: #"\[\[([^\[\]|\r\n]*)\z"#)
     private static let tag = try! NSRegularExpression(pattern: #"(?<![^\s(\[{"'“‘*])#([\p{L}\p{M}\p{N}_/-]*)\z"#)
     private static let tail = try! NSRegularExpression(pattern: #"^[\p{L}\p{M}\p{N}_/-]+"#)
@@ -46,7 +47,10 @@ package struct MarkdownCompletion: Equatable, Sendable {
             Self(kind: kind, query: query, range: NSRange(location: offset, length: caret - offset + consumed), suffix: suffix)
         }
         if link == nil {
-            guard prefix.split(separator: "]", omittingEmptySubsequences: false).last?.contains("[[") != true, !input.contains("//"), !input.hasPrefix("/") else { return nil }
+            let line = String(prefix.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last ?? "")
+            guard line.split(separator: "]", omittingEmptySubsequences: false).last?.contains("[[") != true,
+                  !input.contains("//"), !input.hasPrefix("/") else { return nil }
+            if input.isEmpty, headingStart.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil { return nil }
             let length = tail.firstMatch(in: rest, range: NSRange(rest.startIndex..., in: rest))?.range.length ?? 0
             return make(.tag, input, length)
         }
@@ -54,10 +58,13 @@ package struct MarkdownCompletion: Equatable, Sendable {
         let heading = parts.count == 2
         let body = rest.prefix { $0 != "]" }
         let closing = rest.dropFirst(body.count).prefix(2).prefix { $0 == "]" }
-        let marker = body.firstIndex { $0 == "|" || (!heading && $0 == "#") }
-        let suffix = marker.map { String(body[$0...]) } ?? ""
+        // Only replace a contiguous word before a real closing pair. An
+        // unfinished reference in a table must never absorb the next cell.
+        let marker = body.firstIndex { $0 == "|" || (!heading && $0 == "#") } ?? body.endIndex
+        let closed = closing.count == 2 && body[..<marker].allSatisfy { $0.isLetter || $0.isNumber || "_-/".contains($0) }
+        let suffix = closed ? String(body[marker...]) : ""
         guard suffix != "|", body.utf16.count < 1024 else { return nil }
-        let consumed = closing.isEmpty && suffix.isEmpty ? 0 : body.utf16.count + closing.count
+        let consumed = closed ? body.utf16.count + 2 : (rest.hasPrefix("]") ? 1 : 0)
         return make(heading ? .heading(String(parts[0])) : .note, String(parts.last ?? ""), consumed, suffix)
     }
 }
@@ -79,21 +86,52 @@ package struct CompletionContext: Sendable {
         allowed = false
         guard !source.contains(marker) else { return false }
         let prefix = source[..<range.lowerBound]
-        if prefix.hasPrefix("---\n") || prefix.hasPrefix("---\r") || prefix.hasPrefix("\u{FEFF}---\n") {
-            guard prefix.dropFirst().range(of: #"(?m)^(---|\.\.\.)[ \t]*\r?$"#, options: .regularExpression) != nil else { return false }
+        let header = prefix.utf8.dropFirst(prefix.utf8.starts(with: "\u{FEFF}".utf8) ? 3 : 0)
+        if header.starts(with: "---\n".utf8) || header.starts(with: "---\r".utf8) {
+            guard prefix.dropFirst(3).range(of: #"(?m)^(---|\.\.\.)[ \t]*\r?$"#, options: .regularExpression) != nil else { return false }
         }
         if let header = MarkdownMetadata.frontmatterRange(in: source), range.lowerBound < header.upperBound { return false }
-        let line = prefix.reversed().prefix { !$0.isNewline }
-        // CommonMark treats unfinished backticks as literal text until the closer arrives.
-        if line.split(separator: "`", omittingEmptySubsequences: false).count.isMultiple(of: 2) { return false }
-        if let opener = prefix.range(of: "<!--", options: .backwards),
-           !prefix[opener.upperBound...].contains("-->") { return false }
-        func prose(_ node: any Markup, depth: Int) -> Bool {
+        let body = MarkdownMetadata.body(from: probe)
+        func prose(_ node: any Markup, depth: Int, paragraph: Int?) -> Bool {
             guard depth < 128, !(node is Link), !(node is Image) else { return false }
-            if let text = node as? Markdown.Text { return text.string.contains(marker) }
-            return node.children.contains { prose($0, depth: depth + 1) }
+            if let text = node as? Markdown.Text {
+                guard text.string.contains(marker) else { return false }
+                let first = paragraph ?? text.range?.lowerBound.line ?? 1
+                let last = text.range?.lowerBound.line ?? first
+                var start = prefix.endIndex
+                for _ in 0...max(0, last - first) {
+                    guard let newline = prefix[..<start].lastIndex(where: \.isNewline) else {
+                        return !Self.unfinishedSpan(in: prefix)
+                    }
+                    start = newline
+                }
+                return !Self.unfinishedSpan(in: prefix[start...])
+            }
+            let start = node is Paragraph ? node.range?.lowerBound.line : paragraph
+            return node.children.contains { prose($0, depth: depth + 1, paragraph: start) }
         }
-        allowed = prose(Document(parsing: MarkdownMetadata.body(from: probe), options: [.disableSmartOpts]), depth: 0)
+        allowed = prose(Document(parsing: body, options: [.disableSmartOpts]), depth: 0, paragraph: nil)
         return allowed
+    }
+
+    /// CommonMark leaves unfinished spans as text. Only equal-length runs
+    /// close code, and a backslash escapes punctuation only outside code.
+    private static func unfinishedSpan(in paragraph: Substring) -> Bool {
+        var rest = paragraph[...]
+        var ticks = 0
+        while !rest.isEmpty {
+            if ticks == 0, rest.hasPrefix("\\") {
+                rest = rest.dropFirst(2)
+            } else if ticks == 0, rest.hasPrefix("<!--") {
+                guard let end = rest.range(of: "-->") else { return true }
+                rest = rest[end.upperBound...]
+            } else if rest.first == "`" {
+                let length = rest.prefix { $0 == "`" }.count
+                if ticks == 0 { ticks = length }
+                else if ticks == length { ticks = 0 }
+                rest = rest.dropFirst(length)
+            } else { rest = rest.dropFirst() }
+        }
+        return ticks != 0
     }
 }

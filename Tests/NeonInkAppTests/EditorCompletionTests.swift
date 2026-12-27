@@ -2,6 +2,7 @@ import AppKit
 @testable import NeonInk
 import NeonInkCore
 import NeonInkKit
+import NeonInkRendering
 import SwiftUI
 import XCTest
 
@@ -77,6 +78,9 @@ final class EditorCompletionTests: XCTestCase {
         XCTAssertNil(completion.panel)
         view.cancelOperation(nil)
         XCTAssertTrue(cancelled)
+        load(original + "n")
+        XCTAssertNil(completion.request)
+        load("plain")
         load(original + "n")
         await completion.request?.value
         view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
@@ -170,13 +174,207 @@ extension EditorCompletionTests {
             let target = LibraryRecord(id: id.libraryID, displayName: "Fixture", rootPath: root.path)
             try await index.upsert(.make(item: item, library: target, revision: "1", source: "## Tokyo\n\n#\(tag)"))
         }
+        host()
+        defer { cleanup() }
+        func configure(_ inventory: [DocumentItem], revision: UInt64) {
+            let source = EditorCompletionSource(library: library, path: "Source.md", items: inventory, search: search,
+                                                revision: revision, metadataRevision: Int(revision))
+            EditorCompletionController.configure(view, source: source, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
+        }
+        configure(items, revision: 1)
+        for command in [#selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertNewline(_:))] {
+            load("#travel")
+            await completion.request?.value
+            XCTAssertNotNil(completion.panel)
+            XCTAssertFalse(completion.handle(command))
+            XCTAssertNil(completion.panel)
+        }
+        load("[[No")
+        await completion.request?.value
+        XCTAssertNotNil(completion.panel)
+        configure([], revision: 2)
+        view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        await completion.request?.value
+        XCTAssertNil(completion.panel)
+        XCTAssertEqual(view.string, "[[No")
         let provider = EditorCompletionProvider(.init(library: library, path: "Source.md", items: items, search: search,
                                                       revision: 1, metadataRevision: 1))
-        for (input, expected) in [("[[", ["Note"]), ("[[Note#", ["Tokyo"]), ("#", ["travel", "travel/japan"]),
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await provider.results(try XCTUnwrap(MarkdownCompletion.token(in: "[[", caret: 2)), text: "[[")
+        }
+        let stale = try await cancelled.value
+        XCTAssertTrue(stale.isEmpty)
+        for (input, expected) in [("[[", ["Note"]), ("[[Note#", ["Tokyo"]), ("here #", ["travel", "travel/japan"]),
                                   ("[[Cloud#", []), ("[[Hidden/Secret#", []), ("[[Elsewhere#", [])] {
             let token = try XCTUnwrap(MarkdownCompletion.token(in: input as NSString, caret: input.utf16.count))
             let results = await provider.results(token, text: input)
             XCTAssertEqual(results.map(\.target), expected, input)
         }
+    }
+}
+
+extension EditorCompletionTests {
+    func testRefreshKeepsSelectionAndEscape() async throws {
+        host()
+        defer { cleanup() }
+        let theme = AppearancePreferences.default.snapshot(for: .light)
+        func refresh(_ revision: UInt64) {
+            let source = EditorCompletionSource(library: nil, path: "", items: [], search: nil, revision: revision, metadataRevision: Int(revision))
+            EditorCompletionController.configure(view, source: source, document: "test", theme: theme)
+        }
+        await completion.request?.value
+        let popup = try XCTUnwrap(completion.panel)
+        view.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        refresh(2)
+        await completion.request?.value
+        XCTAssertTrue(popup === completion.panel)
+        view.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertEqual(view.string, original + "ther]]")
+        load(original)
+        await completion.request?.value
+        view.cancelOperation(nil)
+        refresh(3)
+        load(original + "n")
+        XCTAssertNil(completion.request)
+    }
+
+    func testLiveAndPresentationLifetime() async throws {
+        host()
+        defer { cleanup() }
+        let theme = AppearancePreferences.default.snapshot(for: .light)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        view.setPresentation(.init(fileURL: root.appendingPathComponent("Note.md"), libraryRoot: root), theme: theme)
+        XCTAssertNotNil(view.livePreview)
+        load(original)
+        await completion.request?.value
+        XCTAssertNotNil(completion.panel)
+        view.setPresentation(nil, theme: theme)
+        XCTAssertNil(completion.panel)
+        for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didResignKeyNotification, NSWindow.willCloseNotification] {
+            load(original)
+            await completion.request?.value
+            XCTAssertNotNil(completion.panel)
+            NotificationCenter.default.post(name: name, object: window)
+            XCTAssertNil(completion.panel)
+        }
+        load(original)
+        await completion.request?.value
+        let clip = try XCTUnwrap(view.enclosingScrollView?.contentView)
+        NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: clip)
+        XCTAssertNil(completion.panel)
+        load(original)
+        await completion.request?.value
+        view.selectedRanges = [NSValue(range: NSRange(location: 0, length: 1)), NSValue(range: NSRange(location: 5, length: 1))]
+        completion.selectionChanged()
+        XCTAssertNil(completion.panel)
+        load(original)
+        await completion.request?.value
+        view.isEditable = false
+        XCTAssertFalse(completion.handle(#selector(NSResponder.insertNewline(_:))))
+        XCTAssertNil(completion.panel)
+        view.isEditable = true
+        load(original)
+        await completion.request?.value
+        EditorCompletionController.configure(view, source: nil, document: "test", theme: theme)
+        XCTAssertNil(view.completion)
+        EditorCompletionController.configure(view, source: .buffer, document: "test", theme: theme)
+        load(original)
+        await completion.request?.value
+        view.removeFromSuperview()
+        XCTAssertNil(completion.panel)
+    }
+}
+
+/// XCTest can deliver insertText even when the application isn't active.
+/// Control the key state without activating the app or taking keyboard focus.
+private final class CompletionHostWindow: NSWindow {
+    var testKey = false
+    override var isKeyWindow: Bool { testKey }
+}
+
+extension EditorCompletionTests: AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
+    func testLiveReaderCompletesDuplicateNotesAcrossAutosave() async throws {
+        let workspace = try makeTempDirectory(prefix: "Completion")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Journal")
+        let library = LibraryRecord(displayName: "Field Journal", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "Today.md")
+        let file = try writeUTF8("Today", to: id.relativePath, in: root)
+        for folder in ["East", "West"] {
+            try writeUTF8("# Aurora", to: "\(folder)/Aurora.md", in: root)
+        }
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        defer { store.shutdownMonitoring() }
+        store.sourceEditor.session.startAutosaving()
+        store.scanLibrary(id: library.id)
+        let loaded = await waitUntil {
+            guard store.documentsByLibrary[library.id]?.count == 3 else { return false }
+            return await (try? store.searchCoordinator.currentIndex()?.documentCount(for: library.id)) == 3
+        }
+        XCTAssertTrue(loaded)
+        await openAndLoad(id, in: store)
+        store.sourceEditor.beginEditing()
+        let editing = await waitUntil { store.sourceEditor.isEditing }
+        XCTAssertTrue(editing)
+        let reader = ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession())
+        let host = NSHostingView(rootView: reader.environment(AppSceneCoordinator()))
+        let window = CompletionHostWindow(contentRect: NSRect(x: 50, y: 50, width: 850, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        window.alphaValue = 0
+        window.orderFront(nil)
+        host.layoutSubtreeIfNeeded()
+        func editor(in view: NSView) -> MarkdownSourceTextView? {
+            if let editor = view as? MarkdownSourceTextView { return editor }
+            for child in view.subviews {
+                if let editor = editor(in: child) { return editor }
+            }
+            return nil
+        }
+        let view = try XCTUnwrap(editor(in: host))
+        XCTAssertNotNil(view.livePreview)
+        XCTAssertTrue(window.makeFirstResponder(view))
+        view.setSelectedRange(NSRange(location: 5, length: 0))
+        let revision = store.documentCatalogRevision
+        let metadata = store.tagInventoryRevision
+        for character in " See [[Aur" {
+            if character == "r" {
+                XCTAssertTrue(window.isVisible)
+                XCTAssertNil(view.completion?.request)
+                window.testKey = true
+            }
+            view.insertText(String(character), replacementRange: view.selectedRange())
+            try await Task.sleep(for: .milliseconds(35))
+            host.layoutSubtreeIfNeeded()
+        }
+        let controller = try XCTUnwrap(view.completion)
+        await controller.request?.value
+        let panel = try XCTUnwrap(controller.panel)
+        XCTAssertTrue(panel.parent === window)
+        XCTAssertEqual(panel.contentView?.subviews.compactMap { $0.accessibilityLabel() }, ["East/Aurora.md", "West/Aurora.md"])
+        view.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        let saved = await waitUntil(timeout: 10) {
+            store.documentCatalogRevision > revision && store.tagInventoryRevision > metadata &&
+                (try? String(contentsOf: file, encoding: .utf8)) == "Today See [[Aur"
+        }
+        XCTAssertTrue(saved, "catalog \(revision) → \(store.documentCatalogRevision), tags \(metadata) → \(store.tagInventoryRevision), state \(store.sourceEditor.session.saveState)")
+        host.layoutSubtreeIfNeeded()
+        await controller.request?.value
+        XCTAssertTrue(controller.panel === panel)
+        view.setSelectedRange(view.selectedRange())
+        view.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertEqual(view.string, "Today See [[West/Aurora]]")
+        XCTAssertNil(controller.panel)
+        for character in " See [[Au" {
+            view.insertText(String(character), replacementRange: view.selectedRange())
+            try await Task.sleep(for: .milliseconds(30))
+            host.layoutSubtreeIfNeeded()
+        }
+        await controller.request?.value
+        XCTAssertNotNil(controller.panel)
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertNil(controller.panel)
     }
 }

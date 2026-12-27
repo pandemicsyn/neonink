@@ -71,6 +71,7 @@ public final class MarkdownSourceTextView: NSTextView {
     }
 
     override public func viewDidMoveToWindow() {
+        completion?.close()
         super.viewDidMoveToWindow()
         scheduleFocusIfAttached()
     }

@@ -35,7 +35,7 @@ extension AppStore {
 }
 
 actor EditorCompletionProvider {
-    private let source: EditorCompletionSource
+    private var source: EditorCompletionSource
     private var context = CompletionContext()
     private var notes: CompletionCatalog?
     private var eligible: Set<String>?
@@ -44,11 +44,27 @@ actor EditorCompletionProvider {
 
     init(_ source: EditorCompletionSource) { self.source = source }
 
-    func results(_ token: MarkdownCompletion, text: String) async -> [CompletionRow] {
+    func results(_ token: MarkdownCompletion, text: String, snapshot: EditorCompletionSource? = nil) async -> [CompletionRow] {
+        if let snapshot, snapshot != source, !Task.isCancelled {
+            // Autosave also bumps the catalog for changes to size and mtime.
+            // These don't change the set of available targets.
+            let inventoryChanged = snapshot.library?.exclusions != source.library?.exclusions ||
+                (snapshot.revision != source.revision && !snapshot.items.elementsEqual(source.items) {
+                    $0.id == $1.id && $0.isCloudOnly == $1.isCloudOnly && $0.format == $1.format
+                })
+            if inventoryChanged { eligible = nil }
+            if inventoryChanged || snapshot.metadataRevision != source.metadataRevision || snapshot.search !== source.search {
+                notes = nil
+                tags = nil
+                headings = nil
+            }
+            source = snapshot
+        }
         guard !Task.isCancelled, context.permits(token, in: text), !Task.isCancelled else { return [] }
         if case .heading("") = token.kind { return localHeadings(token, text: text) }
         guard let library = source.library else { return [] }
         let index = await source.search?.currentIndex()
+        guard !Task.isCancelled else { return [] }
         if eligible == nil {
             eligible = Set(source.items.lazy.filter {
                 $0.format == .markdown && !$0.isCloudOnly && !SearchExclusions.isExcluded(relativePath: $0.relativePath, in: library)
@@ -56,13 +72,14 @@ actor EditorCompletionProvider {
         }
         guard let eligible else { return [] }
         if token.kind == .tag {
-            if tags == nil, let names = try? await index?.completionTags(in: library, eligible: eligible) {
+            if tags == nil, let names = try? await index?.completionTags(in: library, eligible: eligible), !Task.isCancelled {
                 tags = CompletionCatalog(tags: names)
             }
             return tags?.suggestions(for: token) ?? []
         }
         if notes == nil {
             let aliases = try? await index?.aliases(in: library.id)
+            guard !Task.isCancelled else { return [] }
             let paths = source.items.map(\.relativePath)
             notes = CompletionCatalog(paths: paths, eligible: eligible, aliases: aliases ?? [:], source: source.path)
         }
@@ -72,10 +89,12 @@ actor EditorCompletionProvider {
         if path == source.path { return localHeadings(token, text: text) }
         if headings?.path != path {
             let id = DocumentID(libraryID: library.id, relativePath: path)
-            guard let titles = try? await index?.completionHeadings(for: id) else { return [] }
+            guard let titles = try? await index?.completionHeadings(for: id), !Task.isCancelled else { return [] }
             headings = (path, CompletionCatalog(headings: titles))
         }
-        return headings?.catalog.suggestions(for: token) ?? []
+        var rows = headings?.catalog.suggestions(for: token) ?? []
+        for i in rows.indices { rows[i].headingDocument = path }
+        return rows
     }
 
     private var local: (surroundings: String, catalog: CompletionCatalog)?

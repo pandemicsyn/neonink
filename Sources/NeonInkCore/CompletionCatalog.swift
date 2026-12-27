@@ -3,6 +3,7 @@ import Foundation
 package struct CompletionRow: Equatable, Sendable {
     package let label: String
     package let target: String
+    package var headingDocument: String?
 }
 
 /// Immutable posting lists narrow substring searches before scoring. Only resolve
