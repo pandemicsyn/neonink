@@ -125,9 +125,11 @@ If the vault is already inside a library, expand **Full paths** to check both lo
 
 Once indexing finishes, follow wiki links by name, alias or path. Choose **Browse tags** and select the vault to [find notes by tag](#tags-and-smart-collections). Before you [rename or move a note](#create-and-organize-files-and-folders), check which links will break or open a different file. The same links and embeds work in other Markdown libraries. When you compare saved revisions, Neon Ink shows the saved reference. Approving a revision covers only that note.
 
-**Still planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
+In **Read**, Neon Ink keeps single line breaks in a vault unless you turn on **Strict line breaks** in Obsidian. Reopen the note after changing that setting. In any Markdown library, `<br>`, `<br/>` and `<br />` start a new line, including inside table cells.
 
-- Respect the vault’s line breaks, render `<br>` as a break, hide `%% comments %%` while reading and show their changes in source comparisons. Preserve unfamiliar properties and plugin blocks when editing, without running plugin code.
+In a vault, **Read** hides paired `%% comments %%`. Switch to **Live** or **Source** to see and edit them. Comments still appear in searches and revision comparisons. They’re part of the revision you approve and can be read by agents with access to the note.
+
+Editing a paragraph leaves other properties, comments and plugin blocks in place. You can read fenced Dataview and Tasks queries as code. Neon Ink doesn’t run Obsidian plugins or templates.
 
 **Follow-up candidates.** Style callouts and highlights, preview embedded notes, sections and blocks in place and play local audio and video.
 
@@ -282,13 +284,24 @@ Neon Ink opens editable Markdown in **Live** by default. Inbox reviews, links to
 
 - **Write in Live Preview.** Move the caret into a paragraph to reveal its Markdown. Command-click a link to follow it. Click a task box or press `⌥⌘Return` on its line to toggle it. Move the caret inside the brackets to edit the marker directly.
 - **Edit tables and media.** Click a cell to edit the whole pipe table, including the alignment row. Move outside the block to see the grid again. Incomplete tables stay editable as text. Click a local image or Mermaid diagram to edit its source. Choose **Read** to select text in a rendered table. [See examples and performance results](../experiments/live-preview/README.md).
+- **Add images and STL models.** In Live or Source, paste a screenshot or drag files from Finder to the insertion point. You can also copy files in Finder and press `⌘V`. Put an image on its own line to see it in Live. Follow an STL link to open the [3D viewer](#stl-models). If an app copies both text and a picture of the text, Neon Ink pastes the text.
 - **Switch views without losing your place.** The menu in the toolbar shows whether you’re in Read, Live or Source. In **Read**, choose **Live** or press `⌥⌘E` to start editing. Switch between **Live** and **Source** with `⌥⌘U`. Both share the same selection, undo history and formatting toolbar. Use `⌘B` for bold, `⌘I` for italic, `⌘E` for inline code, `⇧⌘K` for a link, `⌥⌘1` to `⌥⌘6` for headings and `⌥⌘0` for a plain paragraph. Return to the saved paragraph with `⌘Return`.
 - **Save as you write.** Live and Source save directly to your Markdown file after a short pause, periodically during longer edits, and when you leave the note. Press `⌘S` to save immediately. Other apps, sync services and agents with access can see saved changes.
 - **Preserve untouched bytes.** Atomic, revision-checked saves keep UTF-8 BOMs, line endings (LF, CRLF, CR or mixed), trailing newlines and untouched lines byte-for-byte. Opening and closing a document without edits leaves its bytes unchanged.
 - **Recover unsaved edits.** If a save fails, Neon Ink keeps a private recovery copy outside your library folders. Choose **Review Changes** in the reader, then **Restore Changes…** or **Discard Changes…** in the editor. Restoring your changes leaves the file untouched until you edit it or choose **Save**.
 - **Reconcile conflicting edits.** If the file changes while you’re editing, choose **Compare with Saved File** or **Later**. Choosing **Later** keeps your edits and reading status. **Diff** opens at the first change. Choose **Use Saved Change** on individual changes, undo a merge, or switch to **Edit Text**. Review the result and check the confirmation before **Save Changes to File**. Another change to the saved file requires a fresh review. **Discard Changes and Use Saved File…** requires separate confirmation.
-- **Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Get suggestions for notes and headings as you type `[[` and tags as you type `#`. Paste images or drop images and STL files into a note.
+- **Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Get suggestions for notes and headings as you type `[[` and tags as you type `#`.
 - **Future ideas.** Typewriter mode, slash commands, automatic list continuation, editing cells directly in the rendered grid, frontmatter editing, local revision history and HTML or PDF export.
+
+### Where attachments go
+
+Files already in this library stay where they are. Neon Ink copies other files into an `attachments` folder beside the note and saves pasted images there as PNG. The original files stay untouched. Other apps and people with access to that folder can see the copies.
+
+If a name is taken, Neon Ink reuses an identical file or adds a number, such as `Map 2.png`. The note contains ordinary relative Markdown links. **Undo** removes the links together and keeps the files. **Redo** restores the links.
+
+Use a note in a library. For a file opened on its own, add its folder as a library first. For an unsaved note, choose a folder and save there so the links stay valid. Choose original files outside excluded folders. Download files from outside the library in Finder first. If an app offers a file that hasn’t been saved yet, save it in Finder before dragging it.
+
+Add up to 100 items at once. Images can be up to 25 MiB and STL files up to 64 MiB, with up to 128 MiB of copies per batch.
 
 ## Agent tools
 

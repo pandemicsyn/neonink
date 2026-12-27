@@ -457,6 +457,8 @@ final class WorkspaceNavigationTests: XCTestCase {
                                          snippet: snippet, highlights: [.init(location: highlight.location, length: highlight.length)])
         XCTAssertEqual(SearchPassage.match(result, in: text, from: 15), text.range(of: "green light", options: .backwards))
         XCTAssertNil(SearchPassage.match(result, in: "different", from: 100))
+        let broken = text.replacingOccurrences(of: "green light", with: "green\u{2028}light") as NSString
+        XCTAssertEqual(SearchPassage.match(result, in: broken, from: 15), text.range(of: "green light", options: .backwards))
     }
 
     func testFocusRestoresParagraphAndPinnedInspectorSurvivesLaunch() throws {
