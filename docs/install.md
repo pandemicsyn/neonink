@@ -18,7 +18,7 @@ Save the [matching SHA-256 checksum](https://neonink.app/download/checksum) besi
 
 ## Open a folder
 
-On first launch, choose **Get started** to preview a theme, then **Continue**. **Skip to Folders** goes straight to the folder step. **Explore a sample note** lets you try the reader without adding a library. Night Desk plays during setup. **Mute music** remembers your choice. **Pause motion** stops the northern lights.
+On first launch, choose **Get started** to preview a theme, then **Continue**. **Skip to Folders** goes straight to the folder step. Night Desk plays during setup. **Mute music** remembers your choice. **Pause motion** stops the northern lights.
 
 Use **Choose Folder…** or **File → Add Library…** to select a folder of notes. Neon Ink reads the files in place. Press **⌘K**, type part of a filename or path and press Return to open it. See [keyboard navigation and accessibility](accessibility.md) for more shortcuts.
 
