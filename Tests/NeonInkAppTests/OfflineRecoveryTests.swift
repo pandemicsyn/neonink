@@ -132,6 +132,106 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         return states
     }
 
+    /// Scans both libraries, then loses one while the app is running. A relaunch would have no cached notes.
+    func testALibraryThatDisappearsLeavesBrowsingUntilItReturns() async throws {
+        let (store, trip) = try await relaunchOffline()
+        try FileManager.default.moveItem(at: trip.away, to: trip.root)
+        store.refreshOfflineLibraries([trip.library.id])
+        let opened = await waitUntil { store.loadedDocument?.id == trip.note && store.scanningLibraryIDs.isEmpty }
+        XCTAssertTrue(opened)
+        store.toggleFavorite(trip.note)
+        let plan = DocumentID(libraryID: trip.other.id, relativePath: "Plan.md")
+        store.selectSidebar(.allLibraries)
+        store.openDocument(plan)
+        let switched = await waitUntil { store.loadedDocument?.id == plan && !store.hasPendingReaderOpen }
+        XCTAssertTrue(switched)
+        XCTAssertEqual(store.visibleDocuments.map(\.id), [trip.note, plan])
+        XCTAssertEqual(store.connectedDocumentCount, 2)
+        let cached = store.documentsByLibrary[trip.library.id]
+        XCTAssertEqual(cached?.count, 1)
+
+        try FileManager.default.moveItem(at: trip.root, to: trip.away)
+        store.refreshAllLibraries()
+        let lost = await waitUntil { store.offlineLibraryIDs == [trip.library.id] && store.scanningLibraryIDs.isEmpty }
+        XCTAssertTrue(lost)
+        XCTAssertEqual(store.visibleDocuments.map(\.id), [plan])
+        XCTAssertEqual(store.connectedDocumentCount, 1)
+        store.selectAdjacentDocument(offset: -1)
+        XCTAssertFalse(store.hasPendingReaderOpen)
+        XCTAssertEqual(store.loadedDocument?.id, plan)
+        for sidebar in [SidebarSelection.favorites, .library(trip.library.id), .folder(libraryID: trip.library.id, relativePath: "Trips")] {
+            store.selectSidebar(sidebar)
+            XCTAssertTrue(store.visibleDocuments.isEmpty)
+        }
+        XCTAssertTrue(store.listOffersRecovery(for: trip.library.id))
+        // The cache, the star and the baseline wait for the folder.
+        XCTAssertEqual(store.documentsByLibrary[trip.library.id], cached)
+        XCTAssertNotNil(store.favorites[trip.note])
+        XCTAssertNotNil(store.libraryBaselines[trip.library.id])
+
+        try FileManager.default.moveItem(at: trip.away, to: trip.root)
+        store.refreshOfflineLibraries([trip.library.id])
+        let back = await waitUntil { store.offlineLibraryIDs.isEmpty && store.scanningLibraryIDs.isEmpty }
+        XCTAssertTrue(back)
+        store.selectSidebar(.allLibraries)
+        XCTAssertEqual(store.visibleDocuments.map(\.id), [trip.note, plan])
+        XCTAssertEqual(store.connectedDocumentCount, 2)
+        XCTAssertTrue(store.isFavorite(trip.note))
+        XCTAssertEqual(store.loadedDocument?.id, plan)
+        XCTAssertNotEqual(store.mcpGrantStatus(for: trip.library.id), .off)
+    }
+
+    func testAllLibrariesExplainsWhenEveryLibraryIsOffline() throws {
+        let workspace = try makeTempDirectory(prefix: "AllOffline")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let libraries = ["Northlight", "Studio"].map { LibraryRecord(displayName: $0, rootPath: "/missing/\($0)") }
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: libraries)
+        defer { store.shutdownMonitoring() }
+        store.selectedSidebar = .allLibraries
+        store.offlineLibraryIDs = [libraries[0].id]
+        store.currentDocumentID = DocumentID(libraryID: libraries[0].id, relativePath: "Fresh Snow.md")
+        XCTAssertNil(store.allLibrariesOffline)
+        XCTAssertTrue(store.readerOffersRecovery(for: libraries[0].id))
+
+        store.offlineLibraryIDs = Set(libraries.map(\.id))
+        XCTAssertEqual(store.allLibrariesOffline?.items.map(\.name), ["Northlight", "Studio"])
+        for library in libraries {
+            XCTAssertTrue(store.listOffersRecovery(for: library.id))
+            XCTAssertFalse(store.readerOffersRecovery(for: library.id))
+            XCTAssertFalse(store.sidebarOffersRecovery(for: library.id))
+        }
+        // With no note open, the reader explains the first and the sidebar keeps the rest.
+        store.currentDocumentID = nil
+        XCTAssertNil(store.allLibrariesOffline)
+        XCTAssertTrue(store.readerOffersRecovery(for: libraries[0].id))
+        XCTAssertTrue(store.sidebarOffersRecovery(for: libraries[1].id))
+    }
+
+    func testKeyboardLeavesAnOfflineRowForTheOpenNote() {
+        let away = UUID(), here = UUID()
+        func id(_ name: String, _ library: UUID) -> DocumentID { .init(libraryID: library, relativePath: name) }
+        func item(_ id: DocumentID) -> DocumentItem {
+            .init(id: id, title: id.fileName, fileName: id.fileName, relativePath: id.relativePath, directoryPath: "",
+                  format: .markdown, fileSize: 0, modifiedAt: nil)
+        }
+        let print3 = id("Print 3.md", here), roll = id("Roll 003.md", away), kiln = id("Kiln.md", here)
+        let old = [print3, roll, kiln], new = [print3, kiln]
+        func next(open: DocumentID?, offline: Set<UUID>) -> DocumentID? {
+            DocumentListView.replacement(for: roll, old: old, new: new, open: open, offline: offline)
+        }
+        XCTAssertEqual(next(open: print3, offline: [away]), print3)
+        XCTAssertEqual(next(open: print3, offline: []), kiln, "A deleted note still hands over to its neighbor")
+        XCTAssertEqual(next(open: roll, offline: [away]), kiln)
+        XCTAssertNil(DocumentListView.replacement(for: roll, old: old, new: [], open: roll, offline: [away]))
+
+        let rows = new.map(item)
+        XCTAssertTrue(DocumentListView.hidesFocusedRow(roll, in: rows, collection: false, offline: [away]))
+        XCTAssertFalse(DocumentListView.hidesFocusedRow(roll, in: rows, collection: false, offline: []))
+        XCTAssertTrue(DocumentListView.hidesFocusedRow(roll, in: rows, collection: true, offline: []))
+        XCTAssertFalse(DocumentListView.hidesFocusedRow(print3, in: rows, collection: false, offline: [away]))
+        XCTAssertFalse(DocumentListView.hidesFocusedRow(nil, in: rows, collection: true, offline: [away]))
+    }
+
     func testRefreshExplainsAReplacementUntilTheOriginalIsBack() async throws {
         let (store, trip) = try await relaunchOffline()
         // An unsaved draft must never move to an unrelated folder.

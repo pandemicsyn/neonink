@@ -101,6 +101,9 @@ struct DocumentListView: View {
                 }
             } else if let offlineLib = selectedOfflineLibrary {
                 offlineLibraryEmptyState(library: offlineLib)
+            } else if documents.isEmpty, let offline = store.allLibrariesOffline {
+                OfflineLibraryEmptyState(store: store, libraries: offline,
+                                         message: offline.single == nil ? "Neon Ink can’t reach their folders." : "Neon Ink can’t reach its folder.")
             } else if documents.isEmpty {
                 noDocumentsEmptyState(colors: colors)
             } else {
@@ -172,7 +175,7 @@ struct DocumentListView: View {
         .onChange(of: store.itemFeedback.generation) { _, _ in
             if focusedItem != store.focusedLibraryItem?.id { focusedItem = nil }
         }
-        .onChange(of: store.activeCollection != nil && owner != nil && !documents.contains { $0.id == owner }) { _, hidden in
+        .onChange(of: Self.hidesFocusedRow(owner, in: documents, collection: store.activeCollection != nil, offline: store.offlineLibraryIDs)) { _, hidden in
             if hidden { store.invalidateItemFocus() }
         }
         .onChange(of: focusedItem) { _, id in
@@ -203,12 +206,26 @@ struct DocumentListView: View {
             }
         }
         .onChange(of: documents.map(\.id)) { old, new in
-            guard let current = keyboardSelection, !new.contains(current), let index = old.firstIndex(of: current) else { return }
-            keyboardSelection = new.isEmpty ? nil : new[min(index, new.count - 1)]
+            guard let current = keyboardSelection, !new.contains(current), old.contains(current) else { return }
+            keyboardSelection = Self.replacement(for: current, old: old, new: new, open: store.currentDocumentID, offline: store.offlineLibraryIDs)
         }
         .onChange(of: store.listFilterQuery) { _, _ in
             keyboardSelection = nil
         }
+    }
+
+    /// Item commands must not act on a row that a collection or an offline library has taken away.
+    static func hidesFocusedRow(_ owner: DocumentID?, in documents: [DocumentItem], collection: Bool, offline: Set<UUID>) -> Bool {
+        guard let owner, collection || offline.contains(owner.libraryID) else { return false }
+        return !documents.contains { $0.id == owner }
+    }
+
+    /// When a highlighted note disappears, its neighbor takes over. If its whole library went offline,
+    /// prefer the open note so that Return doesn’t jump to another library.
+    static func replacement(for current: DocumentID, old: [DocumentID], new: [DocumentID], open: DocumentID?, offline: Set<UUID>) -> DocumentID? {
+        if offline.contains(current.libraryID), let open, new.contains(open) { return open }
+        guard let index = old.firstIndex(of: current), !new.isEmpty else { return nil }
+        return new[min(index, new.count - 1)]
     }
 
     /// A filter starts at the first match. A watcher refresh keeps the highlighted

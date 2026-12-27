@@ -14,9 +14,7 @@ struct SidebarView: View {
     }
 
     private var totalDocumentCount: Int {
-        store.libraries.reduce(0) { partial, lib in
-            partial + (store.documentsByLibrary[lib.id]?.count ?? 0)
-        }
+        store.connectedDocumentCount
     }
 
     var body: some View {
@@ -823,6 +821,7 @@ private struct FolderTreeNodeView: View {
         let pending = node.documentCount == 0 && store.latestSnapshotsByLibrary[node.libraryID]?.unlistedFolders.contains(where: {
             $0 == node.relativePath || LibraryFileSystem.pathSuffix($0, afterFolderPrefix: node.relativePath + "/") != nil
         }) == true
+        let offline = store.offlineLibraryIDs.contains(node.libraryID)
         let hasChildren = !node.children.isEmpty
         let isExpanded = expandedFolderIDs.contains(node.id) || store.editingUnder(node.libraryID, path: node.relativePath)
         let leadingIndent = min(CGFloat(depth) * 14, 54)
@@ -878,9 +877,9 @@ private struct FolderTreeNodeView: View {
                         Spacer(minLength: 4)
 
                         Group {
-                            if pending {
+                            if pending, !offline {
                                 Text("…").help("Contents not listed yet")
-                            } else {
+                            } else if !offline {
                                 Label("\(node.documentCount)", systemImage: "doc.text").fixedSize().help(SidebarView.documentCountLabel(node.documentCount))
                             }
                         }
@@ -890,7 +889,7 @@ private struct FolderTreeNodeView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 5)
                 }
-                .accessibilityLabel("Folder \(node.name), \(pending ? "Contents not listed yet" : SidebarView.documentCountLabel(node.documentCount))")
+                .accessibilityLabel("Folder \(node.name), \(offline ? "Offline" : pending ? "Contents not listed yet" : SidebarView.documentCountLabel(node.documentCount))")
                 .libraryItem(store, id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true, focused: focused)
                 .focused($focused)
                 .onChange(of: store.itemFeedback.focusRequest, initial: true) { _, request in

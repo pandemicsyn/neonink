@@ -138,6 +138,22 @@ extension AppStore {
         return .missing
     }
 
+    /// The catalog keeps an offline library’s notes so they return with the folder. Lists and counts leave them out.
+    var connectedDocuments: [UUID: [DocumentItem]] {
+        offlineLibraryIDs.isEmpty ? documentsByLibrary : documentsByLibrary.filter { !offlineLibraryIDs.contains($0.key) }
+    }
+
+    var connectedDocumentCount: Int {
+        let documents = connectedDocuments
+        return libraries.reduce(0) { $0 + (documents[$1.id]?.count ?? 0) }
+    }
+
+    /// All Libraries has nothing left to list. With no note open, the reader explains this instead.
+    var allLibrariesOffline: OfflineLibraries? {
+        guard documentScope == .allLibraries, libraries.allSatisfy({ offlineLibraryIDs.contains($0.id) }), restingReader == nil else { return nil }
+        return offlineLibraries()
+    }
+
     /// True while the middle pane explains this offline library and offers to reconnect it.
     /// The sidebar and the reader then show its status without repeating the action.
     func listOffersRecovery(for id: UUID) -> Bool {
@@ -149,7 +165,7 @@ extension AppStore {
                 return (search.scope.libraryID == nil || search.scope.libraryID == id)
                     && search.connected(libraries, offline: offlineLibraryIDs).isEmpty
             }
-            return documentScope.libraryID == id
+            return documentScope.libraryID == id || allLibrariesOffline != nil
         case .reviewInbox:
             let scope = FullTextSearchPresentation.resolvedScope(reviewInboxScope, availableLibraries: searchLibraryOptions).libraryID
             return scope == nil || scope == id
