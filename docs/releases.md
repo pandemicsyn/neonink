@@ -1,5 +1,17 @@
 # Release notes
 
+## 1.0 beta 12
+
+### Edit without the crash
+
+In beta 11, moving the pointer over a note in Live Preview or Source could crash Neon Ink. We fixed it.
+
+### Find your way through setup
+
+Setup buttons now respond when you point at them, and the northern lights keep moving while you choose a folder. Choose **Pause motion** to stop them. We removed the sample note because opening it could end setup early.
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.12
+
 ## 1.0 beta 11
 
 ### Link notes as you write
