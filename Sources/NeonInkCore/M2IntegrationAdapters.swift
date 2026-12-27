@@ -915,6 +915,18 @@ public actor SearchIndexCoordinator {
         }
     }
 
+    package func collectionMatches(_ query: String, in libraries: [LibraryRecord], time: SearchTime = .live) async throws -> Set<DocumentID> {
+        do {
+            let activeIndex = try loadIndex()
+            guard !requiresRebuildAfterRecovery else { throw SearchDatabaseError.recoveryRequired }
+            let rows = try await activeIndex.search(query, in: libraries, limit: .max, time: time)
+            return Set(rows.map(\.documentID))
+        } catch let error as SearchDatabaseError where error.isCorruption {
+            if !requiresRebuildAfterRecovery { invalidateOpenIndex() }
+            throw error
+        }
+    }
+
     public func tagDocuments(in libraries: [LibraryRecord]) async throws -> [String: [DocumentID]] {
         guard !libraries.isEmpty, !isRebuilding else { return [:] }
         do {

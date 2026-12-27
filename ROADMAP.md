@@ -132,7 +132,9 @@ The [MCP guide](docs/mcp.md) covers the 15 tools in beta 7 and the [web research
 ### Favorites and collections
 
 - [x] Star a Markdown note or HTML file and find it in Favorites across libraries. Keep stars in local app data, private from agents.
-- [ ] Save a search that combines tags, text, library and reading filters as a [smart collection](docs/features.md#tags-and-smart-collections). Update matches as notes change. Keep saved searches private on this Mac, outside the library folders.
+- [x] Save a search that combines tags, text, library and reading filters as a [smart collection](docs/features.md#tags-and-smart-collections). Update matches as notes change. Keep saved searches private on this Mac, outside the library folders.
+
+The [collection](Tests/NeonInkAppTests/CollectionTests.swift), [saved search](Tests/NeonInkAppTests/SavedSearchTests.swift) and [keyboard shortcut](Tests/NeonInkAppTests/CollectionShortcutTests.swift) tests cover combined filters, relaunch, reconnecting a library and removal. The full build and test suite passed on a Mac mini. In the app, we saved, edited, renamed and removed collections with synthetic notes. Every note file stayed byte-for-byte identical through the shortcut checks, and removing a collection kept its notes and favorites.
 
 The [Favorites tests](Tests/NeonInkAppTests/FavoritesTests.swift) cover private storage, drafts, library changes, renames and Trash recovery. The build passed `script/verify` on a Mac mini. We starred two notes named Aurora and an HTML file, filtered by library, removed a star while reading and reopened the app in Favorites. Every sample file kept its original bytes.
 
@@ -199,7 +201,7 @@ Stay in the editor while linking notes, adding files and working through long ou
 - [ ] Paste images and drop images or STL files into a note. Reuse files already in the library. Copy outside files to a predictable attachment folder without overwriting existing files. Insert relative Markdown references that show images or open the [3D viewer](docs/features.md#stl-models).
 - [ ] Fold headings and nested lists in Read and Live. Remember folds locally and reveal hidden targets when using Find, the outline or a link. Folding leaves the Markdown untouched.
 - [ ] Preview the files affected by a tag rename or merge. Update inline tags and YAML tags safely, preserve code and keep saved searches useful.
-- [ ] Add filters for unfinished tasks, dates and attachments. Combine them with text and tags in searches and smart collections. Searches support all three now. The [filter tests](Tests/NeonInkTests/Search/SearchFilterTests.swift) cover task and attachment detection, date ranges and time zones. Smart collections are still to come.
+- [x] Combine [unfinished tasks, dates and attachments](docs/features.md#tags-and-smart-collections) with text and tags in searches and smart collections. The [search tests](Tests/NeonInkTests/Search/SearchFilterTests.swift) verified all 1,028 matches across index pages. The [collection tests](Tests/NeonInkAppTests/CollectionTests.swift) verified updates after edits, date-only changes, midnight and time zone changes.
 
 **Ready when** someone can link to the right heading in one of two notes with the same name, paste a screenshot, drop a model and follow a link into a folded section. A saved search finds unfinished tasks after a tag merge and the same attachments open from the folder in Finder.
 

@@ -49,6 +49,31 @@ struct SearchFilterTests {
         }
     }
 
+    @Test func `uncapped collection matches scoped snippets`() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path, exclusions: ["Hidden"])
+        let coordinator = SearchIndexCoordinator(databaseURL: root.appendingPathComponent("index.sqlite"))
+        let index = try await coordinator.openIndex().index
+        let clock = try time("2026-03-08T18:00:00Z")
+        let metadata = MarkdownMetadata.extract(from: "#travel/film")
+        let records = (0..<1030).map { i in
+            var row = SearchRecord(libraryID: i == 0 ? UUID() : library.id,
+                                   relativePath: i == 1 ? "Hidden/Plan.md" : "\(i).md", revision: "v1",
+                                   title: "Plan", headings: [], body: "Blue hour", outboundLinks: [])
+            row.metadata = metadata
+            row.facts = SearchContentFacts(task: "Pack", attachment: true)
+            row.modifiedAt = clock.now
+            return row
+        }
+        try await index.upsert(records)
+        let query = "tag:travel has:task has:attachment modified:today blue hour"
+        let rows = try await coordinator.searchWithSnippets(query, in: [library], limit: .max, time: clock)
+        let matches = try await coordinator.collectionMatches(query, in: [library], time: clock)
+        #expect(matches.count == 1028)
+        #expect(matches == Set(rows.map(\.result.documentID)))
+    }
+
     @Test func `task source lines`() {
         for separator in ["\u{85}", "\u{2028}", "\u{2029}"] {
             for newline in ["\n", "\r", "\r\n"] {
