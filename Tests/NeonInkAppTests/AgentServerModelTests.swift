@@ -329,6 +329,29 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertNotNil(model.setupRequirement)
     }
 
+    func testChoosingAnotherAppDuringAFailedPairingClearsTheEarlierResult() async throws {
+        let (store, defaults, tokens) = try fixture()
+        let desktop = ClaudeDesktop(tokens: MemoryTokens(), updateHelper: { _ in }, prepare: {
+            // The picker stays available while Neon Ink prepares the extension.
+            XCTAssertTrue(store.agentServer.isBusy)
+            store.agentServer.setupClient = .cursor
+            throw ClaudeDesktop.SetupError.archive
+        })
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens, desktop: desktop) { _, token, _, observer in
+            Endpoint(token: token, observer: observer, fail: false)
+        }
+        store.agentServer = model
+        await model.setEnabled(true)
+        model.beginSetupCheck()
+        model.record(.request(method: "tools/list", tool: nil, client: "codex", status: 200, setup: .succeeded(.now, Date())))
+        guard case .confirmed = model.setupCheck else { return XCTFail("Expected a confirmed connection") }
+
+        await model.connectDesktop(startServer: false)
+        XCTAssertTrue(model.isRunning)
+        XCTAssertEqual(model.setupClient, .cursor)
+        XCTAssertEqual(model.setupCheck, .idle)
+    }
+
     func testOffByDefaultPauseResumeRotateQuitAndRevoke() async throws {
         let (store, defaults, tokens) = try fixture()
         var endpoints: [Endpoint] = []
