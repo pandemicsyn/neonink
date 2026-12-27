@@ -209,14 +209,27 @@ extension AppStore {
             delta.deleted.subtract(held)
             delta.added.subtract(held)
         }
-        guard !delta.isEmpty else {
-            return false
-        }
         guard isCurrent() else {
             return false
         }
 
         let operationID = reviewSummary?.renameOperationID
+        // Position receipts are independently idempotent. A failed annotation
+        // or draft at the head must not strand positions for later moves.
+        var positionsCommitted = true
+        if let reviewSummary, operationID != nil {
+            do {
+                try await readingPositions.recoverIfNeeded(in: libraryID, inbox: reviewInboxStore,
+                                                           reconciling: reviewSummary, recovering: recovering)
+            } catch {
+                positionsCommitted = false
+                guard isCurrent() else { return false }
+                CrashReporting.record(error, operation: "reading_positions.move")
+                showBanner("Neon Ink couldn’t move your reading positions. Refresh the library to try again.", kind: .warning)
+            }
+            guard isCurrent() else { return false }
+        }
+        guard !delta.isEmpty else { return false }
         if let operationID {
             guard await reviewInboxStore?.pendingRename(for: libraryID)?.renameOperationID == operationID,
                   isCurrent() else { return false }
@@ -240,20 +253,7 @@ extension AppStore {
         // 1. RevisionReviewStore (atomic batch renames/swaps + tracked deletions/recreations/changes).
         // Other participants can still commit when one is unavailable. In particular
         // the editor must follow a live move even if an annotation write failed.
-        var allCommitted = revisionReviewStore != nil
-        if !delta.renames.isEmpty {
-            do {
-                try await readingPositions.applyRenames(
-                    delta.renames, in: libraryID, operationID: operationID,
-                    stagedAt: recovering ? reviewSummary?.renameStagedAt : nil
-                )
-            } catch {
-                allCommitted = false
-                CrashReporting.record(error, operation: "reading_positions.move")
-                showBanner("Neon Ink couldn’t move your reading positions. Refresh the library to try again.", kind: .warning)
-            }
-            guard isCurrent() else { return didMutate }
-        }
+        var allCommitted = revisionReviewStore != nil && positionsCommitted
         if let revisionReviewStore {
             let mutatedRevisionStore = await reconcileRevisionReviewStore(
                 revisionReviewStore,

@@ -9,6 +9,7 @@ import NeonInkRendering
 final class EditorReadingPosition {
     private(set) weak var view: MarkdownSourceTextView?
     private var observer: NSObjectProtocol?
+    private var liveScrollObserver: NSObjectProtocol?
     private var pending: Task<Void, Never>?
     private var parked: (entry: NavigationEntry, text: String)?
     private var lastY: CGFloat = 0
@@ -21,6 +22,7 @@ final class EditorReadingPosition {
     isolated deinit {
         pending?.cancel()
         if let observer { NotificationCenter.default.removeObserver(observer) }
+        if let liveScrollObserver { NotificationCenter.default.removeObserver(liveScrollObserver) }
     }
 
     func parkForWhatsNew(_ entry: NavigationEntry) {
@@ -37,10 +39,12 @@ final class EditorReadingPosition {
         pending?.cancel()
         pending = nil
         if let observer { NotificationCenter.default.removeObserver(observer) }
+        if let liveScrollObserver { NotificationCenter.default.removeObserver(liveScrollObserver) }
         self.view?.onResearchSelection = nil
         self.view = view
         view?.onResearchSelection = { [weak store] in store?.researchSelection() }
-        guard let clip = view?.enclosingScrollView?.contentView else { return }
+        guard let scroll = view?.enclosingScrollView else { return }
+        let clip = scroll.contentView
         lastY = clip.bounds.minY
         let returning = parked
         parked = nil
@@ -54,6 +58,9 @@ final class EditorReadingPosition {
         clip.postsBoundsChangedNotifications = true
         observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.scrolled() }
+        }
+        liveScrollObserver = NotificationCenter.default.addObserver(forName: NSScrollView.didLiveScrollNotification, object: scroll, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.didInteract() }
         }
     }
 
@@ -98,11 +105,21 @@ final class EditorReadingPosition {
     private func scrolled() {
         guard let clip = view?.enclosingScrollView?.contentView, clip.bounds.minY != lastY else { return }
         lastY = clip.bounds.minY
+        if let event = NSApp.currentEvent, event.window === view?.window,
+           [.keyDown, .scrollWheel, .leftMouseDragged].contains(event.type) {
+            didInteract()
+        }
         pending?.cancel()
         pending = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
             self?.flush()
         }
+    }
+
+    private func didInteract() {
+        guard let store, store.sourceEditor.isEditing, !store.isPresentingWhatsNew,
+              store.currentDocumentID == store.displayedReadingDocument, store.loadedDocument != nil else { return }
+        store.readingPositionUnresolved = false
     }
 
     func flush() {

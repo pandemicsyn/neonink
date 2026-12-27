@@ -608,6 +608,9 @@ public final class AppStore {
     private var persistTask: Task<Void, Never>?
     let readingPositions: ReadingPositions
     var currentLiveAnchor: ReadingAnchor = ReadingAnchor()
+    @ObservationIgnored var readingPositionUnresolved = false
+    @ObservationIgnored private var renamedReadingDocument: DocumentID?
+    var displayedReadingDocument: DocumentID? { renamedReadingDocument ?? loadedDocument?.id }
 
     public init(
         persistence: PersistenceStore = PersistenceStore(),
@@ -700,6 +703,7 @@ public final class AppStore {
         self.whatsNewUpgradeState = upgradeState
         pipeline.documentChanged = { [weak self] in
             guard let self else { return }
+            renamedReadingDocument = nil
             find.clearMatches()
             let waiting = loadedDocument.map { $0.canRenderRichMarkdown && pipeline.rendering.current(for: $0) == nil } ?? false
             folds.refresh(loadedDocument, editor: sourceEditor.isEditing ? sourceEditor.session : nil, waitForRender: waiting)
@@ -1402,6 +1406,8 @@ public final class AppStore {
         guard let move = SnapshotDocumentRename(currentDocumentID, renamed: renamed, in: snapshot) else { return nil }
         let retained = collectionResults.retained == move.source
         let finished = collectionResults.finished == move.source
+        // The old text view stays interactive until the replacement load arrives.
+        if displayedReadingDocument == move.source { renamedReadingDocument = move.target }
         currentDocumentID = move.target
         if retained { collectionResults.moveRetainedRow(from: move.source, to: move.target) }
         if finished { collectionResults.finished = move.target }
@@ -1637,6 +1643,7 @@ public final class AppStore {
     /// A scroller can change the width before TextKit reports the first
     /// visible line. Seed that reflow once, then let scrolling replace it.
     private func seedNavigationAnchor(at offset: Int, in rendered: RenderedMarkdownDocument) {
+        readingPositionUnresolved = false
         let fraction = Double(offset) / Double(max(1, rendered.attributedString.length))
         currentLiveAnchor = rendered.makeReadingAnchor(atCharacterOffset: offset, scrollFraction: fraction)
     }
@@ -2815,6 +2822,7 @@ public final class AppStore {
             pendingScrollTarget = .characterOffset(0)
         }
         currentLiveAnchor = targetAnchor ?? ReadingAnchor()
+        readingPositionUnresolved = targetAnchor == nil
         activeHeadingID = nil
 
         pipeline.load(
@@ -2860,6 +2868,7 @@ public final class AppStore {
     ) {
         guard currentDocumentID == docID, let library = library(for: docID.libraryID) else { return }
 
+        if renamedReadingDocument == docID { flushReadingPositions() }
         let linkedHeading = pendingLinkHeading?.token == activeLoadToken ? pendingLinkHeading?.heading : nil
         let hadLoadedDocument = (loadedDocument != nil)
         let priorRemap: PendingReloadAnchorRemap? = {
@@ -2880,6 +2889,7 @@ public final class AppStore {
         if !hadLoadedDocument {
             pendingScrollTarget = .characterOffset(0)
             currentLiveAnchor = ReadingAnchor()
+            readingPositionUnresolved = true
         }
 
         // Reconciliation can acknowledge a save while this load is still in flight.
@@ -3212,7 +3222,9 @@ public final class AppStore {
     /// Live and Source use UTF-16 source coordinates. Record a bounded snippet
     /// only for the saved revision. Draft text belongs in the recovery store.
     func reportEditorReadingPosition(characterOffset: Int, scrollFraction: Double) {
-        guard sourceEditor.isEditing, let id = currentDocumentID, sourceEditor.session.documentID == id else { return }
+        guard !readingPositionUnresolved, sourceEditor.isEditing, let id = currentDocumentID,
+              let sessionID = sourceEditor.session.documentID,
+              sessionID == id || (renamedReadingDocument == id && loadedDocument?.id == sessionID) else { return }
         let text = sourceEditor.text as NSString
         let start = min(max(0, characterOffset), text.length)
         let range = NSRange(location: start, length: min(80, text.length - start))
@@ -3237,7 +3249,8 @@ public final class AppStore {
     }
 
     public func reportReadingPosition(characterOffset: Int, scrollFraction: Double) {
-        guard let docID = currentDocumentID, loadedDocument?.id == docID, !sourceEditor.isEditing, !isPresentingWhatsNew else { return }
+        guard !readingPositionUnresolved, let docID = currentDocumentID, displayedReadingDocument == docID,
+              !sourceEditor.isEditing, !isPresentingWhatsNew else { return }
         if pendingLivePreviewID == docID, currentLiveAnchor.coordinateSpace == .editor { return }
         if presentationMode == .richMarkdown, let rendered = renderedDocument {
             var anchor = rendered.makeReadingAnchor(atCharacterOffset: characterOffset, scrollFraction: scrollFraction)
@@ -3336,6 +3349,7 @@ public final class AppStore {
                 showBanner("This heading has changed. Save your edits to refresh the outline.", kind: .warning)
                 return
             }
+            readingPositionUnresolved = false
             activeHeadingID = heading.id
             let selection = EditorSelection(location: target.utf16Range.location)
             if sourceEditor.selection == selection {
@@ -3349,6 +3363,7 @@ public final class AppStore {
         if showSourceView {
             _ = setShowSourceView(false)
         }
+        readingPositionUnresolved = false
         pendingScrollTarget = .headingID(heading.id)
         activeHeadingID = heading.id
         scrollRequestRevision += 1

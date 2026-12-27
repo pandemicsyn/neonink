@@ -83,6 +83,13 @@ extension AppStore {
         passageSelection.flushReadingPosition()
         sourceEditor.readingPosition.flush()
         let mode = sourceEditor.mode
+        let inspector = NavigationEntry.Inspector(tab: selectedInspectorTab, visible: showOutline,
+                                                  filter: backlinkNavigation.filter, mentionID: backlinkNavigation.selectedID)
+        // Let Back retry the lookup. A fallback viewport or selection would
+        // override the anchor even if the next read succeeds.
+        if readingPositionUnresolved {
+            return NavigationEntry(documentID: id, anchor: nil, mode: mode, inspector: inspector)
+        }
         let view: NSTextView? = mode == .read ? passageSelection.linkView : sourceEditor.readingPosition.view
         let selection: NSRange?
         if mode == .read, let reader = (view as? NeonInkTextView)?.reader, let view {
@@ -93,8 +100,7 @@ extension AppStore {
         return NavigationEntry(documentID: id, anchor: currentLiveAnchor, mode: mode,
                                revision: currentDocumentRevision, selection: selection, viewport: view?.visibleRect,
                                editorViewport: sourceEditor.readingPosition.view.flatMap { MarkdownViewport.capture(in: $0) },
-                               inspector: .init(tab: selectedInspectorTab, visible: showOutline,
-                                                filter: backlinkNavigation.filter, mentionID: backlinkNavigation.selectedID))
+                               inspector: inspector)
     }
 
     func openLinkedDocument(_ target: DocumentID, fragment: String?) {

@@ -44,6 +44,11 @@ public actor ReviewInboxStore {
         storage.libraries[libraryID]?.pendingRenames.first
     }
 
+    /// Positions can finish later moves while a different store still needs the head.
+    package func pendingRenames(for libraryID: UUID) -> [ReviewReconcileSummary] {
+        storage.libraries[libraryID]?.pendingRenames ?? []
+    }
+
     package func pendingMoveID(from source: DocumentID, to destination: DocumentID) -> UUID? {
         let library = storage.libraries[source.libraryID]
         return library?.pendingRenames.last(where: { summary in

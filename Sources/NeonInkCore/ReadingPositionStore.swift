@@ -14,10 +14,10 @@ package extension PersistenceStore {
 /// from the reader. A later move or purge cannot be overtaken by a delayed write.
 package final class ReadingPositionStore: Sendable {
     package struct Rename: Sendable {
-        let paths: [DocumentID: DocumentID]
-        let libraryID: UUID
-        let operationID: UUID?
-        let stagedAt: Date?
+        package let paths: [DocumentID: DocumentID]
+        package let libraryID: UUID
+        package let operationID: UUID?
+        package let stagedAt: Date?
 
         package init(_ paths: [DocumentID: DocumentID], in libraryID: UUID, operationID: UUID?, stagedAt: Date?) {
             self.paths = paths
@@ -26,6 +26,9 @@ package final class ReadingPositionStore: Sendable {
             self.stagedAt = stagedAt
         }
     }
+
+    package typealias Sample = (anchor: ReadingAnchor, date: Date)
+    package typealias Held = (sample: Sample, after: Rename)
 
     private let queue = DispatchQueue(label: "app.neonink.reading-positions", qos: .userInitiated)
     private let storage: OSAllocatedUnfairLock<Storage>
@@ -45,22 +48,56 @@ package final class ReadingPositionStore: Sendable {
     }
 
     package func save(_ changes: [DocumentID: ReadingAnchor], at date: Date = Date()) async throws {
-        try await perform { try $0.save(changes, at: date) }
+        try await perform { try $0.save(changes.mapValues { ($0, date) }) }
     }
 
-    /// Submit before returning to the event loop. Only termination needs a synchronous drain.
-    package func enqueue(_ changes: [DocumentID: ReadingAnchor], after retry: Rename? = nil,
+    package func enqueue(_ changes: [DocumentID: ReadingAnchor],
                          onError: @escaping @MainActor @Sendable (Error) -> Void) {
-        queue.async { [self, date = Date()] in
+        let date = Date()
+        enqueue(samples: changes.mapValues { ($0, date) }, onError: onError)
+    }
+
+    /// Use the visit time, not the debounce or quit time, to order a sample
+    /// against a move that was observed before its receipt could be written.
+    package func enqueue(samples: [DocumentID: Sample], onError: @escaping @MainActor @Sendable (Error) -> Void) {
+        queue.async { [self] in
+            do {
+                try storage.withLock { try $0.save(samples) }
+            } catch {
+                Task { @MainActor in onError(error) }
+            }
+        }
+    }
+
+    /// Commit the samples separately. Even if the move still fails on quit,
+    /// replay can install each sample immediately after its own move.
+    package func enqueueHeld(_ changes: [DocumentID: Held], retrying receipts: [Rename],
+                             onError: @escaping @MainActor @Sendable (Error) -> Void) {
+        queue.async { [self] in
             do {
                 try storage.withLock { storage in
-                    if let retry { try storage.move(retry) }
-                    try storage.save(changes, at: date)
+                    try storage.stage(changes)
+                    for receipt in receipts { try storage.move(receipt) }
                 }
             } catch {
                 Task { @MainActor in onError(error) }
             }
         }
+    }
+
+    package func heldMoves(in libraryID: UUID) async throws -> [Rename] {
+        try await perform { try $0.heldMoves(in: libraryID) }
+    }
+
+    package func completedMoves(in libraryID: UUID, among operations: [UUID]) async throws -> Set<UUID> {
+        try await perform { storage in
+            guard let db = try storage.open(create: false) else { return [] }
+            return try Set(operations.filter { try Storage.applied($0, in: libraryID, db: db) })
+        }
+    }
+
+    package func heldAnchor(for id: DocumentID, after move: Rename) async throws -> ReadingAnchor? {
+        try await perform { try $0.heldAnchor(for: id, after: move) }
     }
 
     package func waitForWrites() {
@@ -86,7 +123,7 @@ package final class ReadingPositionStore: Sendable {
     private struct Storage {
         let url: URL
         var connection: (database: SearchDatabase, identity: FilesystemIdentity)?
-        var uncommitted: [DocumentID: (anchor: ReadingAnchor, date: Date)] = [:]
+        var uncommitted: [DocumentID: Sample] = [:]
 
         /// Reading the first note, checking a name and retiring a library must not create a
         /// private database. In particular, an unreadable file is never treated as missing.
@@ -125,26 +162,51 @@ package final class ReadingPositionStore: Sendable {
             guard let opened = try identity(in: directory), original == opened else { throw POSIXError(.ESTALE) }
             var version: Int64 = 0
             try db.run("PRAGMA user_version") { version = SearchDatabase.int64($0, 0) }
-            if version == 0, create {
+            if version == 0 {
                 var empty = true
                 try db.run("SELECT 1 FROM sqlite_schema LIMIT 1") { _ in empty = false }
                 guard empty else { throw CocoaError(.fileReadCorruptFile) }
+                // The process may have stopped after creating the owner-only
+                // file, but before SQLite committed its first transaction.
+                guard create else { return nil }
                 try db.run("PRAGMA journal_mode = WAL")
+            }
+            if version == 0 || version == 1 {
                 try db.transaction {
+                    try db.run("PRAGMA user_version") { version = SearchDatabase.int64($0, 0) }
+                    if version == 2 { return }
+                    if version == 0 {
+                        try db.run("""
+                        CREATE TABLE positions (
+                            library TEXT NOT NULL, path TEXT NOT NULL, anchor TEXT NOT NULL, written INTEGER NOT NULL,
+                            PRIMARY KEY (library, path)
+                        ) WITHOUT ROWID
+                        """)
+                    } else if version == 1 {
+                        try db.run("ALTER TABLE position_moves RENAME TO last_position_move")
+                    } else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
                     try db.run("""
-                    CREATE TABLE IF NOT EXISTS positions (
+                    CREATE TABLE position_moves (
+                        library TEXT NOT NULL, operation TEXT NOT NULL, PRIMARY KEY (library, operation)
+                    ) WITHOUT ROWID
+                    """)
+                    if version == 1 {
+                        try db.run("INSERT INTO position_moves SELECT library, operation FROM last_position_move")
+                        try db.run("DROP TABLE last_position_move")
+                    }
+                    try db.run("""
+                    CREATE TABLE held_positions (
+                        id INTEGER PRIMARY KEY,
                         library TEXT NOT NULL, path TEXT NOT NULL, anchor TEXT NOT NULL, written INTEGER NOT NULL,
-                        PRIMARY KEY (library, path)
-                    ) WITHOUT ROWID
+                        operation TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
+                        UNIQUE (library, path, operation, source, target)
+                    )
                     """)
-                    try db.run("""
-                    CREATE TABLE IF NOT EXISTS position_moves (
-                        library TEXT PRIMARY KEY, operation TEXT NOT NULL
-                    ) WITHOUT ROWID
-                    """)
-                    try db.run("PRAGMA user_version = 1")
+                    try db.run("PRAGMA user_version = 2")
                 }
-            } else if version != 1 {
+            } else if version != 2 {
                 throw CocoaError(.fileReadCorruptFile)
             }
             try db.run("PRAGMA synchronous = FULL")
@@ -155,12 +217,33 @@ package final class ReadingPositionStore: Sendable {
         mutating func anchor(for id: DocumentID) throws -> ReadingAnchor? {
             if let change = uncommitted[id] { return change.anchor }
             guard let db = try open(create: false) else { return nil }
-            var payload: String?
+            var anchor: ReadingAnchor?
             try db.run("SELECT anchor FROM positions WHERE library = ? AND path = ?", id.positionKey) {
-                payload = SearchDatabase.text($0, 0)
+                anchor = try Self.decodeAnchor($0)
             }
-            guard let payload else { return nil }
-            return try JSONDecoder().decode(ReadingAnchor.self, from: Data(payload.utf8))
+            return anchor
+        }
+
+        mutating func heldAnchor(for id: DocumentID, after move: Rename) throws -> ReadingAnchor? {
+            guard let db = try open(create: false) else { return nil }
+            var anchor: ReadingAnchor?
+            try db.run("SELECT anchor, operation, source, target FROM held_positions WHERE library = ? AND path = ? ORDER BY written, id", id.positionKey) {
+                // A newer move can already have reused the same path.
+                if Self.matches($0, move) { anchor = try Self.decodeAnchor($0) }
+            }
+            return anchor
+        }
+
+        private static func decodeAnchor(_ row: OpaquePointer) throws -> ReadingAnchor {
+            try JSONDecoder().decode(ReadingAnchor.self, from: Data(SearchDatabase.text(row, 0).utf8))
+        }
+
+        private static func matches(_ row: OpaquePointer, _ move: Rename) -> Bool {
+            let operation = SearchDatabase.text(row, 1)
+            if !operation.isEmpty { return operation == move.operationID?.uuidString }
+            let source = DocumentID(libraryID: move.libraryID, relativePath: SearchDatabase.text(row, 2))
+            let target = DocumentID(libraryID: move.libraryID, relativePath: SearchDatabase.text(row, 3))
+            return move.paths[source] == target
         }
 
         mutating func contains(_ id: DocumentID) throws -> Bool {
@@ -171,8 +254,8 @@ package final class ReadingPositionStore: Sendable {
             return found
         }
 
-        mutating func save(_ changes: [DocumentID: ReadingAnchor], at date: Date) throws {
-            for (id, anchor) in changes { uncommitted[id] = (anchor, date) }
+        mutating func save(_ changes: [DocumentID: Sample]) throws {
+            uncommitted.merge(changes) { _, latest in latest }
             try flush()
         }
 
@@ -200,24 +283,81 @@ package final class ReadingPositionStore: Sendable {
             }
         }
 
+        mutating func heldMoves(in libraryID: UUID) throws -> [Rename] {
+            guard let db = try open(create: false) else { return [] }
+            var held: [Rename] = []
+            try db.run("SELECT operation, source, target FROM held_positions WHERE library = ? ORDER BY written, id", [libraryID.uuidString]) {
+                let raw = SearchDatabase.text($0, 0)
+                let operation = UUID(uuidString: raw)
+                guard raw.isEmpty || operation != nil else { throw CocoaError(.fileReadCorruptFile) }
+                let source = DocumentID(libraryID: libraryID, relativePath: SearchDatabase.text($0, 1))
+                let target = DocumentID(libraryID: libraryID, relativePath: SearchDatabase.text($0, 2))
+                held.append(Rename([source: target], in: libraryID, operationID: operation, stagedAt: nil))
+            }
+            return held
+        }
+
+        static func applied(_ operation: UUID, in library: UUID, db: SearchDatabase) throws -> Bool {
+            var found = false
+            try db.run("SELECT 1 FROM position_moves WHERE library = ? AND operation = ?",
+                       [library.uuidString, operation.uuidString]) { _ in found = true }
+            return found
+        }
+
+        mutating func stage(_ changes: [DocumentID: Held]) throws {
+            guard !changes.isEmpty, let db = try open(create: true) else { return }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            try db.transaction {
+                for (id, change) in changes {
+                    let move = change.after
+                    guard id.libraryID == move.libraryID else { throw CocoaError(.fileWriteUnknown) }
+                    // Always pick the same edge of a cycle. A reused path can
+                    // have different pending samples on consecutive launches.
+                    let source = move.paths[id] != nil ? id : move.paths.first(where: { $0.value == id })?.key
+                    guard let source, let target = move.paths[source] else { throw CocoaError(.fileWriteUnknown) }
+                    let payload = try String(decoding: encoder.encode(change.sample.anchor), as: UTF8.self)
+                    try db.run("""
+                    INSERT OR REPLACE INTO held_positions(library, path, anchor, written, operation, source, target)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, bindings: id.positionKey.map(SQLiteBinding.text) + [
+                        .text(payload), .int64(try Self.timestamp(change.sample.date)), .text(move.operationID?.uuidString ?? ""),
+                        .text(source.positionPath), .text(target.positionPath)
+                    ])
+                    // A queued transaction may already have committed while its
+                    // main-actor continuation is waiting behind termination.
+                    if let operation = move.operationID, try Self.applied(operation, in: id.libraryID, db: db) {
+                        try Self.installHeld(row: db.lastID, db: db)
+                    }
+                }
+            }
+        }
+
+        private static func installHeld(row: Int64, db: SearchDatabase) throws {
+            try db.run("""
+            INSERT INTO positions(library, path, anchor, written)
+            SELECT library, path, anchor, written FROM held_positions WHERE id = ?
+            ON CONFLICT(library, path) DO UPDATE SET anchor = excluded.anchor, written = excluded.written
+            WHERE positions.written <= excluded.written
+            """, bindings: [.int64(row)])
+            try db.run("DELETE FROM held_positions WHERE id = ?", bindings: [.int64(row)])
+        }
+
         /// Snapshot the sources before vacating any paths, including destinations
         /// with stale history. A newer visit to a reused path wins during recovery.
         mutating func move(_ rename: Rename) throws {
             let libraryID = rename.libraryID
             let moves = rename.paths.filter { $0.key.libraryID == libraryID && $0.value.libraryID == libraryID && $0.key != $0.value }
             guard !moves.isEmpty else { return }
-            guard Set(moves.values).count == moves.count else { throw CocoaError(.fileReadCorruptFile) }
-            try flush()
-            guard let db = try open(create: false) else { return }
-            let library = libraryID.uuidString
-            let operationID = rename.operationID
+            guard let operationID = rename.operationID, Set(moves.values).count == moves.count else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
             let cutoff = try rename.stagedAt.map(Self.timestamp) ?? Int64.max
+            try flush()
+            guard let db = try open(create: rename.stagedAt != nil) else { return }
+            let library = libraryID.uuidString
             try db.transaction {
-                if let operationID {
-                    var applied = false
-                    try db.run("SELECT 1 FROM position_moves WHERE library = ? AND operation = ?", [library, operationID.uuidString]) { _ in applied = true }
-                    if applied { return }
-                }
+                if try Self.applied(operationID, in: libraryID, db: db) { return }
                 var moved: [DocumentID: (String, Int64)] = [:]
                 for (source, target) in moves {
                     try db.run("SELECT anchor, written FROM positions WHERE library = ? AND path = ? AND written <= ?",
@@ -233,10 +373,14 @@ package final class ReadingPositionStore: Sendable {
                     try db.run("INSERT OR IGNORE INTO positions(library, path, anchor, written) VALUES (?, ?, ?, ?)",
                                bindings: id.positionKey.map(SQLiteBinding.text) + [.text(row.0), .int64(row.1)])
                 }
-                // Only the Inbox's oldest pending operation can run for a library.
-                if let operationID {
-                    try db.run("INSERT OR REPLACE INTO position_moves(library, operation) VALUES (?, ?)", [library, operationID.uuidString])
+                // A held sample already uses the published path. Put it there
+                // after this batch, so the next batch can move it normally.
+                var ready: [Int64] = []
+                try db.run("SELECT id, operation, source, target FROM held_positions WHERE library = ?", [library]) {
+                    if Self.matches($0, rename) { ready.append(SearchDatabase.int64($0, 0)) }
                 }
+                for row in ready { try Self.installHeld(row: row, db: db) }
+                try db.run("INSERT INTO position_moves(library, operation) VALUES (?, ?)", [library, operationID.uuidString])
             }
         }
 
@@ -246,6 +390,7 @@ package final class ReadingPositionStore: Sendable {
             try db.transaction {
                 try db.run("DELETE FROM positions WHERE library = ?", [id.uuidString])
                 try db.run("DELETE FROM position_moves WHERE library = ?", [id.uuidString])
+                try db.run("DELETE FROM held_positions WHERE library = ?", [id.uuidString])
             }
         }
 
@@ -259,5 +404,6 @@ package final class ReadingPositionStore: Sendable {
 
 private extension DocumentID {
     /// Match Swift String equality even when a filesystem returns decomposed names.
-    var positionKey: [String] { [libraryID.uuidString, relativePath.precomposedStringWithCanonicalMapping] }
+    var positionPath: String { relativePath.precomposedStringWithCanonicalMapping }
+    var positionKey: [String] { [libraryID.uuidString, positionPath] }
 }

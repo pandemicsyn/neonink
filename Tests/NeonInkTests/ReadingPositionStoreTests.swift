@@ -88,6 +88,134 @@ final class ReadingPositionStoreTests: XCTestCase {
         } catch is DecodingError {}
     }
 
+    func testInterruptedFirstWriteIsEmptyOnlyWithoutSchemaObjects() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = DocumentID(libraryID: UUID(), relativePath: "One.md")
+        let sample = ReadingAnchor(characterOffset: 37)
+        for name in ["empty", "wal", "unknown"] {
+            let url = root.appendingPathComponent(name + ".sqlite")
+            try Data().write(to: url)
+            let positions = ReadingPositionStore(databaseURL: url)
+            if name == "wal" { try SearchDatabase(url: url).run("PRAGMA journal_mode = WAL") }
+            if name == "unknown" {
+                let sql = try SearchDatabase(url: url)
+                try sql.run("CREATE TABLE existing(value TEXT)")
+                do {
+                    _ = try await positions.anchor(for: id)
+                    XCTFail("A nonempty unversioned schema must not be used as a new database.")
+                } catch let error as CocoaError {
+                    XCTAssertEqual(error.code, .fileReadCorruptFile)
+                }
+                var names: [String] = []
+                try sql.run("SELECT name FROM sqlite_schema") { names.append(SearchDatabase.text($0, 0)) }
+                XCTAssertEqual(names, ["existing"])
+                continue
+            }
+            let anchor = try await positions.anchor(for: id)
+            let occupied = try await positions.contains(id)
+            XCTAssertNil(anchor)
+            XCTAssertFalse(occupied)
+            var objects = 0
+            try SearchDatabase(url: url).run("SELECT 1 FROM sqlite_schema") { _ in objects += 1 }
+            XCTAssertEqual(objects, 0, "A read must leave the empty file alone.")
+            try await positions.save([id: sample])
+            let restored = try await ReadingPositionStore(databaseURL: url).anchor(for: id)
+            XCTAssertEqual(restored, sample)
+        }
+    }
+
+    func testEarlierOperationRemainsCommittedAfterLaterMovesAndReopen() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("positions.sqlite")
+        let positions = ReadingPositionStore(databaseURL: url)
+        let library = UUID()
+        func id(_ path: String) -> DocumentID { DocumentID(libraryID: library, relativePath: path) }
+        let first = ReadingPositionStore.Rename([id("A"): id("B"), id("B"): id("A")], in: library, operationID: UUID(), stagedAt: nil)
+        let next = ReadingPositionStore.Rename([id("B"): id("C")], in: library, operationID: UUID(), stagedAt: nil)
+        let a = ReadingAnchor(snippet: "A")
+        let b = ReadingAnchor(snippet: "B")
+        let latest = ReadingAnchor(snippet: "Replacement at B")
+        try await positions.save([id("A"): a, id("B"): b])
+        try await positions.applyRenames(first)
+        try await positions.applyRenames(next)
+        try await positions.save([id("B"): latest])
+        let reopened = ReadingPositionStore(databaseURL: url)
+        try await reopened.applyRenames(first)
+        try await reopened.applyRenames(next)
+        do {
+            try await reopened.applyRenames(.init(first.paths, in: library, operationID: nil, stagedAt: nil))
+            XCTFail("A move without an operation ID cannot safely replay.")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileReadCorruptFile)
+        }
+        for (path, expected) in ["A": b, "B": latest, "C": a] {
+            let restored = try await reopened.anchor(for: id(path))
+            XCTAssertEqual(restored, expected)
+        }
+    }
+
+    func testHeldVisitUsesItsSampleTimeAndAnAlreadyCommittedMoveDoesNotStrandIt() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = UUID()
+        let a = DocumentID(libraryID: library, relativePath: "A")
+        let b = DocumentID(libraryID: library, relativePath: "B")
+        let c = DocumentID(libraryID: library, relativePath: "C")
+        let start = Date().addingTimeInterval(-100)
+        let first = ReadingPositionStore.Rename([a: b, b: a], in: library, operationID: UUID(), stagedAt: start)
+        let next = ReadingPositionStore.Rename([b: c], in: library, operationID: UUID(), stagedAt: start.addingTimeInterval(20))
+        for committed in [true, false] {
+            let url = root.appendingPathComponent("positions-\(committed).sqlite")
+            let positions = ReadingPositionStore(databaseURL: url)
+            let earlier = ReadingAnchor(snippet: "B before swap")
+            let latest = ReadingAnchor(snippet: "After swap but before the next move")
+            try await positions.save([b: earlier], at: start.addingTimeInterval(-10))
+            if committed { try await positions.applyRenames(first) }
+            positions.enqueueHeld([b: ((latest, start.addingTimeInterval(10)), first)], retrying: []) { error in
+                XCTFail(error.localizedDescription)
+            }
+            positions.waitForWrites()
+            let resumed = ReadingPositionStore(databaseURL: url)
+            if !committed { try await resumed.applyRenames(first) }
+            try await resumed.applyRenames(next)
+            let original = try await resumed.anchor(for: a)
+            let moved = try await resumed.anchor(for: c)
+            let remaining = try await resumed.heldMoves(in: library)
+            XCTAssertEqual(original, earlier)
+            XCTAssertEqual(moved, latest)
+            XCTAssertTrue(remaining.isEmpty)
+        }
+    }
+
+    func testThePriorSingleMarkerAndAllPositionsSurviveTheSchemaChange() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("positions.sqlite")
+        let library = UUID(), operation = UUID()
+        let a = DocumentID(libraryID: library, relativePath: "A")
+        let b = DocumentID(libraryID: library, relativePath: "B")
+        let expected = ReadingAnchor(snippet: "Already at B")
+        do {
+            let sql = try SearchDatabase(url: url)
+            try sql.run("CREATE TABLE positions(library TEXT, path TEXT, anchor TEXT, written INTEGER, PRIMARY KEY(library, path)) WITHOUT ROWID")
+            try sql.run("CREATE TABLE position_moves(library TEXT PRIMARY KEY, operation TEXT NOT NULL) WITHOUT ROWID")
+            let payload = try String(decoding: JSONEncoder().encode(expected), as: UTF8.self)
+            try sql.run("INSERT INTO positions VALUES (?, 'B', ?, 0)", [library.uuidString, payload])
+            try sql.run("INSERT INTO position_moves VALUES (?, ?)", [library.uuidString, operation.uuidString])
+            try sql.run("PRAGMA user_version = 1")
+        }
+        let positions = ReadingPositionStore(databaseURL: url)
+        try await positions.applyRenames(.init([a: b, b: a], in: library, operationID: operation, stagedAt: Date()))
+        let saved = try await positions.anchor(for: b)
+        XCTAssertEqual(saved, expected)
+        let next = UUID()
+        try await positions.applyRenames(.init([b: a], in: library, operationID: next, stagedAt: Date()))
+        let markers = try await positions.completedMoves(in: library, among: [operation, next])
+        XCTAssertEqual(markers, [operation, next])
+    }
+
     func testSwapChainAndOverwriteAreAtomicAndReplaySafe() async throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
