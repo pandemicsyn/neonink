@@ -2,6 +2,7 @@ import AppKit
 @testable import NeonInk
 @testable import NeonInkCore
 @testable import NeonInkRendering
+import PDFKit
 import SwiftUI
 import XCTest
 
@@ -228,7 +229,12 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         scroll.layoutSubtreeIfNeeded()
         c.applyRepresentableUpdate(view())
         let text = try XCTUnwrap(c.textView)
-        let printable = try XCTUnwrap(text.printableReader())
+        let printable = try XCTUnwrap(autoreleasepool { text.printableReader() })
+        XCTAssertEqual(printable.string, doc.attributedString.string)
+        XCTAssertEqual(printable.textContainer?.containerSize.width, text.textContainer?.containerSize.width)
+        XCTAssertGreaterThan(try XCTUnwrap(printable.layoutManager).numberOfGlyphs, 0)
+        let pdf = try XCTUnwrap(PDFDocument(data: printable.dataWithPDF(inside: printable.bounds)))
+        XCTAssertTrue(pdf.string?.contains("one target") == true, pdf.string ?? "no text")
         XCTAssertEqual((printable.layoutManager as? NeonInkLayoutManager)?.codeBlockRanges, doc.codeBlockRanges)
         for action in [SelectableReaderView.Coordinator.FoldAction.none, .all] {
             c.performFold(action)
@@ -236,6 +242,27 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
             c.flushReadingPosition()
         }
         XCTAssertEqual(positions.count, 2)
+        for (index, action) in [SelectableReaderView.Coordinator.FoldAction.all, .none, .current].enumerated() {
+            c.performFold(.all)
+            c.applyRepresentableUpdate(view(.range(one), 100 + index))
+            XCTAssertTrue(text.string.contains("one target"))
+            XCTAssertEqual(state.closed, all)
+            if action == .current {
+                let id = try XCTUnwrap(state.model?.regions.first?.id)
+                let button = try XCTUnwrap(text.foldButtons[id])
+                _ = button.sendAction(button.action, to: button.target)
+            } else { c.performFold(action) }
+            await turn()
+            let expected = action == .none ? Set<MarkdownFoldID>() : all
+            XCTAssertEqual(state.closed, expected)
+            XCTAssertEqual(store.closedFolds(for: loaded.id), expected)
+            XCTAssertEqual(text.string.contains("one target"), action == .none)
+            if action == .none {
+                let clean = try XCTUnwrap(text.printableReader())
+                XCTAssertTrue(clean.subviews.isEmpty)
+                XCTAssertEqual(clean.string, doc.attributedString.string)
+            }
+        }
         let history = ReaderHistory()
         let a = NavigationEntry(documentID: loaded.id, anchor: doc.makeReadingAnchor(atCharacterOffset: one.location, scrollFraction: 0), mode: .read, revision: loaded.contentRevision, selection: two)
         let b = NavigationEntry(documentID: loaded.id, anchor: doc.makeReadingAnchor(atCharacterOffset: two.location, scrollFraction: 0), mode: .read, revision: loaded.contentRevision, selection: one)
@@ -298,7 +325,7 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         var prefs = AppearancePreferences.default
         prefs.typography.measure = .comfortable
         let theme = prefs.snapshot(for: .light)
-        let source = "# Heading\n\n- parent\n  - nested\n    - child\n\n> # Quote\n> body"
+        let source = "# Heading\n\n- parent\n  - nested\n    - child\n\n> # Quote\n> body\n\n# مرحبا\n\n- שלום\n  - child\n\n# עולם ABC\n\nbody"
         for width: CGFloat in [280, 1200] {
             let (loaded, doc) = try await renderMarkdown(source, in: root, theme: theme, width: min(width - 52, theme.typography.layoutWidth))
             let state = MarkdownFoldState()
@@ -315,7 +342,7 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
             c.applyViewUpdate(parent)
             let text = try XCTUnwrap(c.textView)
             let lm = try XCTUnwrap(c.layoutManager)
-            XCTAssertEqual(text.foldButtons.count, 4)
+            XCTAssertEqual(text.foldButtons.count, 7)
             for (control, range) in c.buttonLocations {
                 let button = try XCTUnwrap(text.foldButtons[control.id])
                 let line = (text.string as NSString).lineRange(for: range)
@@ -323,7 +350,93 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
                 let start = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minX + lm.location(forGlyphAt: glyph).x + text.textContainerOrigin.x
                 XCTAssertGreaterThanOrEqual(button.frame.width, 22)
                 XCTAssertGreaterThanOrEqual(button.frame.minX, 0)
-                XCTAssertEqual(start - button.frame.maxX, 4, accuracy: 1)
+                if range.location < (text.string as NSString).range(of: "مرحبا").location {
+                    XCTAssertEqual(start - button.frame.maxX, 4, accuracy: 1)
+                } else {
+                    let lineText = (text.string as NSString).substring(with: line).trimmingCharacters(in: .newlines)
+                    let glyphs = lm.glyphRange(forCharacterRange: NSRange(location: line.location, length: lineText.utf16.count), actualCharacterRange: nil)
+                    let bounds = lm.boundingRect(forGlyphRange: glyphs, in: try XCTUnwrap(text.textContainer)).offsetBy(dx: text.textContainerOrigin.x, dy: text.textContainerOrigin.y)
+                    XCTAssertGreaterThanOrEqual(button.frame.minX, bounds.maxX + 3, "\(lineText) \(bounds) \(button.frame)")
+                    XCTAssertLessThanOrEqual(button.frame.maxX, text.bounds.maxX + 1)
+                }
+            }
+        }
+    }
+
+    func testReadingWhileSavedFoldsArePending() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let body = String(repeating: "An ordinary paragraph.\n\n", count: 40)
+        let source = "# First\n\nsaved\n\n" + body + "# Second\n\nreading\n\n" + body + "# Third\n\n" + body
+        let (loaded, doc) = try await renderMarkdown(source, in: root)
+        let full = doc.attributedString.string as NSString
+        let saved = full.range(of: "saved"), reading = full.range(of: "reading")
+        let anchor = doc.makeReadingAnchor(atCharacterOffset: saved.location, scrollFraction: 0)
+        func turn() async {
+            await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        }
+        enum Scenario { case restore, early, leave, cancelled, empty }
+        for scenario in [Scenario.restore, .early, .leave, .cancelled, .empty] {
+            let state = MarkdownFoldState()
+            state.refresh(loaded)
+            await state.pending?.value
+            state.foldAll()
+            state.update(loaded.id, source: scenario == .empty ? "plain" : source, dialect: .init(), editing: true)
+            var reports: [Int] = []
+            let view = SelectableReaderView(documentID: loaded.id, renderedDocument: doc, sourceText: source, sourceRevision: loaded.contentRevision, documentFormat: .markdown, isSourceMode: false, themeSnapshot: AppearancePreferences.default.snapshot(for: .light), foldState: state, findMatches: [], activeFindMatchIndex: 0, findRevision: 0, scrollTarget: .anchor(anchor), scrollRequestRevision: 1, onContentWidthChange: { _ in }, onReadingPositionChange: { offset, _ in reports.append(offset) }, onLinkTap: { _ in })
+            let c = view.makeCoordinator()
+            let scroll = c.makeScrollView()
+            scroll.frame = NSRect(x: 0, y: 0, width: 540, height: 320)
+            let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.contentView = scroll
+            defer { window.contentView = nil }
+            scroll.layoutSubtreeIfNeeded()
+            c.applyRepresentableUpdate(view)
+            await turn()
+            let text = try XCTUnwrap(c.textView)
+            let lm = try XCTUnwrap(c.layoutManager)
+            func y(_ offset: Int) -> CGFloat {
+                lm.lineFragmentRect(forGlyphAt: lm.glyphIndexForCharacter(at: offset), effectiveRange: nil).minY + text.textContainerOrigin.y
+            }
+            lm.ensureLayout(for: try XCTUnwrap(text.textContainer))
+            c.schedulePositionReport()
+            c.flushReadingPosition()
+            XCTAssertTrue(reports.isEmpty)
+            switch scenario {
+            case .leave:
+                SelectableReaderView.dismantleNSView(scroll, coordinator: c)
+                state.refresh(nil)
+                XCTAssertTrue(reports.isEmpty)
+                continue
+            case .early:
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: y(reading.location) - 18))
+                NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+                c.flushReadingPosition()
+                XCTAssertFalse(reports.isEmpty)
+                text.setSelectedRange(reading)
+            case .cancelled: state.pending?.cancel()
+            default: break
+            }
+            await state.pending?.value
+            c.applyRepresentableUpdate(view)
+            await turn()
+            await turn()
+            switch scenario {
+            case .early:
+                let location = (text.string as NSString).range(of: "reading")
+                XCTAssertEqual(text.selectedRange(), location)
+                XCTAssertFalse(text.string.contains("saved"))
+                if location.location != NSNotFound { XCTAssertEqual(y(location.location) - text.visibleRect.minY, 18, accuracy: 1) }
+            case .restore:
+                XCTAssertTrue(text.string.contains("saved"))
+                XCTAssertFalse(text.string.contains("reading"))
+                XCTAssertTrue(text.visibleRect.contains(NSPoint(x: 20, y: y(saved.location))))
+            default:
+                XCTAssertEqual(text.string, doc.attributedString.string)
+                c.schedulePositionReport()
+                c.flushReadingPosition()
+                XCTAssertFalse(reports.isEmpty)
             }
         }
     }

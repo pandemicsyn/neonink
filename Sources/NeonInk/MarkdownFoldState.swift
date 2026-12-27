@@ -10,6 +10,7 @@ final class MarkdownFoldState {
     private(set) var documentID: DocumentID?
     private(set) var model: MarkdownFolds?
     private(set) var closed: Set<MarkdownFoldID> = []
+    @ObservationIgnored private var parseGeneration = 0
     @ObservationIgnored private var deferredRevision: String?
     @ObservationIgnored weak var mountedReader: SelectableReaderView.Coordinator?
     weak var reader: SelectableReaderView.Coordinator?
@@ -25,6 +26,7 @@ final class MarkdownFoldState {
     func refresh(_ document: LoadedDocument?, editor: MarkdownEditorSession? = nil, waitForRender: Bool = false) {
         deferredRevision = nil
         guard let document, document.format == .markdown, !document.isTruncatedExcerpt, document.fallbackReason == nil else {
+            parseGeneration &+= 1
             pending?.cancel()
             pending = nil
             model = nil
@@ -44,6 +46,8 @@ final class MarkdownFoldState {
     }
 
     func update(_ id: DocumentID, source: String, dialect: MarkdownDialect, editing: Bool, deferUntilRendered revision: String? = nil) {
+        parseGeneration &+= 1
+        let generation = parseGeneration
         deferredRevision = nil
         pending?.cancel()
         // Never offer controls against stale offsets while typing or reloading.
@@ -69,7 +73,11 @@ final class MarkdownFoldState {
                 setClosed(parsed.restored(closed))
                 pending = nil
             } catch {
-                // A newer source superseded this task.
+                // A failed current parse releases the reader's pending restore
+                // without pruning saved IDs. Superseded tasks must do nothing.
+                guard let self, parseGeneration == generation else { return }
+                model = .empty
+                pending = nil
             }
         }
     }

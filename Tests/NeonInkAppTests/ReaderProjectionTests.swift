@@ -144,4 +144,20 @@ import XCTest
         let text = try XCTUnwrap(coordinator.textView)
         XCTAssertEqual(Set(text.foldButtons.values.compactMap { $0.accessibilityLabel() }), ["Fold section", "Fold parent"])
     }
+
+    func testVaultBoundaries() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
+        for source in ["- - line1\n  line2\n  - second", "<br>\n# Visible\nbody", "# Visible\nbody\n# %%hidden%%\nmore\n# End\nlast"] {
+            let (loaded, doc) = try await renderMarkdown(source, in: root)
+            let model = try await MarkdownFolds.parse(source, dialect: loaded.dialect)
+            let map = ReaderProjection(doc, model: model, closed: Set(model.regions.map(\.id)))
+            let result = map.display(doc).attributedString.string
+            XCTAssertEqual(map.controls.count, model.regions.count, source)
+            XCTAssertFalse(map.controls.isEmpty, source)
+            if source.hasPrefix("-") { XCTAssertTrue(result.hasSuffix("line1"), result.debugDescription) }
+            else { XCTAssertTrue(result.contains("Visible") && !result.contains("body"), result.debugDescription) }
+        }
+    }
 }

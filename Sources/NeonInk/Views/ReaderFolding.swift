@@ -27,6 +27,12 @@ extension SelectableReaderView.Coordinator {
             return hit && appliedClosed.contains(control.id) ? control.id : nil
         }
         guard !ids.isEmpty else { return }
+        openForDisplay(ids, state: state)
+        applyViewUpdate(parent)
+    }
+
+    func openForDisplay(_ ids: [MarkdownFoldID], state: MarkdownFoldState) {
+        guard !ids.isEmpty else { return }
         if applyingRepresentable {
             // Use the new projection now, but publish observable state only
             // after SwiftUI finishes updating this particular reader.
@@ -36,20 +42,25 @@ extension SelectableReaderView.Coordinator {
                 guard let self, let state, state.mountedReader === self,
                       state.documentID == document, self.parent.documentID == document,
                       self.parent.sourceRevision == revision, !self.pendingOpen.isEmpty else { return }
-                let open = self.pendingOpen
-                self.pendingOpen.removeAll()
-                state.open(open)
+                self.publishPendingOpen(state)
             }
         } else {
             state.open(Set(ids))
         }
-        applyViewUpdate(parent)
+    }
+
+    private func publishPendingOpen(_ state: MarkdownFoldState) {
+        guard !pendingOpen.isEmpty else { return }
+        let open = pendingOpen
+        pendingOpen.removeAll()
+        state.open(open)
     }
 
     enum FoldAction { case current, all, none }
 
     func performFold(_ action: FoldAction) {
         guard let state = parent.foldState, let textView, !textView.researchCovered, !projection.controls.isEmpty else { return }
+        publishPendingOpen(state)
         switch action {
         case .all: state.foldAll()
         case .none: state.unfoldAll()
@@ -80,6 +91,7 @@ extension SelectableReaderView.Coordinator {
         let offset = control.fold.label.location
         guard let oldY = lineY(offset) else { return }
         let before = oldY - textView.visibleRect.minY
+        publishPendingOpen(state)
         state.toggle(control.id)
         applyViewUpdate(parent)
         guard let newY = lineY(offset) else { return }
@@ -90,7 +102,7 @@ extension SelectableReaderView.Coordinator {
         lastToggle = control.id
     }
 
-    private func lineY(_ full: Int) -> CGFloat? {
+    func lineY(_ full: Int) -> CGFloat? {
         guard let textView, let layoutManager else { return nil }
         let location = projection.displayed(full)
         guard location >= 0, location < (textView.textStorage?.length ?? 0) else { return nil }
@@ -126,7 +138,16 @@ extension SelectableReaderView.Coordinator {
             let glyph = layoutManager.glyphIndexForCharacter(at: range.location)
             var line = NSRange()
             let rect = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &line)
-            let start = rect.minX + layoutManager.location(forGlyphAt: line.location).x
+            // Logical glyph zero can be the rightmost glyph. Measure the
+            // actual run (including list markers), excluding line terminators.
+            var level: UInt8 = 0
+            _ = layoutManager.getGlyphs(in: NSRange(location: glyph, length: 1), glyphs: nil, properties: nil, characterIndexes: nil, bidiLevels: &level)
+            let rtl = level & 1 != 0
+            var edge = rect.minX + layoutManager.location(forGlyphAt: line.location).x
+            if rtl, let container = textView.textContainer {
+                while line.length > 1, layoutManager.propertyForGlyph(at: NSMaxRange(line) - 1).contains(.controlCharacter) { line.length -= 1 }
+                edge = layoutManager.boundingRect(forGlyphRange: line, in: container).maxX
+            }
             let button = textView.foldButtons[control.id] ?? NSButton()
             let closed = appliedClosed.contains(control.id)
             if button.superview == nil {
@@ -146,7 +167,7 @@ extension SelectableReaderView.Coordinator {
             button.setAccessibilityLabel(button.toolTip)
             button.setAccessibilityExpanded(!closed)
             let size: CGFloat = 22
-            button.frame = NSRect(x: max(0, textView.textContainerOrigin.x + start - size - 4),
+            button.frame = NSRect(x: max(0, textView.textContainerOrigin.x + edge + (rtl ? 4 : -size - 4)),
                                   y: textView.textContainerOrigin.y + rect.midY - size / 2, width: size, height: size)
             mounted.insert(control.id)
         }

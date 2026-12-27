@@ -138,7 +138,7 @@ struct FoldMarkers {
                 var end = position
                 for _ in 0..<depth where end < text.length {
                     end = NSMaxRange(text.lineRange(for: NSRange(location: end + 1, length: 0)))
-                    if end > 0, text.character(at: end - 1) == 10 { end -= 1 }
+                    if end > 0, [10, 0x2028].contains(text.character(at: end - 1)) { end -= 1 }
                 }
                 items.append((start, end, stack.count, NSRange(location: start, length: position - start)))
             case .body:
@@ -185,7 +185,7 @@ struct FoldMarkers {
         return folds.compactMap { fold -> RenderedFold? in
             var start = fold.body.location
             let end = NSMaxRange(fold.body)
-            if text.character(at: start) == 10 {
+            if [10, 0x2028].contains(text.character(at: start)) {
                 if end == start + 1 { return nil }
                 if end < text.length, text.character(at: end) != 10 { start += 1 }
             }
