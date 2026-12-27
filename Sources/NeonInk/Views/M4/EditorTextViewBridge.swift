@@ -67,29 +67,74 @@ public final class MarkdownSourceTextView: NSTextView {
         super.moveLeft(sender)
     }
 
+    /// Inspect every range before AppKit can start a sequence of edits.
+    /// Revealing one selection must not short-circuit the others.
+    func revealSelectedFolds(backward: Bool? = nil) -> Bool {
+        guard let foldFilter else { return false }
+        var revealed = false
+        for value in selectedRanges {
+            var range = value.rangeValue
+            if range.length == 0 {
+                guard let backward else { continue }
+                if backward {
+                    guard range.location > 0 else { continue }
+                    range = NSRange(location: range.location - 1, length: 1)
+                }
+            }
+            if foldFilter.reveal(range, editing: backward != nil) { revealed = true }
+        }
+        return revealed
+    }
+
     override public func deleteBackward(_ sender: Any?) {
-        let selection = selectedRange()
-        if selection.length == 0, selection.location > 0,
-           foldFilter?.reveal(NSRange(location: selection.location - 1, length: 1)) == true { return }
-        super.deleteBackward(sender)
+        if !revealSelectedFolds(backward: true) { super.deleteBackward(sender) }
     }
 
     override public func deleteForward(_ sender: Any?) {
-        if selectedRange().length == 0, foldFilter?.reveal(selectedRange(), editing: true) == true { return }
-        super.deleteForward(sender)
+        if !revealSelectedFolds(backward: false) { super.deleteForward(sender) }
     }
 
-    override public func writeSelection(to board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        if type == .string, let projection, selectedRanges.count == 1,
-           projection.hidden.contains(where: { NSIntersectionRange(NSRange($0), selectedRange()).length > 0 }) {
-            return board.setString((string as NSString).substring(with: selectedRange()), forType: type)
-        }
-        return super.writeSelection(to: board, type: type)
+    override public func deleteWordBackward(_ sender: Any?) {
+        if !revealSelectedFolds(backward: true) { super.deleteWordBackward(sender) }
+    }
+
+    override public func deleteWordForward(_ sender: Any?) {
+        if !revealSelectedFolds(backward: false) { super.deleteWordForward(sender) }
+    }
+
+    override public func deleteToBeginningOfLine(_ sender: Any?) {
+        if !revealSelectedFolds(backward: true) { super.deleteToBeginningOfLine(sender) }
+    }
+
+    override public func deleteToEndOfLine(_ sender: Any?) {
+        if !revealSelectedFolds(backward: false) { super.deleteToEndOfLine(sender) }
+    }
+
+    override public func deleteToBeginningOfParagraph(_ sender: Any?) {
+        if !revealSelectedFolds(backward: true) { super.deleteToBeginningOfParagraph(sender) }
+    }
+
+    override public func deleteToEndOfParagraph(_ sender: Any?) {
+        if !revealSelectedFolds(backward: false) { super.deleteToEndOfParagraph(sender) }
     }
 
     override public func cut(_ sender: Any?) {
-        if foldFilter?.reveal(selectedRange()) == true { return }
-        super.cut(sender)
+        if !revealSelectedFolds() { super.cut(sender) }
+    }
+
+    override public func readSelection(from board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard !revealSelectedFolds() else { return false }
+        return super.readSelection(from: board, type: type)
+    }
+
+    override public func writeSelection(to board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        if type == .string, let projection, let text = textStorage?.mutableString {
+            let ranges = selectedRanges.map(\.rangeValue)
+            if ranges.contains(where: { range in projection.hidden.contains { NSIntersectionRange(NSRange($0), range).length > 0 } }) {
+                return board.setString(ranges.map { text.substring(with: $0) }.joined(separator: "\n"), forType: type)
+            }
+        }
+        return super.writeSelection(to: board, type: type)
     }
 
     override public func accessibilityChildren() -> [Any]? {
@@ -126,8 +171,25 @@ public final class MarkdownSourceTextView: NSTextView {
         super.scrollRangeToVisible(range)
     }
 
+    private func blocksUserEdit(_ range: NSRange) -> Bool {
+        guard foldFilter?.reveal(range, editing: true) == true, range.length > 0 else { return false }
+        return undoManager?.isUndoing != true && undoManager?.isRedoing != true
+    }
+
+    override public func shouldChangeText(inRanges ranges: [NSValue], replacementStrings strings: [String]?) -> Bool {
+        if foldFilter != nil {
+            var blocked = false
+            // A drag can name the insertion point before its deletion. Check
+            // destructive ranges before an insertion can reveal that fold.
+            for value in ranges where value.rangeValue.length > 0 && blocksUserEdit(value.rangeValue) { blocked = true }
+            for value in ranges where value.rangeValue.length == 0 { _ = blocksUserEdit(value.rangeValue) }
+            if blocked { return false }
+        }
+        return super.shouldChangeText(inRanges: ranges, replacementStrings: strings)
+    }
+
     override public func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
-        if foldFilter?.reveal(affectedCharRange, editing: true) == true, affectedCharRange.length > 0 { return false }
+        if blocksUserEdit(affectedCharRange) { return false }
         return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
     }
 
@@ -504,6 +566,7 @@ public final class MarkdownSourceTextView: NSTextView {
             position?.offset = EditorSourceChange(from: string, to: normalized).offset(offset)
         }
         defer { position?.restore(in: self) }
+        folding?.resetForReplacement()
         let attributed = NSAttributedString(string: normalized, attributes: editorTypingAttributes)
 
         if let storage = textStorage {
@@ -554,6 +617,9 @@ public final class MarkdownSourceTextView: NSTextView {
         }
 
         let (diffRange, replacement) = EditorSourceChange.minimalUTF16Replacement(from: current, to: normalized)
+        // The session already accepted this replacement. Reveal before the
+        // user-edit preflight so view and session cannot diverge.
+        foldFilter?.reveal(diffRange, editing: true)
         let resultingRange = selection.clamped(to: normalized).nsRange
         let edit = EditorTextEdit(
             replacementRange: diffRange,
@@ -606,7 +672,7 @@ public final class MarkdownSourceTextView: NSTextView {
         guard isEditable else { return false }
 
         let safeRange = EditorSelection.safeRange(edit.replacementRange, in: string as NSString)
-        if safeRange.length > 0, foldFilter?.reveal(safeRange, editing: true) == true { return false }
+        if blocksUserEdit(safeRange) { return false }
         let normalizedReplacement = EditorSourceNormalizer.normalizeToLF(edit.replacementText)
 
         breakUndoCoalescing()

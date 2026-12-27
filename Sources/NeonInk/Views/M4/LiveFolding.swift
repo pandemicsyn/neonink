@@ -34,6 +34,16 @@ final class LiveFolding {
         if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
     }
 
+    func resetForReplacement() {
+        pendingOpen.removeAll()
+        didRestore = false
+        labels.removeAll()
+        regions.removeAll()
+        view?.foldFilter?.install([])
+        view?.foldFilter = nil
+        schedule()
+    }
+
     func detach() {
         view?.foldFilter?.install([])
         view?.foldFilter = nil
@@ -67,7 +77,7 @@ final class LiveFolding {
         guard let model = state.model, let text = view.textStorage?.mutableString else { return }
         for region in model.regions {
             var body = LiveFoldFilter.Body(region)
-            guard body.range.upperBound <= text.length else { continue }
+            guard body.range.lowerBound > 0, body.range.upperBound <= text.length else { continue }
             // A hidden dialect comment can leave a mapped boundary partway
             // through a source line. TextKit skips only whole paragraphs.
             if body.label > 0, text.character(at: body.label - 1) != 10 {

@@ -58,6 +58,62 @@ final class LiveFoldingInteractionTests: XCTestCase {
         XCTAssertLessThanOrEqual(button.frame.maxX, view.bounds.maxX)
     }
 
+    func testPluralEditChecksAllRangesBeforeReplaceAllDragOrCorrection() async throws {
+        let view = try await editor(source)
+        let folding = try XCTUnwrap(view.folding)
+        let regions = try XCTUnwrap(folding.state.model?.regions)
+        let all = (source as NSString)
+        for (ranges, strings) in [
+            ([all.range(of: "secret"), all.range(of: "visible")], ["new", "new"]),
+            ([NSRange(location: 0, length: 0), all.range(of: "secret")], ["secret", ""]),
+            ([all.range(of: "secret")], ["corrected"])
+        ] {
+            folding.performFold(.all)
+            XCTAssertFalse(view.shouldChangeText(inRanges: ranges.map(NSValue.init(range:)), replacementStrings: strings))
+            XCTAssertEqual(view.foldFilter?.hidden, regions.dropFirst(ranges.count == 2 && ranges[0].length > 0 ? 2 : 1).map(\.body.utf16))
+            XCTAssertEqual(view.string, source)
+            XCTAssertFalse(view.undoManager!.canUndo)
+        }
+    }
+
+    func testExternalReplacementAppliesAcrossFoldAndPreservesOtherSections() async throws {
+        let view = try await editor(source)
+        view.folding?.performFold(.all)
+        let revised = source.replacingOccurrences(of: "secret", with: "revised")
+        XCTAssertTrue(view.applyExternalTextChangeUndoably(to: revised, selection: .init()))
+        XCTAssertEqual(view.string, revised)
+        XCTAssertEqual(view.foldFilter?.hidden.count, 2)
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, source)
+        view.undoManager?.redo()
+        XCTAssertEqual(view.string, revised)
+    }
+
+    func testMultipleSelectionsCopyAndBlockDestructiveCommands() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let text = source as NSString
+        for action in 0..<7 {
+            let view = try await editor(source)
+            view.folding?.performFold(.current)
+            view.selectedRanges = [NSValue(range: NSRange(location: 0, length: 1)), NSValue(range: NSRange(location: 2, length: 10))]
+            XCTAssertEqual(view.selectedRanges.count, 2)
+            XCTAssertTrue(view.writeSelection(to: board, types: [.string]))
+            XCTAssertTrue(board.string(forType: .string)?.contains("secret") == true)
+            switch action {
+            case 0: view.deleteForward(nil)
+            case 1: view.deleteWordBackward(nil)
+            case 2: view.deleteToEndOfParagraph(nil)
+            case 3: view.paste(from: board)
+            case 4: view.deleteToBeginningOfLine(nil)
+            case 5: view.cut(nil)
+            default: _ = view.readSelection(from: board, type: .string)
+            }
+            XCTAssertEqual(view.string, text as String)
+            XCTAssertTrue(view.foldFilter?.hidden.isEmpty != false)
+        }
+    }
+
     func testControlsAndKeyboardProtectTheFoldEdges() async throws {
         let view = try await editor(source)
         let folding = try XCTUnwrap(view.folding)

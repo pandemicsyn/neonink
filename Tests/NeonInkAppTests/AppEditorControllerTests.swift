@@ -445,6 +445,80 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(EditorSourceChange(from: old, to: "").remap(selected), EditorSelection())
     }
 
+    func testLiveFoldReloadPreservesUnchangedSectionAndSavesExternalText() async throws {
+        let original = "# One\nhidden\n# Two\nold\n# Three\nlast"
+        try await withLiveWorkspace(original) { store, view, panel, url in
+            guard await waitUntil(condition: {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return view.folding?.buttons.count == 3
+            }) else { return XCTFail("No Live buttons") }
+            let id = try XCTUnwrap(store.currentDocumentID)
+            let regions = try XCTUnwrap(store.folds.model?.regions)
+            view.folding?.toggle(regions[0].id)
+            view.folding?.toggle(regions[1].id)
+            let revised = original.replacingOccurrences(of: "old", with: "outside")
+            try Data(revised.utf8).write(to: url, options: .atomic)
+            store.reloadCurrentDocumentPreservingAnchor(for: id)
+            await flushDocumentWork(store)
+            guard await waitUntil(condition: {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return view.string == revised && store.folds.model != nil && view.foldFilter?.hidden == [regions[0].body.utf16]
+            }) else { return XCTFail("Wrong text or folds after reload: \(view.string), \(String(describing: view.foldFilter?.hidden))") }
+            XCTAssertEqual(store.sourceEditor.text, revised)
+            XCTAssertEqual(store.folds.closed, [regions[0].id])
+            XCTAssertTrue(store.folds.wanted.contains(regions[0].id))
+            view.insertText("!", replacementRange: NSRange(location: revised.utf16.count, length: 0))
+            XCTAssertEqual(store.sourceEditor.text, revised + "!")
+            _ = await store.sourceEditor.session.save()
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), revised + "!")
+            XCTAssertEqual(view.string, store.sourceEditor.text)
+        }
+    }
+
+    func testLiveFoldUseDiskAndDraftRecoveryRetainUnchangedSection() async throws {
+        let original = "# One\nhidden\n# Two\nold"
+        try await withLiveWorkspace(original) { store, view, panel, url in
+            let editor = store.sourceEditor
+            let session = editor.session
+            session.startAutosaving(after: .seconds(60))
+            guard await waitUntil(condition: {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return view.folding?.buttons.count == 2
+            }) else { return XCTFail("No Live buttons") }
+            let first = try XCTUnwrap(store.folds.model?.regions.first)
+            view.folding?.toggle(first.id)
+            view.insertText("!", replacementRange: NSRange(location: original.utf16.count, length: 0))
+            let disk = original + " outside"
+            try Data(disk.utf8).write(to: url, options: .atomic)
+            _ = await session.refreshFromDisk()
+            XCTAssertTrue(session.hasActiveConflict)
+            let used = await session.useDiskVersion()
+            XCTAssertTrue(used)
+            guard await waitUntil(condition: {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return view.string == disk && view.foldFilter?.hidden == [first.body.utf16]
+            }) else { return XCTFail("Use Disk lost a fold") }
+            let id = try XCTUnwrap(store.currentDocumentID)
+            editor.documentWillChange()
+            _ = await editor.flushPendingDraft()
+            guard await waitUntil(condition: { !editor.isEditing }) else { return XCTFail() }
+            // Normal close flushes autosave. Seed the recovery copy a crash would leave.
+            let draft = EditorDraft(documentID: id, baseRawData: Data(disk.utf8), editedText: disk + " draft", version: 100)
+            _ = try await store.editorDraftStore.save(draft)
+            editor.selectMode(.live)
+            guard await waitUntil(condition: {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return session.hasRecoverableDraft && editor.isEditing
+            }) else { return XCTFail("No draft") }
+            editor.paneActions.onRecoverDraft?()
+            guard await waitUntil(condition: {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                let current = editor.readingPosition.view
+                return current?.string == disk + " draft" && current?.foldFilter?.hidden == [first.body.utf16]
+            }) else { return XCTFail("Recovery lost a fold") }
+        }
+    }
+
     func testLiveExternalReloadKeepsViewportAndSelectedText() async throws {
         let body = (1...160).map { "Paragraph \($0) see [the guide](https://example.com/path/\($0)/guide) and **more**.\n\n" }.joined()
         let original = "# Trip\n\n" + body
