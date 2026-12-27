@@ -318,7 +318,7 @@ public enum DocumentLoader {
 
         let original = MarkdownMetadata.body(from: source.sourceText)
         let projection = dialect.projection(of: original)
-        onlyHiddenComments = projection.text.utf8.count < original.utf8.count && projection.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        onlyHiddenComments = projection.text.utf8.count < original.utf8.count && projection.text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ">"))).isEmpty
         let body = ReadingBreaks.separateBlocks(projection.text)
         var parser = MarkdownSource.parser(maxBytes: maxRenderBytes)
         if MarkdownPrefilter.hasBreak(body) || (dialect.hidesComments && body.utf8.contains(where: { $0 == 10 || $0 == 13 })) {

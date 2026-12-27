@@ -44,10 +44,10 @@ package struct MarkdownReadingRanges: Sendable {
                 guard start < end else { opener = nil; continue }
                 let text = String(decoding: bytes[start..<end], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 if text == "$$", bytes[start] == 36 {
-                    if let prior = opener {
-                        spans[prior] = Span(kind: .math, end: start + 2)
-                        opener = nil
-                    } else { opener = start }
+                    // Link each marker to the next. Overlap resolution skips
+                    // one inside a comment and pairs the visible markers.
+                    if let prior = opener { spans[prior] = Span(kind: .math, end: start + 2) }
+                    opener = start
                 } else if text.hasPrefix("$$"), text.hasSuffix("$$") { opener = nil }
             }
         }
@@ -78,22 +78,27 @@ package struct MarkdownReadingRanges: Sendable {
             let start = cursor
             cursor += 1
             if bytes[start] == 60, !missingHTML.isEmpty {
-                while cursor < bytes.count, bytes[cursor] != 62, bytes[cursor] != 60, !bytes[cursor].isEOL { cursor += 1 }
-                if cursor < bytes.count, bytes[cursor] == 62,
-                   missingHTML.contains(String(decoding: bytes[start...cursor], as: UTF8.self)) {
-                    for j in start...cursor { ignored[j] = true }
+                var end = cursor
+                while end < bytes.count, bytes[end] != 62, bytes[end] != 60, !bytes[end].isEOL { end += 1 }
+                // Leave other text for the link scan, as in [a < b](path).
+                if end < bytes.count, bytes[end] == 62,
+                   missingHTML.contains(String(decoding: bytes[start...end], as: UTF8.self)) {
+                    for j in start...end { ignored[j] = true }
+                    cursor = end + 1
                 }
             } else if bytes[start] == 93, cursor < bytes.count, bytes[cursor] == 40 {
                 cursor += 1
                 while cursor < bytes.count, bytes[cursor].isIndent { cursor += 1 }
                 let destination = cursor
                 let angle = cursor < bytes.count && bytes[cursor] == 60
-                var depth = 0
+                if angle { cursor += 1 }
+                var depth = 0, closed = !angle
                 while cursor < bytes.count, !bytes[cursor].isEOL {
                     let b = bytes[cursor]
                     if b == 92, cursor + 1 < bytes.count, !bytes[cursor + 1].isEOL { cursor += 2; continue }
                     if angle {
-                        if b == 62 { cursor += 1; break }
+                        if b == 60 { break }
+                        if b == 62 { cursor += 1; closed = true; break }
                     } else {
                         if b.isIndent || (b == 41 && depth == 0) { break }
                         if b == 40 { depth += 1 }
@@ -101,7 +106,9 @@ package struct MarkdownReadingRanges: Sendable {
                     }
                     cursor += 1
                 }
-                for j in destination..<cursor { ignored[j] = true }
+                if closed {
+                    for j in destination..<cursor { ignored[j] = true }
+                } else { cursor = destination + 1 }
             }
         }
         if bytes.contains(47) || bytes.contains(46) {

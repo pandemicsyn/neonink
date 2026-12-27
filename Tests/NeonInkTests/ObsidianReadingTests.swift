@@ -138,12 +138,19 @@ final class ObsidianReadingTests: XCTestCase {
             (#"\` %%secret%% `"#, #"\`  `"#),
             ("Costs $5 %%secret%% for $n$ items.", "Costs $5  for $n$ items.")
         ] { XCTAssertEqual(dialect.projection(of: source).text, expected) }
-        for source in ["[a](<path %%1.md>) visible %%", "[a](https://en.wikipedia.org/wiki/Foo_(bar)_%%1) visible %%", "<a title=\"%%foo%%\">a</a>\n| h |\n|---|"] {
+        for source in ["[a](<path %%1.md>) visible %%", "[a](https://en.wikipedia.org/wiki/Foo_(bar)_%%1) visible %%", "<a title=\"%%foo%%\">a</a>\n| h |\n|---|",
+                       "[a < b](<path %%1.md>) <a title=\"x\">y</a> visible %%\n| h |\n|---|", "[a < b](path%%1.md) <span>x</span> visible %%\n| h |\n|---|"] {
             XCTAssertTrue(MarkdownReadingRanges(in: source).comments.isEmpty, source)
         }
         let source = "foo $$ bar\n\n%%\nnote $$\n%%\n\nImportant\n\n%%\nb\n%%"
         XCTAssertTrue(dialect.projection(of: source).text.contains("Important"))
         XCTAssertTrue(MarkdownReadingRanges(in: "$$\n\n%%literal%%\n\n$$").comments.isEmpty)
+        XCTAssertEqual(dialect.projection(of: "See ](<unclosed %%secret%%").text, "See ](<unclosed")
+        let math = "$$\n\n%%math%%\n\n$$"
+        XCTAssertTrue(dialect.projection(of: "%%\n\n$$\n\n%%\n\n" + math).text.hasSuffix(math))
+        let start = ContinuousClock.now
+        _ = MarkdownReadingRanges(in: String(repeating: "](<", count: 60000))
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(10))
     }
 
     func testStandaloneBreaksKeepContainersAndUnicode() throws {
@@ -158,15 +165,44 @@ final class ObsidianReadingTests: XCTestCase {
                 if !prefix.isEmpty { XCTAssertEqual(doc.children.count, 1, source.debugDescription) }
             }
         }
+        let adjacent = try XCTUnwrap(fixture.load("> <br>\n> **bold**\n<br>\n**also bold**").parsedDocument)
+        XCTAssertFalse(DocumentLoader.flattenPlainText(adjacent).contains("*"))
+        XCTAssertTrue(try fixture.load("> %%\n> only\n> %%").onlyHiddenComments)
         let original = "before\u{2028}line\u{85}next\n\n<br>\n**bold**"
         let doc = try XCTUnwrap(fixture.load(original).parsedDocument)
         XCTAssertTrue(DocumentLoader.flattenPlainText(doc).contains("before\u{2028}line\u{85}next"))
         XCTAssertTrue(bold(doc))
     }
 
+    func testVisibleRangesMeetHiddenCommentsAtUTF8Joins() throws {
+        // Source, visible text to find, and the bytes it must map back to.
+        let cases = [
+            ("café🪐%%é🌌%%naïve", "café🪐", "café🪐"),
+            ("café🪐%%é🌌%%naïve", "naïve", "naïve"),
+            ("café🪐%%é🌌%%naïve", "🪐naïve", "🪐%%é🌌%%naïve"),
+            ("%%é%%🪐 tail", "🪐 tail", "🪐 tail"),
+            ("tail 🪐%%é%%", "tail 🪐", "tail 🪐"),
+            ("é%%a%%%%b%%ü", "ü", "ü"),
+            ("## Été\r\n%%é%%\r\nBody 🪐\r\n", "Body 🪐", "Body 🪐")
+        ]
+        for (source, visible, expected) in cases {
+            let projection = MarkdownDialect(hidesComments: true).projection(of: source)
+            let found = try XCTUnwrap(projection.text.range(of: visible, options: .literal), source)
+            let start = projection.text.utf8.distance(from: projection.text.startIndex, to: found.lowerBound)
+            let end = start + visible.utf8.count
+            let low = projection.originalUTF8Offset(forVisible: start)
+            let high = projection.originalUTF8Offset(forVisible: end - 1) + 1
+            XCTAssertEqual(String(bytes: Array(source.utf8)[low..<high], encoding: .utf8), expected, source)
+        }
+        // At the end of the text, a trailing comment is passed as well.
+        let trailing = "🪐%%é%%"
+        let projection = MarkdownDialect(hidesComments: true).projection(of: trailing)
+        XCTAssertEqual(projection.originalUTF8Offset(forVisible: projection.text.utf8.count), trailing.utf8.count)
+    }
+
     func testGeneratedProjectionInvariants() {
         var seed: UInt64 = 0xDEC0DE
-        let fragments = ["%%", "$", "$$", "`", "``", "\\", "\n\n", "> ", "- ", "<br>", "[a](<p %%x>)", "\r\n", "🪐", "text", " "]
+        let fragments = ["%%", "$", "$$", "`", "``", "\\", "\n\n", "> ", "- ", "<br>", "[a](<p %%x>)", "\r\n", "🪐", "text", " ", "\n", "<", "<span>x</span>", "\n| h |\n|---|\n"]
         let dialect = MarkdownDialect(hidesComments: true)
         for _ in 0..<1500 {
             var source = ""
@@ -186,14 +222,18 @@ final class ObsidianReadingTests: XCTestCase {
             }
             var removed = Set(bytes.indices)
             var prior: Int?
+            var brokeLine = true
             for (offset, byte) in projection.text.utf8.enumerated() {
                 let index = projection.originalUTF8Offset(forVisible: offset)
                 guard bytes.indices.contains(index), bytes[index] == byte else { return XCTFail(source.debugDescription) }
                 removed.remove(index)
-                if let prior, bytes[prior] > 32, byte > 32, bytes[(prior + 1)..<index].contains(where: { $0 == 10 || $0 == 13 }) {
+                if byte == 10 || byte == 13 { brokeLine = true }
+                guard byte > 32 else { continue }
+                if let prior, !brokeLine, bytes[(prior + 1)..<index].contains(where: { $0 == 10 || $0 == 13 }) {
                     return XCTFail("Joined lines: " + source.debugDescription)
                 }
                 prior = index
+                brokeLine = false
             }
             for range in ranges.comments {
                 if (ranges.code + ranges.math).contains(where: { $0.overlaps(range) }) { return XCTFail(source.debugDescription) }

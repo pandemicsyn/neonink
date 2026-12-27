@@ -14,11 +14,12 @@ struct ReadingBreaks: ASTPlugin {
     /// End just those blocks so prose following the break is still Markdown.
     static func separateBlocks(_ source: String) -> String {
         guard MarkdownPrefilter.hasBreak(source) else { return source }
-        var starts = IndexSet()
+        var starts = IndexSet(), firstLines = IndexSet()
         func visit(_ node: any Markup, depth: Int) {
             if let block = node as? HTMLBlock, let range = node.range,
                range.upperBound.line > range.lowerBound.line,
                let first = block.rawHTML.split(whereSeparator: Self.isLineEnding).first, isBreak(String(first).trimmingCharacters(in: .whitespaces)) {
+                firstLines.insert(range.lowerBound.line - 1)
                 starts.insert(integersIn: (range.lowerBound.line - 1)..<range.upperBound.line)
             } else if depth < 128 {
                 for child in node.children { visit(child, depth: depth + 1) }
@@ -29,7 +30,7 @@ struct ReadingBreaks: ASTPlugin {
         let lines = source.split(omittingEmptySubsequences: false, whereSeparator: isLineEnding)
         var inBreak = false
         return lines.enumerated().map { index, line in
-            if starts.contains(index), index == 0 || !starts.contains(index - 1) { inBreak = true }
+            if firstLines.contains(index) { inBreak = true }
             if inBreak, starts.contains(index), let tag = line.firstIndex(of: "<"),
                line[..<tag].allSatisfy({ $0.isNumber || "> \t-+*.)".contains($0) }),
                isBreak(String(line[tag...]).trimmingCharacters(in: .whitespaces)) {

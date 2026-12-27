@@ -27,6 +27,9 @@ package struct MarkdownDialect: Equatable, Sendable {
 
 /// Deletions only. Visible offsets at a join belong to the following visible
 /// character. Original positions inside a deletion collapse to that join.
+/// Map the exclusive end of a nonempty UTF-8 range as
+/// `originalUTF8Offset(forVisible: end - 1) + 1` to leave out a deletion
+/// that follows it.
 /// For folding, parse `text` directly and map offsets from that parse.
 /// LoadedDocument.parsedDocument uses a separate body-only copy which can
 /// also contain extra lines after standalone HTML breaks.
