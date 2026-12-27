@@ -254,6 +254,69 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         }
     }
 
+    func testInboxRowNeverReportsZero() throws {
+        let workspace = try makeTempDirectory(prefix: "InboxRow")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let here = LibraryRecord(displayName: "Northlight", rootPath: "/missing/Northlight")
+        let away = LibraryRecord(displayName: "Studio", rootPath: "/missing/Studio")
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [here, away])
+        defer { store.shutdownMonitoring() }
+        func expect(_ label: String, badge: Int? = nil, line: UInt = #line) {
+            XCTAssertEqual(store.inboxSidebarStatus.accessibilityLabel, label, line: line)
+            XCTAssertEqual(store.inboxSidebarStatus.badge, badge, line: line)
+            XCTAssertTrue(store.showsInboxRow, "Selecting Inbox keeps its row", line: line)
+        }
+        func request(_ name: String, read: ReviewInboxReadState) -> ReviewInboxRowItem {
+            .init(documentID: DocumentID(libraryID: here.id, relativePath: name), title: name, libraryName: here.displayName,
+                  target: .init(revision: name, revisionGeneration: 1, submittedGeneration: 1),
+                  readState: read, reviewState: .needsReview, isReviewRequested: true)
+        }
+        store.middlePane = .reviewInbox
+        store.scanningLibraryIDs = []
+        store.isRefreshingReviewInbox = false
+        store.reviewStoreErrorMessage = nil
+
+        store.reviewBaselineEstablished = false
+        expect("Inbox, checking for requests")
+        store.reviewBaselineEstablished = true
+        expect("Inbox")
+        store.isRefreshingReviewInbox = true
+        expect("Inbox, checking for requests")
+        store.isRefreshingReviewInbox = false
+        store.scanningLibraryIDs = [here.id]
+        expect("Inbox, checking for requests")
+
+        // An error outranks checking, and neither hides an offline library.
+        store.reviewStoreErrorMessage = "Could not update Inbox state."
+        store.offlineLibraryIDs = [away.id]
+        expect("Inbox, unavailable, “Studio” is offline")
+        store.reviewStoreErrorMessage = nil
+        expect("Inbox, checking for requests, “Studio” is offline")
+        store.scanningLibraryIDs = []
+        expect("Inbox, “Studio” is offline")
+
+        // Real requests keep their details in every state.
+        store.reviewInboxEntries = [request("Aurora.md", read: .unread)]
+        expect("Inbox, 1 to review, 1 unread, “Studio” is offline", badge: 1)
+        store.reviewInboxEntries.append(request("Trip.md", read: .read))
+        store.isRefreshingReviewInbox = true
+        expect("Inbox, 2 to review, 1 unread, 1 already opened, checking for requests, “Studio” is offline", badge: 2)
+        store.reviewStoreErrorMessage = "Could not update Inbox state."
+        expect("Inbox, 2 to review, 1 unread, 1 already opened, may be out of date, “Studio” is offline", badge: 2)
+
+        // Restored requests wait for the first scan without becoming a zero.
+        store.reviewStoreErrorMessage = nil
+        store.isRefreshingReviewInbox = false
+        store.inbox.awaitingInitialScan = [here.id]
+        expect("Inbox, checking for requests, “Studio” is offline")
+        store.inbox.awaitingInitialScan = []
+
+        store.reviewInboxEntries = []
+        store.reviewBaselineEstablished = false
+        store.offlineLibraryIDs = [here.id, away.id]
+        expect("Inbox, 2 libraries are offline")
+    }
+
     func testCopyNamesTheScopeAndWarnsBeforeAccessChanges() throws {
         let studio = OfflineLibraries.Item(id: UUID(), name: "Studio")
         XCTAssertNil(OfflineLibraries([]))

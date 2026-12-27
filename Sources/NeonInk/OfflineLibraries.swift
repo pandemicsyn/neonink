@@ -69,8 +69,45 @@ enum UnloadedNote: Equatable {
     case missing
 }
 
+/// The Inbox row in the sidebar. Its badge works like a notification badge, so it never shows a zero
+/// that could pass for an all-clear while libraries are offline, loading or unreadable.
+struct InboxSidebarStatus: Equatable {
+    let counts: ReviewInboxPresentationCounts
+    var offline: OfflineLibraries?
+    var isChecking = false
+    var hasError = false
+
+    var badge: Int? { counts.needsReview > 0 ? counts.needsReview : nil }
+
+    var accessibilityLabel: String {
+        var parts = ["Inbox"]
+        if counts.needsReview > 0 { parts.append("\(counts.needsReview) to review") }
+        if counts.unreadNeedsReview > 0 { parts.append("\(counts.unreadNeedsReview) unread") }
+        if counts.readNeedsReview > 0 { parts.append("\(counts.readNeedsReview) already opened") }
+        if hasError {
+            parts.append(badge == nil ? "unavailable" : "may be out of date")
+        } else if isChecking {
+            parts.append("checking for requests")
+        }
+        if let offline { parts.append(offline.title) }
+        return parts.joined(separator: ", ")
+    }
+}
+
 @MainActor
 extension AppStore {
+    var inboxSidebarStatus: InboxSidebarStatus {
+        let hasConnectedLibrary = libraries.contains { !offlineLibraryIDs.contains($0.id) }
+        // The first scan decides what belongs in Inbox. Until then an empty list says nothing.
+        let awaitingBaseline = hasConnectedLibrary && !reviewBaselineEstablished && inbox.counts.total == 0
+        return InboxSidebarStatus(
+            counts: inbox.sidebarCounts, offline: offlineLibraries(),
+            isChecking: isRefreshingReviewInbox || !scanningLibraryIDs.isEmpty || awaitingBaseline
+                || !inbox.awaitingInitialScan.isSubset(of: offlineLibraryIDs),
+            hasError: reviewStoreErrorMessage?.isEmpty == false
+        )
+    }
+
     func offlineLibrary(_ id: UUID) -> OfflineLibraries.Item? {
         guard offlineLibraryIDs.contains(id), library(for: id) != nil else { return nil }
         let access = mcpGrantStatus(for: id).configuredLevel != .off

@@ -412,10 +412,7 @@ struct SidebarView: View {
 
     private func reviewInboxRow(colors: ThemePaletteColors) -> some View {
         let isSelected = store.isReviewInboxSelected
-        let counts = store.inbox.sidebarCounts
-        let pendingCount = counts.needsReview
-        let offline = store.offlineLibraries()
-        let allOffline = offline != nil && offline?.items.count == store.libraries.count
+        let status = store.inboxSidebarStatus
 
         return SidebarSelectableRow(
             isSelected: isSelected,
@@ -426,7 +423,7 @@ struct SidebarView: View {
                 Image(systemName: "tray.full")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(
-                        isSelected || pendingCount > 0
+                        isSelected || status.badge != nil
                             ? colors.accent.swiftUIColor
                             : colors.mutedText.swiftUIColor
                     )
@@ -440,19 +437,14 @@ struct SidebarView: View {
 
                 Spacer(minLength: 4)
 
-                // With every library offline, a zero would look like an all-clear.
-                if !allOffline {
-                    countBadge(pendingCount, isSelected: isSelected || pendingCount > 0, colors: colors)
+                if let badge = status.badge {
+                    countBadge(badge, isSelected: true, colors: colors)
                 }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
         }
-        .accessibilityLabel(
-            allOffline ? "Inbox, libraries offline"
-                : "Inbox, \(pendingCount) to review, \(counts.unreadNeedsReview) unread, \(counts.readNeedsReview) already opened"
-                + (offline.map { ", \($0.title)" } ?? "")
-        )
+        .accessibilityLabel(status.accessibilityLabel)
         .accessibilityHint("See files agents sent for review")
     }
 
