@@ -17,6 +17,11 @@ struct LiveFoldMap {
         return hidden[i].contains(offset)
     }
 
+    func span(endingAt offset: Int) -> Range<Int>? {
+        guard let i = previous({ hidden[$0].lowerBound < offset }), hidden[i].upperBound == offset else { return nil }
+        return hidden[i]
+    }
+
     private func previous(_ included: (Int) -> Bool) -> Int? {
         var low = 0, high = hidden.count
         while low < high {

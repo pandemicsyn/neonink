@@ -219,7 +219,7 @@ final class NeonInkTextView: NSTextView {
     }
 
     private func visibleAccessibleOverlays() -> [NSView] {
-        (accessibleOverlayViews + Array(foldButtons.values)).filter { $0.superview === self && !$0.isHidden }
+        (accessibleOverlayViews + Array(foldButtons.values) + subviews.filter { $0 is ShowSectionButton }).filter { $0.superview === self && !$0.isHidden }
     }
 
     /// Registering AppKit accessibility overrides can synchronously query the
@@ -314,6 +314,8 @@ struct SelectableReaderView: NSViewRepresentable {
     let tagLibrary: String?
     let onContentWidthChange: (CGFloat) -> Void
     let onReadingPositionChange: (Int, Double) -> Void
+    /// A jump the reader made itself: its offset in the whole document, and where its line sits.
+    let onJump: (Int, CGFloat) -> Void
     let onLinkTap: (String) -> Void
 
     init(
@@ -339,6 +341,7 @@ struct SelectableReaderView: NSViewRepresentable {
         tagLibrary: String? = nil,
         onContentWidthChange: @escaping (CGFloat) -> Void,
         onReadingPositionChange: @escaping (Int, Double) -> Void,
+        onJump: @escaping (Int, CGFloat) -> Void = { _, _ in },
         onLinkTap: @escaping (String) -> Void
     ) {
         self.documentID = documentID
@@ -363,6 +366,7 @@ struct SelectableReaderView: NSViewRepresentable {
         self.tagLibrary = tagLibrary
         self.onContentWidthChange = onContentWidthChange
         self.onReadingPositionChange = onReadingPositionChange
+        self.onJump = onJump
         self.onLinkTap = onLinkTap
     }
 
@@ -435,6 +439,7 @@ struct SelectableReaderView: NSViewRepresentable {
         var buttonLocations: [(control: ReaderProjection.Control, range: NSRange)] = []
         var lastToggle: MarkdownFoldID?
         var pendingCommandUpdate = false
+        var arrival: ReaderArrival?
         var parent: SelectableReaderView
         weak var scrollView: NSScrollView?
         weak var textView: NeonInkTextView?
@@ -792,6 +797,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 lastScrollRequestRevision = view.scrollRequestRevision
                 var viewport: NSRect?
                 var selection: NSRange?
+                if let entry = view.passageSelectionController?.returningSelection, entry.documentID == view.documentID { endArrival() }
                 if let entry = view.passageSelectionController?.returningSelection,
                    entry.documentID == view.documentID, entry.revision == view.sourceRevision,
                    let range = entry.selection, NSMaxRange(range) <= (effectiveRenderedDocument?.attributedString.length ?? textView.textStorage?.length ?? 0) {
@@ -1292,6 +1298,12 @@ struct SelectableReaderView: NSViewRepresentable {
                 return .jump(offset: projection.displayed(offset), heading: heading)
             }
             let line: LineTarget
+            // Rendering the same note again can restore its anchor. Any other
+            // destination replaces the heading.
+            switch target {
+            case .anchor, .headingID, .headingSlug: break
+            case .characterOffset, .diagram, .range: endArrival()
+            }
             switch target {
             case .characterOffset(let offset):
                 line = jump(offset)
@@ -1329,9 +1341,11 @@ struct SelectableReaderView: NSViewRepresentable {
             case .headingID(let id):
                 guard let heading = parent.effectiveRenderedDocument?.headings.first(where: { $0.id == id }) else { return }
                 line = jump(heading.range.location, heading: true)
+                arrive(at: heading.id)
             case .headingSlug(let slug):
                 let heading = parent.effectiveRenderedDocument?.heading(forSlug: slug)
                 line = jump(heading?.range.location ?? 0, heading: true)
+                if let heading { arrive(at: heading.id) } else { endArrival() }
             case .range(let range):
                 reveal(range)
                 line = .jump(offset: projection.displayed(range.location))
@@ -1344,6 +1358,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 guard let self, self.scrollGeneration == generation else { return }
                 defer { self.isApplyingProgrammaticUpdate = false }
                 self.placeLine(line)
+                self.finishArrival()
                 // The old clip rect can be out of range while a diagram is still a
                 // placeholder. Use it only when there's no matching line to restore.
                 if case .jump = line, let viewport, let view = self.textView, view.visibleRect.width == viewport.width {
@@ -1355,8 +1370,18 @@ struct SelectableReaderView: NSViewRepresentable {
 
         private func scrollToCharacterRange(_ range: NSRange) -> Bool {
             cancelPendingScroll()
+            endArrival()
+            // Scrolling before the jump no longer decides where saved folds settle.
+            earlyScrollRevision = nil
             reveal(range)
-            return placeLine(.jump(offset: projection.displayed(range.location)))
+            let placed = placeLine(.jump(offset: projection.displayed(range.location)))
+            // Saved folds or another render can still replay the scroll target.
+            if placed, let scrollView { parent.onJump(range.location, jumpMargin(in: scrollView)) }
+            return placed
+        }
+
+        private func jumpMargin(in scrollView: NSScrollView) -> CGFloat {
+            max(24, floor(scrollView.contentSize.height * 0.20))
         }
 
         /// Keep the requested line through diagram layout, even when the initial
@@ -1378,7 +1403,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 atEnd = anchor.scrollFraction == 1
             case .jump(let location, let heading):
                 offset = min(max(0, location), storage.length - 1)
-                margin = heading ? 16 : max(24, floor(scrollView.contentSize.height * 0.20))
+                margin = heading ? 16 : jumpMargin(in: scrollView)
                 atEnd = false
             }
 

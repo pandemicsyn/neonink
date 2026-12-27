@@ -100,7 +100,7 @@ extension SelectableReaderView.Coordinator {
         toggle(control)
     }
 
-    private func toggle(_ control: ReaderProjection.Control) {
+    func toggle(_ control: ReaderProjection.Control) {
         guard let textView, !textView.researchCovered, let state = parent.foldState, let scrollView else { return }
         let offset = control.fold.label.location
         guard let oldY = lineY(offset) else { return }
@@ -125,16 +125,41 @@ extension SelectableReaderView.Coordinator {
         return layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY + textView.textContainerOrigin.y
     }
 
-    private func visibleCharacters() -> NSRange {
+    func visibleCharacters() -> NSRange {
         guard let textView, let layoutManager, let container = textView.textContainer else { return NSRange() }
         let rect = textView.visibleRect.offsetBy(dx: -textView.textContainerOrigin.x, dy: -textView.textContainerOrigin.y)
         let glyphs = layoutManager.glyphRange(forBoundingRect: rect, in: container)
         return layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
     }
 
+    /// The drawn width of part of one line. AppKit’s bounding box leaves extra
+    /// room around right-to-left text, which would separate it from its arrow.
+    func edges(of glyphs: NSRange) -> ClosedRange<CGFloat>? {
+        guard let layoutManager, let storage = layoutManager.textStorage else { return nil }
+        var result: ClosedRange<CGFloat>?
+        for glyph in glyphs.location..<NSMaxRange(glyphs) {
+            let property = layoutManager.propertyForGlyph(at: glyph)
+            guard !property.contains(.null), !property.contains(.controlCharacter) else { continue }
+            let character = layoutManager.characterIndexForGlyph(at: glyph)
+            guard character < storage.length else { continue }
+            let width: CGFloat
+            if storage.attribute(.attachment, at: character, effectiveRange: nil) != nil {
+                width = max(0, layoutManager.attachmentSize(forGlyphAt: glyph).width)
+            } else if let font = storage.attribute(.font, at: character, effectiveRange: nil) as? NSFont {
+                width = font.advancement(forCGGlyph: layoutManager.cgGlyph(at: glyph)).width
+            } else { continue }
+            let x = layoutManager.location(forGlyphAt: glyph).x
+            result = min(result?.lowerBound ?? x, x)...max(result?.upperBound ?? x, x + width)
+        }
+        let start = layoutManager.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil).minX
+        return result.map { $0.lowerBound + start...$0.upperBound + start }
+    }
+
     /// Mount only visible controls. Looking up every glyph would defeat lazy layout.
     func updateFoldButtons() {
-        guard !refreshingButtons, !isApplyingTextStorageUpdate, let textView, let layoutManager,
+        guard !refreshingButtons, !isApplyingTextStorageUpdate else { return }
+        updateArrival()
+        guard let textView, let layoutManager,
               !projection.controls.isEmpty || !textView.foldButtons.isEmpty else { return }
         refreshingButtons = true
         defer { refreshingButtons = false }
@@ -162,7 +187,7 @@ extension SelectableReaderView.Coordinator {
             var edge = rect.minX + layoutManager.location(forGlyphAt: line.location).x
             if rtl, let container = textView.textContainer {
                 while line.length > 1, layoutManager.propertyForGlyph(at: NSMaxRange(line) - 1).contains(.controlCharacter) { line.length -= 1 }
-                edge = layoutManager.boundingRect(forGlyphRange: line, in: container).maxX
+                edge = edges(of: line)?.upperBound ?? layoutManager.boundingRect(forGlyphRange: line, in: container).maxX
             }
             let button = textView.foldButtons[control.id] ?? NSButton()
             let closed = appliedClosed.contains(control.id)
@@ -182,9 +207,12 @@ extension SelectableReaderView.Coordinator {
             button.toolTip = closed ? "Unfold \(label)" : "Fold \(label)"
             button.setAccessibilityLabel(button.toolTip)
             button.setAccessibilityExpanded(!closed)
-            let size: CGFloat = 22
-            button.frame = NSRect(x: max(0, textView.textContainerOrigin.x + edge + (rtl ? 4 : -size - 4)),
-                                  y: textView.textContainerOrigin.y + rect.midY - size / 2, width: size, height: size)
+            // Extra line spacing sits above the letters, so center on the capitals.
+            let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
+            let middle = font.map { rect.minY + layoutManager.location(forGlyphAt: glyph).y - $0.capHeight / 2 } ?? rect.midY
+            let size = NSSize(width: 22, height: 28)
+            button.frame = NSRect(x: max(0, textView.textContainerOrigin.x + edge + (rtl ? 4 : -size.width - 4)),
+                                  y: textView.textContainerOrigin.y + round(middle - size.height / 2), width: size.width, height: size.height)
             mounted.insert(control.id)
         }
         for id in textView.foldButtons.keys where !mounted.contains(id) {

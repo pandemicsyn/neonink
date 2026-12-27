@@ -57,7 +57,20 @@ final class EditorReadingPosition {
         }
     }
 
+    func offsetIfCaretIsOffscreen() -> Int? {
+        guard let view, let content = view.textContentStorage, let layout = view.textLayoutManager,
+              let caret = content.location(content.documentRange.location, offsetBy: view.selectedRange().location) else { return nil }
+        let visible = view.visibleRect.offsetBy(dx: -view.textContainerOrigin.x, dy: -view.textContainerOrigin.y)
+        var onScreen = false
+        layout.enumerateTextSegments(in: NSTextRange(location: caret), type: .standard) { _, rect, _, _ in
+            onScreen = rect.maxY > visible.minY && rect.minY < visible.maxY
+            return false
+        }
+        return onScreen ? nil : MarkdownViewport.capture(in: view)?.offset
+    }
+
     func restore(_ entry: NavigationEntry) {
+        view?.folding?.endArrival()
         guard let viewport = entry.viewport, let view else { return }
         let selection = store?.sourceEditor.selection
         let text = store?.sourceEditor.text

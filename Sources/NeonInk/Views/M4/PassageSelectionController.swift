@@ -928,7 +928,7 @@ public final class PassageSelectionController {
         pendingParagraphJump = nil
         pendingJumpTask?.cancel()
         pendingJumpTask = Task { @MainActor [weak self] in
-            guard let self, self.documentGeneration == generation else { return }
+            guard let self, !Task.isCancelled, self.documentGeneration == generation else { return }
             _ = await self.jumpToRenderedParagraph(target)
         }
     }

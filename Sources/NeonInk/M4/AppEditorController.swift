@@ -106,6 +106,12 @@ public final class AppEditorController {
         }
     }
 
+    /// Opens Read at the text on screen, which can be far from the insertion point.
+    func readCurrentParagraph() {
+        guard isEditing, paneState?.canReturnToReader != false else { return }
+        returnToReader(sourceUTF16Offset: readingPosition.offsetIfCaretIsOffscreen())
+    }
+
     public struct FindRequest: Equatable {
         let id = UUID()
         let action: NSFindPanelAction
@@ -374,6 +380,12 @@ public final class AppEditorController {
 
     // MARK: - AppStore Lifecycle Hooks
 
+    /// Newer navigation replaces the paragraph Read was about to open at.
+    func cancelReaderJump() {
+        pendingReaderJump = nil
+        store?.passageSelection.cancelPendingParagraphJump()
+    }
+
     /// Called synchronously when `AppStore` is about to switch away from or clear the active document.
     /// Flushes any dirty draft durably and exits editing without losing edits.
     public func documentWillChange() {
@@ -383,10 +395,7 @@ public final class AppEditorController {
         readingPosition.attach(nil)
         draftProbeTask.cancel()
         readerDraft = nil
-        if pendingReaderJump != nil {
-            pendingReaderJump = nil
-            store?.passageSelection.cancelPendingParagraphJump()
-        }
+        cancelReaderJump()
 
         if isPreservingFailedOrPendingClose {
             return

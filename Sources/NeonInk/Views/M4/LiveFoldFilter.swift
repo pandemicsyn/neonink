@@ -8,17 +8,20 @@ import NeonInkRendering
 final class LiveFoldFilter: NSObject, @MainActor NSTextContentStorageDelegate {
     struct Body {
         let id: MarkdownFoldID?
+        let kind: MarkdownFolds.Region.Kind?
         var label: Int
         var range: Range<Int>
 
         init(_ region: MarkdownFolds.Region) {
             id = region.id
+            kind = region.kind
             label = region.label.utf16.lowerBound
             range = region.body.utf16
         }
 
         init(range: Range<Int>) {
             id = nil
+            kind = nil
             label = max(0, range.lowerBound - 1)
             self.range = range
         }
@@ -42,7 +45,81 @@ final class LiveFoldFilter: NSObject, @MainActor NSTextContentStorageDelegate {
 
     func textContentStorage(_ storage: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
         guard !map.contains(range.location) else { return nil }
-        return view?.livePreview?.textContentStorage(storage, textParagraphWith: range)
+        let paragraph = view?.livePreview?.textContentStorage(storage, textParagraphWith: range)
+        guard range.length > 0, let text = storage.textStorage else { return paragraph }
+        let before = spacing(before: range, in: text.mutableString)
+        let after = range.location == reservedLabel ? SectionArrivalCue.reservedHeight : 0
+        guard before > 0 || after > 0 else { return paragraph }
+        let display = NSMutableAttributedString(attributedString: paragraph?.attributedString ?? text.attributedSubstring(from: range))
+        let existing = display.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        let style = (existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        style.paragraphSpacingBefore += before
+        style.paragraphSpacing += after
+        display.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: display.length))
+        return NSTextParagraph(attributedString: display)
+    }
+
+    /// A folded heading without room beside it for Show Section.
+    private(set) var reservedLabel: Int?
+
+    func reserveSpace(at label: Int?) {
+        guard reservedLabel != label else { return }
+        let changed = [reservedLabel, label]
+        reservedLabel = label
+        for case let offset? in changed { refreshParagraph(at: offset) }
+    }
+
+    /// Folding also hides the blank lines at the end of a section. Give the next
+    /// visible line that space back without adding anything to the note.
+    private func spacing(before line: NSRange, in text: NSMutableString) -> CGFloat {
+        guard line.location > 0, line.location < text.length, let span = map.span(endingAt: line.location),
+              let size = view?.foldFontSize else { return 0 }
+        let owner = bodies.first { $0.range.lowerBound == span.lowerBound }?.kind
+        if let level = Self.headingLevel(line, in: text) {
+            switch owner {
+            case .heading(level): return size * 0.3
+            case .heading: return size * 0.8
+            case .listItem, nil: return size * 1.2
+            }
+        }
+        // Items in the same list stay together.
+        guard owner == .listItem, !Self.startsItem(line, in: text) else { return 0 }
+        let last = text.paragraphRange(for: NSRange(location: line.location - 1, length: 0))
+        return text.substring(with: last).allSatisfy(\.isWhitespace) ? size * 0.6 : 0
+    }
+
+    private static func headingLevel(_ line: NSRange, in text: NSMutableString) -> Int? {
+        let content = text.substring(with: NSRange(location: line.location, length: min(line.length, 12))).drop(while: { $0 == " " })
+        // Four columns make it code.
+        guard text.substring(with: NSRange(location: line.location, length: min(line.length, 4))) != "    " else { return nil }
+        let level = content.prefix(while: { $0 == "#" }).count
+        if (1...6).contains(level) {
+            let rest = content.dropFirst(level)
+            return rest.isEmpty || rest.first?.isWhitespace == true ? level : nil
+        }
+        guard !content.isEmpty, NSMaxRange(line) < text.length else { return nil }
+        let below = text.paragraphRange(for: NSRange(location: NSMaxRange(line), length: 0))
+        guard below.length <= 256 else { return nil }
+        let rule = text.substring(with: below).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let mark = rule.first, mark == "=" || mark == "-", rule.allSatisfy({ $0 == mark }) else { return nil }
+        return mark == "=" ? 1 : 2
+    }
+
+    private static func startsItem(_ line: NSRange, in text: NSMutableString) -> Bool {
+        text.substring(with: NSRange(location: line.location, length: min(line.length, 64)))
+            .range(of: #"^\s*(?:[-+*]|\d{1,9}[.)])\s"#, options: .regularExpression) != nil
+    }
+
+    /// Spacing belongs to the paragraph TextKit caches, so new layout alone keeps the old value.
+    private func refreshParagraph(at offset: Int) {
+        guard !map.contains(offset) else { return }
+        refreshParagraphs(in: offset..<offset + 1)
+    }
+
+    private func refreshParagraphs(in span: Range<Int>) {
+        guard let content = view?.textContentStorage, let storage = content.textStorage, span.lowerBound < storage.length else { return }
+        let range = storage.mutableString.paragraphRange(for: NSRange(span.clamped(to: 0..<storage.length)))
+        content.performEditingTransaction { storage.edited(.editedAttributes, range: range, changeInLength: 0) }
     }
 
     func textContentManager(_ manager: NSTextContentManager, shouldEnumerate element: NSTextElement,
@@ -101,6 +178,13 @@ final class LiveFoldFilter: NSObject, @MainActor NSTextContentStorageDelegate {
                   let changed = NSTextRange(location: start, end: end) else { continue }
             layout.invalidateLayout(for: changed)
         }
+        // A paragraph requested while hidden is cached without its Live
+        // styling, and the line below an open section still has its spacing.
+        for span in previous where !hidden.contains(where: { $0.lowerBound <= span.lowerBound && $0.upperBound >= span.upperBound }) {
+            refreshParagraphs(in: span.lowerBound..<span.upperBound + 1)
+        }
+        for span in hidden where !previous.contains(span) { refreshParagraph(at: span.upperBound) }
+        if hidden.isEmpty { reserveSpace(at: nil) }
         view.needsDisplay = true
         // Text can move under a pointer that stays still.
         view.modelHint?.refresh()
@@ -140,6 +224,7 @@ final class LiveFoldFilter: NSObject, @MainActor NSTextContentStorageDelegate {
         guard let last = hidden.last, edit.location < last.upperBound else { return }
         let delta = storage.changeInLength
         let oldEnd = NSMaxRange(edit) - delta
+        if let label = reservedLabel, oldEnd <= label { reservedLabel = label + delta }
         var opened = Set<MarkdownFoldID>()
         bodies = bodies.compactMap { body in
             if edit.location >= body.range.upperBound { return body }

@@ -674,6 +674,7 @@ public final class AppStore {
             return .init(snapshots: self.latestSnapshotsByLibrary, libraries: self.libraries, documentsByLibrary: self.documentsByLibrary, offlineLibraryIDs: self.offlineLibraryIDs)
         }
         find.searchableText = { [weak self] in self?.searchableReaderText() }
+        find.willNavigate = { [weak self] in self?.sourceEditor.cancelReaderJump() }
         welcomeFlow.onComplete = { [weak self] in self?.saveImmediately() }
         configureSearchSessionCallbacks()
         refreshCollection(reset: true)
@@ -2258,7 +2259,10 @@ public final class AppStore {
         }
     }
 
+    /// Navigation starts here. It replaces an open still in progress and any
+    /// jump the reader hasn't made, even one waiting for a render or saved folds.
     func cancelPendingOpen() {
+        sourceEditor.cancelReaderJump()
         newNotePermit?.revoke()
         if pendingLinkChoice?.inlineImageDownload != nil { pendingLinkChoice = nil }
         documentDownload = nil
@@ -2753,6 +2757,7 @@ public final class AppStore {
     public func jumpFromChangesView(lineNumber: Int, utf16Offset: Int?, comparedText: String? = nil) {
         isDocumentChangesPresented = false
         guard let loaded = loadedDocument, loaded.id == currentDocumentID else { return }
+        sourceEditor.cancelReaderJump()
         guard comparedText.map({ SourceTextCodec.utf8BytesEqual(loaded.sourceText, $0) }) ?? true else {
             showBanner("The saved file changed. Reopen the comparison to jump to this change.", kind: .warning)
             return
@@ -2956,6 +2961,20 @@ public final class AppStore {
         persistCurrentAnchor(for: id)
     }
 
+    /// The reader jumped without a scroll request, such as to the paragraph open in Live.
+    /// Replace the older target, or applying saved folds or finishing a render returns to it.
+    func readerDidJump(to offset: Int, lineY: CGFloat, in rendered: RenderedMarkdownDocument) {
+        guard let loaded = loadedDocument, loaded.id == currentDocumentID, !sourceEditor.isEditing,
+              !isPresentingWhatsNew, !showSourceView, pendingLivePreviewID != loaded.id else { return }
+        // The replaced request must not leave its selection for this jump.
+        if passageSelection.returningSelection?.documentID == loaded.id { passageSelection.returningSelection = nil }
+        seedNavigationAnchor(at: offset, in: rendered)
+        currentLiveAnchor.viewport = .init(revision: loaded.contentRevision, length: rendered.attributedString.length, lineY: lineY)
+        activeHeadingID = rendered.activeHeading(atCharacterOffset: offset)?.id
+        persistCurrentAnchor(for: loaded.id)
+        pendingScrollTarget = .anchor(currentLiveAnchor)
+    }
+
     public func reportReadingPosition(characterOffset: Int, scrollFraction: Double) {
         guard let docID = currentDocumentID, !sourceEditor.isEditing, !isPresentingWhatsNew else { return }
         if pendingLivePreviewID == docID, currentLiveAnchor.coordinateSpace == .editor { return }
@@ -3071,6 +3090,7 @@ public final class AppStore {
             } else {
                 sourceEditor.selection = selection
             }
+            sourceEditor.readingPosition.view?.folding?.arrive(at: selection.location)
             return
         }
         if showSourceView {
@@ -3210,6 +3230,7 @@ public final class AppStore {
             return
         }
         find.isPresented = true
+        if !find.query.isEmpty { find.willNavigate() }
         find.recompute()
     }
 }

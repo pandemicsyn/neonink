@@ -176,6 +176,9 @@ final class LiveFoldingInteractionTests: XCTestCase {
             XCTAssertEqual(offsets().count, 3)
             if redo { view.undoManager?.redo() } else { view.undoManager?.undo() }
             XCTAssertEqual(offsets(), initial)
+            // The line below gives up the fold’s spacing after the edit finishes.
+            await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+            XCTAssertEqual(offsets(), initial)
             XCTAssertEqual(layout.usageBoundsForTextContainer.height, height, accuracy: 1)
         }
     }
@@ -486,7 +489,8 @@ final class LiveFoldingInteractionTests: XCTestCase {
         XCTAssertEqual(folding.state.wanted, [regions[2].id])
         XCTAssertEqual(view.selectedRange(), selection)
         XCTAssertEqual(notices.count, 2)
-        XCTAssertTrue(notices.allSatisfy { $0.contains("Read") })
+        XCTAssertEqual(notices.first, "Live can hide up to \(LiveFoldFilter.limit.formatted()) lines. Nothing was folded. Read can fold more.")
+        XCTAssertEqual(notices.last, "Live can hide up to \(LiveFoldFilter.limit.formatted()) lines. Your current folds haven’t changed. Read can fold more.")
         XCTAssertEqual(view.string, text)
         XCTAssertFalse(view.undoManager!.canUndo)
     }
@@ -500,12 +504,12 @@ final class LiveFoldingInteractionTests: XCTestCase {
         XCTAssertFalse(folding.state.hasLiveFolds)
         XCTAssertEqual(folding.state.wanted.count, 2)
         XCTAssertEqual(notices.count, 1)
-        XCTAssertTrue(notices.first?.contains("Switch to Read to see them.") == true)
+        XCTAssertTrue(notices.first?.hasSuffix("so this note is open here. Read still has your saved folds.") == true)
         folding.toggle(regions[1].id)
         folding.toggle(regions[0].id)
         XCTAssertEqual(view.foldFilter?.hidden, [regions[1].body.utf16])
         XCTAssertEqual(notices.count, 2)
-        XCTAssertEqual(notices.last, "These folds would hide more than \(LiveFoldFilter.limit.formatted()) lines, which is Live’s limit. Switch to Read to fold them.")
+        XCTAssertEqual(notices.last, "Live can hide up to \(LiveFoldFilter.limit.formatted()) lines. Your current folds haven’t changed. Read can fold more.")
         XCTAssertTrue(folding.state.hasLiveFolds)
         folding.performFold(.none)
         XCTAssertFalse(folding.state.hasLiveFolds)

@@ -28,6 +28,7 @@ public struct EditorCommandRequest: Equatable, Sendable {
 @MainActor
 public final class MarkdownSourceTextView: NSTextView {
     var foldColors: ThemePaletteColors? { cachedPreview?.theme.colors }
+    var foldFontSize: CGFloat? { cachedPreview.map { CGFloat($0.theme.typography.fontSize) } }
     var folding: LiveFolding?
     var foldFilter: LiveFoldFilter?
 
@@ -61,6 +62,12 @@ public final class MarkdownSourceTextView: NSTextView {
               let end = content.location(content.documentRange.location, offsetBy: upper),
               let range = NSTextRange(location: start, end: end) else { return }
         textLayoutManager?.invalidateLayout(for: range)
+        // Paragraphs cached while hidden have no Live styling, and the line
+        // below still has the fold’s spacing.
+        if let storage = textStorage {
+            let paragraphs = storage.mutableString.paragraphRange(for: NSRange(location: lower, length: upper - lower))
+            content.performEditingTransaction { storage.edited(.editedAttributes, range: paragraphs, changeInLength: 0) }
+        }
         needsDisplay = true
     }
 
@@ -174,7 +181,9 @@ public final class MarkdownSourceTextView: NSTextView {
     override public func accessibilityChildren() -> [Any]? {
         guard let folding, !folding.buttons.isEmpty else { return super.accessibilityChildren() }
         let inherited = (super.accessibilityChildren() ?? []).filter { !($0 is FoldButton) }
-        return inherited + folding.buttons.values.sorted { $0.frame.minY < $1.frame.minY }
+        let arrival = folding.arrivalButton.map { [$0 as NSButton] } ?? []
+        return inherited.filter { !($0 is ShowSectionButton) }
+            + (folding.buttons.values.map { $0 as NSButton } + arrival).sorted { $0.frame.minY < $1.frame.minY }
     }
 
     override public func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {

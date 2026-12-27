@@ -1637,6 +1637,7 @@ public final class DocumentReviewController {
         }
 
         let role: PassageHighlightRole = (target.kind == .privateNote) ? .privateNote : .sharedComment
+        store.sourceEditor.cancelReaderJump()
         let navResult = await store.passageSelection.highlightAndJump(
             to: range,
             role: role,
