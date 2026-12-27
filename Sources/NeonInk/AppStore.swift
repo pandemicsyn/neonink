@@ -99,6 +99,7 @@ public final class AppStore {
     public var offlineLibraryIDs: Set<UUID> = [] { didSet { validateNoteLocations() } }
     public var scanningLibraryIDs: Set<UUID> = []
 
+    package private(set) var savedSearches: [SavedSearch] = []
     var favorites: [DocumentID: DocumentFavorite] = [:]
     var trashedFavorites: [DocumentID: DocumentFavorite] = [:]
     public var selectedSidebar: SidebarSelection = .allLibraries {
@@ -597,6 +598,7 @@ public final class AppStore {
         )
         self.libraries = snapshot.libraries
         self.selectedSidebar = snapshot.selectedSidebar
+        self.savedSearches = snapshot.savedSearches
         self.favorites = snapshot.favorites
         self.currentDocumentID = snapshot.currentDocument
         if let id = snapshot.currentDocument, let mode = snapshot.currentMarkdownMode.flatMap(MarkdownWorkspaceMode.init(rawValue:)) {
@@ -1181,13 +1183,19 @@ public final class AppStore {
         return sourceEditor.resumeMode
     }
 
+    func commitSavedSearches(_ next: [SavedSearch]) throws {
+        try persistStateSnapshot(libraries: libraries, selectedSidebar: selectedSidebar, currentDocument: currentDocumentID,
+                                 libraryBaselines: libraryBaselines, collections: next)
+        savedSearches = next
+    }
+
     func persistStateSnapshot(
         libraries: [LibraryRecord],
         selectedSidebar: SidebarSelection,
         currentDocument: DocumentID?,
-        libraryBaselines: [UUID: LibraryBaseline]
+        libraryBaselines: [UUID: LibraryBaseline], collections: [SavedSearch]? = nil
     ) throws {
-        persistTask?.cancel()
+        if collections == nil { persistTask?.cancel() }
         if let workspaceError { throw workspaceError }
         var snapshot = AppStateSnapshot(
             libraries: libraries,
@@ -1200,6 +1208,7 @@ public final class AppStore {
             lastSeenAppVersion: whatsNewUpgradeState.lastSeenAppVersion,
             pendingWhatsNewVersion: whatsNewUpgradeState.pendingWhatsNewVersion
         )
+        snapshot.savedSearches = collections ?? savedSearches
         snapshot.pendingLibraryRemovals = pendingLibraryRemovals
         if currentDocument == currentDocumentID {
             snapshot.currentMarkdownMode = currentMarkdownMode?.rawValue
