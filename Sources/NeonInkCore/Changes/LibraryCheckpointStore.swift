@@ -19,7 +19,7 @@ package actor LibraryCheckpointStore {
         package let baseline: LibraryBaseline
     }
 
-    private struct Scope: Codable, Equatable {
+    private struct Scope: Codable {
         let identity: LibraryRootIdentity
         let exclusions: [String]
 
@@ -27,6 +27,11 @@ package actor LibraryCheckpointStore {
             guard let root = library.rootIdentity ?? LibraryRootIdentity.capture(at: library.rootURL) else { return nil }
             identity = root
             exclusions = library.exclusions.sorted()
+        }
+
+        /// The same volume can get a new device number after a remount.
+        func matches(_ saved: Scope) -> Bool {
+            identity.matches(saved.identity) && exclusions == saved.exclusions
         }
     }
 
@@ -54,7 +59,7 @@ package actor LibraryCheckpointStore {
                 try database.run("SELECT generation, scope, fileCount, availability FROM checkpoints WHERE library=?", [key]) { row in
                     let decoder = JSONDecoder()
                     let saved = try decoder.decode(Scope.self, from: Data(SQLiteConnection.text(row, 1).utf8))
-                    guard scope == saved, let generation = UUID(uuidString: SQLiteConnection.text(row, 0)) else { return }
+                    guard scope.matches(saved), let generation = UUID(uuidString: SQLiteConnection.text(row, 0)) else { return }
                     let availability = try decoder.decode(LibraryBaseline.Availability.self, from: Data(SQLiteConnection.text(row, 3).utf8))
                     header = (generation, SQLiteConnection.int64(row, 2), availability)
                 }
@@ -93,14 +98,22 @@ package actor LibraryCheckpointStore {
                 encoder.outputFormatting = [.sortedKeys]
                 let scopeText = try String(decoding: encoder.encode(scope), as: UTF8.self)
                 var matches = false
+                var needsScopeUpdate = false
                 if let generation {
-                    try database.run("SELECT 1 FROM checkpoints WHERE library=? AND generation=? AND scope=?",
-                                     [key, generation.uuidString, scopeText]) { _ in matches = true }
+                    try database.run("SELECT scope FROM checkpoints WHERE library=? AND generation=?", [key, generation.uuidString]) { row in
+                        let encoded = SQLiteConnection.text(row, 0)
+                        if encoded == scopeText {
+                            matches = true
+                        } else if let saved = try? JSONDecoder().decode(Scope.self, from: Data(encoded.utf8)), scope.matches(saved) {
+                            matches = true
+                            needsScopeUpdate = true
+                        }
+                    }
                 }
                 let next = UUID()
                 if matches, let replacements {
                     try Self.upsert(replacements, from: baseline, in: database)
-                    try database.run("UPDATE checkpoints SET generation=? WHERE library=?", [next.uuidString, key])
+                    try database.run("UPDATE checkpoints SET generation=?, scope=? WHERE library=?", [next.uuidString, scopeText, key])
                 } else {
                     if matches, let previous, previous.libraryID == id {
                         let deleted = previous.documents.keys.filter { old in
@@ -111,7 +124,7 @@ package actor LibraryCheckpointStore {
                             guard let old = previous.documents[new] else { return true }
                             return old != baseline.documents[new] || !old.documentID.relativePath.utf8.elementsEqual(new.relativePath.utf8)
                         }
-                        if deleted.isEmpty, updated.isEmpty,
+                        if !needsScopeUpdate, deleted.isEmpty, updated.isEmpty,
                            LibraryBaseline.Availability(previous) == LibraryBaseline.Availability(baseline) {
                             return generation
                         }

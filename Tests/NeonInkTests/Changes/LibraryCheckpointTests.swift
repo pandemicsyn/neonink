@@ -103,6 +103,33 @@ final class LibraryCheckpointTests: XCTestCase {
         XCTAssertNil(afterRemoval)
     }
 
+    func testRemountedVolumeKeepsTheCheckpointAndRefreshesItsScope() async throws {
+        let (persistence, original) = try fixture()
+        let store = LibraryCheckpointStore(persistence: persistence)
+        let volume = UUID().uuidString
+        var library = original
+        library.rootIdentity = LibraryRootIdentity(systemNumber: 4, fileNumber: 77, volumeUUID: volume)
+        let first = baseline(library, ["Old.md": "first", "Keep.md": "second"])
+        let saved = try await store.save(first, for: library)
+        library.rootIdentity = LibraryRootIdentity(systemNumber: 9, fileNumber: 77, volumeUUID: volume)
+        let recovered = try await store.load(for: library)
+        XCTAssertEqual(recovered?.generation, saved)
+        XCTAssertEqual(recovered?.baseline, first)
+        let updated = try await store.save(first, for: library, replacing: saved, previous: first)
+        XCTAssertNotNil(updated)
+        XCTAssertNotEqual(saved, updated)
+
+        // Without a volume ID, only the newly committed device should match.
+        library.rootIdentity = LibraryRootIdentity(systemNumber: 9, fileNumber: 77)
+        let current = try await store.load(for: library)
+        XCTAssertEqual(current?.generation, updated)
+        let stale = try await store.load(for: original)
+        XCTAssertNil(stale)
+        library.rootIdentity = LibraryRootIdentity(systemNumber: 9, fileNumber: 77, volumeUUID: UUID().uuidString)
+        let other = try await store.load(for: library)
+        XCTAssertNil(other)
+    }
+
     func testDifferentRootOrScopeAndMissingCacheForceFreshVerification() async throws {
         let (persistence, library) = try fixture()
         let store = LibraryCheckpointStore(persistence: persistence)
