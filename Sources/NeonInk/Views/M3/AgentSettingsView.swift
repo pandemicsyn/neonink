@@ -5,11 +5,10 @@ import SwiftUI
 
 struct AgentSettingsView: View {
     let store: AppStore
+    let openResearch: () -> Void
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var portDraft: String
-    @State private var selectedClient: MCPClientConfiguration = .codex
-
     @State private var desktopBlock: DesktopAvailability.Block?
     @State private var checkingDesktop = true
     @State private var confirmDesktop = false
@@ -17,8 +16,6 @@ struct AgentSettingsView: View {
     @State private var installFeedback: String?
     @State private var showAdvanced = false
     @State private var copiedEndpoint = false
-    @State private var copiedSnippet = false
-    @State private var tokenCopyFeedback: TokenCopyFeedback?
     @State private var feedbackResetTask: Task<Void, Never>?
 
     @State private var isRotateConfirmationPresented = false
@@ -27,19 +24,19 @@ struct AgentSettingsView: View {
     @State private var editingSharingLibrary: LibraryRecord?
     @State private var confirmResetSharing = false
 
-    private enum TokenCopyFeedback: Equatable {
-        case copied
-        case failed
-    }
+    @AccessibilityFocusState private var libraryAccessFocused: Bool
 
-    init(store: AppStore) {
+    init(store: AppStore, openResearch: @escaping () -> Void = {}) {
         self.store = store
+        self.openResearch = openResearch
         _portDraft = State(initialValue: String(store.agentServer.port))
     }
 
     private var agentServer: AgentServerModel {
         store.agentServer
     }
+
+    private var serving: Bool { agentServer.isServing }
 
     private var statusTone: AgentServicePresentation.StatusTone {
         AgentServicePresentation.statusTone(
@@ -63,6 +60,8 @@ struct AgentSettingsView: View {
         )
     }
 
+    private static let libraryAccessID = "library-access"
+
     private var hasUnsavedPortDraft: Bool {
         portDraft.trimmingCharacters(in: .whitespacesAndNewlines) != String(agentServer.port)
     }
@@ -72,56 +71,64 @@ struct AgentSettingsView: View {
             topBar
             Divider()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    if let errorMessage = agentServer.errorMessage,
-                       !errorMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        errorBanner(message: errorMessage)
-                    }
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if let errorMessage = agentServer.errorMessage,
+                           !errorMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            errorBanner(message: errorMessage)
+                        }
 
-                    libraryPermissionsSection
-                    Divider()
-                    DisclosureGroup(isExpanded: $showConnection) {
-                        clientSetupSection.padding(.top, 8)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Connect an agent app").font(.headline)
-                            Text("Codex, Claude Code, Cursor and other apps share one token.").font(.callout).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                        libraryPermissionsSection.id(Self.libraryAccessID)
+                        Divider()
+                        DisclosureGroup(isExpanded: $showConnection) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                AgentClientSetupView(store: store) {
+                                    scroll.scrollTo(Self.libraryAccessID, anchor: .top)
+                                    libraryAccessFocused = true
+                                }
+                                if agentServer.hasToken && !agentServer.revocationPending { tokenControls }
+                            }.padding(.top, 8)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Connect an agent app").font(.headline)
+                                Text("Codex, Claude Code, Cursor and other apps share one token.").font(.callout).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Divider()
+                        desktopSection
+                        DisclosureGroup("Command Line") {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Use the same shared libraries and permissions from a shell. Install a link to this app’s helper in ~/.local/bin.")
+                                Button("Install neonink") { installCLI() }
+                                if let installFeedback { Text(installFeedback).foregroundStyle(.secondary) }
+                                Text("Add ~/.local/bin to your PATH. To sign in, paste this line in Terminal, but don’t press Return yet. Choose Copy Token under Connect an agent app, then press Return in Terminal.")
+                                AgentCommandText(command: AgentServicePresentation.signInCommand(port: agentServer.port, helper: "neonink"))
+                                Text("Then check the connection and print the agent skill.")
+                                AgentCommandText(command: "export NEON_INK_MCP_PORT=\(String(agentServer.port))\nneonink doctor\nneonink skill")
+                                Text("Login saves a separate copy of the token in Keychain. Run neonink auth logout to remove it.")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 8)
+                        }
+                        Divider()
+                        DisclosureGroup(isExpanded: $showAdvanced) {
+                            VStack(spacing: 14) {
+                                serverSection
+                                activitySection
+                            }.padding(.top, 8)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Advanced").font(.headline)
+                                Text("Port, transport, launch at login and activity").font(.callout).foregroundStyle(.secondary)
+                            }
                         }
                     }
-                    Divider()
-                    desktopSection
-                    DisclosureGroup("Command Line") {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Use the same shared libraries and permissions from a shell. Install a link to this app’s helper in ~/.local/bin.")
-                            Button("Install neonink") { installCLI() }
-                            if let installFeedback { Text(installFeedback).foregroundStyle(.secondary) }
-                            Text("Add ~/.local/bin to your PATH. Choose Copy Token under Connect an agent app, then run these commands in Terminal.")
-                            Text("export NEON_INK_MCP_PORT=\(String(agentServer.port))\npbpaste | neonink auth login\nneonink doctor\nneonink skill")
-                                .font(.system(.callout, design: .monospaced))
-                                .textSelection(.enabled)
-                            Text("Login saves a separate copy of the token in Keychain. Run neonink auth logout to remove it.")
-                                .foregroundStyle(.secondary)
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 8)
-                    }
-                    Divider()
-                    DisclosureGroup(isExpanded: $showAdvanced) {
-                        VStack(spacing: 14) {
-                            serverSection
-                            activitySection
-                        }.padding(.top, 8)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Advanced").font(.headline)
-                            Text("Port, transport, launch at login and activity").font(.callout).foregroundStyle(.secondary)
-                        }
-                    }
+                    .padding(20)
                 }
-                .padding(20)
             }
         }
         .onAppear {
@@ -138,7 +145,6 @@ struct AgentSettingsView: View {
         .onChange(of: agentServer.port) { _, newPort in
             portDraft = String(newPort)
             copiedEndpoint = false
-            copiedSnippet = false
         }
         .onDisappear {
             feedbackResetTask?.cancel()
@@ -146,7 +152,6 @@ struct AgentSettingsView: View {
         }
         .alert("Replace the access token?", isPresented: $isRotateConfirmationPresented) {
             Button("Replace Token", role: .destructive) {
-                tokenCopyFeedback = nil
                 Task {
                     await agentServer.rotateToken()
                 }
@@ -160,7 +165,6 @@ struct AgentSettingsView: View {
         }
         .alert("Revoke Access Token?", isPresented: $isRevokeConfirmationPresented) {
             Button("Revoke & Turn Off", role: .destructive) {
-                tokenCopyFeedback = nil
                 Task {
                     await agentServer.revokeToken()
                 }
@@ -189,25 +193,15 @@ struct AgentSettingsView: View {
 
     // MARK: - Top Bar
 
-    private var serving: Bool {
-        agentServer.enabled && agentServer.isRunning && !agentServer.isPaused
-    }
-
     private var topBar: some View {
-        let scope = AgentServicePresentation.sharingScope(
-            libraries: store.libraries,
-            grantStatuses: store.mcpGrantStatusesByLibrary,
-            offlineLibraryIDs: store.offlineLibraryIDs,
-            storeErrorMessage: store.mcpAccessStoreErrorMessage,
-            serving: serving
-        )
+        let scope = store.agentSharingScope
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("Agents").font(.title2.bold())
                 HStack(spacing: 7) {
                     Circle().fill(toneColor(for: statusTone))
                         .frame(width: 8, height: 8).accessibilityHidden(true)
-                    Text("Server \(agentServer.statusText.lowercased()) · \(scope.label)").font(.headline)
+                    Text((["Server \(agentServer.statusText.lowercased())"] + [scope.label].compactMap { $0 }).joined(separator: " · ")).font(.headline)
                 }
                 Text(scope.detail)
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -545,86 +539,6 @@ struct AgentSettingsView: View {
         Text(store.agentSpendingNotice).fixedSize(horizontal: false, vertical: true)
     }
 
-    private var clientSetupSection: some View {
-        let helper = CLIInstallation.helper(app: Bundle.main.bundleURL)
-        let snippet = selectedClient.snippet(port: agentServer.port, helper: helper?.path ?? "")
-
-        return VStack(alignment: .leading, spacing: 12) {
-            Picker("Agent app", selection: $selectedClient) {
-                ForEach(MCPClientConfiguration.allCases, id: \.self) { client in
-                    Text(client.title).tag(client)
-                }
-            }
-            .pickerStyle(.menu)
-            .onChange(of: selectedClient) { _, _ in
-                copiedSnippet = false
-                tokenCopyFeedback = nil
-                agentServer.beginSetupCheck()
-            }
-            spendingNotice
-
-            if let requirement = agentServer.setupRequirement {
-                Text(requirement)
-                if agentServer.enabled && !agentServer.hasToken && !agentServer.isBusy && !agentServer.isPaused && !agentServer.revocationPending {
-                    Button("Create Token") { Task { await agentServer.rotateToken() } }
-                }
-            } else if selectedClient.usesHelper && helper == nil {
-                Text("This connection uses the helper inside Neon Ink. Move Neon Ink to Applications and open it there. If you still see this message, reinstall it from neonink.app.")
-            } else {
-                Text("1. Add the example").font(.headline)
-                Text(AgentServicePresentation.setupStep(for: selectedClient)).textSelection(.enabled)
-                Button(copiedSnippet ? "Copied" : "Copy Example", systemImage: copiedSnippet ? "checkmark" : "doc.on.doc") {
-                    copySnippet(snippet)
-                }
-                .accessibilityLabel("Copy \(selectedClient.title) Configuration Example")
-                DisclosureGroup("Preview example without token") {
-                    ScrollView(.horizontal) {
-                        Text(snippet).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                    }
-                }
-                Text("2. Supply the token").font(.headline)
-                Text(AgentServicePresentation.tokenStep(for: selectedClient)).textSelection(.enabled)
-                Text("Keep the token private. Neon Ink clears it from the clipboard after one minute.").foregroundStyle(.secondary)
-                Button(tokenCopyFeedback == .copied ? "Token Copied" : "Copy Token", systemImage: "key") {
-                    copyTokenFromKeychain()
-                }
-                if tokenCopyFeedback == .failed {
-                    Text("Couldn’t copy the token. Unlock your login keychain and try again.")
-                }
-                Text("3. Check the connection").font(.headline)
-                setupResult
-                Text("Ask the agent to run list_libraries. Compare the names and permissions with Library access above. If nothing is shared, expect an empty list.")
-            }
-            if agentServer.hasToken && !agentServer.revocationPending { tokenControls }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .onChange(of: showConnection && agentServer.setupRequirement == nil, initial: true) { _, ready in
-            if ready { agentServer.showSetupCheck() }
-        }
-    }
-
-    @ViewBuilder
-    private var setupResult: some View {
-        switch agentServer.setupCheck {
-        case .idle:
-            Button("Check Connection") { agentServer.beginSetupCheck() }
-        case .waiting(_, let problem):
-            Text("Waiting for a request with the shared token…")
-            switch problem {
-            case .token:
-                Text("A request had a missing or invalid token. Copy the current token. Update the variable and restart the client, or run neonink auth login again if you saved it there.")
-            case .version:
-                Text("A client with the right token uses an older MCP version. Copy the example again and replace the old entry. For other apps, choose Generic stdio.")
-            case nil: EmptyView()
-            }
-        case .confirmed(let date, let name):
-            Text("A request with the shared token succeeded at \(date.formatted(date: .omitted, time: .standard)).")
-            if let name { Text("The client reported its name as “\(name)”.") }
-            Text("Any client with this token can make that request.").foregroundStyle(.secondary)
-            Button("Check Again") { agentServer.beginSetupCheck() }
-        }
-    }
-
     // MARK: - Per-Library Permissions
 
     private var libraryPermissionsSection: some View {
@@ -632,6 +546,8 @@ struct AgentSettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 10) {
                     Text("Library access").font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityFocused($libraryAccessFocused)
 
                     Spacer(minLength: 8)
 
@@ -646,6 +562,7 @@ struct AgentSettingsView: View {
 
                 Text("Every connected agent shares these permissions, including Claude Desktop. Turning a library off removes access for everyone. New libraries start private. Exa spending is a separate choice in Research.")
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let errorMessage = store.mcpAccessStoreErrorMessage {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -689,6 +606,11 @@ struct AgentSettingsView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
+                    if store.mcpAccessStoreErrorMessage == nil, let heading = AgentServicePresentation.savedAccessHeading(
+                        enabled: agentServer.enabled, isPaused: agentServer.isPaused, serving: serving
+                    ) {
+                        Text(heading).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    }
                     VStack(spacing: 0) {
                         ForEach(Array(store.libraries.enumerated()), id: \.element.id) { index, library in
                             if index > 0 {
@@ -720,38 +642,63 @@ struct AgentSettingsView: View {
             serving: serving
         )
 
-        return HStack(spacing: 10) {
-            Image(systemName: "folder")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
+        let folderNote = AgentServicePresentation.folderNote(
+            grantStatus: grantStatus, isOffline: isOffline, storeErrorMessage: store.mcpAccessStoreErrorMessage
+        )
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(library.displayName).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
-                if store.libraries.contains(where: { $0.id != library.id && $0.displayName == library.displayName }) {
-                    Text(library.rootPath)
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Image(systemName: "folder")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(library.displayName).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
+                    if store.libraries.contains(where: { $0.id != library.id && $0.displayName == library.displayName }) {
+                        Text(library.rootPath)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
                 }
-                if store.allowsAgentSpending(in: library.id) {
-                    Text("Exa spending on").font(.caption).foregroundStyle(.secondary)
+                .help(library.rootPath)
+
+                Spacer(minLength: 8)
+
+                libraryBadgePill(badge)
+
+                Button("Manage…") {
+                    store.refreshMCPAccessState()
+                    editingSharingLibrary = store.library(for: library.id) ?? library
                 }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Manage Agent Access for \(library.displayName)")
             }
-            .help(library.rootPath)
-
-            Spacer(minLength: 8)
-
-            libraryBadgePill(badge)
-
-            Button("Manage…") {
-                store.refreshMCPAccessState()
-                editingSharingLibrary = store.library(for: library.id) ?? library
+            if let folderNote {
+                rowNote(folderNote, systemImage: "exclamationmark.triangle")
             }
-            .controlSize(.small)
-            .buttonStyle(.bordered)
-            .accessibilityLabel("Manage Agent Access for \(library.displayName)")
+            if store.allowsAgentSpending(in: library.id) {
+                rowNote(AgentServicePresentation.researchNote(
+                    folderUnavailable: folderNote != nil,
+                    limitReached: store.agentSpendingLimitReached(in: library.id), serving: serving
+                ), systemImage: "info.circle")
+                Button("Review Research Access", action: openResearch)
+                    .buttonStyle(.link)
+                    .padding(.leading, 28)
+                    .accessibilityLabel("Review Research Access for \(library.displayName)")
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
+    }
+
+    private func rowNote(_ text: String, systemImage: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: systemImage).foregroundStyle(.orange).frame(width: 18).accessibilityHidden(true)
+            Text(text).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.callout)
     }
 
     private func libraryBadgePill(_ badge: AgentServicePresentation.LibraryBadge) -> some View {
@@ -951,33 +898,12 @@ struct AgentSettingsView: View {
         scheduleFeedbackReset()
     }
 
-    private func copySnippet(_ snippet: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(snippet, forType: .string)
-        agentServer.beginSetupCheck()
-        copiedSnippet = true
-        scheduleFeedbackReset()
-    }
-
-    private func copyTokenFromKeychain() {
-        Task {
-            let copied = await agentServer.copyToken()
-            if copied { agentServer.beginSetupCheck() }
-            tokenCopyFeedback = copied ? .copied : (agentServer.hasToken ? .failed : nil)
-            scheduleFeedbackReset()
-        }
-    }
-
     private func scheduleFeedbackReset() {
         feedbackResetTask?.cancel()
         feedbackResetTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(2.5))
             guard !Task.isCancelled else { return }
             copiedEndpoint = false
-            copiedSnippet = false
-            if tokenCopyFeedback == .copied {
-                tokenCopyFeedback = nil
-            }
         }
     }
 }

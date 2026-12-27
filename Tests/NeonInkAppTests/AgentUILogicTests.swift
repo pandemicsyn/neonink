@@ -83,19 +83,25 @@ final class AgentUILogicTests: XCTestCase {
         XCTAssertTrue(one.hasPrefix("Exa spending is on for Notes."))
         XCTAssertTrue(one.contains("even with Read Only access"))
         XCTAssertTrue(notice(["Notes", "Notes"]).hasPrefix("Exa spending is on for 2 shared libraries."))
-        XCTAssertEqual(notice(["Notes"], serving: false), one + " Agents can’t search until the server is running.")
-        XCTAssertEqual(
-            notice(["Notes"], limit: true, serving: false),
-            one + " Searches are paused because they would exceed this month’s limit."
-        )
+        XCTAssertFalse(one.contains("right now"))
+        let off = notice(["Notes"], serving: false)
+        let limited = notice(["Notes"], limit: true, serving: false)
         let offline = notice([], disconnected: 1)
-        XCTAssertTrue(offline.hasPrefix("Exa spending is on for 1 offline library."))
+        // When agents can’t spend yet, say so before describing the saved choice.
+        for message in [off, limited, offline] {
+            XCTAssertTrue(message.hasPrefix("Agents can’t spend Exa credits right now."))
+            XCTAssertTrue(message.contains("When access resumes, any connected agent can spend your credits"))
+            XCTAssertTrue(message.contains("even with Read Only access"))
+        }
+        XCTAssertTrue(off.contains("The server isn’t running. Permission is saved for Notes."))
+        XCTAssertTrue(limited.contains("exceed this month’s limit"))
+        XCTAssertFalse(limited.contains("server"))
+        XCTAssertTrue(offline.contains("Permission is saved for 1 offline library."))
         let mixed = notice(["Notes"], disconnected: 2)
         XCTAssertTrue(mixed.hasPrefix("Exa spending is on for Notes and 2 offline libraries."))
         for message in [offline, mixed] {
             XCTAssertTrue(message.contains("same folder comes back online"))
             XCTAssertTrue(message.contains("Reconnect Folder turns off agent access and spending"))
-            XCTAssertTrue(message.contains("even with Read Only access"))
         }
         XCTAssertFalse(one.contains("Reconnect Folder"))
         // Unreadable settings block every search, whatever was saved.
@@ -221,35 +227,40 @@ final class AgentUILogicTests: XCTestCase {
         let libB = LibraryRecord(displayName: "Project", rootPath: "/tmp/project")
 
         func scope(_ statuses: [UUID: MCPGrantStatus], serving: Bool = true,
-                   offline: Set<UUID> = [], error: String? = nil) -> AgentServicePresentation.SharingScope {
+                   offline: Set<UUID> = [], error: String? = nil, spending: Int = 0) -> AgentServicePresentation.SharingScope {
             AgentServicePresentation.sharingScope(
                 libraries: [libA, libB], grantStatuses: statuses, offlineLibraryIDs: offline,
-                storeErrorMessage: error, serving: serving
+                storeErrorMessage: error, serving: serving, spendingCount: spending
             )
         }
-        XCTAssertEqual(scope([:]).label, "0 libraries shared")
+        XCTAssertEqual(scope([:]).label, "No libraries shared")
+        XCTAssertTrue(scope([:]).detail.contains("can’t read any files yet"))
         let grants: [UUID: MCPGrantStatus] = [libA.id: .active(.readOnly), libB.id: .active(.readWrite)]
         XCTAssertEqual(scope(grants).label, "2 libraries shared")
-        XCTAssertEqual(scope(grants).detail, "Pause stops all clients and keeps your permissions.")
-        let setup = AgentServicePresentation.setupStep(for: .generic)
-        XCTAssertTrue(setup.contains(MCPClientConfiguration.tokenEnvironmentVariable))
-        XCTAssertTrue(setup.contains("Authorization"))
-        XCTAssertTrue(setup.contains("Bearer"))
+        XCTAssertEqual(scope(grants).detail, "Connected agents can’t spend Exa credits. Pause stops all clients and keeps your permissions.")
+        XCTAssertTrue(scope(grants, spending: 1).detail.hasPrefix("Connected agents can spend Exa credits in 1 library."))
+        XCTAssertEqual(scope(grants).access, "Connected agents can read 2 libraries and edit files in 1 of them.")
+        XCTAssertEqual(scope(grants, offline: [libB.id]).access, "Connected agents can read 1 library.")
+        XCTAssertEqual(scope(grants, offline: [libA.id]).access, "Connected agents can read 1 library and edit files there.")
         XCTAssertEqual(scope(grants, offline: [libA.id]).label, "1 library shared")
         XCTAssertEqual(scope(grants, error: "unavailable").accessibleCount, 0)
         XCTAssertEqual(scope(grants, serving: false).accessibleCount, 0)
-        XCTAssertTrue(scope(grants, serving: false).detail.contains("2 saved permissions"))
+        // A saved spending choice never makes a stopped server look available.
+        XCTAssertNil(scope(grants, serving: false, spending: 2).label)
+        XCTAssertEqual(scope(grants, serving: false, spending: 2).detail, "Agents can’t read your files or spend credits through Neon Ink.")
+        XCTAssertEqual(scope(grants, offline: [libA.id, libB.id]).label, "No libraries available")
         XCTAssertEqual(scope([libA.id: .invalidatedRootMismatch(configuredLevel: .readOnly)]).accessibleCount, 0)
         XCTAssertEqual(
             AgentServicePresentation.libraryStatusBadge(grantStatus: .active(.readOnly), isOffline: false,
                                                         storeErrorMessage: nil, serving: false),
-            .init(label: "Inactive · Read Only", tone: .neutral)
+            .init(label: "Read Only", tone: .neutral)
         )
-        for client in MCPClientConfiguration.allCases {
-            XCTAssertFalse(AgentServicePresentation.setupStep(for: client).isEmpty)
-            XCTAssertTrue(AgentServicePresentation.tokenStep(for: client).contains(MCPClientConfiguration.tokenEnvironmentVariable))
-            XCTAssertTrue(client.snippet(port: 7483, helper: "/neonink").contains(MCPClientConfiguration.tokenEnvironmentVariable))
-        }
+        XCTAssertEqual(
+            AgentServicePresentation.libraryStatusBadge(
+                grantStatus: .inactiveRootUnavailable(configuredLevel: .readOnly), isOffline: false, storeErrorMessage: nil
+            ),
+            .init(label: "Offline", tone: .warning)
+        )
         XCTAssertEqual(
             AgentServicePresentation.libraryStatusBadge(
                 grantStatus: .off,
@@ -290,6 +301,108 @@ final class AgentUILogicTests: XCTestCase {
             ),
             .init(label: "Blocked", tone: .warning)
         )
+    }
+
+    func testSavedAccessFolderAndResearchNotesDescribeSeparateStates() {
+        typealias UI = AgentServicePresentation
+        XCTAssertNil(UI.savedAccessHeading(enabled: true, isPaused: false, serving: true))
+        XCTAssertEqual(UI.savedAccessHeading(enabled: false, isPaused: false, serving: false), "When you turn on the server")
+        XCTAssertEqual(UI.savedAccessHeading(enabled: true, isPaused: true, serving: false), "When you resume the server")
+        XCTAssertEqual(UI.savedAccessHeading(enabled: true, isPaused: false, serving: false), "When the server is running")
+
+        XCTAssertNil(UI.folderNote(grantStatus: .active(.readOnly), isOffline: false, storeErrorMessage: nil))
+        XCTAssertNil(UI.folderNote(grantStatus: .active(.readOnly), isOffline: true, storeErrorMessage: "unreadable"))
+        for status in [MCPGrantStatus.active(.readOnly), .inactiveRootUnavailable(configuredLevel: .readOnly)] {
+            let note = UI.folderNote(grantStatus: status, isOffline: true, storeErrorMessage: nil)
+            XCTAssertTrue(note?.contains("Read Only access resumes if the same folder returns") == true)
+        }
+        XCTAssertEqual(UI.folderNote(grantStatus: .off, isOffline: true, storeErrorMessage: nil), "The folder is offline. Agent access is off.")
+        let replaced = UI.folderNote(
+            grantStatus: .invalidatedRootMismatch(configuredLevel: .readWrite), isOffline: true, storeErrorMessage: nil
+        )
+        XCTAssertTrue(replaced?.contains("isn’t the folder you shared") == true)
+        XCTAssertFalse(replaced?.contains("resumes") == true)
+
+        func research(offline: Bool = false, limit: Bool = false, serving: Bool) -> String {
+            UI.researchNote(folderUnavailable: offline, limitReached: limit, serving: serving)
+        }
+        XCTAssertTrue(research(serving: true).hasPrefix("Agents can send note text to Exa and use your credits"))
+        XCTAssertTrue(research(serving: false).hasPrefix("Once the server is running"))
+        for serving in [true, false] {
+            XCTAssertTrue(research(limit: true, serving: serving).contains("this month’s limit"))
+            XCTAssertTrue(research(offline: true, limit: true, serving: serving).contains("while the folder is offline"))
+        }
+    }
+
+    func testEachClientHasItsOwnTokenPathAndCommandsNeverHoldTheToken() {
+        typealias UI = AgentServicePresentation
+        let helper = "/Applications/Sam’s 'Best' Apps/Neon Ink.app/Contents/Helpers/neonink"
+        let export = "export NEON_INK_MCP_TOKEN=\"$(pbpaste)\""
+        let signIn = "pbpaste | NEON_INK_MCP_PORT=8591 '/Applications/Sam’s '\\''Best'\\'' Apps/Neon Ink.app/Contents/Helpers/neonink' auth login"
+        for client in MCPClientConfiguration.allCases {
+            let delivery = UI.tokenDelivery(for: client, port: 8591, helper: helper)
+            switch client {
+            case .codex, .claudeCode: XCTAssertEqual(delivery, .terminal(command: export))
+            case .codexApp, .cursor, .stdio: XCTAssertEqual(delivery, .signIn(command: signIn))
+            case .generic: XCTAssertEqual(delivery, .environment)
+            }
+            // A trailing line break would run the command as soon as it’s pasted, before the token is copied.
+            XCTAssertFalse(delivery.command?.contains("\n") == true)
+            XCTAssertFalse(UI.setupSummary(for: client).isEmpty)
+            XCTAssertFalse(UI.setupStep(for: client).isEmpty)
+            XCTAssertEqual(UI.tokenRecovery(for: client).contains("repeat steps 2 and 3"), client == .codex || client == .claudeCode)
+        }
+        XCTAssertTrue(UI.setupSummary(for: .codex).contains("Terminal"))
+        XCTAssertTrue(UI.setupSummary(for: .codexApp).contains("Keychain"))
+        XCTAssertTrue(UI.tokenStep(for: .codex).contains("same Terminal window"))
+        XCTAssertTrue(UI.tokenStep(for: .codexApp).contains("quit and reopen the Codex app"))
+        let generic = UI.setupStep(for: .generic)
+        for term in [MCPClientConfiguration.tokenEnvironmentVariable, "Authorization", "Bearer"] {
+            XCTAssertTrue(generic.contains(term))
+        }
+    }
+
+    func testSignInCommandReachesAHelperWithSpacesAndQuotesInItsPath() throws {
+        // Run the generated line in a shell with a stand-in for the clipboard and helper.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Sam's \(UUID().uuidString) $HOME")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let helper = folder.appendingPathComponent("neonink")
+        try Data("#!/bin/sh\necho \"$NEON_INK_MCP_PORT $* $(cat)\"\n".utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        let command = try XCTUnwrap(AgentServicePresentation.tokenDelivery(for: .codexApp, port: 8591, helper: helper.path).command)
+
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(filePath: "/bin/zsh")
+        process.arguments = ["-f", "-c", "pbpaste() { printf example; }\n" + command]
+        process.standardOutput = output
+        try process.run()
+        let reply = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertEqual(String(decoding: reply, as: UTF8.self), "8591 auth login example\n")
+    }
+
+    func testConnectionResultKeepsTheReportedNameItsLimitsAndTheNextStepTogether() throws {
+        typealias UI = AgentServicePresentation
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let calendar = Calendar.current
+        XCTAssertTrue(UI.connectionTitle(at: now, now: now, calendar: calendar).hasPrefix("A client connected at "))
+        // An older result shows its date so it can’t pass for today’s.
+        let earlier = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: now))
+        XCTAssertTrue(UI.connectionTitle(at: earlier, now: now, calendar: calendar).hasPrefix("A client connected on "))
+
+        XCTAssertEqual(
+            UI.connectionIdentity(reportedName: "codex-mcp-client"),
+            "It called itself “codex-mcp-client”. Any app with the token can use this name."
+        )
+        XCTAssertTrue(UI.connectionIdentity(reportedName: nil).contains("didn’t give a name"))
+        XCTAssertTrue(UI.connectionNextStep(for: .codex, reportedName: "codex", accessibleCount: 0).contains("empty list"))
+        XCTAssertTrue(UI.connectionNextStep(for: .codex, reportedName: "codex", accessibleCount: 1).contains("Compare the names"))
+        // The sign-in’s own request doesn’t mean the app has connected.
+        XCTAssertTrue(UI.connectionNextStep(for: .codexApp, reportedName: "neonink-cli", accessibleCount: 1).contains("reopen the Codex app"))
+        XCTAssertFalse(UI.connectionNextStep(for: .codex, reportedName: "neonink-cli", accessibleCount: 1).contains("sign-in"))
     }
 
     // MARK: - Activity Formatting
@@ -367,6 +480,7 @@ final class AgentUILogicTests: XCTestCase {
         for alias in ["Privacy & Reports", "reports", "HTML"] {
             XCTAssertEqual(NeonInkSettingsTab.fromLaunchArgument(alias), .privacy)
         }
+        XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("Codex") }, [.agents])
         XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("Dock icon") }, [.appearance])
         XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("landscape motion") }, [.appearance])
         XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("HTML files") }, [.privacy])

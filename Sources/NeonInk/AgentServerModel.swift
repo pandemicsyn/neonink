@@ -58,6 +58,8 @@ final class AgentServerModel {
     private(set) var launchAtLoginMessage: String?
     private(set) var changingLoginItem = false
     var isStopping: Bool { stopping != nil }
+    /// Agents can reach shared libraries only while this is true.
+    var isServing: Bool { enabled && isRunning && !isPaused }
     private(set) var errorMessage: String?
     private(set) var activeSubscriptions = 0
     private(set) var activity: [AgentActivity] = []

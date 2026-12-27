@@ -8,13 +8,13 @@ final class MCPClientConfigurationTests: XCTestCase {
     func testAllCasesMetadataAndProtocolVersion() {
         XCTAssertEqual(
             MCPClientConfiguration.allCases,
-            [.codex, .claudeCode, .cursor, .stdio, .generic]
+            [.codex, .codexApp, .claudeCode, .cursor, .stdio, .generic]
         )
         XCTAssertEqual(MCPClientConfiguration.tokenEnvironmentVariable, "NEON_INK_MCP_TOKEN")
         XCTAssertEqual(MCPServerConfiguration.protocolVersion, "2026-07-28")
 
         let titles = MCPClientConfiguration.allCases.map(\.title)
-        XCTAssertEqual(titles, ["Codex", "Claude Code", "Cursor", "Generic stdio", "Generic HTTP"])
+        XCTAssertEqual(titles, ["Codex in Terminal", "Codex app", "Claude Code", "Cursor", "Generic stdio", "Generic HTTP"])
     }
 
     func testCodexSnippetRunsHelperAndForwardsTokenByName() {
@@ -27,6 +27,8 @@ final class MCPClientConfigurationTests: XCTestCase {
         env_vars = ["NEON_INK_MCP_TOKEN"]
         """
         XCTAssertEqual(snippet, expected)
+        // Both read ~/.codex/config.toml, so one entry has to work for each.
+        XCTAssertEqual(MCPClientConfiguration.codexApp.snippet(port: 43123, helper: helper), expected)
     }
 
     func testClaudeCodeSnippetIsValidJSONWithDollarBraceInterpolation() throws {

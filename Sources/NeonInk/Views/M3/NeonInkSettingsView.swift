@@ -79,7 +79,7 @@ struct NeonInkSettingsView: View {
         case .research:
             ResearchSettingsView(store: store)
         case .agents:
-            AgentSettingsView(store: store)
+            AgentSettingsView(store: store) { coordinator.selectedSettingsTab = .research }
         }
     }
 }
