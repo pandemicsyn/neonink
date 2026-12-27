@@ -4,7 +4,7 @@
 
 Read [PRODUCT.md](PRODUCT.md) first, including in delegated tasks and separate worktrees. Check [ROADMAP.md](ROADMAP.md) before describing features as available. Mark items complete only with verified build and test results.
 
-Apply [progressive disclosure](PRODUCT.md#progressive-disclosure) to UI changes. Check that actions are easy to find when needed and that controls fit in a narrow window.
+Apply [progressive disclosure](PRODUCT.md#progressive-disclosure) to UI changes. Check that actions are easy to find when needed and that controls fit in a narrow window. In the [sidebar](PRODUCT.md#sidebar-navigation), give names priority and keep them steady on hover, selection and keyboard focus.
 
 Review changed user-facing text against [Copy and tone](PRODUCT.md#copy-and-tone), including errors, empty states, tooltips and accessibility labels. Write guides and the README for packaged Mac app users. Keep build instructions in developer docs and version history in release notes.
 
