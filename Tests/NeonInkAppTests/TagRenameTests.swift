@@ -1,6 +1,7 @@
 @testable import NeonInk
 @testable import NeonInkCore
 import NeonInkKit
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -69,6 +70,213 @@ final class TagRenameTests: XCTestCase {
             let prefix = String(repeating: "🦊 e\u{301} `#travel`  ", count: i) + newline
             let suffix = newline + "<!-- #travel -->" + newline + String(repeating: " ", count: i)
             try check(prefix + "Go #Travel/日本" + suffix, prefix + "Go #trips/日本" + suffix)
+        }
+    }
+
+    func testHiddenCommentChanges() throws {
+        for (input, count, hidden) in [
+            ("#travel %% #travel #travel/japan %% #travel", 4, 2),
+            ("---\ntags: [travel]\n---\n%%\r\n🦊 #travel\r\n%%\r\n#travel", 3, 1),
+            ("`%%` #travel `%%`", 1, 0),
+            ("\\%% #travel", 1, 0),
+            ("100%% sure #travel", 1, 0),
+            ("```\n%%\n```\n#travel\n```\n%%\n```", 1, 0),
+            ("https://a/%%1 #travel https://b/%%2", 1, 0),
+            ("%% `#travel` [#travel](#travel) %% #travel", 1, 0)
+        ] {
+            let metadata = MarkdownMetadata.extract(from: input)
+            let vault = try XCTUnwrap(rename.rewrite(input, metadata: metadata, hidesComments: true))
+            let plain = try XCTUnwrap(rename.rewrite(input, metadata: metadata))
+            XCTAssertEqual(vault.count, count, input)
+            XCTAssertEqual(vault.hidden.count, hidden, input)
+            XCTAssertEqual(vault.hidden.passages.isEmpty, hidden == 0, input)
+            XCTAssertTrue(vault.hidden.passages.allSatisfy { $0.before.contains("#travel") && $0.after.contains("#trips") }, input)
+            // Detection only explains the change. It never alters what's written.
+            XCTAssertEqual(vault.data, plain.data, input)
+            XCTAssertEqual(plain.hidden, TagRename.Hidden(), input)
+        }
+        let far = "#travel " + String(repeating: "🪐", count: 900) + (1...30).map { " %% note \($0) #travel " + String(repeating: "é", count: 200) + "%%" }.joined()
+        let change = try XCTUnwrap(rename.rewrite(far, metadata: .extract(from: far), hidesComments: true))
+        XCTAssertFalse(change.before.contains("note 1 "))
+        XCTAssertEqual(change.hidden.count, 30)
+        XCTAssertEqual(change.hidden.passages.count, 20)
+        XCTAssertTrue(change.hidden.truncated)
+        XCTAssertTrue(change.hidden.passages[0].before.contains("note 1 #travel"))
+        XCTAssertTrue(change.hidden.passages[19].after.contains("note 20 #trips"))
+    }
+
+    func testHiddenPassagesMatchTheirChanges() throws {
+        let long = try XCTUnwrap(TagRename(from: "a", to: "project/2026/q4/planning"))
+        func change(_ text: String) throws -> TagRename.Change {
+            try XCTUnwrap(long.rewrite(text, metadata: .extract(from: text), hidesComments: true))
+        }
+        // The visible excerpt follows the visible change, even after a hidden one.
+        let mixed = try change("%% secret #a %%\n\n" + String(repeating: "Sea. ", count: 100) + "\n\nOpen #a end")
+        XCTAssertTrue(mixed.before.contains("Open #a end"))
+        XCTAssertTrue(mixed.after.contains("Open #project/2026/q4/planning end"))
+        XCTAssertFalse(mixed.before.contains("secret"))
+        XCTAssertEqual(mixed.hidden.passages, [.init(before: "%% secret #a %%\n\n" + String(repeating: "Sea. ", count: 22) + "Sea.…",
+                                                     after: "%% secret #project/2026/q4/planning %%\n\n" + String(repeating: "Sea. ", count: 22) + "Sea.…")])
+        for text in ["%% #a #a #a #a #a #a %%", "🪐 #a x #a %% é #a #a/b " + String(repeating: "#a ", count: 80) + "%%"] {
+            let result = try change(text)
+            XCTAssertFalse(result.hidden.truncated)
+            for passage in result.hidden.passages {
+                XCTAssertEqual(passage.before.replacingOccurrences(of: "#a", with: "#project/2026/q4/planning"), passage.after, text)
+            }
+            let covered = result.hidden.passages.map { $0.after.components(separatedBy: "#project").count - 1 }.reduce(0, +)
+            XCTAssertGreaterThanOrEqual(covered, result.hidden.count, text)
+        }
+        for (text, hidden) in [
+            ("\u{feff}%% #a %% #a", 1), ("\u{feff}---\ntags: [a]\n---\n%% #a %%", 1),
+            ("#a %% note %%", 0), ("%% note %% #a", 0), ("#a%% note %%", 0), ("%%\n#a", 0)
+        ] { XCTAssertEqual(try change(text).hidden.count, hidden, text.debugDescription) }
+    }
+
+    func testHiddenPassagesAllowNeighboringPropertyEdits() throws {
+        let merge = try XCTUnwrap(TagRename(from: "a", to: "b"))
+        let long = "very-long-subtag-name-that-is-over-sixty-bytes-long-1234567890"
+        // Merging removes whole list lines, which can touch each other.
+        for (lines, padding) in [("  - b/\(long)\n  - b\n  - a/\(long)\n  - a\n", 50), ("  - a\n  - a\n  - b\n", 41),
+                                 ("  - b\r\n  - a\r\n  - a\r\n", 41), ("  - 海\n  - b\n  - a\n", 41)] {
+            for shift in 0..<40 {
+                let text = "---\ntags:\n\(lines)---\n" + String(repeating: "x", count: padding + shift - 20) + "%% #a %% end"
+                let change = try XCTUnwrap(merge.rewrite(text, metadata: .extract(from: text), hidesComments: true))
+                let passage = try XCTUnwrap(change.hidden.passages.first)
+                XCTAssertEqual(change.hidden.passages.count, 1)
+                XCTAssertTrue(text.hasSuffix(passage.before.trimmingPrefix("…")), text)
+                XCTAssertTrue(String(decoding: change.data, as: UTF8.self).hasSuffix(passage.after.trimmingPrefix("…")), text)
+                XCTAssertTrue(passage.before.hasSuffix("%% #a %% end") && passage.after.hasSuffix("%% #b %% end"), text)
+            }
+        }
+        // Move the start of the passage across each character in the list.
+        for tags in ["[\"\u{3000}a\"]", "[b, 海, a]"] {
+            for padding in 25..<65 {
+                let text = "---\ntags: \(tags)\n---\n" + String(repeating: "x", count: padding) + "%% #a %% end"
+                let change = try XCTUnwrap(merge.rewrite(text, metadata: .extract(from: text), hidesComments: true))
+                let passage = try XCTUnwrap(change.hidden.passages.first)
+                let updated = String(decoding: change.data, as: UTF8.self)
+                XCTAssertTrue(text.hasSuffix(passage.before.trimmingPrefix("…")) && passage.before.hasSuffix("#a %% end"), text)
+                XCTAssertTrue(updated.hasSuffix(passage.after.trimmingPrefix("…")) && passage.after.hasSuffix("#b %% end"), text)
+                XCTAssertFalse((passage.before + passage.after).contains("\u{fffd}"), text)
+            }
+        }
+    }
+
+    func testExcerptsStartAndEndAtWholeWords() throws {
+        func change(_ text: String) throws -> TagRename.Change {
+            try XCTUnwrap(rename.rewrite(text, metadata: .extract(from: text), hidesComments: true))
+        }
+        let words = "Load a fresh roll of film "
+        for shift in 0..<30 {
+            let lead = String(repeating: words, count: 5) + String(words.prefix(shift)) + " "
+            let text = lead + "#travel " + String(repeating: words, count: 20) + "\n\n%% " + lead + "#travel " + String(repeating: words, count: 10) + "%%"
+            let result = try change(text)
+            let hidden = try XCTUnwrap(result.hidden.passages.first)
+            for (before, after) in [(result.before, result.after), (hidden.before, hidden.after)] {
+                XCTAssertTrue(before.hasPrefix("…") && before.hasSuffix("…"), before)
+                XCTAssertEqual(before.replacingOccurrences(of: "#travel", with: "#trips"), after)
+                let shown = before.dropFirst().dropLast()
+                let place = try XCTUnwrap(text.range(of: shown))
+                XCTAssertTrue(text[..<place.lowerBound].last?.isWhitespace == true && text[place.upperBound...].first?.isWhitespace == true, before)
+                XCTAssertFalse(shown.first?.isWhitespace == true || shown.last?.isWhitespace == true, before)
+            }
+        }
+        // Keep a neighboring tag whole wherever the cut falls.
+        for gap in 0..<130 {
+            let space = String(String(repeating: "of film ", count: 20).prefix(gap)) + " "
+            let text = String(repeating: words, count: 5) + "%% #travel " + space + "#travel " + space + "#travel " + String(repeating: words, count: 8) + "%%"
+            let result = try change(text)
+            XCTAssertEqual(result.hidden.count, 3)
+            for passage in result.hidden.passages {
+                XCTAssertEqual(passage.before.replacingOccurrences(of: "#travel", with: "#trips"), passage.after)
+                XCTAssertTrue(text.contains(passage.before.trimmingPrefix("…").dropLast()), passage.before)
+                XCTAssertFalse(passage.before.replacingOccurrences(of: "#travel ", with: "").replacingOccurrences(of: "#travel…", with: "").contains { $0 == "#" }, passage.before)
+            }
+            let covered = result.hidden.passages.map { $0.before.components(separatedBy: "#travel").count - 1 }.reduce(0, +)
+            XCTAssertGreaterThanOrEqual(covered, 3, "\(gap)")
+        }
+        // Nothing is left out here, so there's nothing to mark.
+        for text in ["#travel", "Before #travel after\n\n", "%% #travel %%"] {
+            let result = try change(text)
+            XCTAssertFalse((result.before + result.after + result.hidden.passages.map(\.before).joined()).contains("…"), text)
+        }
+        // Without a space to cut at, keep the text instead of dropping it all.
+        let solid = try change(String(repeating: "旅", count: 100) + " %% #travel %%" + String(repeating: "海", count: 200))
+        XCTAssertEqual(solid.hidden.passages.map(\.before), ["…" + String(repeating: "旅", count: 55) + " %% #travel %%" + String(repeating: "海", count: 117) + "…"])
+    }
+
+    /// The smallest library window leaves about 605 points for this sheet.
+    func testPreviewKeepsWarningsWholeInAShortWindow() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("Open.md", "#travel")
+        try f.write("Trips.md", "#trips")
+        let search = SavedSearch(name: "Trips", query: "tag:travel -tag:trips", scope: .library(f.library.id))
+        let local = SavedSearch(name: "Local", query: "tag:travel", scope: .library(f.library.id))
+        let store = try await workspace(f, searches: [search, local])
+        defer { store.shutdownMonitoring() }
+        func heights(_ plan: TagRenamePreview, tag: String = "travel", error: String? = nil) -> (least: CGFloat, ideal: CGFloat) {
+            let sheet = TagRenameSheet(store: store, tag: tag, scope: f.library.id, name: "trips", preview: plan, selected: plan.rows.first?.id, error: error)
+            let host = NSHostingController(rootView: sheet)
+            return (host.sizeThatFits(in: CGSize(width: 580, height: 1)).height, host.sizeThatFits(in: CGSize(width: 580, height: 2000)).height)
+        }
+        let plain = try await heights(store.previewTagRename(rename, in: f.library))
+        try FileManager.default.createDirectory(at: f.file(".obsidian"), withIntermediateDirectories: false)
+        try f.write("Open.md", "%% #travel %%")
+        let plan = try await store.previewTagRename(rename, in: f.library)
+        XCTAssertTrue(plan.merge)
+        XCTAssertEqual(plan.rows.map(\.hidden.count), [1])
+        XCTAssertEqual(plan.collections.count, 2)
+        let hidden = heights(plan)
+        let failed = heights(plan, error: "Finish editing and wait for saves to complete before trying again.")
+        XCTAssertLessThanOrEqual(failed.least, 605)
+        // The lists give up space. Messages never do.
+        XCTAssertEqual(hidden.least - plain.least, hidden.ideal - plain.ideal - 50, accuracy: 1)
+        XCTAssertEqual(failed.least - hidden.least, failed.ideal - hidden.ideal, accuracy: 1)
+        XCTAssertLessThan(hidden.least, hidden.ideal)
+        // The skipped folder adds its own message. A long name adds a second line.
+        XCTAssertTrue(plan.incompleteCoverage && plan.collections.contains { $0.change != nil })
+        let worst = heights(plan, tag: String(repeating: "journey/", count: 30) + "end", error: "Finish editing and wait for saves to complete before trying again.")
+        XCTAssertGreaterThan(worst.least, failed.least + 10)
+        XCTAssertEqual(worst.least - failed.least, worst.ideal - failed.ideal, accuracy: 1)
+        XCTAssertLessThanOrEqual(worst.least, 605)
+    }
+
+    func testPreviewRechecksAFolderThatBecomesAVault() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("Hidden.md", "%% #travel %%")
+        let plan = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state)
+        XCTAssertEqual(plan.rows.map(\.hidden.count), [0])
+        try FileManager.default.createDirectory(at: f.file(".obsidian"), withIntermediateDirectories: false)
+        XCTAssertThrowsError(try plan.apply(stateURL: f.state, openNote: nil))
+        XCTAssertEqual(try f.read("Hidden.md"), "%% #travel %%")
+    }
+
+    func testPreviewMarksHiddenTextOnlyInVaults() throws {
+        for vault in [true, false] {
+            let f = try Fixture()
+            defer { f.cleanup() }
+            // Only a real settings folder at the root makes a vault.
+            let settings = vault ? ".obsidian" : "West/.obsidian"
+            try FileManager.default.createDirectory(at: f.file(settings), withIntermediateDirectories: false)
+            if !vault { try FileManager.default.createSymbolicLink(at: f.file(".obsidian"), withDestinationURL: f.file("East")) }
+            let hidden = "# Plan\n\n%%\nKeep `#travel` #travel\n%%\n"
+            try f.write("Hidden.md", hidden)
+            try f.write("Open.md", "#travel")
+            let plan = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state)
+            XCTAssertEqual(plan.rows.map(\.id), ["Hidden.md", "Open.md"])
+            XCTAssertEqual(plan.rows.map(\.count), [1, 1])
+            XCTAssertEqual(plan.rows.map(\.hidden.count), vault ? [1, 0] : [0, 0])
+            if vault {
+                // The warning belongs to this preview. Check again if it no longer applies.
+                try FileManager.default.moveItem(at: f.file(".obsidian"), to: f.file("Old"))
+                XCTAssertThrowsError(try plan.apply(stateURL: f.state, openNote: nil))
+                XCTAssertEqual(try f.read("Hidden.md"), hidden)
+                try FileManager.default.moveItem(at: f.file("Old"), to: f.file(".obsidian"))
+            }
+            XCTAssertTrue(try plan.apply(stateURL: f.state, openNote: nil).remaining.isEmpty)
+            XCTAssertEqual(try f.read("Hidden.md"), "# Plan\n\n%%\nKeep `#travel` #trips\n%%\n")
         }
     }
 

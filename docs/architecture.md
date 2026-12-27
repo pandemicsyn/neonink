@@ -54,7 +54,7 @@ Quick Open keeps the latest results while the sheet is open. The cache key inclu
 
 ## Tag renames
 
-`TagRenamePreview` scans one pinned library with iCloud materialization disabled. It keeps revisions, file identities and short excerpts. `TagRename` checks Yams scalar marks against the original UTF-8 bytes. A disposable Markdown parse labels literal candidates so repeated prose tags can be distinguished from identical text in code and links without relying on parser columns. The original and marked occurrence sequences must agree. After splicing only verified ranges, it checks the resulting tags, aliases and ordered inline occurrences again.
+`TagRenamePreview` scans one pinned library with iCloud materialization disabled. It keeps revisions, file identities and short excerpts. In a vault, it also marks edits that fall inside the comment ranges Read removes. This never changes which bytes are written. `TagRename` checks Yams scalar marks against the original UTF-8 bytes. A disposable Markdown parse labels literal candidates so repeated prose tags can be distinguished from identical text in code and links without relying on parser columns. The original and marked occurrence sequences must agree. After splicing only verified ranges, it checks the resulting tags, aliases and ordered inline occurrences again.
 
 The coordinator shares link repair’s editor checks, monitor barrier and open-note receipt. It rejects a stale preview before the first write. Each note then goes through `HumanMarkdownSaveService` with its expected revision and fresh registration, identity and draft checks. Once a save succeeds, later failures are reported per note. A retry considers only unfinished paths. Rolling back could overwrite newer edits, so there’s no automatic undo.
 

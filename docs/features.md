@@ -127,7 +127,7 @@ Once indexing finishes, follow wiki links by name, alias or path. Choose **Brows
 
 In **Read**, Neon Ink keeps single line breaks in a vault unless you turn on **Strict line breaks** in Obsidian. Reopen the note after changing that setting. In any Markdown library, `<br>`, `<br/>` and `<br />` start a new line, including inside table cells.
 
-In a vault, **Read** hides paired `%% comments %%`. Switch to **Live** or **Source** to see and edit them. Comments still appear in searches and revision comparisons. They’re part of the revision you approve and can be read by agents with access to the note.
+In a vault, **Read** hides paired `%% comments %%`. Switch to **Live** or **Source** to see and edit them. Comments still appear in searches and revision comparisons. They’re part of the revision you approve and can be read by agents with access to the note. Tags, tasks and attachments inside comments also count in [search filters and collections](#tags-and-smart-collections).
 
 Editing a paragraph leaves other properties, comments and plugin blocks in place. You can read fenced Dataview and Tasks queries as code. Neon Ink doesn’t run Obsidian plugins or templates.
 
@@ -163,6 +163,8 @@ Type `#travel` in a note. Choose **Browse tags** in the sidebar or **File → Br
 Use ↑ and ↓ to select a tag, → to expand it and ← to collapse it. Press Return to move to the matches. Check the library and path, then click a document or use the arrow keys and Return to open it. Escape closes the browser without changing your place.
 
 Control-click a tag and choose **Rename Tag…**, or select it and press Option-Return. Choose one library, enter the new name and click **Preview Changes**. Renaming `#travel` to `#trips` also changes `#travel/japan` to `#trips/japan`. If the new tag already exists, **Merge Tags** combines them. There’s no automatic undo, and Neon Ink can’t separate merged tags for you.
+
+In an Obsidian vault, renaming also changes tags inside `%% comments %%`. The preview marks notes with changes that **Read** hides. Select one to check the hidden text before you continue.
 
 Select a note to compare the first change. Check the skipped items for notes that need attention. Neon Ink leaves excluded folders, cloud-only files, unsaved changes and tags it can’t safely edit alone. If a note changes before saving starts, preview again. If a save fails partway through, check the results and choose **Preview Remaining** to retry just the unfinished notes. Updating a note clears its approval.
 

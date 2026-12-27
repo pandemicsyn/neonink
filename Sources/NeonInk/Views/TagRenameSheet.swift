@@ -121,10 +121,10 @@ struct TagRenameSheet: View {
     let tag: String
     @State var scope: UUID?
     @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var preview: TagRenamePreview?
-    @State private var selected: String?
-    @State private var error: String?
+    @State var name = ""
+    @State var preview: TagRenamePreview?
+    @State var selected: String?
+    @State var error: String?
     @State private var result: TagRenameResult?
     @State private var task: Task<Void, Never>?
     @State private var retry: TagRenamePreview.Retry?
@@ -139,20 +139,18 @@ struct TagRenameSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(preview?.merge == true ? "Merge Tags" : "Rename Tag").font(.headline)
-            Text("#" + tag).lineLimit(2).help(tag)
-            Picker("Library", selection: $scope) {
-                Text("Choose a Library").tag(UUID?.none)
-                ForEach(store.libraries) { item in
-                    Text(store.libraryLabel(for: item.id)).tag(Optional(item.id))
-                        .disabled(store.offlineLibraryIDs.contains(item.id))
-                }
-                if let scope, store.library(for: scope) == nil {
-                    Text("Unavailable Library").tag(Optional(scope))
-                }
-            }.disabled(task != nil || preview != nil)
-            TextField("New tag name", text: $name).disabled(task != nil || preview != nil)
-            if !name.isEmpty, rename == nil { Text("Use letters, numbers, hyphens or underscores. Separate nested tags with a slash.") }
-            if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+            if let preview {
+                // The choices are locked in. Leave the room for warnings and notes.
+                let library = store.library(for: preview.library.id) == nil ? "Unavailable Library" : store.libraryLabel(for: preview.library.id)
+                let new = preview.rename.new
+                Text(verbatim: "#\(tag) → #\(new) in \(library)").lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
+                    .help(Text(verbatim: "#\(tag) → #\(new) in \(library)"))
+                    .accessibilityLabel(Text(verbatim: preview.merge ? "Merge #\(tag) into #\(new) in \(library)" : "Rename #\(tag) to #\(new) in \(library)"))
+            } else {
+                Text("#" + tag).lineLimit(2).help(tag)
+                form
+            }
+            if let error { Text(error).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             if let preview {
                 details(preview)
             } else if task != nil {
@@ -190,13 +188,32 @@ struct TagRenameSheet: View {
         .onDisappear { if !applying { task?.cancel() } }
     }
 
-    @ViewBuilder private func details(_ plan: TagRenamePreview) -> some View {
+    @ViewBuilder private var form: some View {
+        Picker("Library", selection: $scope) {
+            Text("Choose a Library").tag(UUID?.none)
+            ForEach(store.libraries) { item in
+                Text(store.libraryLabel(for: item.id)).tag(Optional(item.id))
+                    .disabled(store.offlineLibraryIDs.contains(item.id))
+            }
+            if let scope, store.library(for: scope) == nil {
+                Text("Unavailable Library").tag(Optional(scope))
+            }
+        }.disabled(task != nil)
+        TextField("New tag name", text: $name).disabled(task != nil)
+        if !name.isEmpty, rename == nil { Text("Use letters, numbers, hyphens or underscores. Separate nested tags with a slash.").fixedSize(horizontal: false, vertical: true) }
+    }
+
+    /// Warnings keep their full height. In a short window the lists below shrink.
+    @ViewBuilder private func messages(_ plan: TagRenamePreview) -> some View {
         if let result {
             if !plan.rows.isEmpty { Text("Updated \(plan.rows.count - result.remaining.count) of \(plan.rows.count) notes.") }
             if let message = result.collections.message(savedNotes: plan.rows.count > result.remaining.count) { Text(message) }
         } else {
             if !plan.rows.isEmpty {
-                Text("Nested tags change too. Each name changes once. Updating a note clears its approval. There’s no automatic undo.")
+                Text("Nested tags change too. Updated notes lose their approval. There’s no automatic undo.")
+                if plan.rows.contains(where: { $0.hidden.count > 0 }) {
+                    Text(verbatim: "Read hides some of these changes in %% comments %%. Select a marked note to check them.")
+                }
                 if plan.merge { Text("These tags can’t be separated again automatically.").bold() }
             } else if !plan.collections.contains(where: { $0.change != nil }) || !plan.unfinished.isEmpty {
                 Text("No notes or collections are ready to update.")
@@ -209,6 +226,11 @@ struct TagRenameSheet: View {
                 Text("Skipped notes with the old tag may drop out of updated collections.")
             }
         }
+    }
+
+    @ViewBuilder private func details(_ plan: TagRenamePreview) -> some View {
+        Group { messages(plan) }.fixedSize(horizontal: false, vertical: true)
+        let listHeight: CGFloat = plan.collections.isEmpty ? 155 : 205
         List(selection: $selected) {
             if !plan.collections.isEmpty {
                 Section("Collections (\(plan.collections.count))") {
@@ -241,7 +263,12 @@ struct TagRenameSheet: View {
                             if let result {
                                 Text(result.failureReasons[row.id] ?? "Updated")
                             } else {
-                                Text(row.count == 1 ? "1 occurrence" : "\(row.count) occurrences")
+                                VStack(alignment: .trailing) {
+                                    Text(row.count == 1 ? "1 occurrence" : "\(row.count) occurrences")
+                                    if row.hidden.count > 0 {
+                                        Text("\(row.hidden.count) hidden in Read").foregroundStyle(.orange)
+                                    }
+                                }
                             }
                         }.tag(row.id)
                     }
@@ -254,16 +281,28 @@ struct TagRenameSheet: View {
                     }
                 }
             }
-        }.frame(height: plan.collections.isEmpty ? 155 : 205)
+        }.frame(minHeight: 90, idealHeight: listHeight, maxHeight: listHeight)
         if result == nil, let row = plan.rows.first(where: { $0.id == selected }) {
+            let paneHeight: CGFloat = row.hidden.count > 0 ? 165 : 115
             ScrollView {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Before").bold()
-                    Text(verbatim: row.before)
-                    Text("After").bold()
-                    Text(verbatim: row.after)
+                    ForEach(Array(row.hidden.passages.enumerated()), id: \.offset) { _, passage in
+                        Text("Before · Hidden in Read").bold()
+                        Text(verbatim: passage.before)
+                        Text("After · Hidden in Read").bold()
+                        Text(verbatim: passage.after)
+                    }
+                    if row.hidden.truncated {
+                        Text("Only the first hidden changes are shown. Open the note in Source to check the rest.").foregroundStyle(.secondary)
+                    }
+                    if row.hidden.count < row.count {
+                        Text("Before").bold()
+                        Text(verbatim: row.before)
+                        Text("After").bold()
+                        Text(verbatim: row.after)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-            }.frame(height: 115)
+            }.frame(minHeight: 80, idealHeight: paneHeight, maxHeight: paneHeight)
         }
     }
 

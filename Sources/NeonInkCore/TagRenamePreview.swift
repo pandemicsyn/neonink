@@ -7,6 +7,7 @@ package struct TagRenamePreview: Sendable {
         package let count: Int
         package let before: String
         package let after: String
+        package let hidden: TagRename.Hidden
         fileprivate let revision: String
         fileprivate let inode: UInt64
     }
@@ -74,6 +75,7 @@ package struct TagRenamePreview: Sendable {
             try Task.checkCancellation()
             let items = try listing.get()
             let target = MarkdownMetadata.key(rename.new)
+            let vault = ObsidianSettings.isVault(root)
             for item in items where item.format == .markdown {
                 try Task.checkCancellation()
                 let path = item.relativePath
@@ -90,13 +92,13 @@ package struct TagRenamePreview: Sendable {
                         skipped[path] = "Unsaved changes or an edit in progress"
                         continue
                     }
-                    guard let change = try rename.rewrite(file.text, metadata: metadata) else { continue }
+                    guard let change = try rename.rewrite(file.text, metadata: metadata, hidesComments: vault) else { continue }
                     guard file.writable else {
                         skipped[path] = "Read-only file or folder"
                         continue
                     }
                     try drafts.requireNoDraft(item.id)
-                    rows.append(Row(id: path, count: change.count, before: change.before, after: change.after, revision: file.revision, inode: file.inode))
+                    rows.append(Row(id: path, count: change.count, before: change.before, after: change.after, hidden: change.hidden, revision: file.revision, inode: file.inode))
                 } catch is EditorDraftStore.RepairDraft {
                     skipped[path] = "Unsaved changes"
                 } catch is TagRename.Unsafe {
