@@ -93,10 +93,12 @@ extension AppStore {
               liveLibrary.rootPath == preview.library.rootPath, liveLibrary.exclusions == preview.library.exclusions,
               !offlineLibraryIDs.contains(preview.library.id) else { return .conflict }
         // An All Libraries change needs every note checked. An edit since the
-        // preview could still hold the old tag. This rename's own save can't.
+        // preview could still hold the old tag. This rename's own save and versions
+        // the preview already checked can't, even while they wait for a scan.
         let own = notes.openNote?.write
         let editing = libraryRemovalBlocker(for: preview.library.id) != nil || pendingEditorSaves.contains { note, saved in
             note.libraryID == preview.library.id && !(note.relativePath == own?.path && saved.revision == own?.revision)
+                && !preview.checked(note.relativePath, revision: saved.revision)
         }
         for row in preview.collections where row.change != nil {
             guard let live = current[row.id], live.scope == row.search.scope,

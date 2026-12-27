@@ -34,6 +34,12 @@ package struct TagRenamePreview: Sendable {
     private let retryScope: Retry?
     private var revisions = [String: String]()
 
+    /// The preview read this exact version, and applying it checks again. Notes
+    /// to update don't count. Undoing back to that version restores the old tag.
+    package func checked(_ path: String, revision: String) -> Bool {
+        revisions[path] == revision && !rows.contains { $0.id == path }
+    }
+
     package init(library: LibraryRecord, rename: TagRename, stateURL: URL, blocked: Set<String> = [], retry: Retry? = nil,
                  searches: [SavedSearch] = [], onlyLibrary: Bool = false) throws {
         self.library = library

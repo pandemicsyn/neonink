@@ -1,5 +1,6 @@
 @testable import NeonInk
 @testable import NeonInkCore
+import NeonInkKit
 import XCTest
 
 @MainActor
@@ -155,10 +156,6 @@ final class TagRenameTests: XCTestCase {
         XCTAssertEqual(store.sourceEditor.text, "#trips")
         XCTAssertFalse(store.sourceEditor.session.hasActiveConflict)
         try await settle(store, f)
-        for _ in 0..<300 {
-            if store.pendingEditorSaves.isEmpty, store.applyingItemScans[f.library.id, default: 0] == 0 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
         let reverse = try await store.previewTagRename(XCTUnwrap(TagRename(from: "trips", to: "travel")), in: f.library)
         XCTAssertEqual(reverse.rows.map(\.id), ["Note.md"])
         store.sourceEditor.text = "Keep this"
@@ -293,13 +290,18 @@ final class TagRenameTests: XCTestCase {
         XCTAssertFalse(submissions.contains(where: \.isPendingInInbox))
     }
 
-    /// Another preview waits for the scan and its results, not just the monitor.
+    /// Another preview waits for the scan and its results. The monitor can post
+    /// a scan just before the store takes it, so look for a short quiet spell.
     private func settle(_ store: AppStore, _ f: Fixture) async throws {
         await store.lastMonitoringTask?.value
         let id = f.library.id
-        for _ in 0..<300 where store.pendingItemScans[id] != nil || store.applyingItemScans[id, default: 0] > 0 {
+        var quiet = 0
+        for _ in 0..<500 where quiet < 5 {
+            let busy = store.pendingItemScans[id] != nil || store.applyingItemScans[id, default: 0] > 0 || !store.pendingEditorSaves.isEmpty
+            quiet = busy ? 0 : quiet + 1
             try await Task.sleep(for: .milliseconds(10))
         }
+        XCTAssertEqual(quiet, 5, "The library scan didn't finish")
     }
 
     private func workspace(_ f: Fixture, searches: [SavedSearch], other: LibraryRecord? = nil) async throws -> AppStore {
@@ -543,6 +545,7 @@ final class TagRenameTests: XCTestCase {
             }
             let plan = try await store.previewTagRename(rename, in: f.library)
             XCTAssertNotNil(plan.collections.first?.change)
+            XCTAssertFalse(plan.checked("Open.md", revision: DocumentRevisionHasher.sha256Hex(data: Data("#travel".utf8))))
             let result = try await store.applyTagRename(plan)
             XCTAssertNotNil(result.notes.openNote)
             XCTAssertEqual(result.collections, .updated, "editing: \(editing)")
@@ -550,5 +553,28 @@ final class TagRenameTests: XCTestCase {
             XCTAssertEqual(try f.read("Open.md"), "#trips")
             try await settle(store, f)
         }
+    }
+
+    func testCollectionRetryAcceptsASaveWaitingForItsScan() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("Open.md", "Plain text")
+        let search = SavedSearch(name: "All", query: "tag:travel")
+        let store = try await workspace(f, searches: [search])
+        defer { store.shutdownMonitoring() }
+        let id = DocumentID(libraryID: f.library.id, relativePath: "Open.md")
+        store.openDocument(id)
+        await store.loadTask?.value
+        let data = Data("Plain text".utf8)
+        let plan = try await store.previewTagRename(rename, in: f.library)
+        XCTAssertNotNil(plan.collections.first?.change)
+        // A save after the preview has a version the preview never read.
+        store.pendingEditorSaves[id] = EditorSaveReceipt(revision: DocumentRevisionHasher.sha256Hex(data: Data("#travel".utf8)), data: data)
+        let newer = try await store.applyTagRename(plan)
+        XCTAssertEqual(newer.collections, .conflict)
+        XCTAssertEqual(store.savedSearches, [search])
+        store.pendingEditorSaves[id] = EditorSaveReceipt(revision: DocumentRevisionHasher.sha256Hex(data: data), data: data)
+        let result = try await store.applyTagRename(plan)
+        XCTAssertEqual(result.collections, .updated)
     }
 }
