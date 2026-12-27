@@ -180,6 +180,143 @@ final class LibraryReplacementBatchTests: XCTestCase {
         try await assertMatchesDiscovery(current, from: previous, in: library)
     }
 
+    func testUnreportedRenameDestinationAndNewOccupantRequireDiscovery() async throws {
+        let library = try fixture(["A.md", "Other.md"])
+        let scanner = LibrarySnapshotScanner()
+        let previous = try await scanner.scanSnapshot(for: library).get()
+        let a = DocumentID(libraryID: library.id, relativePath: "A.md")
+        let b = DocumentID(libraryID: library.id, relativePath: "B.md")
+        try FileManager.default.moveItem(at: library.rootURL.appending(path: a.relativePath),
+                                         to: library.rootURL.appending(path: b.relativePath))
+        try writeUTF8("new occupant", to: a.relativePath, in: library.rootURL)
+
+        let current = try await scanner.scanSnapshot(for: library, reusing: .replacement(previous, path: a.relativePath)).get()
+        let changes = LibraryReconciler.reconcile(previous: previous, current: current)
+        XCTAssertFalse(changes.isReplacement)
+        XCTAssertEqual(changes.renamed, [a: b])
+        XCTAssertEqual(changes.added, [a])
+        XCTAssertTrue(changes.modified.isEmpty)
+        try await assertMatchesDiscovery(current, from: previous, in: library)
+    }
+
+    func testAtomicReplacementRequiresDefinitiveAbsenceOfTheOldInodeOnBothPasses() async throws {
+        let library = try fixture(["A.md"])
+        let previous = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+        let prior = try XCTUnwrap(previous.documents.values.first?.filesystemIdentity)
+        try writeUTF8("new occupant", to: "A.md", in: library.rootURL)
+
+        for statuses in [[EACCES], [ENOENT, ENOTSUP], [ENOENT, 0]] {
+            let lookups = Mutex(0)
+            let hashed = Mutex(false)
+            let scanner = LibrarySnapshotScanner(beforeHashForTesting: { _ in
+                hashed.withLock { $0 = true }
+            }, fileIDStatus: { _, inode in
+                XCTAssertEqual(inode, prior.fileNumber)
+                let index = lookups.withLock { count in
+                    defer { count += 1 }
+                    return count
+                }
+                XCTAssertEqual(hashed.withLock { $0 }, index > 0)
+                return index < statuses.count ? statuses[index] : EIO
+            })
+            let current = try await scanner.scanSnapshot(for: library, reusing: .replacement(previous, path: "A.md")).get()
+            XCTAssertEqual(lookups.withLock { $0 }, statuses.count)
+            XCTAssertNil(current.replacementIDs(from: previous))
+            try await assertMatchesDiscovery(current, from: previous, in: library)
+        }
+    }
+
+    func testReplacementKeepsTheDiscoveredUTF8SpellingForCanonicallyEquivalentEvents() async throws {
+        let stored = "Cafe\u{301}.md"
+        let reported = "Caf\u{e9}.md"
+        let library = try fixture([stored])
+        let scanner = LibrarySnapshotScanner()
+        let previous = try await scanner.scanSnapshot(for: library).get()
+        let original = try XCTUnwrap(previous.documents.values.first?.item.id.relativePath)
+        XCTAssertTrue(original.utf8.elementsEqual(stored.utf8))
+        XCTAssertFalse(original.utf8.elementsEqual(reported.utf8))
+        try writeUTF8("edited", to: stored, in: library.rootURL)
+
+        let current = try await scanner.scanSnapshot(for: library, reusing: .replacement(previous, path: reported)).get()
+        let changes = LibraryReconciler.reconcile(previous: previous, current: current)
+        let replacements = try XCTUnwrap(changes.verifiedReplacementIDs(from: previous, to: current))
+        XCTAssertTrue(try XCTUnwrap(current.documents.keys.first).relativePath.utf8.elementsEqual(original.utf8))
+        XCTAssertTrue(try XCTUnwrap(current.documents.values.first).item.id.relativePath.utf8.elementsEqual(original.utf8))
+        XCTAssertTrue(try XCTUnwrap(current.baseline.documents.keys.first).relativePath.utf8.elementsEqual(original.utf8))
+        XCTAssertTrue(try XCTUnwrap(changes.modified.first).relativePath.utf8.elementsEqual(original.utf8))
+        XCTAssertTrue(try XCTUnwrap(replacements.first).relativePath.utf8.elementsEqual(original.utf8))
+        try await assertMatchesDiscovery(current, from: previous, in: library)
+    }
+
+    func testConcurrentLibrariesReserveDescriptorsTogetherAndReleaseAfterScanning() async throws {
+        let paths = (0..<100).map { "Note-\($0).md" }
+        let first = try fixture(paths)
+        let second = try fixture(paths)
+        let scanner = LibrarySnapshotScanner()
+        let firstBaseline = try await scanner.scanSnapshot(for: first).get()
+        let secondBaseline = try await scanner.scanSnapshot(for: second).get()
+        for library in [first, second] {
+            for path in paths { try writeUTF8("edited", to: path, in: library.rootURL, atomic: false) }
+        }
+        try writeUTF8("unreported", to: "Extra.md", in: second.rootURL)
+
+        // Simulate 256 available slots without changing the test process's limits.
+        let budget = LibrarySnapshotScanner.DescriptorBudget { 256 }
+        let pinned = expectation(description: "The first library has all 100 leaves open")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let firstScanner = LibrarySnapshotScanner(beforeHashForTesting: { path in
+            if path == paths[0] {
+                pinned.fulfill()
+                XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+            }
+        }, descriptorBudget: budget)
+        let secondScanner = LibrarySnapshotScanner(descriptorBudget: budget)
+        let dirty = Set(paths)
+        let scanning = Task {
+            await firstScanner.scanSnapshot(for: first, reusing: .replacement(firstBaseline, paths: dirty))
+        }
+        await fulfillment(of: [pinned], timeout: 5)
+        let secondResult = await secondScanner.scanSnapshot(for: second, reusing: .replacement(secondBaseline, paths: dirty))
+        release.signal()
+        let verified = try await scanning.value.get()
+        let discovered = try secondResult.get()
+        XCTAssertEqual(verified.replacementIDs(from: firstBaseline), ids(paths, in: first))
+        XCTAssertNil(discovered.replacementIDs(from: secondBaseline))
+        XCTAssertEqual(LibraryReconciler.reconcile(previous: secondBaseline, current: discovered).added.map(\.relativePath), ["Extra.md"])
+        try await assertMatchesDiscovery(discovered, from: secondBaseline, in: second)
+
+        let retry = try await secondScanner.scanSnapshot(for: second, reusing: .replacement(discovered, paths: dirty)).get()
+        XCTAssertEqual(retry.replacementIDs(from: discovered), ids(paths, in: second))
+    }
+
+    func testDifferentDeviceForADocumentOrEmptyFolderDisablesReplacementForTheLibrary() async throws {
+        for testFolder in [false, true] {
+            let library = try fixture(["A.md", "Other.md"])
+            try FileManager.default.createDirectory(at: library.rootURL.appending(path: "Empty"), withIntermediateDirectories: false)
+            let local = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+            let other = DocumentID(libraryID: library.id, relativePath: "Other.md")
+            let mounted = try XCTUnwrap(testFolder ? local.folderIdentities["Empty"]?.filesystemIdentity : local.documents[other]?.filesystemIdentity)
+            let scanner = LibrarySnapshotScanner(discoveryDevice: { identity in
+                identity == mounted ? identity.systemNumber &+ 1 : identity.systemNumber
+            })
+            let previous = try await scanner.scanSnapshot(for: library).get()
+            XCTAssertNotNil(local.identityCounts)
+            XCTAssertNil(previous.identityCounts)
+            XCTAssertEqual(previous.documents, local.documents)
+            XCTAssertEqual(previous.folderIdentities, local.folderIdentities)
+
+            try writeUTF8("edited", to: "A.md", in: library.rootURL)
+            try writeUTF8("unreported", to: "Extra.md", in: library.rootURL)
+            let current = try await scanner.scanSnapshot(for: library, reusing: .replacement(previous, path: "A.md")).get()
+            let changes = LibraryReconciler.reconcile(previous: previous, current: current)
+            XCTAssertFalse(changes.isReplacement)
+            XCTAssertEqual(changes.added.map(\.relativePath), ["Extra.md"])
+            XCTAssertEqual(changes.modified.map(\.relativePath), ["A.md"])
+            XCTAssertNil(current.identityCounts)
+        }
+    }
+
     func testIdenticalAtomicRewriteIsPublishedWithoutAContentEdit() async throws {
         let library = try fixture(["Same.md", "Echo.md"])
         let monitor = LibraryChangeMonitor(scanner: LibrarySnapshotScanner(), deliverLiveEvents: false)
@@ -497,6 +634,8 @@ final class LibraryReplacementBatchTests: XCTestCase {
         enum Failure { case cancel, fail }
         let failure = Mutex<Failure?>(nil)
         let hashes = Mutex<[String]>([])
+        // Only one three-file batch fits. A leaked reservation on either error
+        // path would force the next eligible batch through discovery.
         let scanner = LibrarySnapshotScanner(beforeHashForTesting: { path in
             hashes.withLock { $0.append(path) }
             if path == "B.md" {
@@ -506,7 +645,7 @@ final class LibraryReplacementBatchTests: XCTestCase {
                 case nil: break
                 }
             }
-        })
+        }, descriptorBudget: .init { 6 })
         let monitor = LibraryChangeMonitor(scanner: scanner, deliverLiveEvents: false)
         let initial = try await monitor.startMonitoring(library).get().snapshot
         for path in ["A.md", "B.md"] { try writeUTF8("edit", to: path, in: library.rootURL) }
@@ -533,6 +672,8 @@ final class LibraryReplacementBatchTests: XCTestCase {
         XCTAssertEqual(hashes.withLock { $0.sorted() }, ["A.md", "B.md", "C.md", "Keep.md"])
         XCTAssertNil(recovered.reconciliation?.verifiedReplacementIDs(from: saved.snapshot, to: recovered.snapshot))
         try await assertMatchesDiscovery(recovered.snapshot, from: saved.snapshot, in: library)
+        let retry = try await monitor.reconcileEditorSave(libraryID: library.id, dirtyRelativePaths: ["A.md", "B.md", "C.md"]).get()
+        XCTAssertEqual(retry.snapshot.replacementIDs(from: recovered.snapshot), ids(["A.md", "B.md", "C.md"], in: library))
         await monitor.shutdown()
     }
 

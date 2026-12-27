@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 
 /// Asynchronous, off-main-thread library scanner that reuses `LibraryFileSystem.scanLibrary`,
 /// `LibraryRecord.exclusions`, and bounded-memory streaming SHA-256 hashing.
@@ -10,14 +11,51 @@ public struct LibrarySnapshotScanner: Sendable {
     let beforeOpenFileForTesting: (@Sendable (String) -> Void)?
     let filterDiscoveredItemsForTesting: (@Sendable ([DocumentItem]) -> [DocumentItem])?
     let beforeHashForTesting: (@Sendable (String) throws -> Void)?
-    private let isLocalVolume: @Sendable (Int32) -> Bool
+    private let isLocalVolume: @Sendable (statfs) -> Bool
+    private let fileIDStatus: @Sendable (fsid_t, UInt64) -> Int32
+    private let discoveryDevice: @Sendable (FilesystemIdentity) -> UInt64
+    private let descriptorBudget: DescriptorBudget
+    let readWriteGeneration: @Sendable (Int32) -> UInt32?
 
-    private static func localVolume(_ fd: Int32) -> Bool {
-        var volume = statfs()
-        return fstatfs(fd, &volume) == 0 && volume.f_flags & UInt32(MNT_LOCAL) != 0
+    private static func lookupFileID(_ volume: fsid_t, _ inode: UInt64) -> Int32 {
+        var volume = volume
+        return withUnsafeTemporaryAllocation(of: CChar.self, capacity: Int(MAXPATHLEN)) { path in
+            fsgetpath(path.baseAddress, path.count, &volume, inode) == -1 ? errno : 0
+        }
     }
 
-    let readWriteGeneration: @Sendable (Int32) -> UInt32?
+    /// All libraries share the process's descriptors. Reserve before opening any
+    /// leaves, leaving at least half the free slots for discovery, saves and other I/O.
+    final class DescriptorBudget: Sendable {
+        static let shared = DescriptorBudget {
+            var limit = rlimit()
+            guard getrlimit(RLIMIT_NOFILE, &limit) == 0,
+                  let open = try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count else { return 0 }
+            return min(Int(clamping: limit.rlim_cur), Int(getdtablesize())) - open
+        }
+
+        private let available: @Sendable () -> Int
+        private let reserved = Mutex(0)
+
+        init(available: @escaping @Sendable () -> Int) {
+            self.available = available
+        }
+
+        fileprivate func reserve(_ count: Int) -> Bool {
+            // Count reservations even if some of their leaves are already open.
+            // A scan may have reserved its full batch but opened no leaves yet.
+            let capacity = available() / 2
+            return reserved.withLock { used in
+                guard count <= capacity - used else { return false }
+                used += count
+                return true
+            }
+        }
+
+        fileprivate func release(_ count: Int) {
+            reserved.withLock { $0 -= count }
+        }
+    }
 
     public init(chunkSize: Int = DocumentRevisionHasher.defaultChunkSize) {
         self.init(chunkSize: chunkSize, readWriteGeneration: PinnedFileAccess.dataWriteGenerationCount)
@@ -30,7 +68,10 @@ public struct LibrarySnapshotScanner: Sendable {
         beforeOpenFileForTesting: (@Sendable (String) -> Void)? = nil,
         filterDiscoveredItemsForTesting: (@Sendable ([DocumentItem]) -> [DocumentItem])? = nil,
         beforeHashForTesting: (@Sendable (String) throws -> Void)? = nil,
-        isLocalVolume: @escaping @Sendable (Int32) -> Bool = LibrarySnapshotScanner.localVolume,
+        isLocalVolume: @escaping @Sendable (statfs) -> Bool = { $0.f_flags & UInt32(MNT_LOCAL) != 0 },
+        fileIDStatus: @escaping @Sendable (fsid_t, UInt64) -> Int32 = LibrarySnapshotScanner.lookupFileID,
+        discoveryDevice: @escaping @Sendable (FilesystemIdentity) -> UInt64 = { $0.systemNumber },
+        descriptorBudget: DescriptorBudget = .shared,
         readWriteGeneration: @escaping @Sendable (Int32) -> UInt32? = PinnedFileAccess.dataWriteGenerationCount
     ) {
         self.chunkSize = max(1024, chunkSize)
@@ -40,6 +81,9 @@ public struct LibrarySnapshotScanner: Sendable {
         self.filterDiscoveredItemsForTesting = filterDiscoveredItemsForTesting
         self.beforeHashForTesting = beforeHashForTesting
         self.isLocalVolume = isLocalVolume
+        self.fileIDStatus = fileIDStatus
+        self.discoveryDevice = discoveryDevice
+        self.descriptorBudget = descriptorBudget
         self.readWriteGeneration = readWriteGeneration
     }
 
@@ -241,6 +285,10 @@ public struct LibrarySnapshotScanner: Sendable {
         var documents: [DocumentID: DocumentSnapshot] = [:]
         var identityCounts: [FilesystemIdentity: Int] = [:]
         var allLocalAndStable = true
+        // A nested mount can be remote even when the root itself is local.
+        func onRootDevice(_ identity: FilesystemIdentity?) -> Bool {
+            identity.map(discoveryDevice) == pinnedRoot.identity.systemNumber
+        }
         var cloudDocuments: [DocumentID: DocumentItem] = [:]
         var unavailableDocuments: [DocumentID: DocumentItem] = [:]
         documents.reserveCapacity(discoveredItems.count)
@@ -311,7 +359,9 @@ public struct LibrarySnapshotScanner: Sendable {
                 if let identity = document.filesystemIdentity {
                     identityCounts[identity, default: 0] += 1
                 }
-                if metadata.isUbiquitous || document.fileVersion == nil { allLocalAndStable = false }
+                if metadata.isUbiquitous || document.fileVersion == nil || !onRootDevice(document.filesystemIdentity) {
+                    allLocalAndStable = false
+                }
             } catch LibraryScanError.cancelled {
                 return .failure(.cancelled)
             } catch {
@@ -325,7 +375,9 @@ public struct LibrarySnapshotScanner: Sendable {
         var folderIdentities: [String: CloudFileIdentity] = [:]
         for path in folders {
             guard !Task.isCancelled else { return .failure(.cancelled) }
-            folderIdentities[path] = CloudFileIdentity(rootFD: rootFD, path: path, directory: true)
+            let identity = CloudFileIdentity(rootFD: rootFD, path: path, directory: true)
+            folderIdentities[path] = identity
+            if !onRootDevice(identity?.filesystemIdentity) { allLocalAndStable = false }
         }
         var pendingPaths: [String: LibraryBaseline.PendingEntry] = [:]
         for id in cloudDocuments.keys {
@@ -375,12 +427,22 @@ public struct LibrarySnapshotScanner: Sendable {
         root: OpenedRootDirectory, canonicalRoot: URL
     ) throws -> LibrarySnapshot? {
         let local = ICloudMetadata(isUbiquitous: false, availability: .local)
+        var volume = statfs()
         // Only a complete, local discovery supplies an identity table. A network
         // share can change without a local watcher event.
         guard let priorCounts = previous.identityCounts,
               !paths.isEmpty, paths.count <= previous.documents.count,
-              isLocalVolume(root.fd), ICloudDrive.current.metadata(at: canonicalRoot) == local,
+              fstatfs(root.fd, &volume) == 0, isLocalVolume(volume), ICloudDrive.current.metadata(at: canonicalRoot) == local,
               let rootPath = DocumentPathUtilities.realPathForFD(root.fd) else { return nil }
+
+        func canReplace(_ prior: FilesystemIdentity, with identity: FilesystemIdentity) -> Bool {
+            guard identity.systemNumber == root.identity.systemNumber, prior.systemNumber == identity.systemNumber else { return false }
+            if identity == prior { return true }
+            // A new occupant at A can hide a move from A to an unreported B.
+            // Only ENOENT proves the prior inode is gone. Any surviving name
+            // (including a hard link) or uncertain lookup requires discovery.
+            return priorCounts[identity] == nil && fileIDStatus(volume.f_fsid, prior.fileNumber) == ENOENT
+        }
 
         func isRegularFile(_ path: String, matching identity: FilesystemIdentity? = nil) -> Bool {
             var info = stat()
@@ -418,18 +480,19 @@ public struct LibrarySnapshotScanner: Sendable {
 
         // Keep every leaf pinned through the final check. No file is opened twice
         // on the verified route, even when a later hash takes a long time.
-        // Leave room for the rest of the process on a large checkout. Discovery
-        // only needs one open leaf at a time.
-        var limit = rlimit()
-        guard getrlimit(RLIMIT_NOFILE, &limit) == 0, rlim_t(paths.count) <= limit.rlim_cur / 2 else { return nil }
+        guard descriptorBudget.reserve(paths.count) else { return nil }
+        defer { descriptorBudget.release(paths.count) }
         var files: [DocumentID: OpenedRegularFile] = [:]
         defer { for file in files.values { Darwin.close(file.fd) } }
         var identities = Set<FilesystemIdentity>()
-        for path in paths {
-            let id = DocumentID(libraryID: library.id, relativePath: path)
-            guard !Task.isCancelled, let old = previous.documents[id], old.item.relativePath == path,
-                  let prior = old.filesystemIdentity, priorCounts[prior] == 1,
-                  !LibraryFileSystem.isPathExcluded(relativePath: path, normalizedExclusions: exclusions),
+        for reported in paths {
+            let candidate = DocumentID(libraryID: library.id, relativePath: reported)
+            guard !Task.isCancelled, let old = previous.documents[candidate], old.item.relativePath == reported,
+                  let prior = old.filesystemIdentity, priorCounts[prior] == 1 else { return nil }
+            // Swift equates NFC and NFD. SQLite keys must keep discovery's exact bytes.
+            let id = old.item.id
+            let path = id.relativePath
+            guard !LibraryFileSystem.isPathExcluded(relativePath: path, normalizedExclusions: exclusions),
                   verifiedPath(path) else { return nil }
             beforeOpenFileForTesting?(path)
             let fullPath = canonicalRoot.appendingPathComponent(path, isDirectory: false).path
@@ -438,9 +501,7 @@ public struct LibrarySnapshotScanner: Sendable {
             let identity = DocumentFileStat(file.info, writeGeneration: nil).identity
             // Check the original table even if another candidate vacates that inode.
             // Swaps, rename chains and any ambiguous identity require discovery.
-            guard identity.systemNumber == root.identity.systemNumber,
-                  identity == prior || priorCounts[identity] == nil,
-                  identities.insert(identity).inserted, file.info.st_nlink == 1,
+            guard canReplace(prior, with: identity), identities.insert(identity).inserted, file.info.st_nlink == 1,
                   file.info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0 else { return nil }
         }
 
@@ -480,7 +541,8 @@ public struct LibrarySnapshotScanner: Sendable {
         // Bind each hash to the final name, identity and write generation again.
         for (id, file) in files {
             guard !Task.isCancelled, let document = documents[id],
-                  isRegularFile(id.relativePath, matching: document.filesystemIdentity),
+                  let prior = previous.documents[id]?.filesystemIdentity, let identity = document.filesystemIdentity,
+                  canReplace(prior, with: identity), isRegularFile(id.relativePath, matching: identity),
                   hasExpectedName(file.fd, id.relativePath),
                   DocumentFileStat.read(file.fd, generation: readWriteGeneration)?.matches(document) == true else { return nil }
         }
