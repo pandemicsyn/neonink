@@ -47,6 +47,26 @@ struct SaveCollectionButton: View {
     }
 }
 
+struct CollectionRequest: Equatable {
+    enum Action { case edit, rename, remove }
+    let id: UUID
+    let action: Action
+}
+
+/// Library menu commands for the focused collection. AppKit matches Command
+/// Delete here before the key reaches the row.
+struct CollectionCommands: View {
+    let store: AppStore
+    let id: UUID
+
+    var body: some View {
+        Button("Edit Collection…", systemImage: "slider.horizontal.3") { store.requestCollection(.edit, for: id) }
+        Button("Rename…", systemImage: "pencil") { store.requestCollection(.rename, for: id) }
+        Button("Remove Collection…", systemImage: "folder.badge.minus", role: .destructive) { store.requestCollection(.remove, for: id) }
+            .keyboardShortcut(.delete, modifiers: .command)
+    }
+}
+
 struct CollectionRow: View {
     let store: AppStore
     let search: SavedSearch
@@ -56,13 +76,14 @@ struct CollectionRow: View {
     @FocusState private var focused: Bool
 
     static func label(_ name: String) -> String { "\(name), collection" }
+    private var presenting: Bool { editing || renaming || removing }
 
     var body: some View {
         let selected = store.middlePane == .documents && store.documentScope == .collection(search.id)
         let colors = store.activeColors
         SidebarSelectableRow(isSelected: selected, colors: colors, action: {
             focused = true
-            store.selectSidebar(.collection(search.id))
+            store.selectCollectionRow(search.id)
         }) {
             HStack(spacing: 7) {
                 Image(systemName: "folder.badge.gearshape").frame(width: 16)
@@ -77,15 +98,31 @@ struct CollectionRow: View {
         .focusable()
         .focused($focused)
         .contextMenu { actions }
-        .onKeyPress(keys: [.return, .delete]) { key in
-            switch (key.key, key.modifiers.subtracting(.capsLock)) {
-            case (.return, .command): editing = true
-            case (.return, .option): renaming = true
-            case (.delete, .command): removing = true
+        .onKeyPress(keys: [.return]) { key in
+            switch key.modifiers.subtracting(.capsLock) {
+            case .command: editing = true
+            case .option: renaming = true
             default: return .ignored
             }
             return .handled
         }
+        .onChange(of: focused && !presenting, initial: true) { _, active in
+            store.setCollectionFocus(search.id, active: active)
+        }
+        // Keep item shortcuts away from the text fields in these sheets.
+        .onChange(of: presenting) { _, shown in
+            if shown { store.invalidateItemFocus() }
+        }
+        .onChange(of: store.collectionRequest, initial: true) { _, request in
+            guard let request, request.id == search.id else { return }
+            store.collectionRequest = nil
+            switch request.action {
+            case .edit: editing = true
+            case .rename: renaming = true
+            case .remove: removing = true
+            }
+        }
+        .onDisappear { store.setCollectionFocus(search.id, active: false) }
         .help("\(search.name) · Edit Collection (⌘Return)")
         .accessibilityLabel(Self.label(search.name))
         .accessibilityHint("Press Command Return to edit, Option Return to rename or Command Delete to remove.")

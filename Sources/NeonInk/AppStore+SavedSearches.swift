@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import NeonInkCore
 
 extension AppStore {
@@ -34,6 +34,36 @@ extension AppStore {
             next.append(search)
         }
         try commitSavedSearches(next)
+    }
+
+    /// Clicking an already focused row publishes no focus change, so claim the
+    /// commands after selection, as `selectFolderRow` does.
+    func selectCollectionRow(_ id: UUID) {
+        selectSidebar(.collection(id))
+        pendingFolderFocus?.cancel()
+        pendingFolderFocus = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, selectedSidebar == .collection(id), middlePane == .documents, creation == nil,
+                  focusedLibraryItem == nil, itemReaderWindow?.attachedSheet == nil,
+                  !(itemReaderWindow?.firstResponder is NSText) else { return }
+            setCollectionFocus(id, active: true)
+        }
+    }
+
+    func setCollectionFocus(_ id: UUID, active: Bool) {
+        if active {
+            focusedLibraryItem = nil
+            focusedCollection = id
+        } else if focusedCollection == id {
+            focusedCollection = nil
+        }
+    }
+
+    /// A menu built before focus moved can still receive its key equivalent.
+    func requestCollection(_ action: CollectionRequest.Action, for id: UUID) {
+        guard focusedCollection == id, savedSearches.contains(where: { $0.id == id }),
+              itemReaderWindow?.attachedSheet == nil, !(itemReaderWindow?.firstResponder is NSText) else { return }
+        collectionRequest = CollectionRequest(id: id, action: action)
     }
 
     func removeCollection(_ id: UUID) throws {
