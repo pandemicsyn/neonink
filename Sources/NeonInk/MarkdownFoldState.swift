@@ -10,6 +10,11 @@ final class MarkdownFoldState {
     private(set) var documentID: DocumentID?
     private(set) var model: MarkdownFolds?
     private(set) var closed: Set<MarkdownFoldID> = []
+    @ObservationIgnored private(set) var isUsingEditor = false
+
+    // A partial draft can temporarily hide entire sections from the parser.
+    // Only a disk parse or an explicit action may change the saved choices.
+    @ObservationIgnored private(set) var wanted: Set<MarkdownFoldID> = []
     @ObservationIgnored private var deferredRevision: String?
     @ObservationIgnored private weak var store: AppStore?
     @ObservationIgnored private(set) var pending: Task<Void, Never>?
@@ -25,8 +30,10 @@ final class MarkdownFoldState {
         guard let document, document.format == .markdown, !document.isTruncatedExcerpt, document.fallbackReason == nil else {
             pending?.cancel()
             pending = nil
-            model = nil
+            if model != nil { model = nil }
+            isUsingEditor = false
             documentID = nil
+            wanted = []
             closed = []
             return
         }
@@ -44,15 +51,17 @@ final class MarkdownFoldState {
     func update(_ id: DocumentID, source: String, dialect: MarkdownDialect, editing: Bool, deferUntilRendered revision: String? = nil) {
         deferredRevision = nil
         pending?.cancel()
+        isUsingEditor = editing
         // Never offer controls against stale offsets while typing or reloading.
-        model = nil
+        if model != nil { model = nil }
         if id != documentID {
             documentID = id
-            closed = store?.closedFolds(for: id) ?? []
+            wanted = store?.closedFolds(for: id) ?? []
+            closed = wanted
         }
         // Avoid competing with the initial render for unfolded notes. Saved
         // folds need their coordinates as soon as the reader is installed.
-        if closed.isEmpty, let revision {
+        if wanted.isEmpty, let revision {
             pending = nil
             deferredRevision = revision
             return
@@ -64,7 +73,8 @@ final class MarkdownFoldState {
                 try Task.checkCancellation()
                 guard let self else { return }
                 model = parsed
-                setClosed(parsed.restored(closed))
+                closed = parsed.restored(wanted)
+                if !editing { saveChoices(closed) }
                 pending = nil
             } catch {
                 // A newer source superseded this task.
@@ -84,7 +94,10 @@ final class MarkdownFoldState {
         setClosed(Set(model.regions.map(\.id)))
     }
 
-    func unfoldAll() { setClosed([]) }
+    func unfoldAll() {
+        closed = []
+        saveChoices([])
+    }
 
     @discardableResult
     func reveal(utf16 offset: Int) -> Bool {
@@ -105,8 +118,14 @@ final class MarkdownFoldState {
     }
 
     private func setClosed(_ ids: Set<MarkdownFoldID>) {
-        guard ids != closed, let documentID else { return }
+        let updated = wanted.subtracting(closed).union(ids)
         closed = ids
+        saveChoices(updated)
+    }
+
+    private func saveChoices(_ ids: Set<MarkdownFoldID>) {
+        guard ids != wanted, let documentID else { return }
+        wanted = ids
         store?.saveClosedFolds(ids, for: documentID)
     }
 }

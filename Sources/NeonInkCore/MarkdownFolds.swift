@@ -47,7 +47,8 @@ public struct MarkdownFolds: Sendable {
     }
 
     public func restored(_ saved: Set<MarkdownFoldID>) -> Set<MarkdownFoldID> {
-        saved.intersection(regions.lazy.map(\.id))
+        guard !saved.isEmpty else { return [] }
+        return saved.intersection(regions.lazy.map(\.id))
     }
 
     /// Enclosure and reveal queries use original UTF-8 offsets.
@@ -69,6 +70,7 @@ public struct MarkdownFolds: Sendable {
     }
 
     public func hidden(closed: Set<MarkdownFoldID>) -> [Span] {
+        guard !closed.isEmpty else { return [] }
         var spans: [Span] = []
         for region in regions where closed.contains(region.id) {
             let next = region.body

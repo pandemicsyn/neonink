@@ -643,7 +643,7 @@ public final class AppStore {
             guard let self else { return }
             find.clearMatches()
             let waiting = loadedDocument.map { pipeline.rendering.current(for: $0) == nil } ?? false
-            folds.refresh(loadedDocument, editor: sourceEditor.session, waitForRender: waiting)
+            folds.refresh(loadedDocument, editor: sourceEditor.isEditing ? sourceEditor.session : nil, waitForRender: waiting)
         }
         pipeline.rendering.documentChanged = { [weak self] in
             guard let self else { return }

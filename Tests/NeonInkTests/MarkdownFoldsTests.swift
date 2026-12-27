@@ -207,6 +207,20 @@ final class MarkdownFoldsTests: XCTestCase {
         } catch is CancellationError {}
     }
 
+    func testCancellationDuringRegionMapping() async throws {
+        // Cancel in the first region so the next iteration must check again.
+        let task = Task {
+            try await MarkdownFolds.parse("# A\nfirst\n# B\nsecond", originalUTF8Offset: { offset in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return offset
+            })
+        }
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation after mapping the first region")
+        } catch is CancellationError {}
+    }
+
     func testWorkspaceRoundTripLimitsAndRenameSwap() async throws {
         var library = LibraryRecord(displayName: "Example", rootPath: "/example")
         let encoder = JSONEncoder()

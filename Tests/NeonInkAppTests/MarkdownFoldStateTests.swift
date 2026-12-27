@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 
 @MainActor
-final class MarkdownFoldStateTests: XCTestCase, AppStoreFactoryTestSupport {
+final class MarkdownFoldStateTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
     private let source = "# H🌊\n## Child\n- Parent\n  - Leaf\n# Other\ntext"
 
     func testSharedStateUsesActiveSourceAndRevealsIntersectingFolds() async throws {
@@ -79,7 +79,10 @@ final class MarkdownFoldStateTests: XCTestCase, AppStoreFactoryTestSupport {
         XCTAssertEqual(state.model?.regions.first?.label.utf16.lowerBound, 6)
         window.session.updateText(source.replacingOccurrences(of: "Leaf", with: "Changed"))
         await state.pending?.value
-        XCTAssertEqual(state.closed.count, 1)
+        XCTAssertEqual(state.wanted.count, 4)
+        window.session.updateText(source)
+        await state.pending?.value
+        XCTAssertEqual(state.closed.count, 4)
         try store.persistCurrentState()
         XCTAssertTrue(persistence.load().libraries.isEmpty)
         let reopened = MarkdownWindow(target: target, document: document, store: store, owner: owner)
@@ -87,5 +90,125 @@ final class MarkdownFoldStateTests: XCTestCase, AppStoreFactoryTestSupport {
         await reopened.folds.pending?.value
         XCTAssertTrue(reopened.folds.closed.isEmpty)
         _ = await window.session.close()
+    }
+
+    func testExplicitChangesPreserveMissingChoicesUntilDiskParse() async throws {
+        let state = MarkdownFoldState()
+        let id = DocumentID(libraryID: UUID(), relativePath: "A.md")
+        state.update(id, source: source, dialect: .init(), editing: false)
+        await state.pending?.value
+        state.foldAll()
+        let saved = state.closed
+        let other = try XCTUnwrap(state.model?.regions.last?.id)
+        let draft = source.replacingOccurrences(of: "Leaf", with: "Changed")
+        state.update(id, source: draft, dialect: .init(), editing: true)
+        await state.pending?.value
+        state.toggle(other)
+        XCTAssertEqual(state.wanted, saved.subtracting([other]))
+        state.toggle(other)
+        XCTAssertEqual(state.wanted, saved)
+        state.update(id, source: draft, dialect: .init(), editing: false)
+        await state.pending?.value
+        XCTAssertEqual(state.wanted, [other])
+        state.update(id, source: "```", dialect: .init(), editing: true)
+        await state.pending?.value
+        state.unfoldAll()
+        XCTAssertTrue(state.wanted.isEmpty)
+    }
+
+    func testRevealUsesHalfOpenBodyBoundaries() async throws {
+        let state = MarkdownFoldState()
+        let id = DocumentID(libraryID: UUID(), relativePath: "A.md")
+        state.update(id, source: source, dialect: .init(), editing: false)
+        await state.pending?.value
+        let first = try XCTUnwrap(state.model?.regions.first)
+        let body = first.body.utf16
+        state.toggle(first.id)
+        XCTAssertFalse(state.reveal(utf16: 0..<body.lowerBound))
+        XCTAssertFalse(state.reveal(utf16: body.upperBound..<source.utf16.count))
+        XCTAssertFalse(state.reveal(utf16: body.upperBound))
+        XCTAssertTrue(state.reveal(utf16: body.lowerBound))
+        state.foldAll()
+        XCTAssertFalse(state.reveal(utf16: source.utf16.count))
+        XCTAssertTrue(state.reveal(utf16: source.utf16.count - 1))
+    }
+
+    func testDraftFenceUndoAndReturnRestoreTheCorrectSource() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Shelf", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "A.md")
+        let disk = source.replacingOccurrences(of: "\n", with: "\r\n")
+        try writeUTF8(disk, to: id.relativePath, in: root)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        defer { store.shutdownMonitoring() }
+        store.openDocument(id, targetSlug: "other")
+        await flushDocumentWork(store)
+        let state = store.folds
+        await state.pending?.value
+        let diskBody = try XCTUnwrap(state.model?.regions.last?.body.utf16)
+        state.foldAll()
+        let saved = state.closed
+        XCTAssertEqual(saved.count, 4)
+        let editor = store.sourceEditor
+        editor.beginEditing()
+        guard await waitUntil(condition: { editor.isEditing }) else { return XCTFail("Editor did not open") }
+        await state.pending?.value
+        XCTAssertEqual(state.model?.regions.last?.body.utf16.upperBound, source.utf16.count)
+        let undo = EditorUndoController()
+        let view = undo.ensureTextView(accessibilityLabel: "Note", themeSnapshot: AppearancePreferences.default.snapshot(for: .light))
+        view.replaceDocumentTextWithoutUndo(editor.text, selection: EditorSelection(), clearUndoStack: true)
+        view.insertText("```\n", replacementRange: NSRange(location: 0, length: 0))
+        editor.text = view.string
+        await state.pending?.value
+        XCTAssertTrue(state.closed.isEmpty)
+        XCTAssertEqual(store.closedFolds(for: id), saved)
+        undo.undoManager.undo()
+        editor.text = view.string
+        await state.pending?.value
+        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(state.closed, saved)
+        editor.text = "intro\n" + source
+        await state.pending?.value
+        XCTAssertEqual(state.closed, saved)
+        editor.returnToReader()
+        guard await waitUntil(condition: { !editor.isEditing }) else { return XCTFail("Editor did not close") }
+        await state.pending?.value
+        XCTAssertEqual(state.model?.regions.last?.body.utf16, diskBody)
+        XCTAssertEqual(state.closed, saved)
+        _ = await editor.flushPendingDraft()
+    }
+
+    func testClosingPreviousEditorDoesNotInvalidateNewDocument() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Shelf", rootPath: root.path)
+        let a = DocumentID(libraryID: library.id, relativePath: "A.md")
+        let b = DocumentID(libraryID: library.id, relativePath: "B.md")
+        try writeUTF8(source, to: a.relativePath, in: root)
+        try writeUTF8("# Second\nbody", to: b.relativePath, in: root)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        defer { store.shutdownMonitoring() }
+        store.openDocument(a, targetSlug: "other")
+        await flushDocumentWork(store)
+        let editor = store.sourceEditor
+        editor.beginEditing()
+        guard await waitUntil(condition: { editor.isEditing }) else { return XCTFail("Editor did not open") }
+        editor.text = "intro\n" + source
+        store.currentDocumentID = b
+        let next = try DocumentLoader.load(documentID: b, in: library)
+        store.loadedDocument = next
+        store.folds.readerReady(next)
+        await store.folds.pending?.value
+        store.folds.foldAll()
+        let body = try XCTUnwrap(store.folds.hidden.first)
+        _ = await editor.session.close()
+        XCTAssertNil(store.folds.pending)
+        XCTAssertEqual(store.folds.hidden, [body])
+        editor.returnToReader()
+        XCTAssertNil(store.folds.pending)
+        XCTAssertEqual(store.folds.hidden, [body])
     }
 }
