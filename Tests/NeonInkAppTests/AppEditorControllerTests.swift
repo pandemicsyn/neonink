@@ -445,6 +445,221 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(EditorSourceChange(from: old, to: "").remap(selected), EditorSelection())
     }
 
+    func testLiveFoldAttachmentPasteAcrossSelectionStopsBeforeCopy() async throws {
+        let source = "# One\nprotected\n# Two\nvisible"
+        try await withLiveWorkspace(source) { store, view, panel, url in
+            guard await waitUntil(condition: {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return view.folding?.buttons.count == 2
+            }) else { return XCTFail("No Live controls") }
+            let region = try XCTUnwrap(store.folds.model?.regions.first)
+            let undo = try XCTUnwrap(view.undoManager)
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let root = url.deletingLastPathComponent()
+            let file = root.deletingLastPathComponent().appendingPathComponent("Gear.stl")
+            let bytes = Data("solid Gear\nendsolid Gear".utf8)
+            try bytes.write(to: file)
+            XCTAssertTrue(board.setString(file.absoluteString, forType: .fileURL))
+            XCTAssertTrue(EditorAttachmentController.accepts(board))
+            XCTAssertNotNil(view.attachments)
+            var requested = false
+            view.attachments = EditorAttachmentController(message: { text, _ in XCTFail(text) }) {
+                requested = true
+                return nil
+            }
+            view.folding?.toggle(region.id)
+            let all = NSRange(location: 0, length: source.utf16.count)
+            view.setSelectedRange(all)
+            XCTAssertEqual(view.foldFilter?.hidden, [region.body.utf16])
+            XCTAssertFalse(view.accessibilityValue()?.contains("protected") == true)
+            XCTAssertFalse(undo.canUndo)
+            view.paste(from: board)
+            XCTAssertFalse(requested)
+            XCTAssertEqual(view.selectedRange(), all)
+            XCTAssertEqual(view.string, source)
+            XCTAssertEqual(store.sourceEditor.text, source)
+            XCTAssertEqual(view.accessibilityValue(), source)
+            XCTAssertFalse(undo.canUndo)
+            XCTAssertFalse(store.sourceEditor.session.hasUnsavedChanges)
+            XCTAssertEqual(try Data(contentsOf: url), Data(source.utf8))
+            XCTAssertEqual(try Data(contentsOf: file), bytes)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("attachments").path))
+            let revealed = await waitUntil { store.folds.closed.isEmpty }
+            XCTAssertTrue(revealed)
+        }
+    }
+
+    func testLiveFoldAttachmentClosingDuringCopy() async throws {
+        let source = "# One\nbefore\nprotected\nafter\n# Two\nvisible"
+        for replacing in [false, true] {
+            try await withLiveWorkspace(source) { store, view, panel, url in
+                guard await waitUntil(condition: {
+                    panel.contentView?.layoutSubtreeIfNeeded()
+                    return view.folding?.buttons.count == 2
+                }) else { return XCTFail("No Live controls") }
+                let region = try XCTUnwrap(store.folds.model?.regions.first)
+                let undo = try XCTUnwrap(view.undoManager)
+                let board = NSPasteboard.withUniqueName()
+                defer { board.releaseGlobally() }
+                let root = url.deletingLastPathComponent()
+                let file = root.deletingLastPathComponent().appendingPathComponent("Gear.stl")
+                let bytes = Data("solid Gear\nendsolid Gear".utf8)
+                try bytes.write(to: file)
+                XCTAssertTrue(board.setString(file.absoluteString, forType: .fileURL))
+                let id = try XCTUnwrap(store.currentDocumentID)
+                let library = try XCTUnwrap(store.library(for: id.libraryID))
+                let writer = AttachmentWriter(context: WikiLibrary(library: library, source: id), stateURL: store.persistence.fileURL)
+                let barrier = ScanBarrier()
+                barrier.arm()
+                defer { barrier.releasePausedScan() }
+                var warning: String?
+                view.attachments = EditorAttachmentController(message: { text, failed in
+                    if failed { warning = text }
+                }) {
+                    .init(copy: { inputs in
+                        barrier.onBeforeOpenRoot()
+                        return try writer.insert(inputs)
+                    }, current: { true })
+                }
+                var range = (source as NSString).range(of: "protected")
+                if !replacing { range.length = 0 }
+                view.setSelectedRange(range)
+                view.paste(from: board)
+                guard await waitUntil(condition: { barrier.scansSinceArm == 1 }) else { return XCTFail("Copy did not start") }
+                view.folding?.toggle(region.id)
+                XCTAssertEqual(view.foldFilter?.hidden, [region.body.utf16])
+                XCTAssertTrue(region.body.utf16.contains(range.location))
+                XCTAssertFalse(view.accessibilityValue()?.contains("protected") == true)
+                let parked = NSRange(location: region.body.utf16.lowerBound - 1, length: 0)
+                XCTAssertEqual(view.selectedRange(), parked)
+                XCTAssertFalse(undo.canUndo)
+                barrier.releasePausedScan()
+                guard await waitUntil(condition: { warning != nil || view.string != source }) else { return XCTFail("Copy did not finish") }
+                let link = "[Gear.stl](attachments/Gear.stl)"
+                let expected = replacing ? source : source.replacingOccurrences(of: "protected", with: link + "protected")
+                XCTAssertEqual(view.string, expected)
+                XCTAssertEqual(store.sourceEditor.text, expected)
+                XCTAssertEqual(view.accessibilityValue(), expected)
+                XCTAssertEqual(view.selectedRange(), replacing ? parked : NSRange(location: range.location + link.utf16.count, length: 0))
+                XCTAssertEqual(undo.canUndo, !replacing)
+                XCTAssertEqual(warning, replacing ? "The note changed before we could insert the links. We copied one file to “attachments” in the original library (Gear.stl)." : nil)
+                XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("attachments/Gear.stl")), bytes)
+                let revealed = await waitUntil { store.folds.closed.isEmpty }
+                XCTAssertTrue(revealed)
+                if !replacing { _ = await store.sourceEditor.session.save() }
+                XCTAssertEqual(try Data(contentsOf: url), Data(expected.utf8))
+            }
+        }
+    }
+
+    func testLiveFoldAttachmentAndCompletionUndoRedo() async throws {
+        for paste in [true, false] {
+            let token = paste ? "" : "[[#Z"
+            let source = "# One\nbefore\ninsert " + token + "\nprotected\n# Zebra\nend"
+            let link = paste ? "[Gear.stl](attachments/Gear.stl)" : "[[#Zebra]]"
+            let result = source.replacingOccurrences(of: "insert " + token, with: "insert " + link)
+            try await withLiveWorkspace(source) { store, view, panel, url in
+                guard await waitUntil(condition: {
+                    panel.contentView?.layoutSubtreeIfNeeded()
+                    return view.folding?.buttons.count == 2
+                }) else { return XCTFail("No Live controls") }
+                let undo = try XCTUnwrap(view.undoManager)
+                let caret = NSMaxRange((source as NSString).range(of: "insert " + token))
+                view.setSelectedRange(NSRange(location: caret, length: 0))
+                XCTAssertFalse(undo.canUndo)
+                if paste {
+                    let file = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Gear.stl")
+                    let bytes = Data("solid Gear\nendsolid Gear".utf8)
+                    try bytes.write(to: file)
+                    let board = NSPasteboard.withUniqueName()
+                    defer { board.releaseGlobally() }
+                    XCTAssertTrue(board.setString(file.absoluteString, forType: .fileURL))
+                    XCTAssertNotNil(view.attachments)
+                    view.paste(from: board)
+                    guard await waitUntil(condition: { view.string != source }) else { return XCTFail("No attachment") }
+                    XCTAssertEqual(try Data(contentsOf: url.deletingLastPathComponent().appendingPathComponent("attachments/Gear.stl")), bytes)
+                } else {
+                    panel.orderOut(nil)
+                    panel.setFrameOrigin(NSPoint(x: 50, y: 50))
+                    XCTAssertTrue(panel.makeFirstResponder(view))
+                    let controller = try XCTUnwrap(view.completion)
+                    controller.changed(view.string)
+                    await controller.request?.value
+                    XCTAssertNotNil(controller.panel)
+                    XCTAssertTrue(controller.handle(#selector(NSResponder.insertTab(_:))))
+                    XCTAssertNil(controller.panel)
+                }
+                XCTAssertEqual(view.string, result)
+                XCTAssertTrue(undo.canUndo)
+                for redo in [false, true] {
+                    let before = redo ? source : result
+                    let after = redo ? result : source
+                    _ = await store.sourceEditor.session.save()
+                    XCTAssertEqual(try Data(contentsOf: url), Data(before.utf8))
+                    guard await waitUntil(condition: {
+                        panel.contentView?.layoutSubtreeIfNeeded()
+                        return store.folds.model != nil && view.folding?.buttons.count == 2
+                    }) else { return XCTFail("Missing control after edit") }
+                    let region = try XCTUnwrap(store.folds.model?.regions.first)
+                    view.folding?.toggle(region.id)
+                    XCTAssertEqual(view.string, before)
+                    XCTAssertEqual(view.foldFilter?.hidden, [region.body.utf16])
+                    XCTAssertTrue(region.body.utf16.contains(caret))
+                    XCTAssertFalse(view.accessibilityValue()?.contains("insert") == true)
+                    if redo { XCTAssertTrue(undo.canRedo); undo.redo() }
+                    else { undo.undo() }
+                    XCTAssertEqual(view.string, after)
+                    XCTAssertEqual(view.accessibilityValue(), after)
+                    XCTAssertEqual(store.sourceEditor.text, after)
+                    let revealed = await waitUntil { store.folds.closed.isEmpty }
+                    XCTAssertTrue(revealed)
+                }
+                _ = await store.sourceEditor.session.save()
+                XCTAssertEqual(try Data(contentsOf: url), Data(result.utf8))
+            }
+        }
+    }
+
+    func testLiveFoldCompletionOnHeadingAboveClosedBody() async throws {
+        let body = "\nprotected 🌊\nsecond line\n"
+        let source = "# See [[#Z" + body + "# Zebra\nend"
+        let expected = "# See [[#Zebra]]" + body + "# Zebra\nend"
+        try await withLiveWorkspace(source) { store, view, panel, url in
+            guard await waitUntil(condition: {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return view.folding?.buttons.count == 2
+            }) else { return XCTFail("No Live controls") }
+            panel.orderOut(nil)
+            panel.setFrameOrigin(NSPoint(x: 50, y: 50))
+            XCTAssertTrue(panel.makeFirstResponder(view))
+            let controller = try XCTUnwrap(view.completion)
+            let undo = try XCTUnwrap(view.undoManager)
+            let region = try XCTUnwrap(store.folds.model?.regions.first)
+            view.setSelectedRange(NSRange(location: region.body.utf16.lowerBound - 1, length: 0))
+            view.folding?.toggle(region.id)
+            controller.changed(view.string)
+            await controller.request?.value
+            XCTAssertNotNil(controller.panel)
+            XCTAssertEqual(view.foldFilter?.hidden, [region.body.utf16])
+            XCTAssertEqual(view.selectedRange().location, region.body.utf16.lowerBound - 1)
+            XCTAssertFalse(view.accessibilityValue()?.contains("protected") == true)
+            XCTAssertTrue(controller.handle(#selector(NSResponder.insertTab(_:))))
+            XCTAssertNil(controller.panel)
+            XCTAssertEqual(view.string, expected)
+            XCTAssertEqual(store.sourceEditor.text, expected)
+            let shifted = try XCTUnwrap(view.foldFilter?.hidden.first)
+            XCTAssertEqual((view.string as NSString).substring(with: NSRange(shifted)), String(body.dropFirst()))
+            XCTAssertTrue(undo.canUndo)
+            undo.undo()
+            XCTAssertEqual(view.string, source)
+            XCTAssertEqual(store.sourceEditor.text, source)
+            XCTAssertEqual(view.foldFilter?.hidden, [region.body.utf16])
+            XCTAssertFalse(undo.canUndo)
+            XCTAssertEqual(try Data(contentsOf: url), Data(source.utf8))
+        }
+    }
+
     func testLiveFoldCommandsFollowModeModelResearchAndLimit() async throws {
         let source = "# One\nhidden\n# Two\nvisible"
         try await withLiveWorkspace(source) { store, view, panel, _ in
