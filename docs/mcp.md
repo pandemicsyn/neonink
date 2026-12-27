@@ -25,6 +25,8 @@ The server and every library start **Off**. Turning on the server alone shares n
 
 Keep Neon Ink running. After a pause or quit, resume the server or reopen Neon Ink. Check whether an interrupted edit was saved before trying again. The extension follows port changes automatically. If Claude asks you to reconnect, choose **Reconnect…** in Neon Ink to install the extension again.
 
+Claude keeps the helper that came with the extension, so updating Neon Ink leaves it unchanged. If Claude stops connecting after an update, choose **Reconnect…** to install the current one.
+
 **Disconnect** removes the extension’s access. You can also remove the extension in Claude. **Replace Token** changes the token for other clients and leaves the extension paired. **Revoke & Turn Off** disconnects everyone. If you previously set up a manual bridge, retire that configuration and replace its token. Disconnecting the extension alone leaves clients using that token connected.
 
 The extension contains Neon Ink’s signed helper, an icon and a manifest. It holds no credentials or notes. Neon Ink and the helper keep their separate copies of the pairing secret in Keychain on this Mac. Any process running as you that can launch the paired helper can use the same shared libraries. Your regular `neonink` commands use separate credentials. Content Claude reads through the helper can be sent to Claude’s service.
