@@ -758,32 +758,36 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         }
     }
 
+    /// Unfolding must outlast one display pass before a jump. Shorter pauses
+    /// leave the previous layout in place and do not reproduce the stuck scroll.
+    private func settle(_ view: MarkdownSourceTextView, in panel: NSPanel) async throws {
+        for _ in 0..<15 {
+            panel.contentView?.layoutSubtreeIfNeeded()
+            view.displayIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    private func expectVisible(_ offset: Int, _ step: String, _ view: MarkdownSourceTextView, in panel: NSPanel, line: UInt = #line) async throws {
+        var frame = CGRect.null
+        let reached = await waitUntil {
+            panel.contentView?.layoutSubtreeIfNeeded()
+            guard view.selectedRange().location == offset,
+                  let layout = view.textLayoutManager, let content = view.textContentStorage, let length = view.textStorage?.length,
+                  let location = content.location(content.documentRange.location, offsetBy: min(offset, length - 1)) else { return false }
+            layout.textViewportLayoutController.layoutViewport()
+            frame = layout.textLayoutFragment(for: location)?.layoutFragmentFrame ?? .null
+            guard frame.height > 0 else { return false }
+            return view.visibleRect.contains(NSPoint(x: view.visibleRect.midX, y: frame.midY + view.textContainerOrigin.y))
+        }
+        XCTAssertTrue(reached, "\(step): line at \(frame), view at \(view.visibleRect), selection \(view.selectedRange())", line: line)
+    }
+
     func testOutlineJumpsScrollAfterLiveFolds() async throws {
         let lines = { (name: String) in (1...40).map { "\(name) \($0)" }.joined(separator: "\n\n") }
         let source = "# Trip\n\n## Line\n\n" + lines("Break") + "\n\n## Plan\n\n" + lines("First") + "\n\n# Other\n\nend"
+        let offset = { (heading: String) in (source as NSString).range(of: heading).location }
         try await withLiveWorkspace(source) { store, view, panel, url in
-            @MainActor func settle() async throws {
-                for _ in 0..<15 {
-                    panel.contentView?.layoutSubtreeIfNeeded()
-                    view.displayIfNeeded()
-                    try await Task.sleep(for: .milliseconds(20))
-                }
-            }
-            @MainActor func expect(_ title: String, _ step: String, line: UInt = #line) async throws {
-                let offset = (source as NSString).range(of: title).location
-                var reached = false
-                for _ in 0..<50 where !reached {
-                    try await Task.sleep(for: .milliseconds(20))
-                    panel.contentView?.layoutSubtreeIfNeeded()
-                    guard view.selectedRange() == NSRange(location: offset, length: 0),
-                          let layout = view.textLayoutManager, let content = view.textContentStorage,
-                          let location = content.location(content.documentRange.location, offsetBy: offset) else { continue }
-                    layout.textViewportLayoutController.layoutViewport()
-                    guard let frame = layout.textLayoutFragment(for: location)?.layoutFragmentFrame, frame.height > 0 else { continue }
-                    reached = view.visibleRect.contains(NSPoint(x: view.visibleRect.midX, y: frame.midY + view.textContainerOrigin.y))
-                }
-                XCTAssertTrue(reached, "\(step): \(title) at \(view.visibleRect), selection \(view.selectedRange())", line: line)
-            }
             guard await waitUntil(condition: {
                 panel.contentView?.layoutSubtreeIfNeeded()
                 return store.folds.liveCount == 0 && view.folding?.buttons.isEmpty == false
@@ -792,21 +796,21 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             let outline = try XCTUnwrap(store.loadedDocument?.outline)
             XCTAssertEqual(outline.map(\.title), ["Trip", "Line", "Plan", "Other"])
             let folding = try XCTUnwrap(view.folding)
-            try await settle()
+            try await settle(view, in: panel)
 
             folding.toggle(regions[0].id)
-            try await settle()
+            try await settle(view, in: panel)
             folding.performFold(.none)
-            try await settle()
+            try await settle(view, in: panel)
             store.jumpToHeading(outline[2])
-            try await expect("## Plan", "outline after unfolding")
+            try await expectVisible(offset("## Plan"), "outline after unfolding", view, in: panel)
             XCTAssertNil(view.foldFilter)
 
             // Jump repeatedly without letting layout settle between actions.
             store.followHeading("Other")
             store.followHeading("Line")
             store.followHeading("Plan")
-            try await expect("## Plan", "consecutive links")
+            try await expectVisible(offset("## Plan"), "consecutive links", view, in: panel)
             folding.toggle(regions[0].id)
             folding.performFold(.none)
             folding.toggle(regions[1].id)
@@ -814,27 +818,35 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             let closed = [regions[1].body.utf16, regions[3].body.utf16]
             XCTAssertEqual(view.foldFilter?.hidden, closed)
             store.jumpToHeading(outline[2])
-            try await expect("## Plan", "outline straight after folding twice")
+            try await expectVisible(offset("## Plan"), "outline straight after folding twice", view, in: panel)
             XCTAssertEqual(view.foldFilter?.hidden, closed, "A jump to a visible heading must keep other folds")
             store.followHeading("Trip")
             store.jumpToHeading(outline[3])
-            try await expect("# Other", "outline straight after a link")
+            try await expectVisible(offset("# Other"), "outline straight after a link", view, in: panel)
             XCTAssertEqual(view.foldFilter?.hidden, closed)
 
             // Reopening a later section leaves the layout above it in place.
-            for (region, start) in [(1, 0), (2, 0), (2, 1), (1, 3)] {
+            // A nil target is the end of the note, past the last line.
+            for (region, start, target) in [(1, 0, 3), (2, 0, 3), (2, 1, 3), (1, 3, 2), (2, 0, nil)] as [(Int, Int, Int?)] {
                 folding.performFold(.none)
                 store.jumpToHeading(outline[start])
-                try await settle()
+                try await settle(view, in: panel)
                 folding.toggle(regions[region].id)
                 XCTAssertEqual(view.foldFilter?.hidden, [regions[region].body.utf16])
-                try await settle()
+                try await settle(view, in: panel)
                 folding.toggle(regions[region].id)
                 XCTAssertNil(view.foldFilter)
-                try await settle()
-                let target = start == 3 ? 2 : 3
-                store.jumpToHeading(outline[target])
-                try await expect(target == 3 ? "# Other" : "## Plan", "outline after reopening section \(region) from \(start)")
+                try await settle(view, in: panel)
+                let step = "reopening section \(region) from \(start)"
+                if let target {
+                    store.jumpToHeading(outline[target])
+                    try await expectVisible(offset(target == 3 ? "# Other" : "## Plan"), step, view, in: panel)
+                } else {
+                    let end = NSRange(location: (source as NSString).length, length: 0)
+                    view.setSelectedRange(end)
+                    view.scrollRangeToVisible(end)
+                    try await expectVisible(end.location, step, view, in: panel)
+                }
             }
 
             XCTAssertEqual(view.string, source)

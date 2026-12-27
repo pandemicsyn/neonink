@@ -219,8 +219,9 @@ public final class MarkdownSourceTextView: NSTextView {
     }
 
     private func lineTop(at offset: Int) -> CGFloat? {
-        guard let layout = textLayoutManager, let content = textContentStorage,
-              let location = content.location(content.documentRange.location, offsetBy: offset) else { return nil }
+        // The end of the note has no fragment of its own. Use the last line.
+        guard let layout = textLayoutManager, let content = textContentStorage, let length = textStorage?.length, length > 0,
+              let location = content.location(content.documentRange.location, offsetBy: min(offset, length - 1)) else { return nil }
         return layout.textLayoutFragment(for: location)?.layoutFragmentFrame.minY
     }
 
