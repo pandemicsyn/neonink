@@ -302,6 +302,178 @@ final class TagRenameTests: XCTestCase {
         }
     }
 
+    private func keyWindow(_ content: some View, size: CGSize) -> NSWindow {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        let host = NSHostingView(rootView: content)
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        return window
+    }
+
+    private func hold(_ key: String, _ code: UInt16, in window: NSWindow) throws {
+        for _ in 0..<3 {
+            try window.sendEvent(XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: key, charactersIgnoringModifiers: key, isARepeat: true, keyCode: code
+            )))
+        }
+    }
+
+    /// Ordinary macOS settings leave SwiftUI buttons out of the Tab order.
+    func testTabReachesEveryActionAfterScrollingTheNotes() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        for index in 10..<50 { try f.write("Roll \(index).md", "#travel and #travel/north") }
+        try f.write("Trips.md", "#trips")
+        let store = try await workspace(f, searches: [SavedSearch(name: "Local", query: "tag:travel", scope: .library(f.library.id))])
+        defer { store.shutdownMonitoring() }
+        let plan = try await store.previewTagRename(rename, in: f.library)
+        let window = keyWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan,
+                                              selected: plan.rows.first?.id), size: CGSize(width: 580, height: 560))
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(100))
+        func find<T: NSView>(_: T.Type, in view: NSView) -> [T] {
+            (view as? T).map { [$0] } ?? view.subviews.flatMap { find(T.self, in: $0) }
+        }
+        func titles() throws -> [String] { try find(KeyboardButton.self, in: XCTUnwrap(window.contentView)).map(\.title) }
+        func press(_ key: String, _ code: UInt16, modifiers: NSEvent.ModifierFlags = []) async throws {
+            try window.sendPaneKey(key, code, modifiers: modifiers)
+            try await Task.sleep(for: .milliseconds(30))
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        func focused() -> String? { (window.firstResponder as? KeyboardButton)?.title }
+
+        let list = try XCTUnwrap(find(NSTableView.self, in: XCTUnwrap(window.contentView)).first)
+        XCTAssertTrue(window.makeFirstResponder(list))
+        for _ in 0..<26 { try await press("\u{f701}", 125, modifiers: [.function, .numericPad]) }
+        XCTAssertEqual(list.selectedRow, 26)
+
+        // One lap: each action is a single stop, in reading order, then back to the list.
+        var lap = [String]()
+        for _ in 0..<12 {
+            try await press("\t", 48)
+            if window.firstResponder === list { break }
+            if let title = focused() { lap.append(title) }
+        }
+        XCTAssertEqual(lap, ["Compare Full Note", "Back", "Cancel", "Merge Tags"])
+        XCTAssertTrue(window.firstResponder === list)
+        for title in ["Merge Tags", "Cancel", "Back", "Compare Full Note"] {
+            try await press("\u{19}", 48, modifiers: .shift)
+            XCTAssertEqual(focused(), title)
+        }
+        for _ in 0..<3 { try await press("\t", 48) }
+        XCTAssertEqual(focused(), "Merge Tags")
+        XCTAssertEqual(list.selectedRow, 26, "Leaving the list keeps the selected note")
+
+        // Arrows no longer move the list. Return and held keys never start the merge.
+        try await press("\u{f701}", 125, modifiers: [.function, .numericPad])
+        XCTAssertEqual(list.selectedRow, 26)
+        try await press("\r", 36)
+        try hold("\r", 36, in: window)
+        try hold(" ", 49, in: window)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(try titles().contains("Merge Tags"))
+        XCTAssertFalse(store.organizingItem)
+        XCTAssertEqual(try f.read("Roll 10.md"), "#travel and #travel/north")
+
+        // Space does, once. Holding it can’t carry on into the results.
+        try window.sendPaneKey(" ", 49)
+        try hold(" ", 49, in: window)
+        for _ in 0..<500 where try !titles().contains("Done") { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(try titles(), ["Done"])
+        XCTAssertEqual(try f.read("Roll 49.md"), "#trips and #trips/north")
+        for _ in 0..<100 where focused() == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(focused(), "Done")
+        var closed = false
+        let done = try XCTUnwrap(window.firstResponder as? KeyboardButton)
+        done.onPress = { closed = true }
+        try hold(" ", 49, in: window)
+        XCTAssertFalse(closed)
+        try window.sendPaneKey(" ", 49)
+        XCTAssertTrue(closed)
+    }
+
+    func testTabReachesUpdateCollectionsWithoutANotesList() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("Roll 10.md", "No tags")
+        let store = try await workspace(f, searches: [SavedSearch(name: "Local", query: "tag:travel", scope: .library(f.library.id))])
+        defer { store.shutdownMonitoring() }
+        let plan = try await store.previewTagRename(rename, in: f.library)
+        XCTAssertTrue(plan.rows.isEmpty)
+        let window = keyWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan),
+                               size: CGSize(width: 580, height: 560))
+        defer { window.close() }
+        func focused() -> String? { (window.firstResponder as? KeyboardButton)?.title }
+        for _ in 0..<100 where focused() == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(focused(), "Back")
+        for title in ["Cancel", "Update Collections"] {
+            try window.sendPaneKey("\t", 48)
+            XCTAssertEqual(focused(), title)
+        }
+        try window.sendPaneKey(" ", 49)
+        for _ in 0..<500 where focused() != "Done" { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(focused(), "Done")
+        XCTAssertEqual(store.savedSearches.map(\.query), ["tag:trips"])
+    }
+
+    func testBackReturnsToTheTagName() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("Roll 10.md", "#travel")
+        let store = try await workspace(f, searches: [])
+        defer { store.shutdownMonitoring() }
+        let plan = try await store.previewTagRename(rename, in: f.library)
+        let window = keyWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan,
+                                              selected: plan.rows.first?.id), size: CGSize(width: 580, height: 560))
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<12 where (window.firstResponder as? KeyboardButton)?.title != "Back" {
+            window.selectNextKeyView(nil)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual((window.firstResponder as? KeyboardButton)?.title, "Back")
+        try window.sendPaneKey(" ", 49)
+        for _ in 0..<100 where !(window.firstResponder is NSTextView) { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual((window.firstResponder as? NSTextView)?.string, "trips")
+    }
+
+    func testReturnAndEscapeWorkFromAnywhereInTheSheet() async throws {
+        var pressed = [String]()
+        let window = keyWindow(VStack {
+            TextField("Name", text: .constant("trips"))
+            List(["A", "B"], id: \.self, selection: .constant("A")) { Text($0) }
+            KeyboardActionButton(title: "Cancel", key: .escape) { pressed.append("Cancel") }
+            KeyboardActionButton(title: "Preview Changes", key: .return) { pressed.append("Preview") }
+            KeyboardActionButton(title: "Merge Tags") { pressed.append("Merge") }
+        }, size: CGSize(width: 300, height: 300))
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(50))
+        func find<T: NSView>(_: T.Type, in view: NSView) -> [T] {
+            (view as? T).map { [$0] } ?? view.subviews.flatMap { find(T.self, in: $0) }
+        }
+        let content = try XCTUnwrap(window.contentView)
+        let buttons = find(KeyboardButton.self, in: content)
+        XCTAssertEqual(buttons.map(\.keyEquivalent), ["\u{1b}", "\r", ""])
+        let field = try XCTUnwrap(find(NSTextField.self, in: content).first(where: \.isEditable))
+        let list = try XCTUnwrap(find(NSTableView.self, in: content).first)
+        for place in [field, list, buttons[0], buttons[2]] as [NSView] {
+            // The sheet uses a SwiftUI default button beside its text field.
+            for (key, code, expected) in [("\r", UInt16(36), "Preview"), ("\u{1b}", UInt16(53), "Cancel")] where place !== field || expected == "Cancel" {
+                pressed = []
+                XCTAssertTrue(window.makeFirstResponder(place))
+                try window.sendPaneKey(key, code)
+                try await Task.sleep(for: .milliseconds(20))
+                XCTAssertEqual(pressed, [expected], "\(type(of: place)) \(expected)")
+            }
+        }
+    }
+
     func testFullNoteMatchesThePreviewedVersion() throws {
         let f = try Fixture()
         defer { f.cleanup() }
