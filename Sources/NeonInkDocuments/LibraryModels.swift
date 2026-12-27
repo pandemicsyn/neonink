@@ -112,6 +112,8 @@ public struct LibraryRecord: Codable, Identifiable, Equatable, Hashable, Sendabl
     public var exclusions: [String]
     public var lastDocumentPath: String?
     public var readingPositions: [String: ReadingAnchor]
+    // Optional for workspaces saved before folding.
+    public var documentFolds: DocumentFolds?
 
     public init(
         id: UUID = UUID(),

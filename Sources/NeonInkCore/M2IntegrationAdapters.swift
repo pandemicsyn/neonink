@@ -228,15 +228,18 @@ public enum ReviewInboxPresentationAdapter {
 public enum LibraryRenameAnchorCarryover {
     public struct LibraryCarryoverResult: Equatable, Sendable {
         public let readingPositions: [String: ReadingAnchor]
+        public let documentFolds: DocumentFolds?
         public let lastDocumentPath: String?
         public let changed: Bool
 
         public init(
             readingPositions: [String: ReadingAnchor],
+            documentFolds: DocumentFolds? = nil,
             lastDocumentPath: String?,
             changed: Bool
         ) {
             self.readingPositions = readingPositions
+            self.documentFolds = documentFolds
             self.lastDocumentPath = lastDocumentPath
             self.changed = changed
         }
@@ -244,6 +247,7 @@ public enum LibraryRenameAnchorCarryover {
 
     public static func carryOver(
         readingPositions: [String: ReadingAnchor],
+        documentFolds: DocumentFolds? = nil,
         lastDocumentPath: String?,
         renamed: [DocumentID: DocumentID],
         libraryID: UUID
@@ -254,6 +258,7 @@ public enum LibraryRenameAnchorCarryover {
         guard !libraryRenames.isEmpty else {
             return LibraryCarryoverResult(
                 readingPositions: readingPositions,
+                documentFolds: documentFolds,
                 lastDocumentPath: lastDocumentPath,
                 changed: false
             )
@@ -283,9 +288,12 @@ public enum LibraryRenameAnchorCarryover {
             nextLastDocumentPath = lastDocumentPath
         }
 
-        let changed = (nextPositions != readingPositions) || (nextLastDocumentPath != lastDocumentPath)
+        var nextFolds = documentFolds
+        nextFolds?.rename(Dictionary(uniqueKeysWithValues: libraryRenames.map { ($0.key.relativePath, $0.value.relativePath) }))
+        let changed = nextFolds != documentFolds || (nextPositions != readingPositions) || (nextLastDocumentPath != lastDocumentPath)
         return LibraryCarryoverResult(
             readingPositions: nextPositions,
+            documentFolds: nextFolds,
             lastDocumentPath: nextLastDocumentPath,
             changed: changed
         )

@@ -1139,12 +1139,14 @@ public final class AppStore {
         let libraryID = snapshot.libraryID
         let carryover = LibraryRenameAnchorCarryover.carryOver(
             readingPositions: libraries[libIndex].readingPositions,
+            documentFolds: libraries[libIndex].documentFolds,
             lastDocumentPath: libraries[libIndex].lastDocumentPath,
             renamed: renamed,
             libraryID: libraryID
         )
         if carryover.changed {
             libraries[libIndex].readingPositions = carryover.readingPositions
+            libraries[libIndex].documentFolds = carryover.documentFolds
             libraries[libIndex].lastDocumentPath = carryover.lastDocumentPath
         }
 
@@ -1682,6 +1684,7 @@ public final class AppStore {
         let previousRootIdentity = libraries[index].rootIdentity
         let previousLastDocumentPath = libraries[index].lastDocumentPath
         let previousReadingPositions = libraries[index].readingPositions
+        let previousDocumentFolds = libraries[index].documentFolds
         let previousBaseline = libraryBaselines[id]
         libraries[index].rootPath = canonical.path
         libraries[index].bookmarkData = bookmark
@@ -1690,6 +1693,7 @@ public final class AppStore {
             libraries[index].pendingReviewReset = .queueAndInbox
             libraries[index].lastDocumentPath = nil
             libraries[index].readingPositions = [:]
+            libraries[index].documentFolds = nil
             libraryBaselines[id] = nil
         }
         do {
@@ -1701,6 +1705,7 @@ public final class AppStore {
             libraries[index].rootIdentity = previousRootIdentity
             libraries[index].lastDocumentPath = previousLastDocumentPath
             libraries[index].readingPositions = previousReadingPositions
+            libraries[index].documentFolds = previousDocumentFolds
             libraryBaselines[id] = previousBaseline
             refreshMCPAccessState()
             let suffix: String
@@ -2831,6 +2836,19 @@ public final class AppStore {
             currentLiveAnchor = ReadingAnchor(characterOffset: characterOffset, scrollFraction: scrollFraction)
             persistCurrentAnchor(for: docID)
         }
+    }
+
+    func closedFolds(for document: DocumentID) -> Set<MarkdownFoldID> {
+        library(for: document.libraryID)?.documentFolds?[document.relativePath] ?? []
+    }
+
+    func saveClosedFolds(_ ids: Set<MarkdownFoldID>, for document: DocumentID) {
+        guard let index = libraries.firstIndex(where: { $0.id == document.libraryID }),
+              closedFolds(for: document) != ids else { return }
+        var folds = libraries[index].documentFolds ?? DocumentFolds()
+        folds[document.relativePath] = ids
+        libraries[index].documentFolds = folds
+        scheduleSave()
     }
 
     private func persistCurrentAnchor(for docID: DocumentID) {

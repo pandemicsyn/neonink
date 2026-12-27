@@ -462,6 +462,7 @@ extension AppStore {
         }
         libraries[index].lastDocumentPath = nil
         libraries[index].readingPositions = [:]
+        libraries[index].documentFolds = nil
         documentsByLibrary[libraryID] = nil
         folderTreesByLibrary[libraryID] = nil
         latestSnapshotsByLibrary[libraryID] = nil

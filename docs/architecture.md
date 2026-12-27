@@ -62,6 +62,12 @@ The standalone NeonInkDocuments library uses Foundation and CryptoKit. Call `Doc
 
 NeonInkKit, NeonInkCore and NeonInkDocuments compiled for iOS devices and simulators in a one-time check with a minimum deployment target of iOS 18.4. The check did not build an iOS app or test runtime behavior.
 
+## Fold model
+
+`MarkdownFolds.parse` walks cmark blocks off the main actor, with a separate heading stack per container. Pass the visible Markdown and both offset maps directly. The returned label and body spans are half-open original UTF-8 and UTF-16 ranges. Read still needs to translate them into rendered coordinates. A list item with a nested list keeps its first block visible. The remaining paragraphs, lists and code form one body so closing the item keeps its supporting material together.
+
+The closed set is independent of the merged hidden spans. Intersect saved IDs with the new regions after parsing. Each ID fingerprints the ancestor labels, label, kind and body. Indistinguishable copies also require the same visible revision and position. Library records hold up to 256 IDs per note for the 128 most recently updated notes. Standalone Finder windows have no saved reading position and should keep this set in memory. The model has no view integration yet.
+
 ## Find in the Markdown reader
 
 Find searches the visible source or the current formatted text using nonoverlapping UTF-16 ranges. At 64 KiB of UTF-8 text, the scan moves off the main actor. Cancellation takes effect between Foundation searches and again before publishing results. Navigation commands received during the scan wrap against the final count. A newer scroll request takes precedence over the automatic jump.

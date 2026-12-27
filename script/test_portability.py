@@ -20,6 +20,8 @@ DEPENDENCIES = {
         ("NeonInkDocuments", None),
         ("MarkdownKit", "MarkdownKit"),
         ("Markdown", "swift-markdown"),
+        ("cmark-gfm", "swift-cmark"),
+        ("cmark-gfm-extensions", "swift-cmark"),
         ("Yams", "Yams"),
     },
     "NeonInkKit": {("NeonInkCore", None)},
@@ -78,6 +80,8 @@ class PortabilityTests(unittest.TestCase):
                 # Apple ships zlib in both SDKs. Only Core reads Bear ZIP archives.
                 if name == "NeonInkCore":
                     allowed.add("zlib")
+                    # cmark's Clang module names differ from the SwiftPM products.
+                    allowed.update({"cmark_gfm", "cmark_gfm_extensions"})
                 # Collect uses the HTML parser and IP address types in both Apple SDKs.
                 if name == "NeonInkKit":
                     allowed.update({"libxml2", "Network"})

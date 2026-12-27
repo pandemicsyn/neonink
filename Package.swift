@@ -23,6 +23,7 @@ let package = Package(
             url: "https://github.com/AnYuan/MarkdownKit",
             revision: "8f6d49f961d748b714085ccf014ef7955f88d040"
         ),
+        .package(url: "https://github.com/swiftlang/swift-cmark.git", exact: "0.9.0"),
         .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.8.0")
     ],
     targets: [
@@ -33,6 +34,8 @@ let package = Package(
             name: "NeonInkCore",
             dependencies: [
                 "NeonInkDocuments",
+                .product(name: "cmark-gfm", package: "swift-cmark"),
+                .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
                 .product(name: "Yams", package: "Yams"),
                 .product(name: "MarkdownKit", package: "MarkdownKit"),
                 .product(name: "Markdown", package: "swift-markdown")
