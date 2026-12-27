@@ -21,8 +21,11 @@ final class EditorCompletionController: NSObject {
     private let visibleFrame: (NSScreen) -> NSRect
     private var allMatches: [CompletionRow] = []
     private var rows: [CompletionRow] = []
+    private var shown: [CompletionRowButton.Content] = []
     private var selected = 0
     private(set) var panel: NSPanel?
+    private var explainedKeys = false
+    static let keyHelp = "Use the arrow keys to choose. Press Return or Tab to insert, or Escape to dismiss."
 
     init(view: MarkdownSourceTextView, source: EditorCompletionSource, document: String, theme: ResolvedThemeSnapshot,
          visibleFrame: @escaping (NSScreen) -> NSRect = { $0.visibleFrame }) {
@@ -96,7 +99,9 @@ final class EditorCompletionController: NSObject {
             }
             let choice = pendingChoice
             pendingChoice = nil
-            if allMatches != matches {
+            // A new library name or another file with the same name can change
+            // a row's location even when the suggestions stay the same.
+            if allMatches != matches || rows.map(presentation(of:)) != shown {
                 let label = rows.indices.contains(selected) ? rows[selected].label : nil
                 allMatches = matches
                 selected = matches.firstIndex { $0.label == label } ?? 0
@@ -131,6 +136,7 @@ final class EditorCompletionController: NSObject {
         token = nil
         allMatches = []
         rows = []
+        shown = []
         refreshing = false
         pendingChoice = nil
         snapshot = nil
@@ -195,40 +201,56 @@ final class EditorCompletionController: NSObject {
         let visible = window.convertToScreen(view.convert(view.visibleRect, to: nil))
         guard visible.intersects(anchor.insetBy(dx: -1, dy: 0)) else { close(); return }
         let frame = visibleFrame(screen).insetBy(dx: 4, dy: 4)
-        let column = frame.intersection(visible).insetBy(dx: 4, dy: 0)
+        let column = frame.intersection(visible).insetBy(dx: 12, dy: 0)
         let width = min(360, floor(column.width))
+        guard width >= 80 else { close(); return }
         let below = anchor.minY - frame.minY
         let above = frame.maxY - anchor.maxY
-        let count = min(allMatches.count, Int((max(above, below) - 10) / 26))
-        guard count > 0, width > 40 else { close(); return }
+        let rowHeight = CompletionRowButton.height(twoLines: token?.kind == .note)
+        let room = max(above, below) - 10
+        // A very short space goes to the suggestions first.
+        let hint = room >= rowHeight + Self.hintHeight ? keyHint(width: width - 28) : nil
+        let footer = hint == nil ? 0 : Self.hintHeight
+        let count = min(allMatches.count, Int((room - footer) / rowHeight))
+        guard count > 0 else { close(); return }
         rows = Array(allMatches.prefix(count))
+        shown = rows.map(presentation(of:))
         selected = min(count - 1, selected)
-        let height = CGFloat(count * 26 + 8)
+        let height = CGFloat(count) * rowHeight + 8 + footer
         let x = floor(min(max(anchor.minX, column.minX), column.maxX - width))
         let y = below >= height + 2 ? anchor.minY - height - 2 : anchor.maxY + 2
         let popup = NSPanel(contentRect: NSRect(x: x, y: y, width: width, height: height),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        popup.backgroundColor = theme.colors.readerBackground.nsColor
+        popup.isOpaque = false
+        popup.backgroundColor = .clear
         popup.hasShadow = true
         popup.becomesKeyOnlyIfNeeded = true
         popup.appearance = view.appearance
         guard let list = popup.contentView else { close(); return }
+        list.wantsLayer = true
+        list.layer?.backgroundColor = theme.colors.readerBackground.nsColor.cgColor
+        list.layer?.borderColor = theme.colors.border.nsColor.cgColor
+        list.layer?.borderWidth = 1
+        list.layer?.cornerRadius = 10
         list.setAccessibilityElement(true)
         list.setAccessibilityRole(.list)
         list.setAccessibilityLabel("Markdown suggestions")
-        for (i, row) in rows.enumerated() {
-            let button = NSButton(title: row.label, target: self, action: #selector(choose))
+        list.setAccessibilityHelp(Self.keyHelp)
+        for (i, content) in shown.enumerated() {
+            let frame = NSRect(x: 5, y: height - CGFloat(i + 1) * rowHeight - 4, width: width - 10, height: rowHeight)
+            let button = CompletionRowButton(content, frame: frame)
+            button.target = self
+            button.action = #selector(choose)
             button.tag = i
-            button.isBordered = false
-            button.refusesFirstResponder = true
-            button.alignment = .left
-            button.lineBreakMode = .byTruncatingMiddle
-            button.contentTintColor = theme.colors.text.nsColor
-            button.frame = NSRect(x: 6, y: height - CGFloat((i + 1) * 26) - 4, width: width - 12, height: 26)
-            button.wantsLayer = true
-            button.layer?.cornerRadius = 4
-            button.setAccessibilityLabel(row.label)
             list.addSubview(button)
+        }
+        if let hint {
+            let line = NSView(frame: NSRect(x: 1, y: footer, width: width - 2, height: 1))
+            line.wantsLayer = true
+            line.layer?.backgroundColor = theme.colors.border.nsColor.cgColor
+            list.addSubview(line)
+            hint.setFrameOrigin(NSPoint(x: 14, y: floor((footer - hint.frame.height) / 2)))
+            list.addSubview(hint)
         }
         panel = popup
         if window.isVisible { window.addChildWindow(popup, ordered: .above) }
@@ -240,15 +262,142 @@ final class EditorCompletionController: NSObject {
         highlight()
     }
 
-    private func highlight() {
-        for button in panel?.contentView?.subviews.compactMap({ $0 as? NSButton }) ?? [] {
-            let current = button.tag == selected
-            button.layer?.backgroundColor = current ? theme.colors.selection.nsColor.cgColor : nil
-            button.setAccessibilitySelected(current)
+    private static let hintHeight: CGFloat = 28
+
+    /// VoiceOver gets the full instructions from the list and the first announcement.
+    private func keyHint(width: CGFloat) -> NSTextField? {
+        for keys in ["↑↓ Choose     ↩ or ⇥ Insert     esc Dismiss", "↩ or ⇥ Insert     esc Dismiss"] {
+            let label = NSTextField(labelWithString: keys)
+            label.font = .preferredFont(forTextStyle: .subheadline)
+            label.textColor = theme.colors.mutedText.nsColor
+            label.setAccessibilityElement(false)
+            label.sizeToFit()
+            if label.frame.width <= width { return label }
         }
+        return nil
+    }
+
+    private func presentation(of row: CompletionRow) -> CompletionRowButton.Content {
+        switch token?.kind {
+        case .note:
+            guard let library = source.library else { break }
+            let id = DocumentID(libraryID: library.id, relativePath: row.label)
+            let paths = source.locations.breadcrumbs(id, library: source.libraryLabel.isEmpty ? library.displayName : source.libraryLabel)
+            return .init(title: id.fileName, symbol: "doc.text", detail: .below(paths))
+        case .tag:
+            // Keep the spelling intact and explain only what the slash means.
+            let parent = row.target.lastIndex(of: "/").map { row.target[..<$0] }
+            return .init(title: row.label, symbol: "tag", detail: parent.map { .beside("Nested in #\($0)") })
+        default: break
+        }
+        return .init(title: row.label, symbol: "text.alignleft", detail: nil)
+    }
+
+    private func highlight() {
+        var name = ""
+        for button in panel?.contentView?.subviews.compactMap({ $0 as? CompletionRowButton }) ?? [] {
+            button.setSelected(button.tag == selected, colors: theme.colors)
+            if button.tag == selected { name = button.accessibilityLabel() ?? "" }
+        }
+        let help = explainedKeys ? "" : ". " + Self.keyHelp
+        explainedKeys = true
         NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested, userInfo: [
-            .announcement: "\(rows[selected].label), \(selected + 1) of \(rows.count)",
+            .announcement: "\(name), \(selected + 1) of \(rows.count)\(help)",
             .priority: NSAccessibilityPriorityLevel.medium.rawValue
         ])
+    }
+}
+
+/// One suggestion. Its labels are decorative so the button handles every click.
+final class CompletionRowButton: NSButton {
+    struct Content: Equatable {
+        enum Detail: Equatable {
+            /// The first path that fits, longest first.
+            case below([String])
+            /// A short note that gives way to the title.
+            case beside(String)
+        }
+
+        let title: String
+        let symbol: String
+        let detail: Detail?
+    }
+
+    private static let titleFont = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .body).pointSize, weight: .medium)
+    private static let detailFont = NSFont.preferredFont(forTextStyle: .callout)
+    private static let textInset: CGFloat = 32
+
+    private let titleLabel: NSTextField
+    private var detailLabel: NSTextField?
+    private let icon = NSImageView()
+
+    static func height(twoLines: Bool) -> CGFloat {
+        func line(_ font: NSFont) -> CGFloat { ceil(font.ascender - font.descender + font.leading) }
+        return twoLines ? line(titleFont) + line(detailFont) + 11 : line(titleFont) + 11
+    }
+
+    /// The text as it appears, for checking what a narrow popup keeps.
+    var visibleDetail: String? { detailLabel?.stringValue }
+
+    init(_ content: Content, frame: NSRect) {
+        titleLabel = Self.label(content.title, Self.titleFont)
+        super.init(frame: frame)
+        title = ""
+        isBordered = false
+        refusesFirstResponder = true
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        let width = frame.width - Self.textInset - 8
+        let titleSize = titleLabel.frame.size
+        titleLabel.frame = NSRect(x: Self.textInset, y: floor((frame.height - titleSize.height) / 2),
+                                  width: min(width, titleSize.width), height: titleSize.height)
+        switch content.detail {
+        case .below(let paths):
+            guard let full = paths.first else { break }
+            let labels = paths.map { Self.label($0, Self.detailFont) }
+            guard let label = labels.first(where: { $0.frame.width <= width }) ?? labels.last else { break }
+            let gap = floor((frame.height - titleSize.height - label.frame.height) / 2)
+            titleLabel.setFrameOrigin(NSPoint(x: Self.textInset, y: gap + label.frame.height))
+            label.frame = NSRect(x: Self.textInset, y: gap, width: min(width, label.frame.width), height: label.frame.height)
+            detailLabel = label
+            toolTip = "\(full) › \(content.title)"
+            setAccessibilityLabel("\(content.title), \(full)")
+        case .beside(let note):
+            let label = Self.label(note, Self.detailFont)
+            if titleSize.width + 12 + label.frame.width <= width {
+                label.setFrameOrigin(NSPoint(x: frame.width - 8 - label.frame.width, y: floor((frame.height - label.frame.height) / 2)))
+                detailLabel = label
+            }
+            toolTip = content.title
+            setAccessibilityLabel("\(content.title), \(note)")
+        case nil:
+            toolTip = content.title
+            setAccessibilityLabel(content.title)
+        }
+        icon.image = NSImage(systemSymbolName: content.symbol, accessibilityDescription: nil)
+        icon.frame = NSRect(x: 8, y: floor((frame.height - 16) / 2), width: 16, height: 16)
+        icon.setAccessibilityElement(false)
+        for view in [icon, titleLabel, detailLabel].compactMap(\.self) { addSubview(view) }
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private static func label(_ text: String, _ font: NSFont) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = font
+        label.lineBreakMode = .byTruncatingMiddle
+        label.setAccessibilityElement(false)
+        label.sizeToFit()
+        return label
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+
+    func setSelected(_ selected: Bool, colors: ThemePaletteColors) {
+        layer?.backgroundColor = selected ? colors.selection.nsColor.cgColor : nil
+        titleLabel.textColor = colors.text.nsColor
+        detailLabel?.textColor = selected ? colors.text.nsColor : colors.mutedText.nsColor
+        icon.contentTintColor = selected ? colors.accent.nsColor : colors.mutedText.nsColor
+        setAccessibilitySelected(selected)
     }
 }

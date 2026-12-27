@@ -604,7 +604,7 @@ private struct RecentlyChangedRow: View {
                         Text(status).font(.callout)
                             .foregroundStyle(item.superseded ? colors.accent.swiftUIColor : colors.text.swiftUIColor)
                     }
-                    Text(location).font(.callout).lineLimit(1)
+                    Text(location).font(.callout).lineLimit(1).truncationMode(.middle)
                         .foregroundStyle(isOpenInReader ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
                 }
                 Spacer(minLength: 0)

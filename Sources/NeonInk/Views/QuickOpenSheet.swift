@@ -166,7 +166,7 @@ struct QuickOpenSheet: View {
                         Text(path).font(.callout).lineLimit(3).multilineTextAlignment(.leading)
                     } else if !location.isEmpty {
                         MatchedName(name: location, query: search.query)
-                            .font(.callout).lineLimit(1)
+                            .font(.callout).lineLimit(1).truncationMode(.middle)
                             .foregroundStyle(selected ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
                     }
                 }

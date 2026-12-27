@@ -251,7 +251,7 @@ final class EditorAttachmentTests: XCTestCase {
 }
 
 @MainActor
-private final class AttachmentDrag: NSObject, NSDraggingInfo {
+final class AttachmentDrag: NSObject, NSDraggingInfo {
     let draggingPasteboard: NSPasteboard
     init(_ board: NSPasteboard) { draggingPasteboard = board }
     weak var draggingDestinationWindow: NSWindow?

@@ -35,7 +35,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         media = LivePreviewMedia(document: document.fileURL, libraryRoot: document.libraryRoot,
                                  theme: MermaidThemeStyle(snapshot: theme))
         media.wikiImages = document.wiki.map { WikiImages($0) }
-        markup = LivePreviewMarkup(theme: theme)
+        markup = LivePreviewMarkup(theme: theme, document: document.wiki?.source.relativePath)
         tables = LivePreviewTables(theme: theme)
         super.init()
         media.onReady = { [weak self] range in self?.refreshMedia(range) }
@@ -263,6 +263,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         if let content = view.textContentStorage, let fragment = view.textLayoutManager?.textLayoutFragment(for: position),
            let paragraph = fragment.textElement as? NSTextParagraph, paragraph.attributedString.length > 0,
            let attachment = paragraph.attributedString.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment,
+           !(attachment is ModelLinkIcon),
            attachment is LivePreviewTableSection || openLink != nil || isDownload(attachment) {
             let start = fragment.rangeInElement.location
             let rect = fragment.frameForTextAttachment(at: start).offsetBy(dx: fragment.layoutFragmentFrame.minX, dy: fragment.layoutFragmentFrame.minY)
@@ -295,7 +296,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         let diagram = media.block(at: range.location)
         if let openLink {
             guard diagram == nil,
-                  let href = markup.link(in: line, at: offset - range.location) else { return false }
+                  let href = markup.link(in: line, at: offset - range.location) ?? modelLink(at: point)?.href else { return false }
             openLink(href)
             return true
         }
@@ -345,6 +346,51 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         if let link = WikiLink.decode(href) { return (link.href, link.imageDescription) }
         guard let source = media.wikiImages?.context.source, let path = MarkdownAttachment.path(href, from: source.relativePath, image: true) else { return nil }
         return (MarkdownAttachment.href(for: path), (path as NSString).lastPathComponent)
+    }
+
+    private func modelLinks(near offset: Int) -> [LivePreviewModelLink] {
+        guard let view, view.isEditable, !view.hasMarkedText(), let text = view.textStorage?.mutableString, offset <= text.length else { return [] }
+        let range = text.paragraphRange(for: NSRange(location: offset, length: 0))
+        guard range.length > 0, range.length <= LivePreviewMarkup.maxLength,
+              media.block(at: range.location) == nil, !media.isCode(at: range.location) else { return [] }
+        let line = text.substring(with: range)
+        guard !LivePreviewMarkup.isIndentedCode(line) else { return [] }
+        return markup.modelLinks(in: line, at: offset - range.location).map { link in
+            LivePreviewModelLink(href: link.href, name: link.name,
+                                 range: NSRange(location: range.location + link.range.location, length: link.range.length))
+        }
+    }
+
+    /// The model link holding the insertion point.
+    package var selectedModel: LivePreviewModelLink? {
+        guard let selection = view?.selectedRange(), selection.length == 0 else { return nil }
+        return modelLinks(near: selection.location).first
+    }
+
+    /// The model link drawn under a point, including its cube.
+    package func modelLink(at point: NSPoint) -> LivePreviewModelLink? {
+        guard let view, let content = view.textContentStorage else { return nil }
+        let links = modelLinks(near: view.characterIndexForInsertion(at: point))
+        guard !links.isEmpty else { return nil }
+        let position = NSPoint(x: point.x - view.textContainerOrigin.x, y: point.y - view.textContainerOrigin.y)
+        // A rendered table is one picture. Its rows don't draw their own links.
+        if let paragraph = view.textLayoutManager?.textLayoutFragment(for: position)?.textElement as? NSTextParagraph,
+           paragraph.attributedString.length > 0,
+           paragraph.attributedString.attribute(.attachment, at: 0, effectiveRange: nil) is LivePreviewTableSection { return nil }
+        return links.first { link in
+            // A text segment can leave out a cube at the start of its line.
+            if glyphRect(at: link.range.location)?.contains(point) == true { return true }
+            guard let start = content.location(content.documentRange.location, offsetBy: link.range.location),
+                  let end = content.location(start, offsetBy: link.range.length),
+                  let range = NSTextRange(location: start, end: end) else { return false }
+            // The nearest character can belong to a link in a neighboring margin or line.
+            var hit = false
+            view.textLayoutManager?.enumerateTextSegments(in: range, type: .standard) { _, rect, _, _ in
+                hit = rect.contains(position)
+                return !hit
+            }
+            return hit
+        }
     }
 
     public var canToggleTaskAtSelection: Bool { selectedTask() != nil }

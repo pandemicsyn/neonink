@@ -1666,6 +1666,8 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         XCTAssertTrue(known(.library(library), libraries: [online, offline]))
         XCTAssertFalse(known(.allLibraries, libraries: [online, offline]))
         XCTAssertFalse(known(.library(other), libraries: [online, offline]))
+        XCTAssertFalse(known(.library(UUID()), libraries: [online, offline]))
+        XCTAssertFalse(known(.allLibraries, libraries: [offline]))
         XCTAssertFalse(known(.allLibraries, libraries: [online], baseline: false))
         XCTAssertFalse(known(.allLibraries, libraries: [online], error: "Can’t read Inbox"))
     }
@@ -1679,51 +1681,35 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         XCTAssertEqual(ReviewInboxView.scopeOptionLabel(for: onlineLib), "Notes")
         XCTAssertEqual(ReviewInboxView.scopeOptionLabel(for: offlineLib), "Archive (Offline)")
 
-        // Normal online availability produces no offline state or notice.
+        // Normal online availability produces no offline state.
         XCTAssertNil(ReviewInboxView.offlineState(libraries: [onlineLib], scope: .allLibraries))
-        XCTAssertNil(ReviewInboxView.offlineNoticeMessage(libraries: [onlineLib], scope: .allLibraries))
 
-        // Scoped to an offline library shows scoped offline state (not "Inbox is clear") and no duplicate banner.
+        // Scoped to an offline library shows scoped offline state (not "Inbox is clear").
         XCTAssertEqual(
             ReviewInboxView.offlineState(libraries: [onlineLib, offlineLib], scope: .library(offlineID)),
             .scopedLibraryOffline(libraryID: offlineID, libraryName: "Archive", hasOtherConnectedLibraries: true)
         )
-        XCTAssertNil(
-            ReviewInboxView.offlineNoticeMessage(libraries: [onlineLib, offlineLib], scope: .library(offlineID))
-        )
 
-        // Scoped to the online library stays normal with no offline banner.
+        // Scoped to the online library stays normal.
         XCTAssertNil(
             ReviewInboxView.offlineState(libraries: [onlineLib, offlineLib], scope: .library(onlineID))
         )
-        XCTAssertNil(
-            ReviewInboxView.offlineNoticeMessage(libraries: [onlineLib, offlineLib], scope: .library(onlineID))
-        )
 
-        // All Libraries with mixed online + offline surfaces an offline notice banner instead of claiming everything is clear.
+        // All Libraries with mixed online + offline keeps the list. OfflineRecoveryTests covers its notice.
         XCTAssertNil(
             ReviewInboxView.offlineState(libraries: [onlineLib, offlineLib], scope: .allLibraries)
         )
-        XCTAssertEqual(
-            ReviewInboxView.offlineNoticeMessage(libraries: [onlineLib, offlineLib], scope: .allLibraries),
-            "“Archive” is offline. Its submissions are hidden until it is reconnected."
-        )
 
-        // Single offline library or all libraries offline produces allLibrariesOffline state without duplicate banner.
+        // Single offline library or all libraries offline produces allLibrariesOffline state.
         XCTAssertEqual(
             ReviewInboxView.offlineState(libraries: [offlineLib], scope: .allLibraries),
             .allLibrariesOffline(singleLibraryID: offlineID, singleLibraryName: "Archive")
         )
-        XCTAssertNil(ReviewInboxView.offlineNoticeMessage(libraries: [offlineLib], scope: .allLibraries))
 
         let secondOffline = SearchLibraryOption(id: UUID(), displayName: "Specs", isOffline: true)
         XCTAssertEqual(
             ReviewInboxView.offlineState(libraries: [offlineLib, secondOffline], scope: .allLibraries),
             .allLibrariesOffline(singleLibraryID: nil, singleLibraryName: nil)
-        )
-        XCTAssertEqual(
-            ReviewInboxView.offlineNoticeMessage(libraries: [onlineLib, offlineLib, secondOffline], scope: .allLibraries),
-            "2 libraries are offline. Their submissions are hidden until they are reconnected."
         )
     }
 }

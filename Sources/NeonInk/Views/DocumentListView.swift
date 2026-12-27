@@ -84,7 +84,7 @@ struct DocumentListView: View {
                     Spacer()
                 case .unsaved:
                     if let library = selectedOfflineLibrary {
-                        offlineLibraryEmptyState(library: library, colors: colors)
+                        offlineLibraryEmptyState(library: library)
                     } else {
                         noDocumentsEmptyState(colors: colors)
                     }
@@ -96,7 +96,7 @@ struct DocumentListView: View {
                         .padding(12)
                 }
             } else if let offlineLib = selectedOfflineLibrary {
-                offlineLibraryEmptyState(library: offlineLib, colors: colors)
+                offlineLibraryEmptyState(library: offlineLib)
             } else if documents.isEmpty {
                 noDocumentsEmptyState(colors: colors)
             } else {
@@ -419,50 +419,11 @@ struct DocumentListView: View {
         .padding(20)
     }
 
-    private func offlineLibraryEmptyState(library: LibraryRecord, colors: ThemePaletteColors) -> some View {
-        VStack(spacing: 12) {
-            Spacer()
-
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 28, weight: .medium))
-                .foregroundStyle(.orange)
-                .accessibilityHidden(true)
-
-            Text("“\(store.libraryLabel(for: library.id))” is offline")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(colors.text.swiftUIColor)
-                .multilineTextAlignment(.center)
-
-            Text("Neon Ink can’t reach \(library.rootPath). Connect the drive or choose the folder again.")
-                .font(.system(size: 12))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 230)
-
-            Button {
-                store.presentReconnectPanel(for: library.id)
-            } label: {
-                Label("Reconnect Folder…", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color.orange.opacity(0.14))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(Color.orange.opacity(0.45), lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Reconnect \(store.libraryLabel(for: library.id))")
-
-            Spacer()
+    @ViewBuilder
+    private func offlineLibraryEmptyState(library: LibraryRecord) -> some View {
+        if let offline = store.offlineLibraries(in: library.id) {
+            OfflineLibraryEmptyState(store: store, libraries: offline, message: "Neon Ink can’t reach its folder.")
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(20)
     }
 
     private func noDocumentsEmptyState(colors: ThemePaletteColors) -> some View {
@@ -546,7 +507,7 @@ private struct DocumentRowView: View {
                         .font(.callout)
                         .foregroundStyle(selected ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
                         .lineLimit(1)
-                        .truncationMode(.tail)
+                        .truncationMode(.middle)
                 }
             }
             .foregroundStyle(colors.text.swiftUIColor)

@@ -98,7 +98,10 @@ package struct AttachmentWriter: Sendable {
             }
             try check()
             complete = true
-            return AttachmentResult(markdown: references.joined(separator: "\n"), copies: created.map { folder + "/" + $0.0 })
+            return AttachmentResult(markdown: references.joined(separator: "\n"), copies: created.map {
+                let path = folder + "/" + $0.0
+                return context.canonicalPath(path) ?? path
+            })
         }
     }
 

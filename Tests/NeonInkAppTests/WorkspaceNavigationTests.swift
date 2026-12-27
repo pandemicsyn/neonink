@@ -189,7 +189,10 @@ final class WorkspaceNavigationTests: XCTestCase {
         store.documentsByLibrary[field.id]?.append(files[3])
         for (trip, item) in zip(trips, files) {
             XCTAssertEqual(store.documentLocations.location(item.id), trip)
-            XCTAssertEqual(store.displayLocation(item.id), "\(trip) · Field Notes")
+            XCTAssertEqual(store.displayLocation(item.id), "Field Notes › \(trip)")
+            XCTAssertEqual(store.documentLocations.breadcrumbs(item.id, library: "Field Notes"), [
+                "Field Notes › Expeditions › 2027 › \(trip) › Internal › Field team › Photography", "Field Notes › \(trip)", trip
+            ])
         }
         store.listFilterQuery = "Northern"
         XCTAssertEqual(store.visibleDocuments.map(\.id), [files[0].id])
@@ -200,6 +203,8 @@ final class WorkspaceNavigationTests: XCTestCase {
         store.documentsByLibrary[field.id] = [html, markdown]
         XCTAssertNotEqual(store.documentLocations.title(html.id), store.documentLocations.title(markdown.id))
         XCTAssertEqual(store.documentLocations.subtitle(html.id), "Library root · HTML")
+        XCTAssertEqual(store.displayLocation(markdown.id), "Field Notes")
+        XCTAssertEqual(store.documentLocations.breadcrumbs(markdown.id, library: "Field Notes"), ["Field Notes"])
         store.documentsByLibrary[field.id] = [html]
         XCTAssertEqual(store.documentLocations.subtitle(html.id), "HTML")
         let nested = file("Iceland/Map.htm")

@@ -30,7 +30,7 @@ final class InboxWarningLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
             try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: storage.path)
             try? FileManager.default.removeItem(at: base)
         }
-        let roots = ["Northlight", "Field Notes"].map { base.appendingPathComponent($0) }
+        let roots = ["Northlight", "Field Notes From the Long Winter Crossing of Vatnajökull"].map { base.appendingPathComponent($0) }
         for root in roots {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             try "# Plan\n".write(to: root.appendingPathComponent("Plan.md"), atomically: true, encoding: .utf8)
@@ -62,6 +62,8 @@ final class InboxWarningLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         for size in sizes { try await expected.append(columns(in: window, at: size)) }
         XCTAssertTrue(expected.allSatisfy { $0.count == 3 })
 
+        // The longest notice also explains what reconnecting does to agent access.
+        XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: store.libraries[1].id))
         if storageFails {
             try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: storage.path)
         }
@@ -71,7 +73,9 @@ final class InboxWarningLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
             store.offlineLibraryIDs.count == 1 && store.scanningLibraryIDs.isEmpty && (!storageFails || store.reviewStoreErrorMessage != nil)
         }
         guard warned else { return XCTFail("Inbox did not report the offline library and expected warnings") }
-        XCTAssertNotNil(ReviewInboxView.offlineNoticeMessage(libraries: store.searchLibraryOptions, scope: .allLibraries))
+        let offline = try XCTUnwrap(store.offlineLibraries()?.single)
+        XCTAssertTrue(offline.agentAccess)
+        XCTAssertTrue(store.listOffersRecovery(for: offline.id))
         // The storage error also shows a workspace notice. Check Inbox alone.
         store.banners.dismissBanner()
 

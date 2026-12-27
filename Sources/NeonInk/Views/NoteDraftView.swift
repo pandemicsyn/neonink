@@ -66,6 +66,12 @@ struct NoteDraftView: View {
             .onAppear { undo.textView?.attachments = .draft(draft, store: store) }
             .onDisappear { undo.textView?.attachments = nil }
             Divider()
+            if let receipt = draft.attachmentReceipts.latest, draft.attachmentReceipts.isExpanded {
+                AttachmentReceiptCard(receipt: receipt, receipts: draft.attachmentReceipts, colors: colors) {
+                    Task { await store.showInFinder(receipt) }
+                }
+                Divider()
+            }
             if let error = store.noteDrafts.recoveryError {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle")
@@ -113,6 +119,12 @@ struct NoteDraftView: View {
                         .foregroundStyle(colors.mutedText.swiftUIColor)
                 }
                 Spacer(minLength: 0)
+                if let receipt = draft.attachmentReceipts.latest {
+                    ViewThatFits(in: .horizontal) {
+                        AttachmentReceiptButton(receipt: receipt, receipts: draft.attachmentReceipts, colors: colors)
+                        AttachmentReceiptButton(receipt: receipt, receipts: draft.attachmentReceipts, colors: colors, showsTitle: false)
+                    }
+                }
                 Text("Live").foregroundStyle(colors.mutedText.swiftUIColor)
                 Button("Discard Note", systemImage: "trash") { discard = true }
                     .labelStyle(.iconOnly).buttonStyle(.borderless).help("Discard Note…").disabled(draft.saving)

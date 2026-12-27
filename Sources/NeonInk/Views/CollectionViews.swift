@@ -232,18 +232,8 @@ struct CollectionEmptyState: View {
             if let id = search.scope.libraryID, store.library(for: id) == nil {
                 Text("Library removed").font(.headline)
                 Text("Edit this collection to choose another library.")
-            } else if connected.isEmpty {
-                Text(search.scope.libraryID == nil ? "Libraries offline" : "Library offline").font(.headline)
-                if let id = search.scope.libraryID {
-                    Button("Reconnect Folder…") { store.presentReconnectPanel(for: id) }
-                        .accessibilityLabel("Reconnect \(store.libraryLabel(for: id))")
-                } else {
-                    Menu("Reconnect Folder…") {
-                        ForEach(store.searchLibraryOptions) { library in
-                            Button(library.displayName) { store.presentReconnectPanel(for: library.id) }
-                        }
-                    }.fixedSize()
-                }
+            } else if connected.isEmpty, let offline = store.offlineLibraries(in: search.scope.libraryID) {
+                OfflineLibraryEmptyState(store: store, libraries: offline, message: "This collection updates when you reconnect.")
             } else if search.reading.status != .any && store.reviewInboxStore == nil {
                 Text("Reading history is unavailable").font(.headline)
                 Text("Reopen Neon Ink or change the reading filter to Any.")
@@ -263,7 +253,13 @@ struct CollectionEmptyState: View {
                 Text("No notes match yet").font(.headline)
                 Text("New matches appear here automatically.")
             }
-            Button("Edit Collection…") { editing = true }
+            if !connected.isEmpty, let offline = store.offlineLibraries(in: search.scope.libraryID) {
+                Text(offline.exclusion(of: "notes"))
+            }
+            // Editing a search can’t bring a folder back. The sidebar and Library menu keep it available.
+            if !connected.isEmpty || search.scope.libraryID.map({ store.library(for: $0) == nil }) == true {
+                Button("Edit Collection…") { editing = true }
+            }
         }
         .foregroundStyle(store.activeColors.text.swiftUIColor)
         .multilineTextAlignment(.center)

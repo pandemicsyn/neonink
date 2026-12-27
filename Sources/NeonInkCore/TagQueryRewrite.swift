@@ -7,7 +7,7 @@ package struct TagCollectionChange: Identifiable, Sendable {
     package let reason: String?
     package var id: UUID { search.id }
 
-    init?(_ search: SavedSearch, rename: TagRename, library: UUID, coversAll: Bool) {
+    init?(_ search: SavedSearch, rename: TagRename, library: UUID, allLibrariesGap: String?) {
         guard search.scope == .library(library) || search.scope == .allLibraries else { return nil }
         guard let rewrite = try? rename.rewriteQuery(search.query) else {
             self.search = search
@@ -18,8 +18,8 @@ package struct TagCollectionChange: Identifiable, Sendable {
         }
         guard !rewrite.query.utf8.elementsEqual(search.query.utf8) else { return nil }
         self.search = search
-        if search.scope == .allLibraries && !coversAll {
-            reason = "All Libraries · Other libraries or skipped notes may still use the old tag."
+        if search.scope == .allLibraries, let allLibrariesGap {
+            reason = "It searches every library. " + allLibrariesGap
             change = nil
             contradiction = false
         } else {

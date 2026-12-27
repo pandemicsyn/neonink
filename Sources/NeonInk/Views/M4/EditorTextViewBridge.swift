@@ -218,6 +218,18 @@ public final class MarkdownSourceTextView: NSTextView {
         }
     }
 
+    /// The receipt makes the viewport shorter once. Keep a link that was just
+    /// added in view after that resize, unless the writer has moved on.
+    var insertionAwaitingResize: NSRange?
+
+    func keepInsertionVisibleAfterResize() {
+        guard let insertion = insertionAwaitingResize else { return }
+        insertionAwaitingResize = nil
+        guard insertion == selectedRange(), let window else { return }
+        let caret = convert(window.convertFromScreen(firstRect(forCharacterRange: insertion, actualRange: nil)), from: nil)
+        if caret.maxY > visibleRect.maxY { scrollRangeToVisible(insertion) }
+    }
+
     private func lineTop(at offset: Int) -> CGFloat? {
         // The end of the note has no fragment of its own. Use the last line.
         guard let layout = textLayoutManager, let content = textContentStorage, let length = textStorage?.length, length > 0,
@@ -409,6 +421,7 @@ public final class MarkdownSourceTextView: NSTextView {
     @objc private func researchSelectedText() { onResearchSelection?() }
 
     var completion: EditorCompletionController?
+    weak var modelHint: EditorModelHint?
 
     override public func doCommand(by selector: Selector) {
         if completion?.handle(selector) == true { return }
@@ -465,7 +478,7 @@ public final class MarkdownSourceTextView: NSTextView {
         "Edit Markdown source. Changes save automatically. Command-S saves now. Command-Return returns to the rendered paragraph."
 
     public nonisolated static let livePreviewAccessibilityHelp =
-        "Edit Markdown in Live Preview. Move the insertion point to see formatting. Command-click a link to open it. Option-Command-Return toggles a task or shows image options. Changes save automatically. Command-S saves now."
+        "Edit Markdown in Live Preview. Move the insertion point to see formatting. Command-click a link to open it. Option-Command-Return toggles a task, shows image options or previews a 3D model. Changes save automatically. Command-S saves now."
 
     func setPresentation(_ document: LivePreviewDocument?, theme: ResolvedThemeSnapshot) {
         completion?.close()
@@ -486,6 +499,7 @@ public final class MarkdownSourceTextView: NSTextView {
         applyThemeSnapshot(theme)
         livePreview?.attach(to: self)
         if let foldFilter, !foldFilter.hidden.isEmpty { textContentStorage?.delegate = foldFilter }
+        modelHint?.refresh()
         setAccessibilityHelp(document == nil ? Self.sourceAccessibilityHelp : Self.livePreviewAccessibilityHelp)
         position?.restore(in: self)
     }
@@ -494,6 +508,7 @@ public final class MarkdownSourceTextView: NSTextView {
         didSet {
             if oldValue, !researchCovered { folding?.resumeSync() }
             if researchCovered, window?.firstResponder === self { window?.makeFirstResponder(nil) }
+            if oldValue != researchCovered { modelHint?.refresh() }
         }
     }
 
@@ -503,12 +518,14 @@ public final class MarkdownSourceTextView: NSTextView {
         guard !researchCovered else { return false }
         let accepted = super.becomeFirstResponder()
         if accepted { livePreview?.selectionDidChange() }
+        modelHint?.refresh()
         return accepted
     }
 
     override public func resignFirstResponder() -> Bool {
         let accepted = super.resignFirstResponder()
         if accepted { completion?.close() }
+        modelHint?.refresh()
         if accepted { livePreview?.selectionDidChange(focused: enclosingScrollView?.isFindBarVisible == true) }
         return accepted
     }
@@ -842,7 +859,8 @@ public final class MarkdownSourceTextView: NSTextView {
 
     // MARK: - Keyboard Shortcuts
 
-    private func openSelectedImage(_ image: (href: String, imageDescription: String), using open: (String) -> Void) {
+    /// Place feedback beside the insertion point, since no click set it.
+    private func openAtInsertionPoint(_ href: String, using open: (String) -> Void) {
         if let window {
             let caret = firstRect(forCharacterRange: selectedRange(), actualRange: nil)
             let rect = convert(window.convertFromScreen(caret), from: nil)
@@ -850,7 +868,14 @@ public final class MarkdownSourceTextView: NSTextView {
         } else {
             linkPoint = NSPoint(x: visibleRect.midX, y: visibleRect.midY)
         }
-        open(image.href)
+        open(href)
+    }
+
+    /// The usual link route checks access and never downloads without asking.
+    func previewSelectedModel() -> Bool {
+        guard let model = livePreview?.selectedModel, let onOpenLink else { return false }
+        openAtInsertionPoint(model.href, using: onOpenLink)
+        return true
     }
 
     override public func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
@@ -858,8 +883,18 @@ public final class MarkdownSourceTextView: NSTextView {
         if let image = livePreview?.selectedAttachment, onOpenLink != nil {
             return (inherited ?? []) + [NSAccessibilityCustomAction(name: "Show attachment options for \(image.imageDescription)") { [weak self] in
                 guard let self, livePreview?.selectedAttachment?.href == image.href, let onOpenLink else { return false }
-                openSelectedImage(image, using: onOpenLink)
+                openAtInsertionPoint(image.href, using: onOpenLink)
                 return true
+            }]
+        }
+        if let model = livePreview?.selectedModel, onOpenLink != nil {
+            let preview = NSAccessibilityCustomAction(name: "Preview model \(model.name)") { [weak self] in
+                guard let self, livePreview?.selectedModel?.href == model.href else { return false }
+                return previewSelectedModel()
+            }
+            guard livePreview?.canToggleTaskAtSelection == true else { return (inherited ?? []) + [preview] }
+            return (inherited ?? []) + [preview, NSAccessibilityCustomAction(name: "Toggle Task") { [weak self] in
+                self?.livePreview?.toggleTaskAtSelection() ?? false
             }]
         }
         guard livePreview?.canToggleTaskAtSelection == true else { return inherited }
@@ -881,9 +916,11 @@ public final class MarkdownSourceTextView: NSTextView {
            event.modifierFlags.intersection([.command, .option, .control, .shift]) == [.option, .command],
            let livePreview {
             if let image = livePreview.selectedAttachment, let onOpenLink {
-                openSelectedImage(image, using: onOpenLink)
+                openAtInsertionPoint(image.href, using: onOpenLink)
                 return true
             }
+            // Inside a link, open the link. Elsewhere on the line, toggle its task.
+            if previewSelectedModel() { return true }
             if livePreview.toggleTaskAtSelection() { return true }
         }
 
@@ -1423,6 +1460,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.updateColumnInsets()
+                    self?.textView?.keepInsertionVisibleAfterResize()
                 }
             }
         }
@@ -1695,6 +1733,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         }
 
         public func textDidChange(_ notification: Notification) {
+            textView?.modelHint?.refresh()
             syncTextAndSelectionToParentIfNeeded()
             if isApplyingProgrammaticUpdate { textView?.completion?.close() }
             else if let text = undoController.lastSynchronizedText {
@@ -1708,6 +1747,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
                 let reveal = textView.window?.firstResponder === textView || textView.enclosingScrollView?.isFindBarVisible == true
                 textView.livePreview?.selectionDidChange(focused: reveal)
                 textView.folding?.resumeSync()
+                textView.modelHint?.refresh()
             }
             guard !isApplyingProgrammaticUpdate, !isPublishingNativeEdit,
                   !editorUndoManager.isUndoing,

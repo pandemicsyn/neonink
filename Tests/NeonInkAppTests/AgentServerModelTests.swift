@@ -196,23 +196,32 @@ final class AgentServerModelTests: XCTestCase {
         await server.rotateToken()
         XCTAssertEqual(store.agentSpendingNotice, on)
         await server.setPaused(true)
-        XCTAssertEqual(store.agentSpendingNotice, on + " Agents can’t search until the server is running.")
+        XCTAssertTrue(store.agentSpendingNotice.hasPrefix("Agents can’t spend Exa credits right now. The server isn’t running."))
+        XCTAssertEqual(store.agentSharingScope.detail, "Agents can’t read your files or spend credits through Neon Ink.")
+        XCTAssertNil(store.agentSharingScope.label)
         await server.setPaused(false)
         XCTAssertEqual(store.agentSpendingNotice, on)
+        XCTAssertTrue(store.agentSharingScope.detail.hasPrefix("Connected agents can spend Exa credits in 1 library."))
 
         try research.setLimit(cents: 0)
-        XCTAssertTrue(store.agentSpendingNotice.hasSuffix("exceed this month’s limit."))
+        XCTAssertTrue(store.agentSpendingNotice.contains("exceed this month’s limit."))
+        XCTAssertTrue(store.agentSpendingLimitReached(in: id))
+        XCTAssertTrue(store.agentSharingScope.detail.hasPrefix("Connected agents can’t spend Exa credits."))
+        XCTAssertEqual(store.agentSharingScope.label, "1 library shared")
         try research.setLimit(cents: 500)
+        XCTAssertFalse(store.agentSpendingLimitReached(in: id))
 
         XCTAssertTrue(store.setMCPAccessLevel(.off, for: id))
         XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: id))
         XCTAssertTrue(!store.allowsAgentSpending(in: id))
+        XCTAssertTrue(store.agentSharingScope.detail.hasPrefix("Connected agents can’t spend Exa credits."))
 
         // A disconnected folder keeps the choice for later. Unreadable permissions block everything.
         try research.setAgents(true, for: id)
         store.offlineLibraryIDs.insert(id)
         XCTAssertTrue(store.agentReachableLibraries.isEmpty)
-        XCTAssertTrue(store.agentSpendingNotice.hasPrefix("Exa spending is on for 1 offline library."))
+        XCTAssertTrue(store.agentSpendingNotice.contains("Permission is saved for 1 offline library."))
+        XCTAssertEqual(store.agentSharingScope.label, "No libraries available")
         store.offlineLibraryIDs.remove(id)
         XCTAssertEqual(store.agentSpendingNotice, on)
         let access = store.mcpAccessStore.accessFileURL
@@ -287,6 +296,11 @@ final class AgentServerModelTests: XCTestCase {
         model.record(.request(method: "tools/list", tool: nil, client: "other", status: 200, setup: .succeeded(.now, Date())))
         model.showSetupCheck()
         XCTAssertEqual(model.setupCheck, .confirmed(at: date, reportedName: "reported"))
+        // Choosing the same app keeps its result. Another app needs its own request.
+        model.setupClient = .codex
+        XCTAssertEqual(model.setupCheck, .confirmed(at: date, reportedName: "reported"))
+        model.setupClient = .codexApp
+        guard case .waiting(_, nil) = model.setupCheck else { return XCTFail("Expected a new check for the other app") }
         store.refreshMCPAccessState()
         XCTAssertEqual(store.mcpGrantStatusesByLibrary, grants)
         XCTAssertEqual(store.researchService.limitCents, 123)
@@ -313,6 +327,29 @@ final class AgentServerModelTests: XCTestCase {
         await model.revokeToken()
         XCTAssertEqual(model.setupCheck, .idle)
         XCTAssertNotNil(model.setupRequirement)
+    }
+
+    func testChoosingAnotherAppDuringAFailedPairingClearsTheEarlierResult() async throws {
+        let (store, defaults, tokens) = try fixture()
+        let desktop = ClaudeDesktop(tokens: MemoryTokens(), updateHelper: { _ in }, prepare: {
+            // The picker stays available while Neon Ink prepares the extension.
+            XCTAssertTrue(store.agentServer.isBusy)
+            store.agentServer.setupClient = .cursor
+            throw ClaudeDesktop.SetupError.archive
+        })
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens, desktop: desktop) { _, token, _, observer in
+            Endpoint(token: token, observer: observer, fail: false)
+        }
+        store.agentServer = model
+        await model.setEnabled(true)
+        model.beginSetupCheck()
+        model.record(.request(method: "tools/list", tool: nil, client: "codex", status: 200, setup: .succeeded(.now, Date())))
+        guard case .confirmed = model.setupCheck else { return XCTFail("Expected a confirmed connection") }
+
+        await model.connectDesktop(startServer: false)
+        XCTAssertTrue(model.isRunning)
+        XCTAssertEqual(model.setupClient, .cursor)
+        XCTAssertEqual(model.setupCheck, .idle)
     }
 
     func testOffByDefaultPauseResumeRotateQuitAndRevoke() async throws {

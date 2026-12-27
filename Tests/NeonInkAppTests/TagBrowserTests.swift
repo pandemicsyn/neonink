@@ -67,7 +67,7 @@ import XCTest
         let model = TagBrowserModel()
         let host = NSHostingView(rootView: TagBrowser(store: store, model: model))
         let rect = NSRect(x: 0, y: 0, width: 740, height: 480)
-        let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+        let window = BrowserHostWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = host
@@ -79,6 +79,68 @@ import XCTest
         model.toggle("travel/iceland")
         XCTAssertEqual(model.matches.count, 4)
         let target = try XCTUnwrap(model.matches.first { $0.libraryID == second.id })
+        // Rename needs no selected note. Escape leaves the browser as it was.
+        // Send the key through the window because the focused control sees it first.
+        XCTAssertNil(model.document)
+        window.alphaValue = 0
+        window.orderFront(nil)
+        let rows = model.rows
+        func press(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], in target: NSWindow? = nil) throws {
+            let target = target ?? window
+            target.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: target.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                isARepeat: false, keyCode: code
+            )))
+        }
+        func renameThenEscape(_ place: String) async throws {
+            let document = model.document
+            try press("\r", 36, .option)
+            try await wait { window.attachedSheet != nil }
+            try press("\u{1b}", 53, in: XCTUnwrap(window.attachedSheet))
+            try await wait { window.attachedSheet == nil }
+            XCTAssertEqual(model.document, document, place)
+            XCTAssertEqual(model.selected, "travel/iceland", place)
+        }
+        func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+            view as? T ?? view.subviews.lazy.compactMap { find(type, in: $0) }.first
+        }
+        let filter = try XCTUnwrap(find(NSTextField.self, in: host))
+        XCTAssertTrue(window.makeFirstResponder(filter))
+        try await wait { filter.currentEditor() != nil }
+        try await renameThenEscape("filter")
+        // The filter gets its focus back.
+        try await wait { filter.currentEditor() != nil }
+        // Prove the tags have focus: the arrows change the selected tag.
+        try press("\u{f701}", 125, [.function, .numericPad])
+        try await wait { filter.currentEditor() == nil }
+        try press("\u{f700}", 126, [.function, .numericPad])
+        try await wait { model.selected == "travel" }
+        try press("\u{f701}", 125, [.function, .numericPad])
+        try await wait { model.selected == "travel/iceland" }
+        try await renameThenEscape("tags")
+        XCTAssertNil(model.document)
+        for flags in [NSEvent.ModifierFlags.shift, .control] {
+            try press("\r", 36, flags)
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertNil(model.document)
+            XCTAssertNil(window.attachedSheet)
+        }
+        // Return still moves to the notes, where Rename works too.
+        try press("\r", 36)
+        try await wait { model.document != nil }
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertEqual(model.document, model.matches.first)
+        try await wait { window.firstResponder is NSTableView }
+        try await renameThenEscape("notes")
+        model.document = nil
+        XCTAssertEqual(model.filter, "")
+        XCTAssertTrue(store.showsTagBrowser)
+        XCTAssertEqual(model.selected, "travel/iceland")
+        XCTAssertEqual(model.rows, rows)
+        XCTAssertNil(model.scope)
+        let untouched = try String(contentsOf: root.appendingPathComponent("Studio/Blue hour.md"), encoding: .utf8)
+        XCTAssertEqual(untouched, "#travel/iceland #photography")
         XCTAssertEqual(target.fileName, "Blue hour.md")
         model.document = target
         store.rebuildSearchIndex()
@@ -126,13 +188,21 @@ import XCTest
             TagBrowser.emptyLibraryDescription,
             "Type #travel in a note. Your tag will appear here."
         )
-        XCTAssertNil(TagBrowser.countFooterNote(failed: false, loaded: true, hasTags: false))
-        XCTAssertNil(TagBrowser.countFooterNote(failed: true, loaded: true, hasTags: true))
-        XCTAssertNil(TagBrowser.countFooterNote(failed: false, loaded: false, hasTags: true))
-        XCTAssertEqual(
-            TagBrowser.countFooterNote(failed: false, loaded: true, hasTags: true),
-            "The count for #travel includes notes tagged #travel/iceland."
-        )
+        let tree = TagTree(["travel": [], "travel/north": [], "trip": [], "trip/a": [], "trip/b": [],
+                            "deep": [], "deep/er": [], "deep/er/still": [], "leaf": []])
+        func note(_ tag: String?, failed: Bool = false, loaded: Bool = true) -> String? {
+            TagBrowser.countFooterNote(failed: failed, loaded: loaded, selected: tag, tree: tree)
+        }
+        XCTAssertNil(note(nil))
+        XCTAssertNil(note("travel", failed: true))
+        XCTAssertNil(note("travel", loaded: false))
+        XCTAssertNil(note("leaf"))
+        XCTAssertNil(note("travel/north"))
+        XCTAssertEqual(note("travel"), "Includes #travel/north. Each note counts once.")
+        XCTAssertEqual(note("trip"), "Includes nested tags. Each note counts once.")
+        XCTAssertEqual(note("deep"), "Includes nested tags. Each note counts once.")
+        XCTAssertEqual(TagBrowser.noteCountLabel(1), "1 note")
+        XCTAssertEqual(TagBrowser.noteCountLabel(7), "7 notes")
         XCTAssertEqual(IndexingProgressView.title(for: "Harbor"), "Updating search in Harbor…")
     }
 
@@ -145,4 +215,9 @@ import XCTest
     }
 
     private enum BrowserFailure: Error { case timeout }
+}
+
+/// Handle keys as the key window would, without activating the app.
+private final class BrowserHostWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
 }

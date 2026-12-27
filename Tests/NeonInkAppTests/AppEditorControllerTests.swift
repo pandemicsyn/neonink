@@ -1032,7 +1032,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             let rename = try XCTUnwrap(TagRename(from: "travel", to: "holidays"))
             let plan = try await store.previewTagRename(rename, in: library)
             XCTAssertEqual(plan.rows.map(\.count), [3])
-            XCTAssertEqual(plan.rows.map(\.hidden.count), [1])
+            XCTAssertEqual(plan.rows.map(\.hiddenCount), [1])
             let result = try await store.applyTagRename(plan)
             XCTAssertTrue(result.remaining.isEmpty)
             await flushDocumentWork(store)

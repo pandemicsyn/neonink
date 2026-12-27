@@ -41,7 +41,26 @@ extension AppStore {
             disconnected: disconnectedSpendingCount,
             settingsUnreadable: researchService.storageFailed,
             limitReached: spending.contains { !researchService.eligible(for: $0.id, search: true) },
-            serving: agentServer.enabled && agentServer.isRunning && !agentServer.isPaused
+            serving: agentServer.isServing
+        )
+    }
+
+    /// The saved permission stays on while the monthly limit pauses searches.
+    func agentSpendingLimitReached(in id: UUID) -> Bool {
+        allowsAgentSpending(in: id) && !researchService.eligible(for: id, search: true)
+    }
+
+    /// What connected agents can do right now, separate from what's saved for later.
+    var agentSharingScope: AgentServicePresentation.SharingScope {
+        AgentServicePresentation.sharingScope(
+            libraries: libraries,
+            grantStatuses: mcpGrantStatusesByLibrary,
+            offlineLibraryIDs: offlineLibraryIDs,
+            storeErrorMessage: mcpAccessStoreErrorMessage,
+            serving: agentServer.isServing,
+            spendingCount: agentReachableLibraries.count {
+                allowsAgentSpending(in: $0.id) && !agentSpendingLimitReached(in: $0.id)
+            }
         )
     }
 

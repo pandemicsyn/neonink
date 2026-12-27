@@ -914,25 +914,11 @@ struct ReaderContainerView: View {
             case .empty:
                 Color.clear
             }
-        } else if store.isLoadingDocument || store.documentDownload != nil {
-            colors.readerBackground.swiftUIColor
+        } else if let id = store.currentDocumentID,
+                  store.offlineLibraryIDs.contains(id.libraryID) || !(store.isLoadingDocument || store.documentDownload != nil) {
+            UnloadedNoteView(store: store, id: id)
         } else {
-            VStack(spacing: 10) {
-                Image(systemName: "doc.questionmark")
-                    .font(.system(size: 30, weight: .light))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .accessibilityHidden(true)
-
-                Text(store.currentDocumentID.map { "Can’t open “\($0.fileName)”" } ?? "Can’t open this document")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(colors.text.swiftUIColor)
-
-                Text("The file may have been moved, deleted, or become unreadable.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(24)
+            colors.readerBackground.swiftUIColor
         }
     }
 
@@ -968,6 +954,7 @@ struct ReaderContainerView: View {
                     Task { @MainActor in await store?.showDiagramInDocument(origin) }
                 }
             },
+            tagLibrary: store.libraryLabel(for: loaded.id.libraryID),
             onContentWidthChange: { width in
                 guard !store.isPresentingWhatsNew, store.loadedDocument?.id == loaded.id else { return }
                 store.reRenderPreservingAnchor(contentWidth: width)
