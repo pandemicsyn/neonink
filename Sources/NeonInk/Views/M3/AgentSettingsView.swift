@@ -586,7 +586,7 @@ struct AgentSettingsView: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .onChange(of: showConnection && agentServer.setupRequirement == nil, initial: true) { _, ready in
-            if ready { agentServer.beginSetupCheck() }
+            if ready { agentServer.showSetupCheck() }
         }
     }
 
@@ -940,9 +940,9 @@ struct AgentSettingsView: View {
     }
 
     private func copyTokenFromKeychain() {
-        agentServer.beginSetupCheck()
         Task {
             let copied = await agentServer.copyToken()
+            if copied { agentServer.beginSetupCheck() }
             tokenCopyFeedback = copied ? .copied : (agentServer.hasToken ? .failed : nil)
             scheduleFeedbackReset()
         }

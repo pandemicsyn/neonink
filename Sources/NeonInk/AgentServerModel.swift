@@ -86,10 +86,15 @@ final class AgentServerModel {
         setupCheck = .waiting(since: .now, rejected: false)
     }
 
+    /// Start watching when setup appears, but keep a result from earlier in this session.
+    func showSetupCheck() {
+        if setupCheck == .idle { beginSetupCheck() }
+    }
+
     private func observeSetup(_ observation: MCPSetupObservation?, client: String?) {
-        guard case .waiting(let since, _) = setupCheck else { return }
+        guard case .waiting(let since, let rejected) = setupCheck else { return }
         switch observation {
-        case .rejected(let started) where started >= since:
+        case .rejected(let started) where started >= since && !rejected:
             setupCheck = .waiting(since: since, rejected: true)
         case .succeeded(let started, let date) where started >= since:
             setupCheck = .confirmed(at: date, reportedName: client)

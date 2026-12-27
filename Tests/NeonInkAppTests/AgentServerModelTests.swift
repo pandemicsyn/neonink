@@ -123,8 +123,10 @@ final class AgentServerModelTests: XCTestCase {
             sharingID: { _ in nil }, root: { _, _ in nil }
         )
         try store.researchService.setLimit(cents: 123)
+        var endpoints: [Endpoint] = []
         let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, _, observer in
-            Endpoint(token: token, observer: observer, fail: false)
+            endpoints.append(Endpoint(token: token, observer: observer, fail: false))
+            return endpoints[endpoints.count - 1]
         }
         store.agentServer = model
         XCTAssertNotNil(model.setupRequirement)
@@ -163,15 +165,29 @@ final class AgentServerModelTests: XCTestCase {
         let date = Date()
         model.record(.request(method: "tools/list", tool: nil, client: "reported", status: 200, setup: .succeeded(.now, date)))
         XCTAssertEqual(model.setupCheck, .confirmed(at: date, reportedName: "reported"))
+        // Later traffic and reopening Settings keep the result.
+        model.record(.request(method: "POST", tool: nil, client: nil, status: 401, setup: .rejected(.now)))
+        model.record(.request(method: "tools/list", tool: nil, client: "other", status: 200, setup: .succeeded(.now, Date())))
+        model.showSetupCheck()
+        XCTAssertEqual(model.setupCheck, .confirmed(at: date, reportedName: "reported"))
         store.refreshMCPAccessState()
         XCTAssertEqual(store.mcpGrantStatusesByLibrary, grants)
         XCTAssertEqual(store.researchService.limitCents, 123)
         XCTAssertFalse(store.researchService.hasKey)
         XCTAssertFalse(store.libraries.contains { store.researchService.agentsEnabled(for: $0.id) })
 
+        let retired = try XCTUnwrap(endpoints.last)
         await model.rotateToken()
         XCTAssertEqual(model.setupCheck, .idle)
-        model.beginSetupCheck()
+        model.showSetupCheck()
+        guard case .waiting(let fresh, false) = model.setupCheck else { return XCTFail("Expected a new check") }
+        // A late event from the retired listener can't confirm the replacement token. The current one can report.
+        retired.observer(.request(method: "tools/list", tool: nil, client: "old", status: 200, setup: .succeeded(.now, Date())))
+        endpoints.last?.observer(.request(method: "POST", tool: nil, client: nil, status: 401, setup: .rejected(.now)))
+        for _ in 0..<300 where model.setupCheck == .waiting(since: fresh, rejected: false) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.setupCheck, .waiting(since: fresh, rejected: true))
         await model.setPaused(true)
         XCTAssertEqual(model.setupCheck, .idle)
         XCTAssertTrue(model.setupRequirement?.contains("Resume") == true)
