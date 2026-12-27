@@ -201,7 +201,7 @@ Stay in the editor while linking notes, adding files and working through long ou
 
 - [ ] Suggest notes and headings after `[[` and tags after `#`. Show folder paths for duplicate names, support keyboard selection and leave code alone.
 - [x] Paste images and drop images or STL files into a note. Reuse files already in the library. Copy outside files to a predictable attachment folder without overwriting existing files. Insert relative Markdown references that show images or open the [3D viewer](docs/features.md#stl-models). The [attachment tests](Tests/NeonInkAppTests/EditorAttachmentTests.swift) cover drops at the pointer in Live and Source, typing during a copy and Undo. The [file tests](Tests/NeonInkTests/AttachmentWriterTests.swift) cover reuse, name collisions and failed copies.
-- [ ] Fold headings and nested lists in Read and Live. Remember folds locally and reveal hidden targets when using Find, the outline or a link. Folding leaves the Markdown untouched.
+- [ ] Fold headings and nested lists in Read and Live. Remember folds locally and reveal hidden targets when using Find, the outline or a link. Folding leaves the Markdown untouched. Live can hide up to 1,000 lines at once. Read can show all saved folds.
 - [ ] Preview the files affected by a tag rename or merge. Update inline tags and YAML tags safely, preserve code and keep saved searches useful.
 - [ ] Add filters for unfinished tasks, dates and attachments. Combine them with text and tags in searches and smart collections.
 

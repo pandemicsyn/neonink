@@ -769,7 +769,14 @@ struct NeonInkCommands: Commands {
 
         CommandGroup(after: .toolbar) {
             let folds = coordinator.files.key?.folds ?? store.folds
-            if let model = folds.model, !model.regions.isEmpty, folds.reader != nil {
+            if coordinator.files.key == nil, store.sourceEditor.mode == .live, let model = folds.model, !model.regions.isEmpty {
+                Button("Fold or Unfold Section") { store.sourceEditor.readingPosition.view?.folding?.performFold(.current) }
+                    .keyboardShortcut("f", modifiers: [.command, .option, .control])
+                Button("Fold All") { store.sourceEditor.readingPosition.view?.folding?.performFold(.all) }
+                Button("Unfold All") { store.sourceEditor.readingPosition.view?.folding?.performFold(.none) }
+                    .disabled(folds.closed.isEmpty)
+                Divider()
+            } else if let model = folds.model, !model.regions.isEmpty, folds.reader != nil {
                 Button("Fold or Unfold Section") { folds.reader?.performFold(.current) }
                     .keyboardShortcut("f", modifiers: [.command, .option, .control])
                 Button("Fold All") { folds.reader?.performFold(.all) }

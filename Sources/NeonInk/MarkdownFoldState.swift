@@ -8,6 +8,7 @@ import Observation
 @MainActor @Observable
 final class MarkdownFoldState {
     private(set) var documentID: DocumentID?
+    private(set) var modelRevision = 0
     private(set) var model: MarkdownFolds?
     private(set) var closed: Set<MarkdownFoldID> = []
     @ObservationIgnored private(set) var isUsingEditor = false
@@ -73,6 +74,7 @@ final class MarkdownFoldState {
                 let parsed = try await MarkdownFolds.parse(source, dialect: dialect)
                 try Task.checkCancellation()
                 guard let self else { return }
+                modelRevision &+= 1
                 model = parsed
                 closed = parsed.restored(wanted)
                 if !editing { saveChoices(closed) }
@@ -94,6 +96,8 @@ final class MarkdownFoldState {
         guard let model else { return }
         setClosed(Set(model.regions.map(\.id)))
     }
+
+    func close(_ ids: Set<MarkdownFoldID>) { setClosed(closed.union(ids)) }
 
     func open(_ ids: Set<MarkdownFoldID>) { setClosed(closed.subtracting(ids)) }
 

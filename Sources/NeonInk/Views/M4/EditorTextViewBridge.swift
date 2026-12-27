@@ -27,11 +27,96 @@ public struct EditorCommandRequest: Equatable, Sendable {
 /// (which would force AppKit to fall back to TextKit 1).
 @MainActor
 public final class MarkdownSourceTextView: NSTextView {
+    var folding: LiveFolding?
     var foldFilter: LiveFoldFilter?
+
+    override public func layout() {
+        super.layout()
+        folding?.schedule()
+    }
+
+    private var movingDown = false
+
+    override public func moveDown(_ sender: Any?) {
+        movingDown = true
+        defer { movingDown = false }
+        super.moveDown(sender)
+    }
+
+    override public func moveRight(_ sender: Any?) {
+        let selection = selectedRange()
+        if selection.length == 0, let span = foldFilter?.hidden.first(where: { $0.lowerBound == selection.location + 1 }) {
+            if span.upperBound < textStorage?.length ?? 0 {
+                let next = NSRange(location: span.upperBound, length: 0)
+                setSelectedRange(next)
+                scrollRangeToVisible(next)
+            }
+            return
+        }
+        super.moveRight(sender)
+    }
+
+    override public func moveLeft(_ sender: Any?) {
+        let selection = selectedRange()
+        if selection.length == 0, let span = foldFilter?.hidden.first(where: { $0.upperBound == selection.location }) {
+            let previous = NSRange(location: max(0, span.lowerBound - 1), length: 0)
+            setSelectedRange(previous)
+            scrollRangeToVisible(previous)
+            return
+        }
+        super.moveLeft(sender)
+    }
+
+    override public func deleteBackward(_ sender: Any?) {
+        let selection = selectedRange()
+        if selection.length == 0, selection.location > 0,
+           foldFilter?.reveal(NSRange(location: selection.location - 1, length: 1)) == true { return }
+        super.deleteBackward(sender)
+    }
+
+    override public func deleteForward(_ sender: Any?) {
+        if selectedRange().length == 0, foldFilter?.reveal(selectedRange(), editing: true) == true { return }
+        super.deleteForward(sender)
+    }
+
+    override public func writeSelection(to board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        if type == .string, let projection, selectedRanges.count == 1,
+           projection.hidden.contains(where: { NSIntersectionRange(NSRange($0), selectedRange()).length > 0 }) {
+            return board.setString((string as NSString).substring(with: selectedRange()), forType: type)
+        }
+        return super.writeSelection(to: board, type: type)
+    }
+
+    override public func cut(_ sender: Any?) {
+        if foldFilter?.reveal(selectedRange()) == true { return }
+        super.cut(sender)
+    }
+
+    override public func accessibilityChildren() -> [Any]? {
+        guard let folding, !folding.buttons.isEmpty else { return super.accessibilityChildren() }
+        let inherited = (super.accessibilityChildren() ?? []).filter { !($0 is FoldButton) }
+        return inherited + folding.buttons.values.sorted { $0.frame.minY < $1.frame.minY }
+    }
 
     override public func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         if let foldFilter {
-            for range in ranges { foldFilter.reveal(range.rangeValue) }
+            for value in ranges {
+                let range = value.rangeValue
+                if range.length == 0, range.location > 0, range.location == textStorage?.length,
+                   foldFilter.hidden.last?.upperBound == range.location {
+                    // AppKit sends Down on the last visible line to EOF,
+                    // which is inside the final skipped paragraph.
+                    if movingDown, let last = foldFilter.hidden.last {
+                        let edge = NSRange(location: max(0, last.lowerBound - 1), length: 0)
+                        super.setSelectedRanges([NSValue(range: edge)], affinity: affinity, stillSelecting: stillSelecting)
+                        return
+                    }
+                    foldFilter.reveal(NSRange(location: range.location - 1, length: 1))
+                } else {
+                    foldFilter.reveal(NSRange(location: range.location, length: 0))
+                }
+                if range.length > 0 { foldFilter.reveal(NSRange(location: NSMaxRange(range), length: 0)) }
+            }
         }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
     }
@@ -253,6 +338,10 @@ public final class MarkdownSourceTextView: NSTextView {
 
     func setPresentation(_ document: LivePreviewDocument?, theme: ResolvedThemeSnapshot) {
         let position = MarkdownViewport.capture(in: self)
+        if document == nil || cachedPreview?.document.fileURL != document?.fileURL {
+            folding?.detach()
+            folding = nil
+        }
         livePreview?.detach()
         if let document {
             if cachedPreview?.document != document || cachedPreview?.theme != theme {
@@ -264,12 +353,14 @@ public final class MarkdownSourceTextView: NSTextView {
         }
         applyThemeSnapshot(theme)
         livePreview?.attach(to: self)
+        if let foldFilter, !foldFilter.hidden.isEmpty { textContentStorage?.delegate = foldFilter }
         setAccessibilityHelp(document == nil ? Self.sourceAccessibilityHelp : Self.livePreviewAccessibilityHelp)
         position?.restore(in: self)
     }
 
     var researchCovered = false {
         didSet {
+            if oldValue, !researchCovered { folding?.resumeSync() }
             if researchCovered, window?.firstResponder === self { window?.makeFirstResponder(nil) }
         }
     }
@@ -515,6 +606,7 @@ public final class MarkdownSourceTextView: NSTextView {
         guard isEditable else { return false }
 
         let safeRange = EditorSelection.safeRange(edit.replacementRange, in: string as NSString)
+        if safeRange.length > 0, foldFilter?.reveal(safeRange, editing: true) == true { return false }
         let normalizedReplacement = EditorSourceNormalizer.normalizeToLF(edit.replacementText)
 
         breakUndoCoalescing()
@@ -1464,6 +1556,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             if let textView {
                 let reveal = textView.window?.firstResponder === textView || textView.enclosingScrollView?.isFindBarVisible == true
                 textView.livePreview?.selectionDidChange(focused: reveal)
+                textView.folding?.resumeSync()
             }
             guard !isApplyingProgrammaticUpdate, !isPublishingNativeEdit,
                   !editorUndoManager.isUndoing,

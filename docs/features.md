@@ -11,15 +11,14 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - Choose a typeface, text size, line spacing and reading width in **Settings → Reading**. **Comfortable** aims for 70 characters per line and leaves extra space for wide blocks. **Custom** remembers an exact point width. You can also switch widths from the document title. Use Focus (`⇧⌘F`) to hide the navigation and inspector panes.
 - Pair independent light and dark themes, including the warm sepia Parchment theme. Adjust the lights in the [empty reader](themes.md#empty-reader) or switch to a still or plain background. Preview, customize, import and export [themes](themes.md).
 - Jump to a heading from the document title or choose **Navigate → Show Outline**. When you open a search result or follow a heading link, the outline scrolls to the matching section. As you scroll through the note, it follows along. Toggle the inspector with `⌥⌘O`.
-- In **Read**, click the arrow beside a heading or a list item with a nested list. A filled arrow marks a folded section. Use **View → Fold or Unfold Section** (`⌃⌥⌘F`), **Fold All** or **Unfold All** from the keyboard. Find and links open the sections they lead to. Library notes remember folds on this Mac. Files opened from Finder remember them until you close the window.
-- Copying across a fold includes only visible text. Open the fold before selecting a passage for a comment or highlight.
+- In **Read** or **Live**, click the arrow beside a heading or a list item with a nested list. A filled arrow marks a folded section. Use **View → Fold or Unfold Section** (`⌃⌥⌘F`), **Fold All** or **Unfold All** from the keyboard. Find and links open the sections they lead to. Library notes remember folds on this Mac. Files opened from Finder remember them until you close the window.
+- In **Read**, copying across a fold includes only visible text. Open the fold before selecting a passage for a comment or highlight.
 - Use Back (`⌘[`) and Forward (`⌘]`) to revisit a passage. Press `⌘F` to find text in the current document or `⌥⌘U` to see the source.
 - When you reopen the same Markdown note, Neon Ink remembers whether you were in Read, Live Preview or Source. New notes still open in Live Preview. After reading What’s New, choose **Back to Document** to return to the passage you left.
 - Restore each library’s last document and reading position across launches and external edits, with native text selection across blocks and VoiceOver support.
 - **Open one file.** Choose **File → Open…** (⌘O) or use **Open With → Neon Ink** in Finder. Choose a file ending in `.md`, `.markdown`, `.mdown` or `.mkd`. Your default Markdown app stays the same.
 - **Open a file on its own.** A file in one connected library opens there. A file outside your libraries or excluded from a library opens in its own window. Opening it this way keeps nearby images and notes private. Choose **Edit** to start writing. Neon Ink saves changes directly to the file. If another app saved first, compare the two versions before deciding what to keep.
 - **If a file can’t be saved**, choose **Keep a Copy** when closing the window to keep your edits privately in Neon Ink. Reopen the file and choose **Review Changes** to recover them. If you add the folder as a library in between, Finder and note links still take you to the window with your unsaved changes.
-- **Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Fold headings and nested lists without changing the file.
 - **Future ideas.** Split views, one-click code copy, expandable wide tables and image zoom.
 
 ## Collect a web page
@@ -88,6 +87,10 @@ Select a library or folder and choose **File → New Note** (`⌘N`). You can al
 The title is selected for you. Type a name and press Return to start writing, or press Escape to keep the current name. The title names the file. Add a heading in the note if you want one in the Markdown. If the name is taken, choose a different one. To rename the file later, select it in the list and choose **Rename…** (⇧⌘E).
 
 **Write in Live Preview or Source.** Press `⌥⌘U` to switch between them. Both save to the file as you type. Press `⌘S` to save immediately. Other apps, sync services and agents with access to the folder can see the file.
+
+**Fold a section in Live.** Click the arrow beside its heading or parent list item, or put the insertion point in the section and press `⌃⌥⌘F`. Folding leaves the file unchanged. Copying across a fold includes the hidden Markdown. If you try to cut, replace or delete hidden text, the section opens first. Check the selection before trying again. Source always shows the whole note.
+
+Live can hide up to 1,000 lines at once, even in a longer note. If your saved folds exceed that limit, Live shows the whole note. Switch to Read to see all your saved folds.
 
 **Upgrading with unfinished notes?** Notes you haven’t saved to a folder yet stay private in Neon Ink. Choose **Resume Note** above the document list, check the name and folder, then save the note when you’re ready.
 

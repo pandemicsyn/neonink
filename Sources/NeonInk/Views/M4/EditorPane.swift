@@ -75,6 +75,29 @@ public struct EditorPane: View {
         return UTF16TextUtilities.snapToInsertionBoundary(clamped.location, in: text as NSString)
     }
 
+    private struct FoldUpdate: Equatable {
+        let document: String
+        let revision: Int?
+        let live: Bool
+    }
+
+    private var foldUpdate: FoldUpdate {
+        let folds = controller?.store?.folds
+        return FoldUpdate(document: state.documentID, revision: folds?.model == nil ? nil : folds?.modelRevision,
+                          live: previewDocument != nil)
+    }
+
+    private func syncFolding() {
+        guard let view = undoController.textView, let controller, let store = controller.store,
+              let id = controller.session.documentID, store.folds.documentID == id,
+              view.livePreview != nil, previewDocument != nil else { return }
+        if view.folding?.documentID != id {
+            view.folding?.detach()
+            view.folding = LiveFolding(view: view, state: store.folds, documentID: id) { [weak store] in store?.showBanner($0) }
+        }
+        view.folding?.sync()
+    }
+
     @ViewBuilder
     private var newNoteName: some View {
         if let store = controller?.store, let title = store.newNoteTitle,
@@ -170,6 +193,7 @@ public struct EditorPane: View {
                         view.attachments = .standalone(view)
                     }
                 }
+                .task(id: foldUpdate) { syncFolding() }
                 .task {
                     // A recovery prompt can keep the newly attached source view read-only.
                     guard standalone else { return }
@@ -178,6 +202,8 @@ public struct EditorPane: View {
                     view.scrollRangeToVisible(view.selectedRange())
                 }
                 .onDisappear {
+                    undoController.textView?.folding?.detach()
+                    undoController.textView?.folding = nil
                     undoController.textView?.attachments = nil
                     controller?.readingPosition.detach(undoController.textView)
                 }

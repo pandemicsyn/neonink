@@ -72,6 +72,10 @@ The closed set is independent of the merged hidden spans. A disk parse prunes sa
 
 Read keeps the complete render for Find, review, navigation and reading positions. Top-level sections use rendered block bounds. Inside lists and quotes, temporary markers locate boundaries after MarkdownKit layout and are removed before styling. Image substitutions adjust the offsets. If the ordered kinds or counts differ from the source model, Read offers no controls. `ReaderProjection` removes closed bodies from a display copy and maps UTF-16 offsets at the text view boundary. A selection spanning a join can be copied but cannot anchor a passage. Jumps reveal intersecting bodies before placement.
 
+Live keeps the full LF-normalized source in native TextKit 2 storage. While sections are closed, `LiveFoldFilter` forwards visible paragraphs to `MarkdownLivePreview` and skips hidden paragraphs during enumeration. Subclassing the storage and overriding enumeration broke height estimates and pointer drops when the vertical scroller appeared. Invalidate layout at both visible edges of each changed span. The filter shifts bodies during storage editing, including marked text. A later parse may retain only exact matches at the shifted offsets. It cannot extend a fold into newly covered text.
+
+The worst typing cost comes from a long hidden run beside the caret. Live counts the union of hidden paragraphs on entry and on explicit closure, with a budget of 1,000. Over-budget choices stay saved for Read. The accessibility projection maps visible UTF-16 positions back to the source. At a join, a selection starts after hidden text and ends before it. Source and unfolded notes use the normal AppKit delegate.
+
 ## Find in the Markdown reader
 
 Find searches the visible source or the current formatted text using nonoverlapping UTF-16 ranges. At 64 KiB of UTF-8 text, the scan moves off the main actor. Cancellation takes effect between Foundation searches and again before publishing results. Navigation commands received during the scan wrap against the final count. A newer scroll request takes precedence over the automatic jump.
