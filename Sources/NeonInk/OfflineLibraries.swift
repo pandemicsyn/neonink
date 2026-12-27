@@ -75,7 +75,10 @@ struct InboxSidebarStatus: Equatable {
     let counts: ReviewInboxPresentationCounts
     var offline: OfflineLibraries?
     var isChecking = false
+    /// An update failed, but the requests already loaded can still be read.
     var hasError = false
+    /// The review store couldn’t be opened.
+    var isUnavailable = false
 
     var badge: Int? { counts.needsReview > 0 ? counts.needsReview : nil }
 
@@ -84,8 +87,10 @@ struct InboxSidebarStatus: Equatable {
         if counts.needsReview > 0 { parts.append("\(counts.needsReview) to review") }
         if counts.unreadNeedsReview > 0 { parts.append("\(counts.unreadNeedsReview) unread") }
         if counts.readNeedsReview > 0 { parts.append("\(counts.readNeedsReview) already opened") }
-        if hasError {
-            parts.append(badge == nil ? "unavailable" : "may be out of date")
+        if isUnavailable {
+            parts.append("unavailable")
+        } else if hasError {
+            parts.append("may be out of date")
         } else if isChecking {
             parts.append("checking for requests")
         }
@@ -104,7 +109,7 @@ extension AppStore {
             counts: inbox.sidebarCounts, offline: offlineLibraries(),
             isChecking: isRefreshingReviewInbox || !scanningLibraryIDs.isEmpty || awaitingBaseline
                 || !inbox.awaitingInitialScan.isSubset(of: offlineLibraryIDs),
-            hasError: reviewStoreErrorMessage?.isEmpty == false
+            hasError: reviewStoreErrorMessage?.isEmpty == false, isUnavailable: reviewInboxStore == nil
         )
     }
 

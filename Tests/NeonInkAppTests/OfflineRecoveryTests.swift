@@ -289,7 +289,10 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         // An error outranks checking, and neither hides an offline library.
         store.reviewStoreErrorMessage = "Could not update Inbox state."
         store.offlineLibraryIDs = [away.id]
-        expect("Inbox, unavailable, “Studio” is offline")
+        expect("Inbox, may be out of date, “Studio” is offline")
+        var unopened = store.inboxSidebarStatus
+        unopened.isUnavailable = true
+        XCTAssertEqual(unopened.accessibilityLabel, "Inbox, unavailable, “Studio” is offline")
         store.reviewStoreErrorMessage = nil
         expect("Inbox, checking for requests, “Studio” is offline")
         store.scanningLibraryIDs = []
