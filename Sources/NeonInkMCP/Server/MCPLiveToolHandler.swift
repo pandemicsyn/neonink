@@ -435,6 +435,9 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
 
     // MARK: - Writes (Preview by Default; Explicit preview: false to Commit)
 
+    private static let staleAutomaticReviewWarning =
+        "Document changes were saved at resulting_revision, but the document changed again before that revision could be queued for review. It is out of date, so don't request review of it. Read the document again before continuing."
+
     private static let automaticReviewEnqueueFailureWarning =
         "Document changes were saved at resulting_revision, but automatic review queueing failed. Call request_review with library_id, path, and expected_revision set to resulting_revision to submit this revision for review."
 
@@ -504,6 +507,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             case .preview: (result.path, nil, nil)
             case .unchanged, .quiet: (result.path, false, nil)
             case .queued(let canonicalPath): (canonicalPath, true, nil)
+            case .stale: (result.path, false, Self.staleAutomaticReviewWarning)
             case .failed: (result.path, false, Self.automaticReviewEnqueueFailureWarning)
             }
             return MCPWriteResponse(

@@ -1022,6 +1022,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
 
         let warning = try XCTUnwrap(payload["review_warning"]?.stringValue)
         XCTAssertTrue(warning.contains("request_review"), "Warning must guide recovery via request_review: \(warning)")
+        XCTAssertFalse(warning.contains("out of date"), "A queue failure must not claim the revision is stale: \(warning)")
         XCTAssertTrue(warning.contains("resulting_revision"), "Warning must guide passing resulting_revision: \(warning)")
         XCTAssertFalse(warning.contains(fixture.rootDir.path), "Warning must never leak host paths.")
         XCTAssertFalse(warning.contains(secretBodyMarker), "Warning must never leak document contents.")

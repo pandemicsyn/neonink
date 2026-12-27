@@ -69,7 +69,7 @@ Keep tokens private. Respect grants and exclusions. Never fall back to filesyste
    Inspect the preview. To save an authorized change repeat with the same input and --apply.
    On conflict, reread and preview again. Never substitute a new revision blindly.
 4. Saves stay out of Inbox unless the library has automatic requests enabled.
-   Check review_queued and review_warning. A false value without a warning is normal.
+   Check review_queued and follow any review_warning. A false value without a warning is normal.
    Only when a person’s attention is needed and review isn’t queued, use the saved
    resulting_revision as REV in `neonink review "$DOC" --revision "$REV" --title "Summary"`.
    Read shared feedback with `neonink comments "$DOC" --json`. Reply using the current revision.

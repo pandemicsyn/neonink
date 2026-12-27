@@ -2592,8 +2592,9 @@ final class MCPReviewQueueTests: XCTestCase {
         XCTAssertEqual(writeResponse.resultingRevision, revA)
         XCTAssertEqual(writeResponse.reviewQueued, false)
         let warning = try XCTUnwrap(writeResponse.reviewWarning)
-        XCTAssertTrue(warning.contains("request_review"))
-        XCTAssertTrue(warning.contains("resulting_revision"))
+        XCTAssertTrue(warning.contains("out of date"))
+        XCTAssertFalse(warning.contains("request_review"))
+        XCTAssertFalse(warning.contains(revB))
         XCTAssertFalse(warning.contains(secretRootName))
         XCTAssertFalse(warning.contains(libRoot.path))
 

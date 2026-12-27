@@ -1,7 +1,9 @@
 import Foundation
 @testable import NeonInkCore
-import NeonInkMCP
+import NeonInkKit
+@testable import NeonInkMCP
 @testable import NeonInkRendering
+import Synchronization
 import XCTest
 
 /// Lean, deterministic end-to-end M4 acceptance tests spanning real core stores and
@@ -631,6 +633,73 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         let refreshed = await harness.inboxRows()
         XCTAssertEqual(refreshed.map(\.isModifiedSinceSubmission), [false])
         XCTAssertEqual(try activity.records().count, 5)
+    }
+
+    func testSaveBeforeEarlierAutomaticReviewLeavesOnlyTheLatestInInbox() async throws {
+        var harness = try await M4Harness.make(prefix: "OverlappingSaves")
+        defer { harness.cleanup() }
+        let library = harness.library
+        let path = "notes/plan.md"
+        let file = harness.libraryRoot.appendingPathComponent(path)
+        let first = ReviewSubmissionMetadata(title: "First", agent: "Planner", session: .init(provider: "test", id: "one"))
+        let second = ReviewSubmissionMetadata(title: "Second", agent: "Editor", session: .init(provider: "test", id: "two"))
+        let submissions = AgentDocumentSubmissions(
+            accessStore: MCPAccessStore(stateURL: harness.stateURL), reviewQueue: harness.reviewQueue,
+            limits: .default, checkLifetime: {}
+        )
+
+        // The second save commits and requests review while the first is between those steps.
+        let overlapping = Mutex<(DocumentWriteResult, AgentDocumentSubmissions.ReviewOutcome)?>(nil)
+        var handler = harness.handler
+        handler.beforeAutoReviewSubmitForTesting = {
+            do {
+                let saved = try Data(contentsOf: file)
+                let section = try XCTUnwrap(MCPReadService.outline(in: saved, libraryID: library.id, path: path).sections.first)
+                let result = try submissions.write(
+                    libraryID: library.id, path: path, expectedRevision: DocumentRevisionHasher.sha256Hex(data: saved),
+                    content: "# Plan\n\nSecond\n", sectionID: section.sectionID, preview: false, metadata: second
+                )
+                overlapping.withLock { $0 = result }
+            } catch {
+                XCTFail("Could not save during the first request: \(error)")
+            }
+        }
+        let response = try await handler.createDocument(.init(
+            libraryID: library.id, path: path, content: "# Plan\n\nFirst\n", preview: false, meta: first
+        ))
+        let (latest, outcome) = try XCTUnwrap(overlapping.withLock { $0 })
+        XCTAssertEqual(outcome, .queued(canonicalPath: path))
+        XCTAssertTrue(response.applied)
+        XCTAssertEqual(response.reviewQueued, false)
+        let warning = try XCTUnwrap(response.reviewWarning)
+        XCTAssertTrue(warning.contains("out of date"))
+        for text in ["request_review", latest.revision, "Second", "Editor", path, harness.workspaceDir.path] {
+            XCTAssertFalse(warning.contains(text), text)
+        }
+        XCTAssertNotEqual(response.resultingRevision, latest.revision)
+        XCTAssertEqual(try DocumentRevisionHasher.sha256Hex(data: Data(contentsOf: file)), latest.revision)
+
+        let records = try AgentEditStore(stateURL: harness.stateURL).records()
+        XCTAssertEqual(records.map(\.path), [path, path])
+        XCTAssertEqual(records.map(\.operation), [.create, .update])
+        XCTAssertEqual(records.map(\.previousRevision), [nil, response.resultingRevision])
+        XCTAssertEqual(records.map(\.resultingRevision), [response.resultingRevision, latest.revision])
+        XCTAssertEqual(records.map(\.metadata), [first, second])
+
+        let pending = try harness.reviewQueue.pendingRequests()
+        XCTAssertEqual(pending.map(\.path), [path])
+        XCTAssertEqual(pending.map(\.revision), [latest.revision])
+        XCTAssertEqual(pending.map(\.metadata), [second])
+        XCTAssertEqual(pending.map(\.isAutomatic), [true])
+
+        try await harness.reconcileAndDeliver()
+        let rows = await harness.inboxRows()
+        XCTAssertEqual(rows.map(\.documentID.relativePath), [path])
+        XCTAssertEqual(rows.map(\.isModifiedSinceSubmission), [false])
+        let state = try await harness.reviewState(for: path)
+        XCTAssertEqual(state.lastReviewRequestedRevision, latest.revision)
+        XCTAssertEqual(state.submissionMetadata, second)
+        XCTAssertTrue(try harness.reviewQueue.pendingRequests().isEmpty)
     }
 
     // MARK: - 1. Markdown End-to-End M4 Review Journey
