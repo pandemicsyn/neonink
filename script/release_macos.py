@@ -378,6 +378,10 @@ def verify_installer(dmg, dsym, version, build, commit, identity="-"):
             binary = uuids(contents / "MacOS/NeonInk")
             if len(binary) != 1 or binary[0][1] != arch or binary != uuids(dsym):
                 raise SystemExit("The mounted executable, host architecture and debug symbols must match.")
+            # Claude Desktop runs a copy of this helper from outside the app.
+            libraries = re.findall(r"^\s+(.+) \(compatibility version", read("otool", "-L", cli), re.MULTILINE)
+            if not libraries or not all(path.startswith(("/usr/lib/", "/System/Library/")) for path in libraries):
+                raise SystemExit("The packaged neonink helper must link only to system libraries.")
         finally:
             run("hdiutil", "detach", "-quiet", mount)
 

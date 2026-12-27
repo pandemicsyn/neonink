@@ -31,14 +31,23 @@ final class ClaudeDesktopTests: XCTestCase {
     }
 
     @MainActor
-    func testBinaryArchiveContainsOnlyIconAndManifest() throws {
-        let helper = URL(fileURLWithPath: "/Applications/Neon Ink.app/Contents/Helpers/neonink")
+    func testArchiveIsSelfContained() throws {
+        let helper = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let binary = Data("synthetic helper".utf8)
+        try binary.write(to: helper)
+        defer { try? FileManager.default.removeItem(at: helper) }
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let icon = try XCTUnwrap(ClaudeDesktop.pngIcon(root.appendingPathComponent("Sources/NeonInk/AppIcons/Neon.icns")))
         XCTAssertTrue(icon.starts(with: [137, 80, 78, 71]))
         XCTAssertEqual(NSBitmapImageRep(data: icon)?.pixelsWide, 512)
         XCTAssertEqual(NSBitmapImageRep(data: icon)?.pixelsHigh, 512)
-        let package = try ClaudeDesktop.archive(helper: helper, version: "1.2.3", icon: icon)
+        var checked: URL?
+        XCTAssertThrowsError(try ClaudeDesktop.archive(helper: helper, version: "1.2.3", icon: icon) { checked = $0; return false }) {
+            XCTAssertEqual($0 as? DesktopAvailability.Block, .invalidHelper)
+        }
+        XCTAssertNotEqual(checked, helper, "Check the copy that goes into the extension.")
+        XCTAssertFalse(try FileManager.default.fileExists(atPath: XCTUnwrap(checked).path))
+        let package = try ClaudeDesktop.archive(helper: helper, version: "1.2.3", icon: icon) { _ in true }
         defer { try? FileManager.default.removeItem(at: package.deletingLastPathComponent()) }
         XCTAssertEqual(package.pathExtension, "mcpb")
         if let destination = ProcessInfo.processInfo.environment["NEONINK_QA_ARCHIVE"] {
@@ -57,8 +66,11 @@ final class ClaudeDesktopTests: XCTestCase {
             return data
         }
         let entries = try String(decoding: unzip(["-Z1"]), as: UTF8.self).split(separator: "\n")
-        XCTAssertEqual(entries, ["manifest.json", "icon.png"])
+        XCTAssertEqual(entries, ["manifest.json", "icon.png", "server/neonink"])
         XCTAssertEqual(try unzip(["-p", "icon.png"]), icon)
+        XCTAssertEqual(try unzip(["-p", "server/neonink"]), binary)
+        let listing = try String(decoding: unzip(["-Z", "server/neonink"]), as: UTF8.self)
+        XCTAssertTrue(listing.hasPrefix("-rwxr-xr-x"), listing)
         let data = try unzip(["-p", "manifest.json"])
         typealias Object = [String: Any]
         let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? Object)
@@ -75,10 +87,10 @@ final class ClaudeDesktopTests: XCTestCase {
         let server = try XCTUnwrap(manifest["server"] as? Object)
         XCTAssertEqual(Set(server.keys), ["type", "entry_point", "mcp_config"])
         XCTAssertEqual(server["type"] as? String, "binary")
-        XCTAssertEqual(server["entry_point"] as? String, helper.path)
+        XCTAssertEqual(server["entry_point"] as? String, "server/neonink")
         let launch = try XCTUnwrap(server["mcp_config"] as? Object)
         XCTAssertEqual(Set(launch.keys), ["command", "args"])
-        XCTAssertEqual(launch["command"] as? String, helper.path)
+        XCTAssertEqual(launch["command"] as? String, "${__dirname}/server/neonink")
         XCTAssertEqual(launch["args"] as? [String], ["desktop-stdio"])
         for forbidden in ["Bearer", "TOKEN", "token", "Keychain", "Authorization", "127.0.0.1", "npx"] {
             XCTAssertFalse(data.contains(Data(forbidden.utf8)))

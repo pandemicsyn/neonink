@@ -10,6 +10,11 @@ from unittest.mock import patch
 
 import release_macos as release
 
+SYSTEM_LIBRARIES = """neonink:
+\t/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation (compatibility version 300.0.0, current version 1.0.0)
+\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)
+"""
+
 
 class ReleaseTests(unittest.TestCase):
     def test_library_transfer_type(self):
@@ -450,7 +455,7 @@ class BuildAppPackagingTests(unittest.TestCase):
             self.commands.clear()
             with patch.object(release.tempfile, "TemporaryDirectory",
                               return_value=nullcontext(str(self.stage))), \
-                    patch.object(release, "verify_layout") as verify_layout, patch.object(release, "read", side_effect=[uuid, symbol_uuid]):
+                    patch.object(release, "verify_layout") as verify_layout, patch.object(release, "read", side_effect=[uuid, symbol_uuid, SYSTEM_LIBRARIES]):
                 try:
                     release.verify_installer(image, symbols, version, build, expected_commit)
                 finally:
@@ -480,13 +485,21 @@ class BuildAppPackagingTests(unittest.TestCase):
         (mermaid / "mermaid.min.js").write_text("script")
         return version, build, commit, contents
 
-    def _verify_stage(self, version, build, commit, identity="-"):
+    def _verify_stage(self, version, build, commit, identity="-", libraries=SYSTEM_LIBRARIES):
         uuid = f"UUID: {'A' * 36} ({release.platform.machine()})"
         with patch.object(release.tempfile, "TemporaryDirectory",
                           return_value=nullcontext(str(self.stage))), \
-                patch.object(release, "verify_layout"), patch.object(release, "read", side_effect=[uuid, uuid]):
+                patch.object(release, "verify_layout"), patch.object(release, "read", side_effect=[uuid, uuid, libraries]):
             release.verify_installer(self.root / "NeonInk.dmg", self.root / "NeonInk.dSYM",
                                      version, build, commit, identity)
+
+    def test_installer_requires_a_helper_that_runs_outside_the_app(self):
+        version, build, commit, _ = self._prepare_mounted_stage()
+        self._verify_stage(version, build, commit)
+        bundled = SYSTEM_LIBRARIES + "\t@rpath/Sparkle.framework/Sparkle (compatibility version 1.0.0, current version 2.0.0)\n"
+        for libraries in (bundled, ""):
+            with self.subTest(libraries=libraries), self.assertRaisesRegex(SystemExit, "only to system libraries"):
+                self._verify_stage(version, build, commit, libraries=libraries)
 
     def test_installer_requires_executable_cli(self):
         version, build, commit, contents = self._prepare_mounted_stage()

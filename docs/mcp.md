@@ -23,11 +23,11 @@ The server and every library start **Off**. Turning on the server alone shares n
 3. Review the extension in Claude and confirm installation. **Paired** means Neon Ink has prepared access. Only Claude can confirm installation. If your organization [restricts local extensions](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop), ask your administrator and choose **Disconnect** in Neon Ink while you wait.
 4. Ask Claude to run `list_libraries` using Neon Ink. Compare the result with **Settings → Agents**. Choose **Manage…** beside a library to share it. Research permissions and spending limits still apply.
 
-Keep Neon Ink running. After a pause or quit, resume the server or reopen Neon Ink. Check whether an interrupted edit was saved before trying again. The extension follows port changes automatically. If you move the app, choose **Reconnect…** to install the extension again with the new path.
+Keep Neon Ink running. After a pause or quit, resume the server or reopen Neon Ink. Check whether an interrupted edit was saved before trying again. The extension follows port changes automatically. If Claude asks you to reconnect, choose **Reconnect…** in Neon Ink to install the extension again.
 
 **Disconnect** removes the extension’s access. You can also remove the extension in Claude. **Replace Token** changes the token for other clients and leaves the extension paired. **Revoke & Turn Off** disconnects everyone. If you previously set up a manual bridge, retire that configuration and replace its token. Disconnecting the extension alone leaves clients using that token connected.
 
-The extension contains a launch path and icon. Neon Ink and its helper keep their separate copies of the pairing secret in Keychain on this Mac. Any process running as you that can launch the paired helper can use the same shared libraries. Your regular `neonink` commands use separate credentials. Content Claude reads through the helper can be sent to Claude’s service.
+The extension contains Neon Ink’s signed helper, an icon and a manifest. It holds no credentials or notes. Neon Ink and the helper keep their separate copies of the pairing secret in Keychain on this Mac. Any process running as you that can launch the paired helper can use the same shared libraries. Your regular `neonink` commands use separate credentials. Content Claude reads through the helper can be sent to Claude’s service.
 
 The **Code** tab in Claude Desktop uses the **Claude Code** snippet instead and connects without a bridge.
 

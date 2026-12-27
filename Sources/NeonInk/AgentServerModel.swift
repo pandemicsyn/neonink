@@ -212,7 +212,7 @@ final class AgentServerModel {
             guard !desktopCleanupNeeded, !terminating else { return }
         }
         if revocationPending && action != .revoke && action != .disconnect {
-            errorMessage = "The server is off. Unlock Keychain and choose Revoke again before starting it."
+            errorMessage = "The server is off. Unlock Keychain and choose Revoke Again before starting it."
             return
         }
         var openExtension: (@MainActor @Sendable () async throws -> Void)?
@@ -240,6 +240,11 @@ final class AgentServerModel {
         if (desktopPaired || desktopCleanupNeeded) && (action == .revoke || action == .disconnect) {
             await forgetDesktop()
         }
+        if revocationPending && action == .disconnect {
+            // Removing Claude's credentials must not hide the general token that is still waiting.
+            errorMessage = [errorMessage, "The server is off. Choose Revoke Again to remove the server token."]
+                .compactMap { $0 }.joined(separator: " ")
+        }
         let token: String?
         do {
             if action == .revoke {
@@ -259,7 +264,7 @@ final class AgentServerModel {
             savePreferences()
         } catch {
             let failure = revocationPending
-                ? "The server is off. Unlock Keychain and choose Revoke again to remove the server token."
+                ? "The server is off. Unlock Keychain and choose Revoke Again to remove the server token."
                 : "Couldn’t access the server token in Keychain. The server is stopped. Check Keychain access and try again."
             errorMessage = [errorMessage, failure].compactMap { $0 }.joined(separator: " ")
             return

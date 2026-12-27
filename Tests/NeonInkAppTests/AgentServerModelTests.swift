@@ -501,12 +501,21 @@ final class AgentServerModelTests: XCTestCase {
     }
 
     #if DEBUG
-        /// Opt in only on a disposable macOS account. A unique temporary state URL
-        /// scopes the test item. Never run the production pairing path in CI.
+        /// Runs the real helper process and the unpacked extension with a synthetic secret in temporary
+        /// storage. It never reaches Keychain, so it is safe on any Mac.
+        func testPackagedDesktopHelperWithoutKeychain() async throws {
+            try await signedJourney(identity: "-", keychain: false)
+        }
+
+        /// Opt in only on a disposable macOS account. A unique temporary state URL scopes the test item.
         func testSignedDesktopHelper() async throws {
             guard let identity = ProcessInfo.processInfo.environment["NEONINK_QA_SIGN_AS"], !identity.isEmpty else {
                 throw XCTSkip("Set NEONINK_QA_SIGN_AS in a disposable test account to exercise Keychain.")
             }
+            try await signedJourney(identity: identity, keychain: true)
+        }
+
+        private func signedJourney(identity: String, keychain: Bool) async throws {
             let files = FileManager.default
             let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             let helper = root.appendingPathComponent("Neon Ink.app/Contents/Helpers/neonink")
@@ -514,13 +523,29 @@ final class AgentServerModelTests: XCTestCase {
             defer { try? files.removeItem(at: root) }
             let binary = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("NeonInkCLI")
             try files.copyItem(at: binary, to: helper)
-            let sign = Process()
-            sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-            sign.arguments = ["--force", "--identifier", ClaudeDesktop.helperIdentifier, "--options", "runtime", "--timestamp=none", "--sign", identity, helper.path]
-            try sign.run()
-            sign.waitUntilExit()
-            guard sign.terminationStatus == 0 else { return XCTFail("Couldn’t sign the test helper.") }
-            try await desktopJourney(signedHelper: helper)
+            func run(_ tool: String, _ arguments: [String]) throws {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: tool)
+                process.arguments = arguments
+                try process.run()
+                process.waitUntilExit()
+                XCTAssertEqual(process.terminationStatus, 0, tool)
+            }
+            try run("/usr/bin/codesign", ["--force", "--identifier", ClaudeDesktop.helperIdentifier, "--options", "runtime",
+                                          "--timestamp=none", "--sign", identity, helper.path])
+
+            // Launch what Claude would launch: the command from the manifest in the unpacked extension.
+            let package = try ClaudeDesktop.archive(helper: helper, version: "1.2.3", icon: Data([0])) { _ in true }
+            defer { try? files.removeItem(at: package.deletingLastPathComponent()) }
+            let installed = root.appendingPathComponent("Extension")
+            try run("/usr/bin/unzip", ["-q", package.path, "-d", installed.path])
+            let manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: installed.appendingPathComponent("manifest.json")))
+            let server = try XCTUnwrap((manifest as? [String: Any])?["server"] as? [String: Any])
+            let launch = try XCTUnwrap(server["mcp_config"] as? [String: Any])
+            let command = try XCTUnwrap(launch["command"] as? String).replacingOccurrences(of: "${__dirname}", with: installed.path)
+            try run("/usr/bin/codesign", ["--verify", "--strict", command])
+            try await desktopJourney(signedHelper: helper, keychain: keychain, launch: URL(fileURLWithPath: command),
+                                     arguments: XCTUnwrap(launch["args"] as? [String]))
         }
     #endif
 
@@ -532,7 +557,9 @@ final class AgentServerModelTests: XCTestCase {
         try ClaudeDesktop.runHelper(helper, secret: secret, requirement: requirement, environment: environment)
     }
 
-    private func desktopJourney(signedHelper: URL?) async throws {
+    private func desktopJourney(
+        signedHelper: URL?, keychain: Bool = false, launch: URL? = nil, arguments: [String] = []
+    ) async throws {
         let (store, defaults, general) = try fixture()
         let state = store.persistence.fileURL
         let root = state.deletingLastPathComponent()
@@ -551,7 +578,9 @@ final class AgentServerModelTests: XCTestCase {
         var iterator = replies.stream.makeAsyncIterator()
         let bridge = DesktopBridge(connection: { try DesktopEndpoint.connection(state: state, tokens: helper) },
                                    output: { replies.continuation.yield($0) })
-        let environment = ["NEONINK_DESKTOP_QA_STATE": state.path]
+        var environment = ["NEONINK_DESKTOP_QA_STATE": state.path]
+        if keychain { environment["NEONINK_DESKTOP_QA_KEYCHAIN"] = "1" }
+        let qaEnvironment = environment
         let process = Process(), input = Pipe(), output = Pipe()
         if let signedHelper {
             let probe = Process()
@@ -560,9 +589,9 @@ final class AgentServerModelTests: XCTestCase {
             probe.environment = environment
             try probe.run()
             probe.waitUntilExit()
-            guard probe.terminationStatus == 0 else { return XCTFail("Expected a debug helper with QA isolation.") }
-            process.executableURL = signedHelper
-            process.arguments = ["desktop-stdio"]
+            guard probe.terminationStatus == (keychain ? 2 : 3) else { return XCTFail("Expected a debug helper with QA isolation.") }
+            process.executableURL = launch ?? signedHelper
+            process.arguments = arguments
             process.environment = environment
             process.standardInput = input
             process.standardOutput = output
@@ -587,7 +616,7 @@ final class AgentServerModelTests: XCTestCase {
             if let signedHelper {
                 try? input.fileHandleForWriting.close()
                 if process.isRunning { process.terminate() }
-                XCTAssertNoThrow(try Self.runQAHelper(signedHelper, secret: nil, environment: environment))
+                XCTAssertNoThrow(try Self.runQAHelper(signedHelper, secret: nil, environment: qaEnvironment))
             }
         }
         let watchdog = Task {
@@ -596,7 +625,7 @@ final class AgentServerModelTests: XCTestCase {
         }
         defer { watchdog.cancel() }
         let desktop = ClaudeDesktop(tokens: server, updateHelper: { secret in
-            if let signedHelper { try Self.runQAHelper(signedHelper, secret: secret, environment: environment) }
+            if let signedHelper { try Self.runQAHelper(signedHelper, secret: secret, environment: qaEnvironment) }
             helper.token.withLock { $0 = secret }
         }, prepare: { {} })
         var model = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop)
@@ -781,8 +810,12 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertTrue(model.errorMessage?.contains("Claude Desktop") == true)
         XCTAssertTrue(model.errorMessage?.contains("server token") == true)
         XCTAssertNil(try helper.load())
-        general.locked.withLock { $0 = false }
         server.locked.withLock { $0 = false }
+        await model.disconnectDesktop()
+        XCTAssertFalse(model.desktopCleanupNeeded)
+        XCTAssertTrue(model.revocationPending)
+        XCTAssertTrue(model.errorMessage?.contains("Revoke Again") == true)
+        general.locked.withLock { $0 = false }
         await model.setEnabled(true)
         XCTAssertFalse(model.isRunning)
         await model.revokeToken()

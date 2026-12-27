@@ -101,7 +101,8 @@ struct ClaudeDesktop: Sendable {
                   let icon = pngIcon(iconURL)
             else { throw SetupError.archive }
             let package = try await Task.detached {
-                return try archive(helper: helper, version: version, icon: icon)
+                guard let team = signingTeam(), let requirement = helperRequirement(team: team) else { throw DesktopAvailability.Block.unsigned }
+                return try archive(helper: helper, version: version, icon: icon) { verifiedHelper($0, requirement: requirement) }
             }.value
             // Launch Services can return before Claude has read the archive.
             Task {
@@ -214,14 +215,17 @@ struct ClaudeDesktop: Sendable {
         guard process.terminationStatus == 0 else { throw SetupError.keychain }
     }
 
-    static func archive(helper: URL, version: String, icon: Data) throws -> URL {
+    /// The extension carries its own signed copy of the helper, the layout MCPB documents for binaries.
+    /// `verify` checks that copy, so nothing can change between the check and the archive.
+    static func archive(helper: URL, version: String, icon: Data, verify: (URL) -> Bool) throws -> URL {
+        let entry = "server/neonink"
         let manifest: [String: Any] = [
             "manifest_version": "0.3", "name": "neonink", "display_name": "Neon Ink",
             "version": version, "description": "Read and revise notes in libraries you share in Neon Ink.",
             "author": ["name": "Neon Ink", "url": "https://neonink.app/"],
             "compatibility": ["platforms": ["darwin"]], "icon": "icon.png", "tools_generated": true,
-            "server": ["type": "binary", "entry_point": helper.path,
-                       "mcp_config": ["command": helper.path, "args": ["desktop-stdio"]]] as [String: Any]
+            "server": ["type": "binary", "entry_point": entry,
+                       "mcp_config": ["command": "${__dirname}/" + entry, "args": ["desktop-stdio"]]] as [String: Any]
         ]
         let files = FileManager.default
         let directory = files.temporaryDirectory.appendingPathComponent("NeonInk-" + UUID().uuidString)
@@ -229,17 +233,23 @@ struct ClaudeDesktop: Sendable {
         do {
             try JSONSerialization.data(withJSONObject: manifest).write(to: directory.appendingPathComponent("manifest.json"))
             try icon.write(to: directory.appendingPathComponent("icon.png"))
+            let copy = directory.appendingPathComponent(entry)
+            try files.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: false)
+            try files.copyItem(at: helper, to: copy)
+            try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: copy.path)
+            guard verify(copy) else { throw DesktopAvailability.Block.invalidHelper }
             let zip = Process()
             zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
             zip.currentDirectoryURL = directory
             zip.environment = [:]
-            zip.arguments = ["-q", "-X", "Neon Ink.mcpb", "manifest.json", "icon.png"]
+            zip.arguments = ["-q", "-X", "Neon Ink.mcpb", "manifest.json", "icon.png", entry]
             try zip.run()
             zip.waitUntilExit()
             guard zip.terminationStatus == 0 else { throw SetupError.archive }
             return directory.appendingPathComponent("Neon Ink.mcpb")
         } catch {
             try? files.removeItem(at: directory)
+            if error is DesktopAvailability.Block { throw error }
             throw SetupError.archive
         }
     }

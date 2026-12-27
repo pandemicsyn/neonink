@@ -140,7 +140,9 @@ if CommandLine.arguments.count == 2 {
     switch CommandLine.arguments[1] {
     #if DEBUG
         case "desktop-qa-check":
-            exit(ProcessInfo.processInfo.environment["NEONINK_DESKTOP_QA_STATE"] == nil ? 1 : 0)
+            // Tell the test which storage this helper will use before it sends a secret.
+            guard ProcessInfo.processInfo.environment["NEONINK_DESKTOP_QA_STATE"] != nil else { exit(1) }
+            exit(DesktopEndpoint.usesQAKeychain ? 2 : 3)
     #endif
     case "desktop-stdio":
         signal(SIGPIPE, SIG_IGN)

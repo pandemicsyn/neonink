@@ -584,7 +584,7 @@ struct AgentSettingsView: View {
                     } else {
                         Text(agentServer.isPaused ? "Paired. Access is off until you resume the server." : "Paired. Access is off until you start the server.")
                     }
-                    Text("If you moved Neon Ink, reconnect. If Claude blocks installation, check with your administrator or disconnect here.")
+                    Text("If Claude asks you to reconnect, install the extension again. If Claude blocks installation, check with your administrator or disconnect here.")
                         .foregroundStyle(.secondary)
                     HStack {
                         Button("Reconnect…") { confirmDesktop = true }.disabled(checkingDesktop || desktopBlock != nil)
