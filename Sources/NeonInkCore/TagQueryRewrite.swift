@@ -7,9 +7,15 @@ package struct TagCollectionChange: Identifiable, Sendable {
     package let reason: String?
     package var id: UUID { search.id }
 
-    init?(_ search: SavedSearch, rename: TagRename, library: UUID, coversAll: Bool) throws {
+    init?(_ search: SavedSearch, rename: TagRename, library: UUID, coversAll: Bool) {
         guard search.scope == .library(library) || search.scope == .allLibraries else { return nil }
-        let rewrite = try rename.rewriteQuery(search.query)
+        guard let rewrite = try? rename.rewriteQuery(search.query) else {
+            self.search = search
+            change = nil
+            contradiction = false
+            reason = "The new tag would be too long or have too many levels. Edit this collection yourself."
+            return
+        }
         guard !rewrite.query.utf8.elementsEqual(search.query.utf8) else { return nil }
         self.search = search
         if search.scope == .allLibraries && !coversAll {

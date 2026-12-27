@@ -15,13 +15,14 @@ struct TagRenameResult {
         case none, updated, pendingNotes, conflict, saveFailed
 
         var needsRetry: Bool { self == .conflict || self == .saveFailed }
-        var message: String? {
-            switch self {
+        func message(savedNotes: Bool) -> String? {
+            let kept = savedNotes ? " Saved notes keep their changes." : ""
+            return switch self {
             case .none: nil
             case .updated: "Saved the collection changes."
             case .pendingNotes: "Collections stayed unchanged. Finish updating the remaining notes first."
-            case .conflict: "A collection or its scope changed. No filters were updated. Saved notes keep their changes."
-            case .saveFailed: "Couldn’t save the collection changes. No filters were updated. Saved notes keep their changes."
+            case .conflict: "Something changed after the preview, so no collections were updated." + kept
+            case .saveFailed: "Couldn’t save the collection changes. No collections were updated." + kept
             }
         }
     }
@@ -50,6 +51,8 @@ extension AppStore {
 
     func applyTagRename(_ preview: TagRenamePreview, beforeWrite: @escaping @Sendable (String) throws -> Void = { _ in }) async throws -> TagRenameResult {
         guard !organizingItem, creation == nil, pendingMove == nil else { throw ItemOperationError.changed }
+        organizingItem = true
+        defer { organizingItem = false }
         let state = persistence.fileURL
         if preview.rows.isEmpty {
             // Collection-only retries have no editor writes to coordinate. Still
@@ -61,8 +64,6 @@ extension AppStore {
         }
         let skipped = preview.blocked.union(preview.skipped.keys)
         try checkReady(preview.library, skipping: skipped)
-        organizingItem = true
-        defer { organizingItem = false }
         saveImmediately()
         let id = preview.library.id
         let result = try await commitReviewedWrites(in: id) { open in
@@ -91,10 +92,16 @@ extension AppStore {
         guard let liveLibrary = library(for: preview.library.id), liveLibrary.rootIdentity == preview.library.rootIdentity,
               liveLibrary.rootPath == preview.library.rootPath, liveLibrary.exclusions == preview.library.exclusions,
               !offlineLibraryIDs.contains(preview.library.id) else { return .conflict }
+        // An All Libraries change needs every note checked. A note edited since
+        // the preview could still hold the old tag. Returning to Read can't.
+        let editing = switch libraryRemovalBlocker(for: preview.library.id) {
+        case nil, .editorOperationInFlight: pendingEditorSaves.keys.contains { $0.libraryID == preview.library.id }
+        default: true
+        }
         for row in preview.collections where row.change != nil {
             guard let live = current[row.id], live.scope == row.search.scope,
                   live.query.utf8.elementsEqual(row.search.query.utf8),
-                  live.scope != .allLibraries || (libraries.count == 1 && offlineLibraryIDs.isEmpty) else { return .conflict }
+                  live.scope != .allLibraries || (libraries.count == 1 && offlineLibraryIDs.isEmpty && !editing) else { return .conflict }
         }
         do {
             try updateSavedSearchQueries(changes)
@@ -184,7 +191,7 @@ struct TagRenameSheet: View {
     @ViewBuilder private func details(_ plan: TagRenamePreview) -> some View {
         if let result {
             if !plan.rows.isEmpty { Text("Updated \(plan.rows.count - result.remaining.count) of \(plan.rows.count) notes.") }
-            if let message = result.collections.message { Text(message) }
+            if let message = result.collections.message(savedNotes: plan.rows.count > result.remaining.count) { Text(message) }
         } else {
             if !plan.rows.isEmpty {
                 Text("Nested tags change too. Each name changes once. Updating a note clears its approval. There’s no automatic undo.")
@@ -207,7 +214,7 @@ struct TagRenameSheet: View {
                         DisclosureGroup {
                             Text(verbatim: "Before · " + row.search.query).textSelection(.enabled)
                             if let change = row.change {
-                                Text(verbatim: "Proposed · " + change.newQuery).textSelection(.enabled)
+                                Text(verbatim: (result?.collections == .updated ? "After · " : "Proposed · ") + change.newQuery).textSelection(.enabled)
                             }
                         } label: {
                             VStack(alignment: .leading) {

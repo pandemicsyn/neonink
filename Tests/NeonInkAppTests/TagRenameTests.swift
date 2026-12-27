@@ -421,4 +421,99 @@ final class TagRenameTests: XCTestCase {
         XCTAssertEqual(result.collections, .saveFailed)
         XCTAssertEqual(store.savedSearches, [search])
     }
+
+    func testUnrepresentableFilterLeavesTheRestOfTheRenameAvailable() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("Plan.md", "#travel")
+        let deep = "tag:travel/" + (1...15).map { "l\($0)" }.joined(separator: "/")
+        let long = "tag:travel/" + String(repeating: "a", count: 245)
+        let scope = FullTextSearchScope.library(f.library.id)
+        let searches = [deep, long, "tag:travel"].map { SavedSearch(name: $0, query: $0, scope: scope) }
+        let store = try await workspace(f, searches: searches)
+        defer { store.shutdownMonitoring() }
+        let nested = try XCTUnwrap(TagRename(from: "travel", to: "trips/summer"))
+        let plan = try await store.previewTagRename(nested, in: f.library)
+        XCTAssertEqual(plan.rows.map(\.id), ["Plan.md"])
+        XCTAssertEqual(plan.collections.map { $0.change == nil }, [true, true, false])
+        XCTAssertNotNil(plan.collections[0].reason)
+        let result = try await store.applyTagRename(plan)
+        XCTAssertEqual(result.collections, .updated)
+        XCTAssertEqual(store.savedSearches.map(\.query), [deep, long, "tag:trips/summer"])
+    }
+
+    func testCollectionOnlyChangesRejectNewLibrariesFilesAndEdits() async throws {
+        for action in ["library", "file", "edit"] {
+            let f = try Fixture()
+            defer { f.cleanup() }
+            try f.write("Open.md", "Plain text")
+            let search = SavedSearch(name: "All", query: "tag:travel")
+            let store = try await workspace(f, searches: [search])
+            defer { store.shutdownMonitoring() }
+            store.openDocument(DocumentID(libraryID: f.library.id, relativePath: "Open.md"))
+            await store.loadTask?.value
+            store.sourceEditor.beginEditing()
+            for _ in 0..<200 where !store.sourceEditor.isEditing { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(store.sourceEditor.isEditing)
+            let plan = try await store.previewTagRename(rename, in: f.library)
+            XCTAssertNotNil(plan.collections.first?.change)
+            switch action {
+            case "library":
+                store.libraries.append(LibraryRecord(displayName: "Second", rootPath: f.base.appendingPathComponent("Second").path))
+            case "file":
+                try f.write("New.md", "#travel")
+            default:
+                store.sourceEditor.text = "#travel"
+            }
+            do {
+                let result = try await store.applyTagRename(plan)
+                XCTAssertEqual(result.collections, .conflict, action)
+                XCTAssertNotEqual(action, "file")
+            } catch {
+                XCTAssertEqual(action, "file", "\(error)")
+            }
+            XCTAssertEqual(store.savedSearches, [search], action)
+            XCTAssertFalse(store.organizingItem)
+        }
+    }
+
+    func testCollectionOnlyChangeBlocksOtherFileOperations() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let search = SavedSearch(name: "All", query: "tag:travel")
+        let store = try await workspace(f, searches: [search])
+        defer { store.shutdownMonitoring() }
+        let plan = try await store.previewTagRename(rename, in: f.library)
+        let first = Task { try await store.applyTagRename(plan) }
+        // The main actor runs the first call up to its disk check.
+        await Task.yield()
+        XCTAssertTrue(store.organizingItem)
+        do {
+            _ = try await store.applyTagRename(plan)
+            XCTFail("A second change started")
+        } catch {}
+        let result = try await first.value
+        XCTAssertEqual(result.collections, .updated)
+        XCTAssertFalse(store.organizingItem)
+    }
+
+    func testDeletedRemainingNoteKeepsCollectionsUnchanged() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        for path in ["A.md", "B.md"] { try f.write(path, "#travel") }
+        let search = SavedSearch(name: "Local", query: "tag:travel", scope: .library(f.library.id))
+        let store = try await workspace(f, searches: [search])
+        defer { store.shutdownMonitoring() }
+        let plan = try await store.previewTagRename(rename, in: f.library)
+        let partial = try await store.applyTagRename(plan) { path in
+            if path == "B.md" { throw ItemOperationError.changed }
+        }
+        try FileManager.default.removeItem(at: f.file("B.md"))
+        let retry = try await store.previewTagRename(rename, in: f.library, retry: plan.retry(partial.notes))
+        XCTAssertEqual(retry.unfinished, ["B.md"])
+        XCTAssertTrue(retry.rows.isEmpty)
+        let result = try await store.applyTagRename(retry)
+        XCTAssertEqual(result.collections, .pendingNotes)
+        XCTAssertEqual(store.savedSearches, [search])
+    }
 }

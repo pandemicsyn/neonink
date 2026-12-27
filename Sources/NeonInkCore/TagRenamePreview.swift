@@ -112,8 +112,8 @@ package struct TagRenamePreview: Sendable {
                 for path in unfinished where skipped[path] == nil { self.skipped[path] = "No longer available" }
                 if !unfinished.isEmpty { incompleteCoverage = true }
             }
-            collections = try searches.compactMap {
-                try TagCollectionChange($0, rename: rename, library: library.id, coversAll: onlyLibrary && !incompleteCoverage)
+            collections = searches.compactMap {
+                TagCollectionChange($0, rename: rename, library: library.id, coversAll: onlyLibrary && !incompleteCoverage)
             }
             rows.sort { $0.id < $1.id }
         }
