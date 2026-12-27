@@ -960,9 +960,11 @@ public final class AppEditorController {
             _ = store.setShowSourceView(false)
         }
 
+        let dialect = store.loadedDocument?.dialect ?? MarkdownDialect()
+        let passage = dialect.passage(in: sourceText, atUTF16Offset: request.sourceUTF16Offset)
         let target = comparison?.target ?? PassageParagraphJumpTarget(
-            sourceText: sourceText,
-            sourceUTF16Offset: request.sourceUTF16Offset
+            sourceText: passage.text,
+            sourceUTF16Offset: passage.offset
         )
         if let expectedRevision, store.currentDocumentRevision != expectedRevision {
             pendingReaderJump = PendingReaderJump(
@@ -984,8 +986,9 @@ public final class AppEditorController {
     /// A comparison's offsets address the saved revision, independent of the draft cursor.
     func showSavedChange(_ loaded: LoadedDocument, offset: Int) {
         guard isEditing, session.documentID == loaded.id else { return }
+        let passage = loaded.dialect.passage(in: loaded.sourceText, atUTF16Offset: offset)
         let jump = PendingReaderJump(documentID: loaded.id,
-                                     target: PassageParagraphJumpTarget(sourceText: loaded.sourceText, sourceUTF16Offset: offset),
+                                     target: PassageParagraphJumpTarget(sourceText: passage.text, sourceUTF16Offset: passage.offset),
                                      expectedRevision: loaded.contentRevision, expectedDocumentURL: loaded.fileURL)
         returnToReader(sourceUTF16Offset: nil, savedChange: jump)
     }

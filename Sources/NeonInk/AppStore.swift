@@ -1361,7 +1361,8 @@ public final class AppStore {
         } else {
             guard let destination = searchDestination, destination.documentID == currentDocumentID else { return }
             searchDestination = nil
-            let start = rendered.headings.first { $0.outline.slug == destination.matchedHeadingSlug }?.range.location ?? 0
+            let slug = destination.matchedHeadingSlug.map { loadedDocument?.readerSlug(indexed: $0, title: destination.matchedHeading) ?? $0 }
+            let start = rendered.headings.first { $0.outline.slug == slug }?.range.location ?? 0
             let text = rendered.attributedString.string as NSString
             guard let match = SearchPassage.match(destination, in: text, from: start) else { return }
             range = match
@@ -2759,7 +2760,10 @@ public final class AppStore {
             }
             if let check = self.pendingHeadingCheck, check.loadToken == loadToken {
                 self.pendingHeadingCheck = nil
-                if let heading = rendered.heading(forSlug: check.slug) {
+                let title = self.searchDestination?.matchedHeading ?? self.navigationDestination?.backlink?.indexedHeading
+                let slug = loaded.readerSlug(indexed: check.slug, title: title)
+                if slug != check.slug { self.pendingScrollTarget = .headingSlug(slug) }
+                if let heading = rendered.heading(forSlug: slug) {
                     self.seedNavigationAnchor(at: heading.range.location, in: rendered)
                 } else {
                     self.showBanner(

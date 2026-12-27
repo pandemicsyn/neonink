@@ -41,13 +41,14 @@ final class DocumentRendering {
     private(set) var task: Task<Void, Never>?
     var isRendering = false
     @ObservationIgnored private var generation: UInt64 = 0
-    @ObservationIgnored private var activeRender: (id: DocumentID, revision: String, layout: Layout)?
+    @ObservationIgnored private var activeRender: (id: DocumentID, revision: String, dialect: MarkdownDialect, layout: Layout)?
+    @ObservationIgnored private var renderedDialect = MarkdownDialect()
     @ObservationIgnored private var renderedLayout: Layout?
     @ObservationIgnored private var images: WikiImages?
     @ObservationIgnored var documentChanged: (() -> Void)?
 
     func current(for loaded: LoadedDocument) -> RenderedMarkdownDocument? {
-        guard let document, binding?.matches(
+        guard renderedDialect == loaded.dialect, let document, binding?.matches(
             documentID: loaded.id, contentRevision: loaded.contentRevision, renderedDocument: document
         ) == true else { return nil }
         return document
@@ -58,7 +59,7 @@ final class DocumentRendering {
         if document?.hasEmbeddedFiles == true { return false }
         if isRendering {
             guard let activeRender, let loaded else { return false }
-            return activeRender.id == loaded.id && activeRender.revision == loaded.contentRevision && activeRender.layout == layout
+            return activeRender.id == loaded.id && activeRender.revision == loaded.contentRevision && activeRender.dialect == loaded.dialect && activeRender.layout == layout
         }
         // A cancelled render can leave the previous layout on screen.
         guard let loaded, current(for: loaded) != nil else { return false }
@@ -90,7 +91,7 @@ final class DocumentRendering {
         cancel()
         let token = generation
         isRendering = true
-        activeRender = (loaded.id, loaded.contentRevision, layout)
+        activeRender = (loaded.id, loaded.contentRevision, loaded.dialect, layout)
         let trace = CrashReporting.beginRender(byteCount: Int(loaded.fileSizeBytes))
         if images?.context != wiki {
             images = wiki.map { context in
@@ -121,6 +122,7 @@ final class DocumentRendering {
             trace?.finish(cancelled: false)
             let prior = self.current(for: loaded)
             self.document = rendered
+            self.renderedDialect = loaded.dialect
             self.renderedLayout = layout
             self.binding = .init(documentID: loaded.id, contentRevision: loaded.contentRevision,
                                  attributedStringID: ObjectIdentifier(rendered.attributedString))
