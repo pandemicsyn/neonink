@@ -773,6 +773,52 @@ extension EditorCompletionTests {
         XCTAssertEqual(view.string, "[[Aur")
     }
 
+    func testOpenRowsFollowLocationChangesAndSkipSlivers() async throws {
+        host()
+        defer { cleanup() }
+        let theme = AppearancePreferences.default.snapshot(for: .light)
+        let library = LibraryRecord(displayName: "Northlight", rootPath: "/tmp/Northlight")
+        func item(_ path: String, _ format: DocumentFormat = .markdown) -> DocumentItem {
+            DocumentItem(id: DocumentID(libraryID: library.id, relativePath: path), title: path,
+                         fileName: (path as NSString).lastPathComponent, relativePath: path,
+                         directoryPath: (path as NSString).deletingLastPathComponent, format: format, fileSize: 10, modifiedAt: nil)
+        }
+        let long = "Expeditions/2027/Iceland/Photography/Field team"
+        var items = [item("Aurora A.md"), item("\(long)/Aurora.md")]
+        func configure(_ label: String, _ revision: UInt64) {
+            let source = EditorCompletionSource(library: library, path: "Today.md", items: items, search: nil, revision: revision, metadataRevision: 1,
+                                                libraryLabel: label, locations: DocumentLocations([library.id: items]))
+            EditorCompletionController.configure(view, source: source, document: "test", theme: theme)
+        }
+        configure("Northlight", 1)
+        load("[[Aur")
+        await completion.request?.value
+        let first = try XCTUnwrap(completion.panel)
+        XCTAssertEqual(suggestions(in: first).last?.visibleDetail, "Northlight › Field team")
+        view.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        configure("Northlight", 2)
+        await completion.request?.value
+        XCTAssertTrue(first === completion.panel)
+        // Suggestions stay the same, but the copy makes another folder matter.
+        items.append(item("Expeditions/2027/North/Photography/Field team/Aurora.html", .html))
+        configure("Northlight", 3)
+        await completion.request?.value
+        XCTAssertEqual(suggestions(in: completion.panel).last?.visibleDetail, "Northlight › Iceland")
+        configure("Trips/Northlight", 3)
+        await completion.request?.value
+        XCTAssertEqual(suggestions(in: completion.panel).first?.visibleDetail, "Trips/Northlight")
+        XCTAssertEqual(suggestions(in: completion.panel).map { $0.isAccessibilitySelected() }, [false, true])
+
+        completion.close()
+        let editor = window.convertToScreen(view.convert(view.visibleRect, to: nil))
+        view.completion = EditorCompletionController(view: view, source: .buffer, document: "test", theme: theme) { screen in
+            NSRect(x: editor.minX, y: screen.visibleFrame.minY, width: 75, height: screen.visibleFrame.height)
+        }
+        load(original)
+        await completion.request?.value
+        XCTAssertNil(completion.panel)
+    }
+
     func testKeysAreExplainedAndEscapeSurvivesAutosave() async throws {
         host()
         defer { cleanup() }

@@ -21,6 +21,7 @@ final class EditorCompletionController: NSObject {
     private let visibleFrame: (NSScreen) -> NSRect
     private var allMatches: [CompletionRow] = []
     private var rows: [CompletionRow] = []
+    private var shown: [CompletionRowButton.Content] = []
     private var selected = 0
     private(set) var panel: NSPanel?
     private var explainedKeys = false
@@ -98,7 +99,9 @@ final class EditorCompletionController: NSObject {
             }
             let choice = pendingChoice
             pendingChoice = nil
-            if allMatches != matches {
+            // A new library name or another file with the same name can change
+            // a row's location even when the suggestions stay the same.
+            if allMatches != matches || rows.map(presentation(of:)) != shown {
                 let label = rows.indices.contains(selected) ? rows[selected].label : nil
                 allMatches = matches
                 selected = matches.firstIndex { $0.label == label } ?? 0
@@ -133,6 +136,7 @@ final class EditorCompletionController: NSObject {
         token = nil
         allMatches = []
         rows = []
+        shown = []
         refreshing = false
         pendingChoice = nil
         snapshot = nil
@@ -199,6 +203,7 @@ final class EditorCompletionController: NSObject {
         let frame = visibleFrame(screen).insetBy(dx: 4, dy: 4)
         let column = frame.intersection(visible).insetBy(dx: 12, dy: 0)
         let width = min(360, floor(column.width))
+        guard width >= 80 else { close(); return }
         let below = anchor.minY - frame.minY
         let above = frame.maxY - anchor.maxY
         let rowHeight = CompletionRowButton.height(twoLines: token?.kind == .note)
@@ -207,8 +212,9 @@ final class EditorCompletionController: NSObject {
         let hint = room >= rowHeight + Self.hintHeight ? keyHint(width: width - 28) : nil
         let footer = hint == nil ? 0 : Self.hintHeight
         let count = min(allMatches.count, Int((room - footer) / rowHeight))
-        guard count > 0, width > 40 else { close(); return }
+        guard count > 0 else { close(); return }
         rows = Array(allMatches.prefix(count))
+        shown = rows.map(presentation(of:))
         selected = min(count - 1, selected)
         let height = CGFloat(count) * rowHeight + 8 + footer
         let x = floor(min(max(anchor.minX, column.minX), column.maxX - width))
@@ -230,9 +236,9 @@ final class EditorCompletionController: NSObject {
         list.setAccessibilityRole(.list)
         list.setAccessibilityLabel("Markdown suggestions")
         list.setAccessibilityHelp(Self.keyHelp)
-        for (i, row) in rows.enumerated() {
+        for (i, content) in shown.enumerated() {
             let frame = NSRect(x: 5, y: height - CGFloat(i + 1) * rowHeight - 4, width: width - 10, height: rowHeight)
-            let button = CompletionRowButton(presentation(of: row), frame: frame)
+            let button = CompletionRowButton(content, frame: frame)
             button.target = self
             button.action = #selector(choose)
             button.tag = i
@@ -304,8 +310,8 @@ final class EditorCompletionController: NSObject {
 
 /// One suggestion. Its labels are decorative so the button handles every click.
 final class CompletionRowButton: NSButton {
-    struct Content {
-        enum Detail {
+    struct Content: Equatable {
+        enum Detail: Equatable {
             /// The first path that fits, longest first.
             case below([String])
             /// A short note that gives way to the title.

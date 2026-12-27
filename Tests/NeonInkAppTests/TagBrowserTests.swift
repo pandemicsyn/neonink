@@ -67,7 +67,7 @@ import XCTest
         let model = TagBrowserModel()
         let host = NSHostingView(rootView: TagBrowser(store: store, model: model))
         let rect = NSRect(x: 0, y: 0, width: 740, height: 480)
-        let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+        let window = BrowserHostWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = host
@@ -80,23 +80,55 @@ import XCTest
         XCTAssertEqual(model.matches.count, 4)
         let target = try XCTUnwrap(model.matches.first { $0.libraryID == second.id })
         // Rename needs no selected note. Escape leaves the browser as it was.
+        // Send the key through the window because the focused control sees it first.
         XCTAssertNil(model.document)
         window.alphaValue = 0
         window.orderFront(nil)
         let rows = model.rows
-        let shortcut = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: .option, timestamp: 0, windowNumber: window.windowNumber,
-            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
-        ))
-        XCTAssertTrue(window.performKeyEquivalent(with: shortcut))
-        try await wait { window.attachedSheet != nil }
-        let sheet = try XCTUnwrap(window.attachedSheet)
-        let escape = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: sheet.windowNumber,
-            context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
-        ))
-        XCTAssertTrue(sheet.performKeyEquivalent(with: escape))
-        try await wait { window.attachedSheet == nil }
+        func press(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], in target: NSWindow? = nil) throws {
+            let target = target ?? window
+            target.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: target.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                isARepeat: false, keyCode: code
+            )))
+        }
+        func renameThenEscape(_ place: String) async throws {
+            let document = model.document
+            try press("\r", 36, .option)
+            try await wait { window.attachedSheet != nil }
+            try press("\u{1b}", 53, in: XCTUnwrap(window.attachedSheet))
+            try await wait { window.attachedSheet == nil }
+            XCTAssertEqual(model.document, document, place)
+            XCTAssertEqual(model.selected, "travel/iceland", place)
+        }
+        func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+            view as? T ?? view.subviews.lazy.compactMap { find(type, in: $0) }.first
+        }
+        let filter = try XCTUnwrap(find(NSTextField.self, in: host))
+        XCTAssertTrue(window.makeFirstResponder(filter))
+        try await wait { filter.currentEditor() != nil }
+        try await renameThenEscape("filter")
+        XCTAssertTrue(window.makeFirstResponder(filter))
+        try await wait { filter.currentEditor() != nil }
+        // Prove the tags have focus: the arrows change the selected tag.
+        try press("\u{f701}", 125, [.function, .numericPad])
+        try await wait { filter.currentEditor() == nil }
+        try press("\u{f700}", 126, [.function, .numericPad])
+        try await wait { model.selected == "travel" }
+        try press("\u{f701}", 125, [.function, .numericPad])
+        try await wait { model.selected == "travel/iceland" }
+        try await renameThenEscape("tags")
+        XCTAssertNil(model.document)
+        // Return still moves to the notes, where Rename works too.
+        try press("\r", 36)
+        try await wait { model.document != nil }
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertEqual(model.document, model.matches.first)
+        try await wait { window.firstResponder is NSTableView }
+        try await renameThenEscape("notes")
+        model.document = nil
+        XCTAssertEqual(model.filter, "")
         XCTAssertTrue(store.showsTagBrowser)
         XCTAssertEqual(model.selected, "travel/iceland")
         XCTAssertEqual(model.rows, rows)
@@ -177,4 +209,9 @@ import XCTest
     }
 
     private enum BrowserFailure: Error { case timeout }
+}
+
+/// Handle keys as the key window would, without activating the app.
+private final class BrowserHostWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
 }

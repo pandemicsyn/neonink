@@ -153,6 +153,11 @@ struct TagBrowser: View {
 
     @State private var renaming: RenameRequest?
     private struct RenameRequest: Identifiable { let id: String }
+    private struct DocumentsIdentity: Hashable {
+        let tag: String
+        let libraries: [UUID]
+    }
+
     @State private var retry = 0
     @State private var lastFocus: Focus = .tags
 
@@ -162,6 +167,14 @@ struct TagBrowser: View {
         guard let first = model.matches.first else { return }
         if model.document == nil { model.document = first }
         focus = .documents
+    }
+
+    /// Option isn't a menu shortcut on the Mac, so the focused control sees
+    /// the key before the Rename button does. Leave every other Return alone.
+    private func renameKey(_ press: KeyPress) -> KeyPress.Result {
+        guard press.modifiers.intersection([.command, .control, .option, .shift]) == .option, let name = model.selected else { return .ignored }
+        renaming = RenameRequest(id: name)
+        return .handled
     }
 
     private func restoreFocus() {
@@ -203,6 +216,7 @@ struct TagBrowser: View {
                             .focused($focus, equals: .filter)
                             .onSubmit { focusMatches() }
                             .onKeyPress(.downArrow) { focus = .tags; return .handled }
+                            .onKeyPress(keys: [.return], action: renameKey)
                             .padding(12)
                         tagList
                     }.frame(width: 266).background(colors.sidebarBackground.swiftUIColor)
@@ -269,7 +283,10 @@ struct TagBrowser: View {
                 }
                 return .handled
             }
-            .onKeyPress(.return) { focusMatches(); return .handled }
+            .onKeyPress(keys: [.return]) { press in
+                if renameKey(press) == .ignored { focusMatches() }
+                return .handled
+            }
             .onChange(of: model.filter) { if let name = model.selected { proxy.scrollTo(name) } }
         }
     }
@@ -354,10 +371,15 @@ struct TagBrowser: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(location)
                     .accessibilityAction { model.open(id, store: store) }
-                }.listStyle(.inset)
-                    .scrollContentBackground(.hidden)
-                    .background(colors.listBackground.swiftUIColor)
-                    .focused($focus, equals: .documents)
+                }
+                // Turning one tag's rows into another's makes AppKit warn about a
+                // reentrant table update. Start a new list, scrolled to the top.
+                .id(DocumentsIdentity(tag: tag, libraries: model.loaded?.libraries.map(\.id) ?? []))
+                .listStyle(.inset)
+                .scrollContentBackground(.hidden)
+                .background(colors.listBackground.swiftUIColor)
+                .focused($focus, equals: .documents)
+                .onKeyPress(keys: [.return], action: renameKey)
             }
         } else if store.indexingProgress(for: nil) != nil, model.tree.names.isEmpty {
             ReaderAurora(accent: colors.accent.swiftUIColor, label: "Finding tags…")
