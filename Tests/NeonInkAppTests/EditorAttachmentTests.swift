@@ -301,10 +301,11 @@ extension EditorAttachmentTests {
                 }
                 let offset = (text as NSString).range(of: "Line \(line) for").location + 9
                 view.scrollRangeToVisible(NSRange(location: offset, length: 1))
+                host.layoutSubtreeIfNeeded()
                 view.setSelectedRange(NSRange(location: 0, length: 0))
                 let character = window.convertFromScreen(view.firstRect(forCharacterRange: NSRange(location: offset, length: 1), actualRange: nil))
                 let point = NSPoint(x: character.minX + 1, y: character.midY)
-                let pasteboard = board([image ? item(image: true) : item(text: "A.png", file: "A.png")])
+                let pasteboard = board([image ? item(image: true) : item(file: "A.png")])
                 defer { pasteboard.releaseGlobally() }
                 let drag = AttachmentDrag(pasteboard)
                 drag.draggingDestinationWindow = window
@@ -328,6 +329,7 @@ extension EditorAttachmentTests {
                 XCTAssertEqual(view.string, expected, "live \(live), line \(line)")
 
                 view.isEditable = false
+                XCTAssertTrue(view.registeredDraggedTypes.isEmpty)
                 XCTAssertEqual(destination.draggingEntered(drag), [])
                 destination.draggingExited(drag)
             }
