@@ -701,6 +701,9 @@ public final class AppStore {
             hadExistingState: self.didLoadAuthoritativeStateOnLaunch
         )
         self.whatsNewUpgradeState = upgradeState
+        for (id, receipt) in workspaceMoves where !receipt.deferred.isEmpty {
+            readingPositions.setDeferred(receipt.deferred, in: id)
+        }
         pipeline.documentChanged = { [weak self] in
             guard let self else { return }
             renamedReadingDocument = nil
@@ -1133,7 +1136,7 @@ public final class AppStore {
                 let positionMoves = moves
                 if !positionMoves.isEmpty {
                     if let currentDocumentID, moves[currentDocumentID] != nil { flushReadingPositions() }
-                    readingPositions.beginMove(positionMoves, in: libraryID)
+                    readingPositions.beginMove(positionMoves, in: libraryID, operationID: moveID)
                 }
                 let observedAt = Date()
                 let activeDocumentRenamedTo = applySnapshotRenames(moves, in: snapshot)
@@ -1163,6 +1166,7 @@ public final class AppStore {
                         // observation even if cancellation preempted the Inbox.
                         workspaceMoves[libraryID, default: WorkspaceMoveReceipt(generation: checkpointGenerations[libraryID], root: publication.library.rootIdentity)]
                             .deferChanges(changes, in: snapshot, operation: reader.operation, at: reader.stagedAt)
+                        readingPositions.setDeferred(workspaceMoves[libraryID]?.deferred ?? [], in: libraryID)
                         saveImmediately()
                     }
                     if !reader.positionMoves.isEmpty { readingPositions.endMove(in: libraryID) }

@@ -63,6 +63,9 @@ extension AppStore {
 
     func forgetCheckpoint(_ id: UUID) {
         checkpointGenerations[id] = nil
+        if workspaceMoves[id]?.deferred.isEmpty == false {
+            readingPositions.setDeferred([], in: id)
+        }
         workspaceMoves[id] = nil
         needsFullCheckpoint.remove(id)
         recoveringMoves.remove(id)
