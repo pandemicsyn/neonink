@@ -26,6 +26,11 @@ final class OfflineKeyboardTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         return window
     }
 
+    /// The element VoiceOver sees, which is not always the view.
+    private func spoken(_ view: NSView) throws -> NSAccessibilityProtocol {
+        try XCTUnwrap(NSAccessibility.unignoredDescendant(of: view) as? NSAccessibilityProtocol)
+    }
+
     private func step(_ window: NSWindow, back: Bool = false) async throws -> NSResponder? {
         // A text field’s editor turns Tab into its own command.
         if let editor = window.firstResponder as? NSTextView {
@@ -40,7 +45,7 @@ final class OfflineKeyboardTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
     private func reachRecovery(in window: NSWindow, _ name: String, line: UInt = #line) async throws -> (KeyboardButton, NSButton)? {
         var stops: [NSResponder?] = []
         for _ in 0..<16 { try await stops.append(step(window)) }
-        let found = stops.indices.filter { (stops[$0] as? NSButton)?.accessibilityLabel()?.hasPrefix("Refresh") == true }
+        let found = stops.indices.filter { (stops[$0] as? NSButton)?.title == "Refresh" }
         guard let first = found.first, found.count > 1, let refresh = stops[first] as? KeyboardButton,
               let reconnect = stops[first + 1] as? NSButton else {
             XCTFail("\(name): Tab didn’t reach Refresh and Reconnect Folder", line: line)
@@ -74,8 +79,13 @@ final class OfflineKeyboardTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
             defer { window.close() }
             let recovery = try await reachRecovery(in: window, "Inbox \(scope)")
             let (refresh, reconnect) = try XCTUnwrap(recovery)
-            XCTAssertEqual(refresh.accessibilityLabel(), "Refresh Studio")
-            XCTAssertEqual(reconnect.accessibilityLabel(), "Reconnect Studio")
+            for (button, name) in [(refresh, "Refresh Studio"), (reconnect, "Reconnect Studio")] {
+                let element = try spoken(button)
+                XCTAssertEqual(element.accessibilityLabel(), name)
+                XCTAssertEqual(element.accessibilityTitle() ?? "", "", "VoiceOver reads one name")
+                XCTAssertEqual(element.accessibilityRole(), .button)
+                XCTAssertEqual(element.accessibilityHelp(), button.toolTip)
+            }
 
             try window.sendPaneKey(" ", 49, modifiers: .option)
             XCTAssertEqual(refreshed, [])
@@ -136,6 +146,8 @@ final class OfflineKeyboardTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         let recovery = try await reachRecovery(in: window, "Several libraries")
         let menu = try XCTUnwrap(recovery?.1 as? KeyboardMenuButton)
         XCTAssertEqual(menu.itemTitles, ["Reconnect Folder…", "Studio", "Studio", "Archive"])
+        XCTAssertEqual(try spoken(menu).accessibilityTitle(), "Reconnect Folder…")
+        XCTAssertEqual(try spoken(menu).accessibilityHelp(), "Choose a library to reconnect.")
         menu.menu?.performActionForItem(at: 2)
         XCTAssertEqual(chosen, [items[1].id])
 
@@ -149,6 +161,16 @@ final class OfflineKeyboardTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         XCTAssertTrue(plain.makeFirstResponder(probe))
         try plain.sendPaneKey(" ", 49)
         XCTAssertEqual(probe.opened, 1)
+        // Holding Space doesn’t press again.
+        try plain.sendEvent(XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: plain.windowNumber, context: nil,
+            characters: " ", charactersIgnoringModifiers: " ", isARepeat: true, keyCode: 49
+        )))
+        XCTAssertEqual(probe.opened, 1)
+        let studio = KeyboardMenuButton.Choice(id: items[0].id, name: "Studio")
+        probe.show("Reconnect Folder…", choices: [studio])
+        probe.show("Reconnect…", choices: [studio])
+        XCTAssertEqual(probe.itemTitles, ["Reconnect…", "Studio"])
         probe.isEnabled = false
         XCTAssertFalse(probe.canBecomeKeyView)
     }
@@ -158,10 +180,25 @@ final class OfflineKeyboardTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         func actions(_ refreshing: Bool) -> OfflineLibraryActions {
             OfflineLibraryActions(libraries: libraries, isRefreshing: refreshing, refresh: { _ in }, reconnect: { _ in })
         }
+        func refreshButton(in view: NSView) -> KeyboardButton? {
+            if let button = view as? KeyboardButton, button.title == "Refresh" { return button }
+            return view.subviews.lazy.compactMap(refreshButton).first
+        }
         let host = NSHostingView(rootView: actions(false))
+        host.frame.size = NSSize(width: 340, height: 100)
+        host.layoutSubtreeIfNeeded()
+        let button = try XCTUnwrap(refreshButton(in: host))
         let size = host.fittingSize
         XCTAssertGreaterThan(size.width, 100)
         host.rootView = actions(true)
+        host.layoutSubtreeIfNeeded()
         XCTAssertEqual(host.fittingSize, size)
+        XCTAssertEqual(try spoken(button).accessibilityValue() as? String, "Checking")
+        XCTAssertEqual(button.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .clear)
+        XCTAssertTrue(button.isEnabled)
+        host.rootView = actions(false)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertNotEqual(try spoken(button).accessibilityValue() as? String, "Checking")
+        XCTAssertNotEqual(button.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .clear)
     }
 }

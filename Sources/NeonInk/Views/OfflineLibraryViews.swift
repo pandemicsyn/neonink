@@ -74,8 +74,10 @@ private struct OfflineActionButton: NSViewRepresentable {
                 .foregroundColor: NSColor.clear, .font: button.font ?? .systemFont(ofSize: NSFont.systemFontSize)
             ])
         }
-        button.setAccessibilityLabel(label)
-        button.setAccessibilityValue(isWorking ? "Checking" : nil)
+        // The label names the library. Clear the title so VoiceOver doesn’t read both.
+        button.cell?.setAccessibilityLabel(label)
+        button.cell?.setAccessibilityTitle("")
+        button.cell?.setAccessibilityValue(isWorking ? "Checking" : nil)
     }
 }
 
@@ -104,7 +106,8 @@ private extension NSButton {
         font = .systemFont(ofSize: NSFont.systemFontSize(for: controlSize))
         isEnabled = environment.isEnabled
         toolTip = help
-        setAccessibilityHelp(help)
+        // VoiceOver sees a button’s cell, not its view.
+        cell?.setAccessibilityHelp(help)
     }
 
     var canTakeKeyboardFocus: Bool { isEnabled && !isHiddenOrHasHiddenAncestor }
@@ -147,7 +150,11 @@ class KeyboardMenuButton: NSPopUpButton {
 
     /// Rebuilds only when the libraries change, so an update can’t disturb an open menu.
     func show(_ title: String, choices: [Choice]) {
-        guard let menu, self.choices != choices else { return }
+        guard let menu else { return }
+        if self.choices == choices, let first = menu.items.first {
+            if first.title != title { first.title = title }
+            return
+        }
         self.choices = choices
         menu.removeAllItems()
         // A pull-down shows its first item as the button’s title.
