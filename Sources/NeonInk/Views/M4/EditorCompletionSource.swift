@@ -1,0 +1,91 @@
+import Foundation
+import NeonInkCore
+import SwiftUI
+
+extension EnvironmentValues {
+    @Entry var completionSource: EditorCompletionSource?
+}
+
+/// Capture the catalog by value. Array storage is shared until the next scan.
+struct EditorCompletionSource: Sendable, Equatable {
+    let library: LibraryRecord?
+    let path: String
+    let items: [DocumentItem]
+    let search: SearchIndexCoordinator?
+    let revision: UInt64
+    let metadataRevision: Int
+
+    static let buffer = Self(library: nil, path: "", items: [], search: nil, revision: 0, metadataRevision: 0)
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.library?.id == rhs.library?.id && lhs.library?.exclusions == rhs.library?.exclusions &&
+            lhs.library?.rootPath == rhs.library?.rootPath && lhs.library?.rootIdentity == rhs.library?.rootIdentity &&
+            lhs.path == rhs.path && lhs.search === rhs.search &&
+            lhs.revision == rhs.revision && lhs.metadataRevision == rhs.metadataRevision
+    }
+}
+
+extension AppStore {
+    func completionSource(for id: DocumentID?) -> EditorCompletionSource {
+        guard let id, let library = library(for: id.libraryID), !offlineLibraryIDs.contains(id.libraryID),
+              !SearchExclusions.isExcluded(relativePath: id.relativePath, in: library) else { return .buffer }
+        return .init(library: library, path: id.relativePath, items: documentsByLibrary[id.libraryID] ?? [],
+                     search: searchCoordinator, revision: documentCatalogRevision, metadataRevision: tagInventoryRevision)
+    }
+}
+
+actor EditorCompletionProvider {
+    private let source: EditorCompletionSource
+    private var context = CompletionContext()
+    private var notes: CompletionCatalog?
+    private var eligible: Set<String>?
+    private var tags: CompletionCatalog?
+    private var headings: (path: String, catalog: CompletionCatalog)?
+
+    init(_ source: EditorCompletionSource) { self.source = source }
+
+    func results(_ token: MarkdownCompletion, text: String) async -> [CompletionRow] {
+        guard !Task.isCancelled, context.permits(token, in: text), !Task.isCancelled else { return [] }
+        if case .heading("") = token.kind { return localHeadings(token, text: text) }
+        guard let library = source.library else { return [] }
+        let index = await source.search?.currentIndex()
+        if eligible == nil {
+            eligible = Set(source.items.lazy.filter {
+                $0.format == .markdown && !$0.isCloudOnly && !SearchExclusions.isExcluded(relativePath: $0.relativePath, in: library)
+            }.map(\.relativePath))
+        }
+        guard let eligible else { return [] }
+        if token.kind == .tag {
+            if tags == nil, let names = try? await index?.completionTags(in: library, eligible: eligible) {
+                tags = CompletionCatalog(tags: names)
+            }
+            return tags?.suggestions(for: token) ?? []
+        }
+        if notes == nil {
+            let aliases = try? await index?.aliases(in: library.id)
+            let paths = source.items.map(\.relativePath)
+            notes = CompletionCatalog(paths: paths, eligible: eligible, aliases: aliases ?? [:], source: source.path)
+        }
+        guard let notes else { return [] }
+        guard case .heading(let name) = token.kind else { return notes.suggestions(for: token) }
+        guard let path = notes.resolve(name), eligible.contains(path) else { return [] }
+        if path == source.path { return localHeadings(token, text: text) }
+        if headings?.path != path {
+            let id = DocumentID(libraryID: library.id, relativePath: path)
+            guard let titles = try? await index?.completionHeadings(for: id) else { return [] }
+            headings = (path, CompletionCatalog(headings: titles))
+        }
+        return headings?.catalog.suggestions(for: token) ?? []
+    }
+
+    private var local: (surroundings: String, catalog: CompletionCatalog)?
+
+    private func localHeadings(_ token: MarkdownCompletion, text: String) -> [CompletionRow] {
+        let surroundings = (text as NSString).replacingCharacters(in: token.range, with: "")
+        if local?.surroundings.utf8.elementsEqual(surroundings.utf8) != true {
+            let titles = SourceHeadingExtractor.extractMarkdownHeadings(from: text).map(\.title)
+            local = (surroundings, CompletionCatalog(headings: titles))
+        }
+        return local?.catalog.suggestions(for: token) ?? []
+    }
+}

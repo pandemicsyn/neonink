@@ -68,6 +68,8 @@ Use **Undo Move to Trash** on the receipt, or press **⌘Z** while its parent ro
 
 Editable Markdown normally opens in **Live**. The document mode menu in the toolbar shows the current mode. Press **⌥⌘U** to switch between Live and Source, or **⌘Return** to return to the saved document. On a task line in Live, press **⌥⌘Return** or use the **Toggle Task** accessibility action. Undo with **⌘Z**.
 
+While writing in Live or Source, type `[[` for notes, `[[#` for headings in this note or `#` for tags. Focus stays in the editor. Use ↑ and ↓ to hear each suggestion and its position. Return or Tab inserts the selection. Escape dismisses the list and ⌘Z undoes an insertion.
+
 In Documents, type part of a name or path. Use **↑** and **↓** to move the highlight and **Return** to open that row. VoiceOver announces the highlighted document and its position in the results. “Currently open” identifies the document in the reader until you press Return. Escape clears the filter. The pane shortcuts bring the lists back when you’re reading in distraction-free mode.
 
 Press **⌥⌘F** while filtering names or choose **Search text** when no filenames match. The phrase is selected so you can replace it. **Close** returns to the prior pane with your filter intact. Escape clears the query first, then returns to your previous pane. Open the document title to jump to a heading or reveal the file in Finder. Choose **Navigate → Show Outline** to keep the headings beside the document.

@@ -46,9 +46,17 @@ public final class MarkdownSourceTextView: NSTextView {
 
     @objc private func researchSelectedText() { onResearchSelection?() }
 
+    var completion: EditorCompletionController?
+
+    override public func doCommand(by selector: Selector) {
+        if completion?.handle(selector) == true { return }
+        super.doCommand(by: selector)
+    }
+
     var onCancelDraft: (() -> Void)?
 
     override public func cancelOperation(_ sender: Any?) {
+        if completion?.handle(#selector(cancelOperation(_:))) == true { return }
         if let onCancelDraft, !hasMarkedText(), enclosingScrollView?.isFindBarVisible != true {
             onCancelDraft()
         } else {
@@ -95,6 +103,7 @@ public final class MarkdownSourceTextView: NSTextView {
         "Edit Markdown in Live Preview. Move the insertion point to see formatting. Command-click a link to open it. Option-Command-Return toggles a task or shows image options. Changes save automatically. Command-S saves now."
 
     func setPresentation(_ document: LivePreviewDocument?, theme: ResolvedThemeSnapshot) {
+        completion?.close()
         let position = MarkdownViewport.capture(in: self)
         livePreview?.detach()
         if let document {
@@ -128,6 +137,7 @@ public final class MarkdownSourceTextView: NSTextView {
 
     override public func resignFirstResponder() -> Bool {
         let accepted = super.resignFirstResponder()
+        if accepted { completion?.close() }
         if accepted { livePreview?.selectionDidChange(focused: enclosingScrollView?.isFindBarVisible == true) }
         return accepted
     }
@@ -250,6 +260,7 @@ public final class MarkdownSourceTextView: NSTextView {
         clearUndoStack: Bool = true,
         preservingViewport: Bool = false
     ) {
+        completion?.close()
         let normalized = EditorSourceNormalizer.normalizeToLF(rawText)
         var position = preservingViewport ? MarkdownViewport.capture(in: self) : nil
         if let offset = position?.offset {
@@ -570,6 +581,7 @@ public final class EditorUndoController {
     }
 
     private func handleUndoOrRedoNotification() {
+        textView?.completion?.close()
         if let coordinator = activeCoordinator {
             coordinator.syncTextAndSelectionToParentIfNeeded()
             return
@@ -890,6 +902,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         coordinator.scrollView = scrollView
         coordinator.textView = textView
         coordinator.installObservers()
+        EditorCompletionController.configure(textView, source: isEditable && context.environment.isEnabled ? context.environment.completionSource : nil,
+                                             document: documentID, theme: themeSnapshot)
 
         coordinator.syncInitialContent(
             text: text,
@@ -930,6 +944,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         }
 
         coordinator.syncPresentation(themeSnapshot)
+        EditorCompletionController.configure(textView, source: isEditable && context.environment.isEnabled ? context.environment.completionSource : nil,
+                                             document: documentID, theme: themeSnapshot)
         coordinator.updateColumnInsets()
         coordinator.syncExternalStateIfNeeded(
             incomingText: text,
@@ -991,6 +1007,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         }
 
         func dismantle(from scrollView: NSScrollView) {
+            if undoController.activeCoordinator === self { textView?.completion?.close() }
             isDismantled = true
             if let frameObserver {
                 NotificationCenter.default.removeObserver(frameObserver)
@@ -1282,9 +1299,14 @@ public struct EditorTextViewBridge: NSViewRepresentable {
 
         public func textDidChange(_ notification: Notification) {
             syncTextAndSelectionToParentIfNeeded()
+            if isApplyingProgrammaticUpdate { textView?.completion?.close() }
+            else if let text = undoController.lastSynchronizedText {
+                textView?.completion?.changed(text)
+            }
         }
 
         public func textViewDidChangeSelection(_ notification: Notification) {
+            textView?.completion?.selectionChanged()
             if let textView {
                 let reveal = textView.window?.firstResponder === textView || textView.enclosingScrollView?.isFindBarVisible == true
                 textView.livePreview?.selectionDidChange(focused: reveal)
