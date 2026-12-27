@@ -181,7 +181,8 @@ struct ReviewPrivateNoteRow: View {
 
     private func inlineNoteEditor(draft: ReviewNoteEditDraft) -> some View {
         let binding = Binding<String>(
-            get: { draft.body },
+            // Read live text so a burst of typing never sees an old render.
+            get: { session.draftStore.bucket(for: document.documentID).noteEdits[note.id]?.body ?? draft.body },
             set: { text in session.updateText { $0.updateNoteEditBody(text, noteID: note.id, documentID: document.documentID) } }
         )
 
@@ -481,7 +482,8 @@ struct ReviewSharedThreadRow: View {
 
     private func inlineReplyComposer(draft: ReviewReplyDraft) -> some View {
         let binding = Binding<String>(
-            get: { draft.body },
+            // Read live text so a burst of typing never sees an old render.
+            get: { session.draftStore.bucket(for: document.documentID).replies[thread.id]?.body ?? draft.body },
             set: { text in session.updateText { $0.updateReplyBody(text, threadID: thread.id, documentID: document.documentID) } }
         )
 

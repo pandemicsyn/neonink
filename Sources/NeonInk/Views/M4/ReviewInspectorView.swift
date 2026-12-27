@@ -385,7 +385,8 @@ public struct ReviewInspectorView: View {
             : document.agentAccessEnabled ? "Share with Agents" : "Save for future sharing"
 
         let bodyBinding = Binding<String>(
-            get: { draft.body },
+            // Fast typing can arrive before the next render. Read the live text, not this render’s copy.
+            get: { draftStore.bucket(for: document.documentID).composer.body },
             set: { text in draftSession.updateText { $0.updateComposerBody(text, for: document.documentID) } }
         )
 
@@ -398,9 +399,11 @@ public struct ReviewInspectorView: View {
                     canCreateSharedComment: document.canCreateSharedComment,
                     isDisabled: isInFlight
                 ) { chosen in
+                    // Review the text as typed, even if this view hasn’t rendered it yet.
+                    let current = draftStore.bucket(for: document.documentID).composer
                     if !draftStore.setComposerAudience(chosen, for: document.documentID),
-                       chosen == .sharedComment, draft.hasUnsentText {
-                        conversion = draft
+                       chosen == .sharedComment, current.hasUnsentText {
+                        conversion = current
                     }
                 }
 
