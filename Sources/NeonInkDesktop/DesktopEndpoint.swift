@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import NeonInkDocuments
 
 /// Public rendezvous information. A stale listener can never collect the
 /// Keychain secret or a bearer usable after a restart, even on the same port.
@@ -25,7 +26,7 @@ public struct DesktopEndpoint: Codable, Sendable {
     /// Keep the helper independent of the persistence engine. A parity test
     /// checks this against the app’s default PersistenceStore.
     package static var defaultState: URL {
-        URL.applicationSupportDirectory.appendingPathComponent("NeonInk/state.json")
+        WorkspaceLocation.stateURL()
     }
 
     #if DEBUG

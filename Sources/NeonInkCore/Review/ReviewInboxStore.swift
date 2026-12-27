@@ -16,12 +16,7 @@ public actor ReviewInboxStore {
     private var savedFile: DocumentFileStat?
 
     public static func defaultStorageDirectoryURL() -> URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        return appSupport
-            .appendingPathComponent("NeonInk", isDirectory: true)
-            .appendingPathComponent("Review", isDirectory: true)
-            .standardizedFileURL
+        PersistenceStore().reviewStorageDirectoryURL
     }
 
     public init(

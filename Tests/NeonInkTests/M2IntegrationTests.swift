@@ -73,10 +73,10 @@ final class M2IntegrationTests: XCTestCase {
             libraries: [library],
             selectedSidebar: .library(library.id),
             currentDocument: planID,
-            appearance: .default,
-            libraryBaselines: [library.id: initialOutcome.snapshot.baseline]
+            appearance: .default
         )
         try persistence.save(savedSnapshot)
+        try await LibraryCheckpointStore(persistence: persistence).save(initialOutcome.snapshot.baseline, for: library)
         await monitor1.shutdown()
 
         // Verify zero writes inside user library directory during baseline + persistence.
@@ -107,8 +107,9 @@ final class M2IntegrationTests: XCTestCase {
         )
 
         // 3. Cold-start relaunch with persisted LibraryBaseline and reopened durable ReviewInboxStore.
-        let reloadedAppState = persistence.load()
-        XCTAssertEqual(reloadedAppState.libraryBaselines[library.id], initialOutcome.snapshot.baseline)
+        XCTAssertEqual(persistence.load(), savedSnapshot)
+        let restored = try await LibraryCheckpointStore(persistence: persistence).load(for: library)
+        XCTAssertEqual(restored?.baseline, initialOutcome.snapshot.baseline)
 
         let reviewStore2 = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
         let monitor2 = LibraryChangeMonitor()
@@ -116,7 +117,7 @@ final class M2IntegrationTests: XCTestCase {
 
         let coldStartOutcome = try await monitor2.startMonitoring(
             library,
-            baseline: reloadedAppState.libraryBaselines[library.id]
+            baseline: restored?.baseline
         ).get()
         XCTAssertFalse(coldStartOutcome.isBaseline)
         let newReportID = DocumentID(libraryID: library.id, relativePath: "reports/new-report.html")
@@ -564,30 +565,9 @@ final class M2IntegrationTests: XCTestCase {
         XCTAssertEqual(remapped.utf16Offset, expectedRevisedRange.location)
         XCTAssertFalse(remapped.wasPassageRemoved)
 
-        // Legacy M1 state.json (without libraryBaselines key) decodes cleanly
-        let legacyJSON = """
-        {
-          "schemaVersion": 1,
-          "libraries": [],
-          "selectedSidebar": { "allLibraries": {} },
-          "appearance": {
-            "mode": "system",
-            "selectedLightThemeID": "paper",
-            "selectedDarkThemeID": "midnight",
-            "useExtendedLightPalette": false,
-            "useExtendedDarkPalette": false,
-            "customThemes": [],
-            "typography": {
-              "typeface": "systemSans",
-              "fontSize": 16,
-              "lineSpacingMultiple": 1.5,
-              "columnWidth": 720
-            }
-          }
+        for version in [1, 2] {
+            let legacy = Data(#"{"schemaVersion":\#(version),"libraries":[]}"#.utf8)
+            XCTAssertThrowsError(try JSONDecoder().decode(AppStateSnapshot.self, from: legacy))
         }
-        """
-        let decodedLegacy = try JSONDecoder().decode(AppStateSnapshot.self, from: Data(legacyJSON.utf8))
-        XCTAssertEqual(decodedLegacy.schemaVersion, 1)
-        XCTAssertTrue(decodedLegacy.libraryBaselines.isEmpty)
     }
 }

@@ -2818,7 +2818,7 @@ public final class MarkdownEditorSession {
         case .unreadableFile(let detail):
             return "A recovery copy could not be read (\(detail)). Discard it before editing, or restore access and reopen."
         case .ambiguousDocument:
-            return "We can’t match a recovery copy to this file safely. Back up ~/Library/Application Support/NeonInk/Drafts before contacting support."
+            return "We can’t match a recovery copy to this file safely. Back up ~/Library/Application Support/\(WorkspaceLocation.relativePath)/Drafts before contacting support."
         case .corruptedJSON, .invalidDocumentID, .documentIDMismatch, .invalidVersion, .baseRevisionMismatch, .invalidBaseUTF8:
             return "A recovery copy was corrupted and could not be recovered. You can discard it safely."
         }

@@ -489,6 +489,11 @@ public final class AppStore {
         let priorSnapshot: AnchorDocumentSnapshot
     }
 
+    @ObservationIgnored var checkpoints: LibraryCheckpointStore
+    @ObservationIgnored var checkpointGenerations: [UUID: UUID] = [:]
+    @ObservationIgnored var needsFullCheckpoint: Set<UUID> = []
+    @ObservationIgnored var workspaceMoves: [UUID: WorkspaceMoveReceipt] = [:]
+    @ObservationIgnored var recoveringMoves: Set<UUID> = []
     var libraryBaselines: [UUID: LibraryBaseline] = [:]
     private let snapshots = LibrarySnapshotCoordinator()
     var snapshotRevision: UInt64 { snapshots.revision }
@@ -578,6 +583,7 @@ public final class AppStore {
         workspaceError = loadResult == .invalid ? WorkspaceUnavailable() : nil
         noteDrafts = NoteDrafts(state: persistence.fileURL)
         self.persistence = persistence
+        checkpoints = LibraryCheckpointStore(persistence: persistence)
         self.changeMonitor = changeMonitor
         let resolvedAccessStore = mcpAccessStore ?? MCPAccessStore(stateURL: persistence.fileURL)
         self.mcpAccessStore = resolvedAccessStore
@@ -619,6 +625,7 @@ public final class AppStore {
             self.didLoadAuthoritativeStateOnLaunch = false
         }
         pendingLibraryRemovals = snapshot.pendingLibraryRemovals
+        workspaceMoves = snapshot.workspaceMoves
         // A pre-tour snapshot belongs to a returning user, even with no folders left.
         self.welcomeFlow = WelcomeFlow(
             isComplete: !snapshot.libraries.isEmpty || (snapshot.welcomeCompleted ?? (loadResult != .missing))
@@ -637,7 +644,6 @@ public final class AppStore {
             self.selectedInspectorTab = tab
             self.showOutline = true
         }
-        self.libraryBaselines = snapshot.libraryBaselines
         self.currentAppVersion = currentAppVersion
         var upgradeState = WhatsNewUpgradePromptState(
             lastSeenAppVersion: snapshot.lastSeenAppVersion,
@@ -747,7 +753,6 @@ public final class AppStore {
         let launchLoadToken = activeLoadToken
 
         let libsToMonitor = libraries
-        let savedBaselines = libraryBaselines
         inbox.awaitingInitialScan = Set(libsToMonitor.map(\.id))
         for lib in libsToMonitor {
             scanningLibraryIDs.insert(lib.id)
@@ -779,18 +784,10 @@ public final class AppStore {
             await self.refreshReviewInboxFromStore()
             guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
 
-            await self.captureMissingLibraryRootIdentitiesInMemoryAsync(generation: generation)
-            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-
             await monitoringReady.value
             guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-
             let activeLibraries = libsToMonitor.compactMap { self.library(for: $0.id) }
-            let activeBaselines = Dictionary(
-                uniqueKeysWithValues: activeLibraries.compactMap { lib in
-                    (self.libraryBaselines[lib.id] ?? savedBaselines[lib.id]).map { (lib.id, $0) }
-                }
-            )
+            let activeBaselines = self.libraryBaselines
             guard !activeLibraries.isEmpty else {
                 await searchOpened
                 return
@@ -899,9 +896,13 @@ public final class AppStore {
         let streamTask = Task<AsyncStream<LibraryChangeEvent>, Never> {
             await monitor.events()
         }
-        let readyTask = Task<Void, Never> {
+        let generation = monitoringGeneration
+        let readyTask = Task<Void, Never> { [weak self] in
             await withTaskCancellationHandler {
                 _ = await streamTask.value
+                guard let self, !Task.isCancelled, self.monitoringGeneration == generation else { return }
+                await self.captureMissingLibraryRootIdentitiesInMemoryAsync(generation: generation)
+                await self.restoreCheckpoints(generation: generation)
             } onCancel: {
                 streamTask.cancel()
             }
@@ -909,6 +910,7 @@ public final class AppStore {
         monitoringReadyTask = readyTask
         monitorEventsTask = Task { [weak self] in
             let stream = await streamTask.value
+            await readyTask.value
             guard !Task.isCancelled else { return }
             for await event in stream {
                 guard !Task.isCancelled, let self else { break }
@@ -1024,6 +1026,7 @@ public final class AppStore {
     ) async {
         let generation = monitoringGeneration
         let libraryID = snapshot.libraryID
+        var remainingMoves: [DocumentID: DocumentID]?
         await snapshots.apply(
             snapshot, reconciliation: reconciliation, isInitialBaseline: isInitialBaseline, includeReview: reviewInboxStore != nil,
             registration: { [self] in
@@ -1035,6 +1038,9 @@ public final class AppStore {
                 await revisionOpenTask?.value
                 // A folder move must register the open note's receipt before an early FSEvent is applied.
                 if let pendingMove, pendingMove.libraryID == libraryID { _ = await pendingMove.task.result }
+                if recoveringMoves.contains(libraryID), let receipt = workspaceMoves[libraryID], let baseline = libraryBaselines[libraryID] {
+                    remainingMoves = await receipt.remainingMoves(from: baseline, to: snapshot)
+                }
             },
             authorize: {
                 await applyRootGuardAsync(for: libraryID, context: .automaticSnapshot, restartMonitorOnCleanReplacement: false,
@@ -1043,20 +1049,34 @@ public final class AppStore {
             awaitReset: { await cleanReplacementResetTasks[libraryID]?.value },
             catalog: { .init(items: documentsByLibrary[libraryID], tree: folderTreesByLibrary[libraryID]) },
             publish: { publication in
-                publishCatalog(publication)
+                let prior = needsFullCheckpoint.insert(libraryID).inserted ? libraryBaselines[libraryID] : nil
+                let moves = publication.cleanReplacement ? [:] : remainingMoves ?? publication.reconciliation?.renamed ?? [:]
+                recoveringMoves.remove(libraryID)
+                if publication.cleanReplacement { forgetCheckpoint(libraryID) }
+                if !moves.isEmpty, let saved = checkpointGenerations[libraryID] {
+                    workspaceMoves[libraryID, default: WorkspaceMoveReceipt(generation: saved)].record(moves)
+                }
+                publishCatalog(publication, moves: moves)
                 let namingOpenNote = newNoteTitle?.submitting == true && newNoteTitle?.id == currentDocumentID
-                let activeDocumentRenamedTo = applySnapshotRenames(publication.reconciliation?.renamed ?? [:], in: snapshot)
+                let activeDocumentRenamedTo = applySnapshotRenames(moves, in: snapshot)
                 scheduleSave()
                 refreshMCPAccessState()
-                return (naming: namingOpenNote, renamedTo: activeDocumentRenamedTo)
+                return (naming: namingOpenNote, renamedTo: activeDocumentRenamedTo, prior: prior)
             },
             reconcile: { publication, reader, currentRoot in
+                var reviewSucceeded = false
                 await publication.synchronize(
                     currentRoot: currentRoot,
                     review: { await reconcileSnapshotReview(publication, currentRoot: currentRoot) },
                     annotations: { summary in
                         // Never replay a monitor rename without a receipt after an Inbox write failed.
+                        if summary == nil, let open = sourceEditor.session.documentID, publication.reconciliation?.renamed[open] != nil {
+                            // Keep the editor's fallback from moving drafts without an operation ID.
+                            sourceEditor.documentWillChange()
+                            showBanner("Editing paused after the file moved. Neon Ink will check for the recovery copy when Inbox is available.", kind: .warning)
+                        }
                         guard summary != nil || reviewInboxStore == nil else { return false }
+                        reviewSucceeded = summary != nil
                         return await reconcileM4Stores(for: snapshot, reconciliation: publication.reconciliation, reviewSummary: summary,
                                                        isInitialBaseline: publication.isInitialBaseline, activeExclusions: publication.library.exclusions,
                                                        isCurrent: { currentRoot() != nil })
@@ -1085,12 +1105,14 @@ public final class AppStore {
                                                    namingOpenNote: reader.naming, didMutateM4Stores: mutated)
                     }
                 )
+                guard reviewSucceeded, let library = currentRoot(), library.exclusions == publication.library.exclusions else { return }
+                await commitCheckpoint(for: library, previous: reader.prior, replacements: nil, currentRoot: currentRoot)
             },
             finish: { finishItemFeedback(libraryID) }
         )
     }
 
-    private func publishCatalog(_ publication: LibrarySnapshotPublication) {
+    private func publishCatalog(_ publication: LibrarySnapshotPublication, moves: [DocumentID: DocumentID]) {
         let snapshot = publication.snapshot
         let libraryID = snapshot.libraryID
         let projection = publication.projection
@@ -1100,7 +1122,7 @@ public final class AppStore {
         if offlineLibraryIDs.remove(libraryID) != nil {
             pendingFullSearchResyncLibraryIDs.insert(libraryID)
         }
-        reconcileFavorites(snapshot, library: publication.library, renamed: publication.reconciliation?.renamed ?? [:])
+        reconcileFavorites(snapshot, library: publication.library, renamed: moves)
         let items = projection.items
         documentsByLibrary[libraryID] = items
         if let tree = projection.replacementTree {
@@ -1246,7 +1268,7 @@ public final class AppStore {
         let previous = activeCollection
         let removing = previous.map { search in !next.contains { $0.id == search.id } } ?? false
         try persistStateSnapshot(libraries: libraries, selectedSidebar: removing ? .allLibraries : selectedSidebar, currentDocument: currentDocumentID,
-                                 libraryBaselines: libraryBaselines, collections: next)
+                                 collections: next)
         savedSearches = next
         if removing { reconcileSidebar(.allLibraries) }
         else if let previous, let current = activeCollection,
@@ -1265,7 +1287,7 @@ public final class AppStore {
         libraries: [LibraryRecord],
         selectedSidebar: SidebarSelection,
         currentDocument: DocumentID?,
-        libraryBaselines: [UUID: LibraryBaseline], collections: [SavedSearch]? = nil
+        collections: [SavedSearch]? = nil
     ) throws {
         if collections == nil { persistTask?.cancel() }
         if let workspaceError { throw workspaceError }
@@ -1275,13 +1297,13 @@ public final class AppStore {
             currentDocument: currentDocument,
             pinnedInspector: pinnedInspector?.rawValue,
             appearance: appearance,
-            libraryBaselines: libraryBaselines,
             welcomeCompleted: welcomeFlow.isComplete,
             lastSeenAppVersion: whatsNewUpgradeState.lastSeenAppVersion,
             pendingWhatsNewVersion: whatsNewUpgradeState.pendingWhatsNewVersion
         )
         snapshot.savedSearches = collections ?? savedSearches
         snapshot.pendingLibraryRemovals = pendingLibraryRemovals
+        snapshot.workspaceMoves = workspaceMoves.filter { id, _ in libraries.contains { $0.id == id && $0.pendingReviewReset == nil } }
         if currentDocument == currentDocumentID {
             snapshot.currentMarkdownMode = currentMarkdownMode?.rawValue
         }
@@ -1296,8 +1318,7 @@ public final class AppStore {
         try persistStateSnapshot(
             libraries: libraries,
             selectedSidebar: selectedSidebar,
-            currentDocument: currentDocumentID,
-            libraryBaselines: libraryBaselines
+            currentDocument: currentDocumentID
         )
     }
 
@@ -1599,8 +1620,7 @@ public final class AppStore {
         do {
             guard let updated = try WorkspaceLibraries.changingExclusions(exclusions, for: id, in: libraries, persist: {
                 try persistStateSnapshot(
-                    libraries: $0, selectedSidebar: selectedSidebar, currentDocument: currentDocumentID,
-                    libraryBaselines: libraryBaselines
+                    libraries: $0, selectedSidebar: selectedSidebar, currentDocument: currentDocumentID
                 )
             }) else {
                 exclusionsEditorLibrary = nil
@@ -1754,7 +1774,7 @@ public final class AppStore {
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(id)
         lastMonitoringTask = WorkspaceLibraries.monitor(
-            change, libraryID: id, using: changeMonitor, after: monitoringReady
+            change, libraryID: id, using: changeMonitor, after: monitoringReady, baseline: { [weak self] in self?.libraryBaselines[id] }
         ) { [weak self] in
             guard let self, self.monitoringGeneration == generation else { return nil }
             return self.library(for: id)
@@ -1997,6 +2017,13 @@ public final class AppStore {
             }
         }
         let recordsCleared = await purgeM4Stores(forLibraryID: id)
+        do {
+            try await checkpoints.remove(id)
+        } catch {
+            CrashReporting.record(error, operation: "checkpoint.remove")
+            showBanner("Neon Ink couldn’t clear the scan history for this library. It will try again at launch.", kind: .warning)
+            return
+        }
         guard queueCleared, inboxCleared, recordsCleared, !Task.isCancelled,
               persistence.hasPendingRemoval(id) else { return }
         pendingLibraryRemovals.remove(id)
@@ -2023,8 +2050,6 @@ public final class AppStore {
         }
 
         let candidateLibraries = libraries.filter { $0.id != id }
-        var candidateBaselines = libraryBaselines
-        candidateBaselines[id] = nil
         let candidateSidebar: SidebarSelection = (selectedSidebar.libraryID == id) ? .allLibraries : selectedSidebar
         let candidateDocument: DocumentID? = (currentDocumentID?.libraryID == id) ? nil : currentDocumentID
 
@@ -2033,8 +2058,7 @@ public final class AppStore {
             try persistStateSnapshot(
                 libraries: candidateLibraries,
                 selectedSidebar: candidateSidebar,
-                currentDocument: candidateDocument,
-                libraryBaselines: candidateBaselines
+                currentDocument: candidateDocument
             )
         } catch {
             pendingLibraryRemovals.remove(id)
@@ -2062,7 +2086,8 @@ public final class AppStore {
         pendingItemScans[id] = nil
         if lastTrashedItem?.libraryID == id { lastTrashedItem = nil; itemFeedback.recovery = nil }
         if itemFeedback.receipt?.target.id.libraryID == id { itemFeedback.receipt = nil }
-        libraryBaselines = candidateBaselines
+        libraryBaselines[id] = nil
+        forgetCheckpoint(id)
         diagramWindows.close(libraryID: id)
         offlineLibraryIDs.remove(id)
         scanningLibraryIDs.remove(id)
@@ -2159,13 +2184,12 @@ public final class AppStore {
             let requested = self.pendingEditorSaves.filter { $0.key.libraryID == id }
             let result: Result<LibraryScanOutcome, LibraryScanError>
             let needsFreshScan = self.librariesNeedingFreshScan.remove(id) != nil
-            if isMonitored, !needsFreshScan {
+            if needsFreshScan {
+                result = await self.changeMonitor.startMonitoring(currentLib, baseline: self.libraryBaselines[currentLib.id] ?? savedBaseline)
+            } else if isMonitored {
                 result = await self.changeMonitor.rescan(libraryID: currentLib.id, forceFullHash: forceFullHash)
             } else {
-                result = await self.changeMonitor.startMonitoring(
-                    currentLib,
-                    baseline: self.libraryBaselines[currentLib.id] ?? savedBaseline
-                )
+                result = await self.changeMonitor.startOrRefresh(currentLib, baseline: self.libraryBaselines[currentLib.id] ?? savedBaseline)
             }
             guard !Task.isCancelled, self.monitoringGeneration == generation, self.library(for: id) != nil else {
                 await self.changeMonitor.stopMonitoring(libraryID: id)

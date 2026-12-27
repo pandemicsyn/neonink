@@ -87,8 +87,7 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
                     libraries: libraries,
                     selectedSidebar: .allLibraries,
                     currentDocument: nil,
-                    appearance: .default,
-                    libraryBaselines: [:]
+                    appearance: .default
                 )
             )
         }

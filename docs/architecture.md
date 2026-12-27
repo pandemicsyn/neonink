@@ -42,13 +42,19 @@ Give new stores the values or callbacks they need. Keep the workspace reference 
 
 On launch, Neon Ink walks each connected library to find additions, removals and renames. It reuses a saved SHA-256 revision when the file identity, size, precise modification time and nonzero macOS write generation all match. The write generation catches edits that preserve both size and timestamp. New files, older baselines without this information and volumes without a reliable counter require hashing. A manual rescan also hashes every file.
 
-When you save an existing local note, Neon Ink can update the library snapshot by opening just that note. It reads the saved bytes again when the folder watcher reports the same path, so an intervening edit from another app still counts. The scanner checks the open file against its path and the library root before accepting the revision. Multiple paths, additions, deletions and iCloud libraries trigger a library scan. Neon Ink also scans network folders on save because another computer’s edits may go unreported. When the root is unchanged and the watcher identifies the affected paths, the scan reuses revisions for unchanged files. A root replacement or a gap in watcher history requires fresh hashes.
+For edits to known local files, Neon Ink can open just the affected notes. The scanner checks the library root, parent directories and the identity of each open file before accepting a batch. It checks the saved bytes again when the folder watcher reports the same path, so an intervening edit from another app still counts. Additions, deletions, uncertain moves and iCloud libraries require discovery. Neon Ink also scans network folders on save because another computer’s edits may go unreported. When the root is unchanged and the watcher identifies the affected paths, the scan reuses revisions for unchanged files. A root replacement or a gap in watcher history requires fresh hashes.
+
+The watcher tracks moves of the library root and its ancestors. An unavailable root or failed scan preserves the last verified inventory. If a subscriber misses an update, Neon Ink reconciles from a complete snapshot before applying more incremental changes. An unavailable folder never counts as an empty folder.
+
+A verified edit at the same path can update the document row and its review state without resorting paths or rebuilding folders. A batch may include timestamp changes that affect date filters even when the text stays the same. The Inbox distinguishes a partial update from a full scan so an omitted note keeps its state.
 
 Search checks each open file against the scan before reusing its indexed revision. A verified match skips reading the contents. Edits since discovery, missing index rows and outdated link excerpts trigger another read. For oversized files, the index tracks the full file revision separately from the excerpt revision.
 
 Up to four workers prepare documents in bounded batches. A single writer updates SQLite in one transaction, so a cancelled or failed import leaves the previous index intact. Simple relative links can use the scanned file list directly. Encoded, ambiguous or missing destinations go through the full link resolver. Opening **Backlinks** queries the saved links for the selected document. When a target appears or disappears, Neon Ink can resolve its saved links again without rereading the referring notes.
 
 When indexing takes longer than half a second, the library’s sidebar row shows progress. **Search text** and **Backlinks** show how many documents have been processed when the library is in scope. The count includes files that were already up to date. Results refresh after the transaction commits.
+
+Smart collections ask the index for matching document IDs. They skip ranking, snippets and pagination, apply current library exclusions and availability, then check private filters such as unread status. Changing a read receipt can reuse the same search matches. Interactive search still ranks results and supplies snippets.
 
 Quick Open keeps the latest results while the sheet is open. The cache key includes the query, scope, current library and document catalog revision. It also includes the IDs and names of connected libraries in sidebar order. Moving the highlight reuses the results. Return checks that the highlighted file still appears in the current results before opening it.
 
@@ -108,21 +114,27 @@ The active sheet watches the verified file and its parent directory. Its two vno
 
 ## Local data and permissions
 
-Neon Ink keeps all app state, indexes, review data, annotations, baselines and drafts outside user library folders under `Application Support/NeonInk`.
+Neon Ink reads documents from their original folders. It stores workspace files in `~/Library/Application Support/NeonInk/Workspace-v3/`, outside your libraries. You can open the same notes in another installation without copying the workspace.
+
+The first beta with this workspace starts fresh. Previous beta data stays in its original location. Add your folders again and explicitly reauthorize any agent connections you want to use.
 
 | Path | Contents and storage guarantees |
 |---|---|
-| `state.json` | Registered libraries, folder references, root directory identities (`LibraryRootIdentity` pairing `(st_dev, st_ino)` with persistent volume UUID when available), display names, sidebar order, exclusions, theme preferences, reading positions and cold-start library baselines (`PersistenceStore`) |
+| `state.json` | Registered libraries, folder references, root directory identities (`LibraryRootIdentity` pairing `(st_dev, st_ino)` with persistent volume UUID when available), display names, sidebar order, exclusions, theme preferences, navigation, favorites and saved collection definitions |
+| `checkpoints.sqlite` | Last verified inventory by library and path, including file identity, revision, precise timestamps, write counters and cloud availability. A missing or mismatched checkpoint requires fresh verification. |
+| `positions.sqlite` | The reading position for each note. A position change writes only the affected anchor. |
 | `search.sqlite` | Disposable SQLite FTS5 index for search and backlinks. Schema 8 stores file modification times, the first unfinished task and local attachment presence. NULL means unknown, so incomplete parses match neither polarity of a content filter. Neon Ink rebuilds damaged, incompatible or incomplete indexes from local files in connected libraries. Offline libraries return to search after they reconnect and sync. Cloud-only files stay in iCloud. A temporary `search.sqlite.rebuilding` marker keeps incomplete results hidden if the app quits during recovery. |
 | `Caches/Mermaid/` | Owner-only diagram snapshots. Unreadable entries are cache misses and can be rendered again. |
-| `Review/` | Agent-only **Inbox** state and bounded last-read source snapshots (`ReviewInboxStore`) |
+| `Review/` | Inbox records, read receipts, history, pending moves and retention counts in `review.sqlite`. Last-read source snapshots stay in separate files under `retained/` with size and age limits. |
 | `MCP/` | Explicit library grants (`access.json`), durable agent review queue (`ReviewQueue/`) and per-document write locks (`locks/`) using `0o700` directories, `0o600` files and `O_NOFOLLOW` where enforced |
 | `Annotations/Private/notes.json` | Human-only private notes and highlight marks (`PrivateNoteStore`) using a private lock file, `0o700` directories, `0o600` files, `O_NOFOLLOW` and atomic replacement with `F_FULLFSYNC` and a fallback to `fsync` |
 | `Annotations/Shared/threads.json` | Explicitly shared review comment threads (`SharedCommentStore`) physically separated from private notes with the same lock, permission, `O_NOFOLLOW` and atomic replacement guarantees |
 | `RevisionReview/` | Pinned review baseline metadata and human-only approval records (`state.json`) plus bounded SHA-256-verified canonical UUID `.utf8` baseline snapshots (`snapshots/`) stored by `RevisionReviewStorageEngine` with pinned directory descriptors (`O_DIRECTORY`, `O_NOFOLLOW`), `0o700` directories, `0o600` regular files, bounded reads (32 MiB cap), `fsync`-backed atomic replacement (no-clobber `RENAME_EXCL` for snapshots) and orphan snapshot pruning |
 | `Drafts/` | Per-document recoverable Markdown drafts (`EditorDraftStore`) using a `0o700` directory, `0o600` files, `O_NOFOLLOW`, `fsync`-backed atomic replacement and monotonic version gating |
 
-Launch validates the whole workspace before restoring it. A missing registry starts a new workspace only when no durable library data remains. If the registry is missing alongside existing records, unreadable, unsupported or contains duplicate library IDs, Neon Ink leaves it untouched through quit. Restore a known good `state.json` from backup with the app closed, or use a compatible app version.
+A move can update several stores. The registry saves the paths that have already moved along with favorites and navigation. If the app closes before the scan checkpoint commits, the next scan uses that record to avoid repeating a swap. The Inbox tracks a separate operation until the stores for drafts, annotations, approvals and reading positions have each acknowledged it.
+
+Launch validates the whole workspace before restoring it. A missing registry starts a new workspace only when no durable library data remains. If the registry is missing alongside existing records, unreadable, unsupported or contains duplicate library IDs, Neon Ink leaves it untouched through quit. Quit the app before restoring a consistent backup of the workspace. Keep the database files and their companion files together.
 
 Library removal commits the removed ID in `pendingLibraryRemovals` alongside the updated library list. Launch retries unfinished cleanup only for those IDs and clears each marker after the durable stores succeed. An empty or incomplete list alone never authorizes deleting local work.
 

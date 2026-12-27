@@ -351,6 +351,27 @@ public struct LibraryBaseline: Equatable, Codable, Sendable {
         unlistedIdentities = snapshot.folderIdentities.filter { snapshot.unlistedFolders.contains($0.key) }
     }
 
+    /// Placeholder history lives with the checkpoint header, separate from local file rows.
+    struct Availability: Codable, Equatable, Sendable {
+        var pendingPaths: [String: PendingEntry]
+        let unlistedFolders: Set<String>
+        let unlistedIdentities: [String: CloudFileIdentity]
+
+        init(_ baseline: LibraryBaseline) {
+            pendingPaths = baseline.pendingPaths
+            unlistedFolders = baseline.unlistedFolders
+            unlistedIdentities = baseline.unlistedIdentities
+        }
+    }
+
+    init(libraryID: UUID, documents: [DocumentID: DocumentRevisionMetadata], availability: Availability) {
+        self.libraryID = libraryID
+        self.documents = documents
+        pendingPaths = availability.pendingPaths
+        unlistedFolders = availability.unlistedFolders
+        unlistedIdentities = availability.unlistedIdentities
+    }
+
     private enum CodingKeys: String, CodingKey {
         case libraryID
         case documents

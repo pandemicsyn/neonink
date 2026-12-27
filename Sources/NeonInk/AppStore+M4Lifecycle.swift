@@ -123,7 +123,7 @@ extension AppStore {
                         dirtyRelativePaths: dirtyPaths
                     )
                 } else {
-                    result = await self.changeMonitor.startMonitoring(
+                    result = await self.changeMonitor.startOrRefresh(
                         currentLib,
                         baseline: self.libraryBaselines[currentLib.id] ?? savedBaseline
                     )
@@ -184,12 +184,22 @@ extension AppStore {
         let libraryID = snapshot.libraryID
         // The monitor and Inbox baselines can be lost independently. Ignore only
         // each authority's own initial inventory, keeping the other's real changes.
-        let delta = Self.buildM4SnapshotDelta(
+        var delta = Self.buildM4SnapshotDelta(
             libraryID: libraryID,
             reconciliation: isInitialBaseline ? nil : reconciliation,
-            reviewSummary: reviewSummary?.wasInitialBaseline == true ? nil : reviewSummary,
+            reviewSummary: reviewSummary?.wasInitialBaseline == true && !recovering ? nil : reviewSummary,
             activeExclusions: activeExclusions
         )
+        if reviewSummary == nil, !delta.renames.isEmpty {
+            // A missing Inbox cannot supply a durable move ID. Preserve the
+            // source and destination records for recovery, but still invalidate
+            // approvals on independently observed edits and deletions.
+            let held = Set(delta.renames.keys).union(delta.renames.values)
+            delta.renames.removeAll()
+            delta.changed.subtract(held)
+            delta.deleted.subtract(held)
+            delta.added.subtract(held)
+        }
         guard !delta.isEmpty else {
             return false
         }

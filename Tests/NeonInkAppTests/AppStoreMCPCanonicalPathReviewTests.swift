@@ -37,8 +37,7 @@ final class AppStoreMCPCanonicalPathReviewTests: XCTestCase, BoolWaitUntilTestSu
                 libraries: [library],
                 selectedSidebar: .library(library.id),
                 currentDocument: nil,
-                appearance: .default,
-                libraryBaselines: [:]
+                appearance: .default
             )
         )
         let accessStore = MCPAccessStore(stateURL: persistence.fileURL)
@@ -284,8 +283,7 @@ final class AppStoreMCPCanonicalPathReviewTests: XCTestCase, BoolWaitUntilTestSu
                 libraries: [library],
                 selectedSidebar: .library(library.id),
                 currentDocument: nil,
-                appearance: .default,
-                libraryBaselines: [:]
+                appearance: .default
             )
         )
 

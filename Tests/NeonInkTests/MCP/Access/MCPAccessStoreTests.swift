@@ -302,7 +302,7 @@ final class MCPAccessStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.sharedLibraries()) { XCTAssertEqual($0 as? MCPAccessError, .invalidState) }
 
         // Case C: Unsupported schemaVersion (future version 99 and version 0)
-        for badVersion in [0, 99] {
+        for badVersion in [0, 1, 2, 99] {
             let badPayload = "{\"schemaVersion\": \(badVersion), \"libraries\": []}"
             try Data(badPayload.utf8).write(to: stateURL, options: .atomic)
             XCTAssertThrowsError(try store.sharedLibraries()) { XCTAssertEqual($0 as? MCPAccessError, .invalidState) }
@@ -317,7 +317,7 @@ final class MCPAccessStoreTests: XCTestCase {
         try saveLibraries([lib], to: stateURL)
         XCTAssertNoThrow(try store.authorize(libraryID: lib.id, write: false))
         var damaged = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: stateURL)) as? [String: Any])
-        damaged["libraryBaselines"] = "damaged"
+        damaged["pendingLibraryRemovals"] = "damaged"
         try JSONSerialization.data(withJSONObject: damaged).write(to: stateURL, options: .atomic)
         XCTAssertThrowsError(try store.authorize(libraryID: lib.id, write: false)) { XCTAssertEqual($0 as? MCPAccessError, .invalidState) }
 

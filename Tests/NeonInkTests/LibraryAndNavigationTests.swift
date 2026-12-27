@@ -627,11 +627,12 @@ final class LibraryAndNavigationTests: XCTestCase {
         let valid = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let library = try XCTUnwrap((valid["libraries"] as? [Any])?.first)
         let cases: [(String, [String: Any], Bool)] = [
-            ("current", [:], true), ("no version", ["schemaVersion": NSNull()], true),
+            ("current", [:], true), ("no version", ["schemaVersion": NSNull()], false),
+            ("beta v1", ["schemaVersion": 1], false), ("beta v2", ["schemaVersion": 2], false),
             ("version zero", ["schemaVersion": 0], false), ("future version", ["schemaVersion": 9999], false),
             ("boolean version", ["schemaVersion": true], false), ("text version", ["schemaVersion": "1"], false),
             ("duplicate libraries", ["libraries": [library, library]], false), ("libraries not a list", ["libraries": "Notes"], false),
-            ("damaged baselines", ["libraryBaselines": "Notes"], false)
+            ("damaged removals", ["pendingLibraryRemovals": "Notes"], false)
         ]
         for (name, changes, isValid) in cases {
             var object = valid.merging(changes) { $1 }

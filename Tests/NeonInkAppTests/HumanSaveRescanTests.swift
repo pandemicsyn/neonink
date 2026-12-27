@@ -107,8 +107,7 @@ final class HumanSaveRescanTests: XCTestCase {
                 libraries: [library],
                 selectedSidebar: .library(library.id),
                 currentDocument: nil,
-                appearance: .default,
-                libraryBaselines: [:]
+                appearance: .default
             )
         )
         let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)

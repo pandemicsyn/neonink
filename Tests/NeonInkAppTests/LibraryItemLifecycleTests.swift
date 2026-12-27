@@ -60,7 +60,7 @@ final class LibraryItemLifecycleTests: XCTestCase {
         let moved = document("Hikes")
         let copied = document("Copy")
         let persistence = PersistenceStore(fileURL: base.appendingPathComponent("state.json"))
-        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .folder(libraryID: library.id, relativePath: "Field/Day"), currentDocument: old, appearance: .default, libraryBaselines: [:]))
+        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .folder(libraryID: library.id, relativePath: "Field/Day"), currentDocument: old, appearance: .default))
         let store = AppStore(persistence: persistence, autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         let scanner = LibrarySnapshotScanner()

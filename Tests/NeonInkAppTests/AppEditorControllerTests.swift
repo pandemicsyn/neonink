@@ -45,8 +45,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                 libraries: libraries,
                 selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
                 currentDocument: currentDocument,
-                appearance: .default,
-                libraryBaselines: [:]
+                appearance: .default
             )
         )
         let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
@@ -2664,8 +2663,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                 libraries: [],
                 selectedSidebar: .allLibraries,
                 currentDocument: nil,
-                appearance: .default,
-                libraryBaselines: [:]
+                appearance: .default
             )
         )
 

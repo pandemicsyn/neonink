@@ -42,8 +42,10 @@ enum SQLiteBinding {
     }
 }
 
-/// Owned exclusively by `SearchIndex`. Statements never escape a synchronous operation.
-final class SearchDatabase {
+typealias SearchDatabase = SQLiteConnection
+
+/// Each connection has one owner. Statements never escape a synchronous operation.
+final class SQLiteConnection {
     private let handle: OpaquePointer
 
     init(url: URL) throws {
@@ -60,7 +62,7 @@ final class SearchDatabase {
         // Foundation strips /private from /private/var. SQLite's NOFOLLOW rejects
         // aliases in any path component, so resolve only the parent with realpath.
         guard let parent = Darwin.realpath(parentDirectory.path, nil) else {
-            throw SearchDatabaseError(code: SQLITE_CANTOPEN, message: "Cannot resolve the search cache directory.")
+            throw SearchDatabaseError(code: SQLITE_CANTOPEN, message: "Cannot resolve the database directory.")
         }
         defer { free(parent) }
         let path = (String(cString: parent) as NSString).appendingPathComponent(url.lastPathComponent)
@@ -99,11 +101,28 @@ final class SearchDatabase {
         }
     }
 
-    func run(_ sql: String, _ bindings: [String] = [], row: ((OpaquePointer) -> Void)? = nil) throws {
+    func run(_ sql: String, _ bindings: [String] = [], row: ((OpaquePointer) throws -> Void)? = nil) throws {
         try run(sql, bindings: bindings.map(SQLiteBinding.text), row: row)
     }
 
-    func run(_ sql: String, bindings: [SQLiteBinding], row: ((OpaquePointer) -> Void)? = nil) throws {
+    func run(_ sql: String, bindings: [SQLiteBinding], row: ((OpaquePointer) throws -> Void)? = nil) throws {
+        try prepared(sql) { statement in
+            try execute(statement, bindings: bindings, row: row)
+        }
+    }
+
+    /// Prepare once for a whole scan. The caller owns the transaction.
+    func runBatch<Rows: Sequence>(_ sql: String, rows: Rows, bindings: (Rows.Element) throws -> [SQLiteBinding]) throws {
+        try prepared(sql) { statement in
+            for item in rows {
+                try Task.checkCancellation()
+                try execute(statement, bindings: bindings(item), row: nil)
+                guard sqlite3_reset(statement) == SQLITE_OK else { throw failure() }
+            }
+        }
+    }
+
+    private func prepared(_ sql: String, operation: (OpaquePointer) throws -> Void) throws {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK,
               let statement else {
@@ -111,6 +130,13 @@ final class SearchDatabase {
         }
         defer { sqlite3_finalize(statement) }
 
+        try operation(statement)
+    }
+
+    private func execute(_ statement: OpaquePointer, bindings: [SQLiteBinding], row: ((OpaquePointer) throws -> Void)?) throws {
+        guard sqlite3_bind_parameter_count(statement) == bindings.count else {
+            throw SearchDatabaseError(code: SQLITE_RANGE, message: "Unexpected number of SQLite parameters.")
+        }
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         for (offset, binding) in bindings.enumerated() {
             let index = Int32(offset + 1)
@@ -140,7 +166,7 @@ final class SearchDatabase {
         while true {
             switch sqlite3_step(statement) {
             case SQLITE_ROW:
-                row?(statement)
+                try row?(statement)
             case SQLITE_DONE:
                 return
             default:

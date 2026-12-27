@@ -127,13 +127,13 @@ final class M2AcceptanceTests: XCTestCase {
                 libraries: [alphaLib, betaLib],
                 selectedSidebar: .library(alphaLib.id),
                 currentDocument: rolloutID,
-                appearance: .default,
-                libraryBaselines: [
-                    alphaLib.id: alphaBase.snapshot.baseline,
-                    betaLib.id: betaBase.snapshot.baseline
-                ]
+                appearance: .default
             )
         )
+
+        let checkpoints = LibraryCheckpointStore(persistence: persistence)
+        try await checkpoints.save(alphaBase.snapshot.baseline, for: alphaLib)
+        try await checkpoints.save(betaBase.snapshot.baseline, for: betaLib)
 
         try await coordinator.enqueueSync(for: alphaLib, reconciliation: nil, forceFullSync: true)
         try await coordinator.enqueueSync(for: betaLib, reconciliation: nil, forceFullSync: true)

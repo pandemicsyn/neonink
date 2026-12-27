@@ -14,6 +14,10 @@ Keep the public installation guide
 and release notes in [Starlight](site/README.md). Link readers to
 [neonink.app](https://neonink.app/) and its download routes.
 
+## First beta with the new workspace
+
+Lead the update notes and the GitHub prerelease with the [workspace reset notice](docs/install.md#install-the-beta). Make the warning visible before installation. Verify an update over beta 12 with synthetic notes, an unsaved draft and agent access enabled. The new workspace should show setup with no grants, keep the old data intact and open the same files when the folder is added again. Check that a second launch restores the new workspace.
+
 ## Local build
 
 ```sh

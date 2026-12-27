@@ -2485,8 +2485,7 @@ final class MCPReviewQueueTests: XCTestCase {
                 libraries: [library],
                 selectedSidebar: .library(library.id),
                 currentDocument: nil,
-                appearance: .default,
-                libraryBaselines: [:]
+                appearance: .default
             )
         )
 

@@ -318,6 +318,23 @@ public actor LibraryChangeMonitor {
         )
     }
 
+    /// A second caller can arrive after launch registered a library but before
+    /// its first snapshot reached the app. Never replay the cold baseline twice.
+    @discardableResult
+    package func startOrRefresh(
+        _ library: LibraryRecord, baseline: LibraryBaseline?, forLaunch: Bool = false
+    ) async -> Result<LibraryScanOutcome, LibraryScanError> {
+        guard let existing = states[library.id] else { return await startMonitoring(library, baseline: baseline) }
+        guard existing.library.rootPath == library.rootPath, existing.library.rootIdentity == library.rootIdentity,
+              existing.library.exclusions == library.exclusions else {
+            return await reconnectLibrary(library, baseline: baseline)
+        }
+        if forLaunch, let current = existing.currentSnapshot, existing.unavailableError == nil {
+            return .success(LibraryScanOutcome(snapshot: current, reconciliation: .empty(libraryID: library.id)))
+        }
+        return await rescan(libraryID: library.id, forceFullHash: true)
+    }
+
     /// Convenience helper for cold-start launch across multiple libraries concurrently.
     @discardableResult
     public func startMonitoringLibraries(
@@ -329,7 +346,7 @@ public actor LibraryChangeMonitor {
             for library in libraries {
                 let baseline = baselines[library.id]
                 group.addTask {
-                    let outcome = await self.startMonitoring(library, baseline: baseline)
+                    let outcome = await self.startOrRefresh(library, baseline: baseline, forLaunch: true)
                     return (library.id, outcome)
                 }
             }
@@ -433,10 +450,10 @@ public actor LibraryChangeMonitor {
     /// Restarts monitoring and rescans if `rootPath` or `exclusions` changed.
     @discardableResult
     public func updateLibrary(
-        _ updatedLibrary: LibraryRecord
+        _ updatedLibrary: LibraryRecord, baseline: LibraryBaseline? = nil
     ) async -> Result<LibraryScanOutcome, LibraryScanError> {
         guard var existing = states[updatedLibrary.id] else {
-            return await startMonitoring(updatedLibrary, baseline: nil)
+            return await startMonitoring(updatedLibrary, baseline: baseline)
         }
 
         let newCanonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: updatedLibrary.rootURL).path
@@ -446,7 +463,7 @@ public actor LibraryChangeMonitor {
         let exclusionsChanged = newExclusions != existing.normalizedExclusions
 
         if rootChanged || exclusionsChanged {
-            return await reconnectLibrary(updatedLibrary)
+            return await reconnectLibrary(updatedLibrary, baseline: baseline)
         }
 
         existing.library = updatedLibrary

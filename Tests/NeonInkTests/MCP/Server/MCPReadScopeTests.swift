@@ -29,7 +29,7 @@ final class MCPReadScopeTests: XCTestCase {
         func save(_ library: LibraryRecord) throws {
             try PersistenceStore(fileURL: store.stateURL).save(AppStateSnapshot(
                 libraries: [library, other], selectedSidebar: .library(library.id),
-                currentDocument: nil, appearance: .default, libraryBaselines: [:]
+                currentDocument: nil, appearance: .default
             ))
         }
 

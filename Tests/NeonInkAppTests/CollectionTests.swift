@@ -101,23 +101,18 @@ final class CollectionTests: XCTestCase {
         }
     }
 
-    func testSelectionCompatibilityAndAccessibility() throws {
+    func testCollectionSelectionRoundTripAndAccessibility() throws {
         let search = SavedSearch(name: "Travel", query: "tag:travel")
         var snapshot = AppStateSnapshot(selectedSidebar: .collection(search.id))
         snapshot.savedSearches = [search]
         let data = try JSONEncoder().encode(snapshot)
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(json["selectedSidebar"] as? [String: [String: String]], ["allLibraries": [:]])
-        XCTAssertEqual(json["selectedCollection"] as? String, search.id.uuidString)
-        XCTAssertEqual(json["schemaVersion"] as? Int, 2)
+        XCTAssertNil(json["selectedCollection"])
+        XCTAssertEqual(json["schemaVersion"] as? Int, AppStateSnapshot.currentSchemaVersion)
         XCTAssertEqual(try JSONDecoder().decode(AppStateSnapshot.self, from: data), snapshot)
         json.removeValue(forKey: "savedSearches")
         let restored = try JSONDecoder().decode(AppStateSnapshot.self, from: JSONSerialization.data(withJSONObject: json))
         XCTAssertEqual(restored.selectedSidebar, .allLibraries)
-        json.removeValue(forKey: "selectedCollection")
-        json["selectedSidebar"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(SidebarSelection.collection(search.id)))
-        let orphan = try JSONDecoder().decode(AppStateSnapshot.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertEqual(orphan.selectedSidebar, .allLibraries)
         XCTAssertEqual(CollectionRow.label(search.name), "Travel, collection")
         XCTAssertEqual(ReadingFilter.Status.changedSinceLastRead.title, "Changed Since Last Read")
     }

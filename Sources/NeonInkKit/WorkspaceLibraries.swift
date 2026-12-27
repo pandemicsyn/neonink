@@ -43,7 +43,8 @@ public enum WorkspaceLibraries {
     @MainActor
     public static func monitor(
         _ change: MonitoringChange, libraryID: UUID, using monitor: LibraryChangeMonitor,
-        after subscription: Task<Void, Never>, currentLibrary: @escaping @MainActor () -> LibraryRecord?
+        after subscription: Task<Void, Never>, baseline: @escaping @MainActor () -> LibraryBaseline? = { nil },
+        currentLibrary: @escaping @MainActor () -> LibraryRecord?
     ) -> Task<Void, Never> {
         Task {
             await subscription.value
@@ -52,7 +53,7 @@ public enum WorkspaceLibraries {
             case .added:
                 _ = await monitor.startMonitoring(library, baseline: nil)
             case .exclusionsChanged:
-                _ = await monitor.updateLibrary(library)
+                _ = await monitor.updateLibrary(library, baseline: baseline())
             }
             if Task.isCancelled || currentLibrary()?.id != libraryID {
                 await monitor.stopMonitoring(libraryID: libraryID)

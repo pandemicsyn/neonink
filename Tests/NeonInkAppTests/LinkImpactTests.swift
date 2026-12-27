@@ -31,7 +31,7 @@ final class LinkImpactTests: XCTestCase {
                 try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true)
             }
             library = LibraryRecord(displayName: "Northlight", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
-            try PersistenceStore(fileURL: state).save(AppStateSnapshot(libraries: [library], selectedSidebar: .library(library.id), currentDocument: nil, appearance: .default, libraryBaselines: [:]))
+            try PersistenceStore(fileURL: state).save(AppStateSnapshot(libraries: [library], selectedSidebar: .library(library.id), currentDocument: nil, appearance: .default))
             try write("West/Brief.md", "---\naliases: [Lighthouse]\n---\n# First light")
             try write("East/Brief.md", "# Harbour")
             try write("Journal/Route.md", "🌄 [The western plan](../West/Brief.md#first-light)\r\n")
