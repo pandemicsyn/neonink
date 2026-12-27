@@ -94,11 +94,21 @@ struct TagInput: Equatable {
 
     var unfinished: Bool { !isHash && (prefix.isEmpty || prefix.hasSuffix("/")) }
 
-    func replacing(in query: String, with name: String?) -> (String, String.Index) {
+    /// Leaves the caret where the next word can start, with whitespace on both
+    /// sides. `added` is true when that took a new space.
+    func replacing(in query: String, with name: String?) -> (query: String, caret: String.Index, added: Bool) {
         let replacement = name.map { filter != nil ? $0 : (token.hasPrefix("-") ? "-tag:" : "tag:") + $0 } ?? "\"\(token)\""
-        let before = String(query[..<range.lowerBound]) + replacement
-        let updated = before + query[range.upperBound...]
-        return (updated, updated.utf8.index(updated.startIndex, offsetBy: before.utf8.count))
+        var before = String(query[..<range.lowerBound]) + replacement
+        var after = query[range.upperBound...]
+        let spare = after.dropFirst()
+        let added = after.isEmpty || spare.first?.isWhitespace == false
+        if added {
+            before += " "
+        } else if let space = after.popFirst() {
+            before.append(space)
+        }
+        let updated = before + after
+        return (updated, updated.utf8.index(updated.startIndex, offsetBy: before.utf8.count), added)
     }
 
     func options(_ inventory: [TagSuggestion]) -> [TagSuggestion] {
@@ -115,6 +125,48 @@ struct TagInput: Equatable {
         }
         guard !isHash else { return [] }
         return Array(inventory[lower...].prefix(24).prefix { prefix.isEmpty || $0.name.hasPrefix(prefix) })
+    }
+}
+
+/// Spaces the search field added after a suggestion. A saved search leaves out
+/// the ones nobody used and keeps everything someone typed.
+struct AddedSpaces {
+    private var query: [UInt8] = []
+    private var offsets: [Int] = []
+
+    mutating func add(before caret: String.Index, in text: String) {
+        update(to: text)
+        offsets.append(text.utf8.distance(from: text.startIndex, to: caret) - 1)
+    }
+
+    /// Follow each space through an edit. Forget it when the edit replaces it
+    /// or the text right before it, since a pasted search can end in a space too.
+    mutating func update(to text: String) {
+        let updated = Array(text.utf8)
+        defer { query = updated }
+        guard !offsets.isEmpty, updated != query else { return }
+        let prefix = zip(query, updated).prefix { $0 == $1 }.count
+        let suffix = zip(query.dropFirst(prefix).reversed(), updated.dropFirst(prefix).reversed()).prefix { $0 == $1 }.count
+        let end = query.count - suffix
+        offsets = offsets.compactMap { offset in
+            if offset < prefix { return offset }
+            guard offset > end || (offset == end && prefix == end) else { return nil }
+            return offset + updated.count - query.count
+        }
+    }
+
+    func removed(from text: String) -> String {
+        var current = self
+        current.update(to: text)
+        var result = text
+        for offset in Set(current.offsets).sorted(by: >) {
+            let space = result.utf8.index(result.startIndex, offsetBy: offset)
+            // An accent typed after the space belongs to the same character.
+            guard result[space] == " " else { continue }
+            let next = result.index(after: space)
+            if next == result.endIndex || result[next].isWhitespace { result.remove(at: space) }
+        }
+        return result
     }
 }
 

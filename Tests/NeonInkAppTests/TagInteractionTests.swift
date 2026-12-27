@@ -24,10 +24,10 @@ final class TagInteractionTests: XCTestCase {
         let caret = try XCTUnwrap(query.range(of: "-HaS:a")).upperBound
         let input = try XCTUnwrap(TagInput(query, caret: caret))
         XCTAssertEqual(input.filterChoices.map(\.name), ["-has:attachment"])
-        let (result, position) = input.replacing(in: query, with: input.filterChoices.first?.name)
-        XCTAssertEqual(result, "tag:travel -has:attachment blue")
+        let (result, position, _) = input.replacing(in: query, with: input.filterChoices.first?.name)
+        XCTAssertEqual(result, "tag:travel -has:attachment  blue")
         XCTAssertEqual(result[position...], " blue")
-        XCTAssertEqual(input.replacing(in: query, with: nil).0, #"tag:travel "-HaS:a" blue"#)
+        XCTAssertEqual(input.replacing(in: query, with: nil).0, #"tag:travel "-HaS:a"  blue"#)
         XCTAssertNil(TagInput(#""has:""#))
         XCTAssertNil(TagInput("has:", anyToken: true))
         let choices = try XCTUnwrap(TagInput("has:")?.filterChoices)
@@ -81,7 +81,7 @@ final class TagInteractionTests: XCTestCase {
         let branch = try XCTUnwrap(TagInput(nested))
         XCTAssertEqual(branch.token, DocumentSearchQuery.unfinishedFilter(in: nested))
         XCTAssertEqual(branch.prefix, "travel/")
-        XCTAssertEqual(branch.replacing(in: nested, with: "travel/iceland").0, "-tag:travel/iceland film")
+        XCTAssertEqual(branch.replacing(in: nested, with: "travel/iceland").0, "-tag:travel/iceland  film")
         for invalid in ["tag:/ film", "tag:travel// film"] {
             XCTAssertNil(TagInput(invalid), invalid)
             XCTAssertNil(DocumentSearchQuery.unfinishedFilter(in: invalid), invalid)
@@ -96,14 +96,68 @@ final class TagInteractionTests: XCTestCase {
 
     func testCompletionPreservesSurroundingQueryAndCaret() throws {
         let two = "tag: blue tag:tra"
-        XCTAssertEqual(TagInput(two)?.replacing(in: two, with: "travel").0, "tag: blue tag:travel")
+        XCTAssertEqual(TagInput(two)?.replacing(in: two, with: "travel").0, "tag: blue tag:travel ")
         let query = "\"blue hour\" tag:film   -tag:ar tag:travel"
         let end = try XCTUnwrap(query.range(of: "-tag:ar")).upperBound
         let completion = try XCTUnwrap(TagInput(query, caret: end))
-        let (result, caret) = completion.replacing(in: query, with: "archived")
-        XCTAssertEqual(result, "\"blue hour\" tag:film   -tag:archived tag:travel")
+        let (result, caret, added) = completion.replacing(in: query, with: "archived")
+        XCTAssertTrue(added)
+        XCTAssertEqual(result, "\"blue hour\" tag:film   -tag:archived  tag:travel")
         XCTAssertEqual(result[caret...], " tag:travel")
-        XCTAssertEqual(completion.replacing(in: query, with: nil).0, "\"blue hour\" tag:film   \"-tag:ar\" tag:travel")
+        XCTAssertEqual(completion.replacing(in: query, with: nil).0, "\"blue hour\" tag:film   \"-tag:ar\"  tag:travel")
+    }
+
+    func testNextWordHasRoomWithoutPilingUpSpaces() throws {
+        for (query, expected, rest, added) in [
+            ("has:", "has:task ", "", true),
+            ("has: ", "has:task ", "", false),
+            ("has: film", "has:task  film", " film", true),
+            ("has:  film", "has:task  film", " film", false),
+            ("has:\tfilm", "has:task \tfilm", "\tfilm", true)
+        ] {
+            let result = try XCTUnwrap(TagInput(query, caret: query.index(query.startIndex, offsetBy: 4))).replacing(in: query, with: "has:task")
+            XCTAssertEqual(result.query, expected)
+            XCTAssertEqual(String(result.query[result.caret...]), rest, query)
+            XCTAssertEqual(result.added, added, query)
+        }
+        let hash = "  #Travel/Iceland "
+        let tag = try XCTUnwrap(TagInput(hash)).replacing(in: hash, with: "travel/iceland")
+        XCTAssertEqual(tag.query, "  tag:travel/iceland ")
+        XCTAssertEqual(tag.caret, tag.query.endIndex)
+        XCTAssertFalse(tag.added)
+    }
+
+    func testSavingLeavesOutOnlyUnusedAddedSpaces() throws {
+        func accept(_ query: String, _ edits: [String] = []) throws -> String {
+            var spaces = AddedSpaces()
+            let result = try XCTUnwrap(TagInput(query, caret: query.range(of: "has:")?.upperBound)).replacing(in: query, with: "has:task")
+            if result.added { spaces.add(before: result.caret, in: result.query) }
+            for edit in edits { spaces.update(to: edit) }
+            return spaces.removed(from: edits.last ?? result.query)
+        }
+        XCTAssertEqual(try accept("has:"), "has:task")
+        XCTAssertEqual(try accept("has: film"), "has:task film")
+        XCTAssertEqual(try accept("has:", ["has:task A", "has:task Aurora"]), "has:task Aurora")
+        XCTAssertEqual(try accept("has:", ["has:task A", "has:task "]), "has:task")
+        // Edits around it move the space. Typed spaces always stay.
+        XCTAssertEqual(try accept("has: film", ["café has:task  film", "café has:task  film  blue "]), "café has:task film  blue ")
+        XCTAssertEqual(try accept("  dawn  has:"), "  dawn  has:task")
+        XCTAssertEqual(try accept("has:", ["has:task", "has:task "]), "has:task ")
+        XCTAssertEqual(try accept("has: "), "has:task ")
+        for typed in ["has:task \u{301}", "has:task \u{301} film"] {
+            XCTAssertEqual(Array(try accept("has:", [typed]).utf8), Array(typed.utf8))
+        }
+        for pasted in ["aurora ", "hello aurora "] { XCTAssertEqual(try accept("has:", [pasted]), pasted) }
+
+        // Removing the word between two added spaces keeps one between the rest.
+        var spaces = AddedSpaces()
+        for query in ["has:task a ", "has:task a  film"] {
+            let end = try XCTUnwrap(query.range(of: query.hasSuffix("film") ? "a " : "task ")).upperBound
+            spaces.add(before: end, in: query)
+        }
+        XCTAssertEqual(spaces.removed(from: "has:task a  film"), "has:task a film")
+        XCTAssertEqual(spaces.removed(from: "has:task  film"), "has:task film")
+        XCTAssertEqual(AddedSpaces().removed(from: "  has:task\tfilm  "), "  has:task\tfilm  ")
     }
 
     func testFocusedReaderActionKeepsSelectionAndRejectsStaleTarget() throws {
