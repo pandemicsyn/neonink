@@ -447,6 +447,12 @@ public struct LibraryBaseline: Equatable, Codable, Sendable {
         }
     }
 
+    /// A cloud eviction retains the last verified revision until the file returns.
+    package func lastRevision(of id: DocumentID) -> String? {
+        guard id.libraryID == libraryID else { return nil }
+        return documents[id]?.revision ?? pendingPaths[id.relativePath]?.lastRevision
+    }
+
     private(set) var pendingPaths: [String: PendingEntry] = [:]
     private(set) var unlistedFolders: Set<String> = []
     private(set) var unlistedIdentities: [String: CloudFileIdentity] = [:]

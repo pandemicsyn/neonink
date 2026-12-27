@@ -59,6 +59,35 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         XCTAssertTrue(store.isFavorite(target), file: file, line: line)
     }
 
+    func testReplacementDoesNotRetainDeferredChangesFromAnEarlierFolder() async throws {
+        let sample = try await fixture()
+        let id = sample.library.id
+        let store = sample.open()
+        defer { store.shutdownMonitoring() }
+        try sample.swap()
+        let changed = try await scanSnapshot(for: sample.library)
+        let delta = LibraryReconciler.reconcile(previous: sample.initial, current: changed)
+        var receipt = WorkspaceMoveReceipt(generation: sample.generation, root: sample.library.rootIdentity)
+        receipt.record(delta.renamed)
+        receipt.deferChanges(delta, in: changed, operation: UUID(), at: Date())
+        XCTAssertFalse(receipt.deferred.isEmpty)
+        store.workspaceMoves[id] = receipt
+        store.saveImmediately()
+        var registry = sample.persistence.load()
+        XCTAssertEqual(registry.workspaceMoves[id]?.deferred.count, 1)
+        store.clearStaleStateAfterCleanRootReplacement(for: id, restartMonitor: false)
+        XCTAssertNil(store.workspaceMoves[id])
+        await store.cleanReplacementResetTasks[id]?.value
+        XCTAssertNil(sample.persistence.load().workspaceMoves[id])
+
+        // Even a stale registry handoff cannot follow the library ID to another root.
+        registry.libraries[0].rootIdentity = LibraryRootIdentity(systemNumber: 0, fileNumber: 123456)
+        try sample.persistence.save(registry)
+        let reopened = sample.open()
+        defer { reopened.shutdownMonitoring() }
+        XCTAssertNil(reopened.workspaceMoves[id])
+    }
+
     func testRecoveryBeforeAndAfterCommitNeverReplaysASwapTwice() async throws {
         for interrupted in [true, false] {
             let fixture = try await fixture()
@@ -80,7 +109,7 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
             // Simulate an exit before the next debounced registry write.
             var registry = persistence.load()
             if !interrupted {
-                var receipt = WorkspaceMoveReceipt(generation: fixture.generation)
+                var receipt = WorkspaceMoveReceipt(generation: fixture.generation, root: library.rootIdentity)
                 receipt.record(reconciliation.renamed)
                 registry.workspaceMoves[library.id] = receipt
             }
@@ -194,6 +223,76 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         XCTAssertFalse(approved)
         let observed = await revisions.reconciliationMetadata(for: id)
         XCTAssertEqual(observed?.latestAuthority?.revisionGeneration, 43)
+        reopened.restoreOnLaunch()
+        await reopened.restoreOnLaunchTask?.value
+        let settled = await waitUntil { reopened.latestSnapshotsByLibrary[id.libraryID] != nil && !reopened.isPublishingSnapshot(for: id.libraryID) }
+        XCTAssertTrue(settled)
+        try await assertCanApproveCurrent(id, in: reopened)
+    }
+
+    private func assertCanApproveCurrent(_ id: DocumentID, in store: AppStore, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let revisions = try XCTUnwrap(store.revisionReviewStore, file: file, line: line)
+        let materialized = await store.reviewInboxStore?.documentState(for: id)
+        let current = try XCTUnwrap(materialized, file: file, line: line)
+        let expected = DocumentRevisionAuthority(reviewState: current)
+        let metadata = await revisions.reconciliationMetadata(for: id)
+        if let previous = metadata?.latestAuthority {
+            XCTAssertGreaterThanOrEqual(current.revisionGeneration, previous.revisionGeneration, file: file, line: line)
+        }
+        let before = await revisions.isRevisionApproved(for: current)
+        XCTAssertFalse(before, file: file, line: line)
+        _ = try await revisions.approveByHuman(for: current, expected: expected)
+        let after = await revisions.isRevisionApproved(for: current)
+        XCTAssertTrue(after, file: file, line: line)
+    }
+
+    func testFreshInboxKeepsApprovalGenerationAcrossLaterEdits() async throws {
+        let sample = try await fixture()
+        let id = sample.first
+        let first = try XCTUnwrap(sample.initial.documents[id]?.revision)
+        let original = DocumentRevisionAuthority(revision: first, revisionGeneration: 2)
+        do {
+            let store = sample.open()
+            defer { store.shutdownMonitoring() }
+            let revisions = try XCTUnwrap(store.revisionReviewStore)
+            let inbox = try XCTUnwrap(store.reviewInboxStore)
+            try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: sample.initial))
+            _ = try await revisions.approveByHuman(documentID: id, expected: original, current: original)
+        }
+        try FileManager.default.removeItem(at: sample.persistence.reviewStorageDirectoryURL)
+        let restored = await restore(sample)
+        defer { restored.shutdownMonitoring() }
+        let baseline = await restored.reviewInboxStore?.documentState(for: id)
+        XCTAssertEqual(baseline?.revisionGeneration, original.revisionGeneration)
+        var prior = sample.initial
+        for text in ["Edited", "# First\nAAA"] {
+            try writeUTF8(text, to: id.relativePath, in: sample.library.rootURL)
+            prior = try await publish(sample, in: restored, after: prior)
+        }
+        try await assertCanApproveCurrent(id, in: restored)
+    }
+
+    func testRepeatedEditsCanBeApprovedImmediatelyAfterInboxRecovery() async throws {
+        for last in ["# First\nAAA", "new revision"] {
+            let sample = try await fixture()
+            let backup = try await pause(sample)
+            let id = sample.first
+            do {
+                let store = sample.open()
+                defer { store.shutdownMonitoring() }
+                await store.ensureMonitoringEventLoopStarted().value
+                var prior = sample.initial
+                for text in ["1", "2", "3", "4", last] {
+                    try writeUTF8(text, to: id.relativePath, in: sample.library.rootURL)
+                    prior = try await publish(sample, in: store, after: prior)
+                }
+                store.saveImmediately()
+            }
+            try resume(sample, backup: backup)
+            let resumed = await restore(sample)
+            defer { resumed.shutdownMonitoring() }
+            try await assertCanApproveCurrent(id, in: resumed)
+        }
     }
 
     private func pause(_ fixture: Fixture) async throws -> URL {
@@ -236,6 +335,71 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         let settled = await waitUntil { store.latestSnapshotsByLibrary[id] != nil && !store.isPublishingSnapshot(for: id) }
         XCTAssertTrue(settled)
         return store
+    }
+
+    func testDebouncedDraftFollowsMoveWhenInboxIsOffline() async throws {
+        let sample = try await fixture()
+        let backup = try await pause(sample)
+        let moved = DocumentID(libraryID: sample.library.id, relativePath: "Moved.md")
+        let edited = "Unsaved draft"
+        do {
+            let store = sample.open()
+            defer { store.shutdownMonitoring() }
+            await store.ensureMonitoringEventLoopStarted().value
+            let document = try DocumentLoader.load(documentID: sample.first, in: sample.library)
+            let session = store.sourceEditor.session
+            _ = await session.open(document: document, in: sample.library)
+            XCTAssertTrue(session.isOpen)
+            let folder = sample.library.rootURL
+            try FileManager.default.moveItem(at: folder.appending(path: sample.first.relativePath), to: folder.appending(path: moved.relativePath))
+            let next = try await scanSnapshot(for: sample.library)
+            let delta = LibraryReconciler.reconcile(previous: sample.initial, current: next)
+            session.updateText(edited)
+            XCTAssertTrue(session.hasUnsavedChanges)
+            await store.applySuccessfulSnapshot(next, reconciliation: delta, isInitialBaseline: false)
+            _ = await session.flushDraft()
+            let pending = await store.editorDraftStore.loadDraft(for: sample.first)
+            XCTAssertEqual(pending?.editedText, edited)
+            store.saveImmediately()
+        }
+        try resume(sample, backup: backup)
+        let restored = await restore(sample)
+        defer { restored.shutdownMonitoring() }
+        let relocated = await restored.editorDraftStore.loadDraft(for: moved)
+        let old = await restored.editorDraftStore.loadDraft(for: sample.first)
+        XCTAssertEqual(relocated?.editedText, edited)
+        XCTAssertNil(old)
+    }
+
+    func testDeletionUsesLastPublishedBytesDuringFailedInboxWrites() async throws {
+        let sample = try await fixture()
+        let store = sample.open()
+        defer { store.shutdownMonitoring() }
+        await store.ensureMonitoringEventLoopStarted().value
+        await store.applySuccessfulSnapshot(sample.initial, reconciliation: nil, isInitialBaseline: true)
+        let path = sample.persistence.reviewStorageDirectoryURL.path
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path) }
+        let id = sample.first
+        let text = "New before deletion"
+        let url = try writeUTF8(text, to: id.relativePath, in: sample.library.rootURL)
+        let edited = try await publish(sample, in: store, after: sample.initial)
+        XCTAssertNotNil(store.reviewStoreErrorMessage)
+        let anchor = try captureAnchor(in: text, quote: "New", surface: .markdownSource, revision: sha256(text))
+        _ = try await store.privateNoteStore.createNote(documentID: id, anchor: anchor, body: "On new text")
+        try FileManager.default.removeItem(at: url)
+        let deleted = try await publish(sample, in: store, after: edited)
+        let hidden = try await store.privateNoteStore.notes(for: id)
+        XCTAssertTrue(hidden.isEmpty)
+        try writeUTF8(text, to: id.relativePath, in: sample.library.rootURL)
+        _ = try await publish(sample, in: store, after: deleted)
+        let returned = try await store.privateNoteStore.notes(for: id)
+        XCTAssertEqual(returned.map(\.body), ["On new text"])
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
+        let now = try await scanSnapshot(for: sample.library)
+        _ = try await publish(sample, in: store, after: now)
+        let recovered = try await store.privateNoteStore.notes(for: id)
+        XCTAssertEqual(recovered.map(\.body), ["On new text"])
     }
 
     func testHeldMoveDoesNotRestoreApprovalAfterEditAndRevert() async throws {
@@ -340,6 +504,35 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         XCTAssertGreaterThanOrEqual(current.revisionGeneration, 2)
         let approved = await restored.revisionReviewStore?.isRevisionApproved(for: current)
         XCTAssertEqual(approved, false)
+    }
+
+    func testCommittedLiveSwapCannotBeStagedAgainAfterAnUncertainWrite() async throws {
+        let sample = try await fixture()
+        let operation = UUID()
+        let id = sample.library.id
+        try sample.swap()
+        let swapped = try await scanSnapshot(for: sample.library)
+        let delta = LibraryReconciler.reconcile(previous: sample.initial, current: swapped)
+        let snapshot = ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: swapped, reconciliation: delta)
+        let directory = sample.persistence.reviewStorageDirectoryURL
+        do {
+            let inbox = try ReviewInboxStore(storageDirectoryURL: directory)
+            try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: sample.initial))
+            try await inbox.reconcile(snapshot, stageRenames: true, initialChanges: delta, previous: sample.initial.baseline, operation: operation)
+        }
+        // The registry deferred the operation because confirmation never returned.
+        var receipt = WorkspaceMoveReceipt(generation: sample.generation, root: sample.library.rootIdentity)
+        receipt.deferChanges(delta, in: swapped, operation: operation, at: Date())
+        let reopened = try ReviewInboxStore(storageDirectoryURL: directory)
+        try await reopened.stageDeferredChanges(receipt.deferred, in: id)
+        let first = await reopened.pendingRename(for: id)
+        XCTAssertEqual(first?.renameOperationID, operation)
+        try await reopened.finishRename(operation, for: id)
+        try await reopened.stageDeferredChanges(receipt.deferred, in: id)
+        let pending = await reopened.pendingRename(for: id)
+        XCTAssertNil(pending)
+        let actual = await reopened.documentState(for: sample.second)
+        XCTAssertEqual(actual?.currentRevision, sample.initial.documents[sample.first]?.revision)
     }
 
     func testAcknowledgedDeferredSwapCannotBeReimportedAfterInterruption() async throws {

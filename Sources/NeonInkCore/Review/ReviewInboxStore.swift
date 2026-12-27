@@ -64,8 +64,11 @@ public actor ReviewInboxStore {
     package func stageDeferredChanges(_ receipts: [ReviewReconcileSummary], in libraryID: UUID) throws {
         guard !receipts.isEmpty else { return }
         try storage.prepare()
-        let last = storage.libraries[libraryID]?.record.lastWorkspaceMove
-        let completed = last.flatMap { op in receipts.lastIndex { $0.renameOperationID == op } }
+        let committed = storage.libraries[libraryID]?.record
+        let completed = receipts.lastIndex { receipt in
+            guard let id = receipt.renameOperationID else { return false }
+            return id == committed?.lastWorkspaceMove || id == committed?.lastPublishedMove
+        }
         for receipt in receipts.dropFirst((completed ?? -1) + 1) {
             let moves = receipt.renamedDocuments
             guard receipt.libraryID == libraryID, let operation = receipt.renameOperationID,
@@ -80,6 +83,7 @@ public actor ReviewInboxStore {
             // in a swap. A fresh Inbox can still have private records to move.
             var library = storage.libraries[libraryID]?.record ?? PersistedLibraryRecord(libraryID: libraryID)
             library.lastWorkspaceMove = operation
+            library.needsAuthorityRecovery = true
             var changes = ReviewChanges(library: library)
             var authorities: [String: DocumentRevisionAuthority] = [:]
             for move in moves {
@@ -133,6 +137,11 @@ public actor ReviewInboxStore {
         }
     }
 
+    package func needsAuthorityRecovery(for libraryID: UUID) -> Bool {
+        guard let record = storage.libraries[libraryID]?.record else { return true }
+        return !record.isBaselined || record.needsAuthorityRecovery == true
+    }
+
     /// Apply an independently verified batch of replacements at surviving paths.
     /// Omitted paths are untouched. Discovery, moves, exclusions and availability
     /// changes need a complete scan, as does an unfinished move handoff.
@@ -141,7 +150,8 @@ public actor ReviewInboxStore {
         try validateSnapshot(snapshot)
         try storage.prepare()
         guard let library = storage.libraries[snapshot.libraryID],
-              library.record.isBaselined, library.record.connectionState.isConnected, library.pendingRenames.isEmpty,
+              library.record.isBaselined, library.record.needsAuthorityRecovery != true,
+              library.record.connectionState.isConnected, library.pendingRenames.isEmpty,
               snapshot.renames.isEmpty, snapshot.pendingDocumentIDs.isEmpty, snapshot.downloadedDocumentIDs.isEmpty,
               snapshot.excludedDocumentIDs.isEmpty, snapshot.activeExclusions?.isEmpty != false else {
             throw ReviewStoreError.requiresFullReconciliation
@@ -224,14 +234,16 @@ public actor ReviewInboxStore {
     @discardableResult
     package func reconcile(
         _ snapshot: ReviewLibrarySnapshot, stageRenames: Bool,
-        initialChanges: LibraryReconciliation?, previous: LibraryBaseline?, operation: UUID? = nil
+        initialChanges: LibraryReconciliation?, previous: LibraryBaseline?, operation: UUID? = nil,
+        surviving: [DocumentID: RevisionReviewStore.ReconciliationMetadata]? = nil
     ) throws -> ReviewReconcileSummary {
         try validateSnapshot(snapshot)
 
         try storage.prepare()
         let current = storage.libraries[snapshot.libraryID]
         // A complete, unchanged scan needs neither rename maps nor full path sorts.
-        if let current, current.record.isBaselined, current.record.connectionState.isConnected, current.pendingRenames.isEmpty,
+        if let current, current.record.isBaselined, current.record.needsAuthorityRecovery != true, surviving == nil,
+           current.record.connectionState.isConnected, current.pendingRenames.isEmpty,
            current.present == snapshot.documents.count, snapshot.renames.isEmpty, snapshot.pendingDocumentIDs.isEmpty,
            snapshot.documents.allSatisfy({ incoming in
                guard let record = current.documents[incoming.id.relativePath] else { return false }
@@ -246,10 +258,52 @@ public actor ReviewInboxStore {
         if let operation, summary.renameOperationID != nil {
             summary.renameOperationID = operation
             updates.enqueue?.renameOperationID = operation
+            updates.library?.lastPublishedMove = operation
+        }
+        if let surviving, current?.pendingRenames.isEmpty != false {
+            alignAuthorities(surviving, current: current, updates: &updates, summary: &summary)
+            if updates.library == nil, !updates.documents.isEmpty || current?.record.needsAuthorityRecovery == true {
+                updates.library = current?.record
+            }
+            updates.library?.needsAuthorityRecovery = nil
+        } else if stageRenames, summary.wasInitialBaseline {
+            updates.library?.needsAuthorityRecovery = true
         }
         try storage.commit(updates, expiringAt: snapshot.capturedAt)
         rememberSeen(snapshot)
         return summary
+    }
+
+    /// The private review store may have observed edits while the Inbox was
+    /// unavailable, or survived the loss of the Inbox entirely. Advance the row
+    /// and its queued receipt together. A later edit must start above that floor.
+    private func alignAuthorities(
+        _ surviving: [DocumentID: RevisionReviewStore.ReconciliationMetadata], current: ReviewLibrary?,
+        updates: inout ReviewChanges, summary: inout ReviewReconcileSummary
+    ) {
+        guard !surviving.isEmpty else { return }
+        var destinations: [DocumentID: DocumentID] = [:]
+        for move in summary.renamedDocuments { destinations[move.from] = move.to }
+        let targets = Set(destinations.values)
+        for (source, metadata) in surviving where source.libraryID == summary.libraryID {
+            // A move onto another tracked path displaces its former occupant.
+            guard let prior = metadata.latestAuthority, destinations[source] != nil || !targets.contains(source) else { continue }
+            let id = destinations[source] ?? source
+            guard !updates.removed.contains(id),
+                  var record = updates.documents[id] ?? current?.documents[id.relativePath],
+                  record.presence == .present else { continue }
+            let advance = metadata.isDeleted || prior.revision != record.currentRevision
+            let floor = prior.revisionGeneration
+            let generation = advance && floor < .max ? floor + 1 : floor
+            guard generation > record.revisionGeneration else { continue }
+            record.revisionGeneration = generation
+            updates.documents[id] = record
+            if summary.stagedAuthorities?[id.relativePath] != nil {
+                let authority = DocumentRevisionAuthority(revision: record.currentRevision, revisionGeneration: generation)
+                summary.stagedAuthorities?[id.relativePath] = authority
+                updates.enqueue?.stagedAuthorities?[id.relativePath] = authority
+            }
+        }
     }
 
     private func makeFullChanges(
@@ -300,6 +354,18 @@ public actor ReviewInboxStore {
             let delta = stageRenames && !snapshot.renames.isEmpty
                 ? baselineDelta(snapshot, changes: initialChanges, previous: previous, updates: &updates)
                 : BaselineDelta()
+            // An interrupted import can already have observed an intermediate
+            // edit or deletion, even though this is the first complete scan.
+            if let current, !current.documents.isEmpty {
+                for (path, staged) in current.documents {
+                    let id = staged.id
+                    guard id.relativePath == path, var record = updates.documents[id] else { continue }
+                    let changed = staged.currentRevision != record.currentRevision || staged.presence == .deleted
+                    let floor = staged.revisionGeneration
+                    record.revisionGeneration = max(record.revisionGeneration, changed && floor < .max ? floor + 1 : floor)
+                    updates.documents[id] = record
+                }
+            }
             var summary = ReviewReconcileSummary(
                 libraryID: snapshot.libraryID,
                 wasInitialBaseline: true,
@@ -574,8 +640,7 @@ public actor ReviewInboxStore {
             id.libraryID == snapshot.libraryID && !snapshot.excludedDocumentIDs.contains(id) && !rules.excludes(id.relativePath)
         }
         func previousRevision(_ id: DocumentID) -> String? {
-            guard let previous, previous.libraryID == snapshot.libraryID else { return nil }
-            return previous.documents[id]?.revision ?? previous.pendingPaths[id.relativePath]?.lastRevision
+            previous?.lastRevision(of: id)
         }
 
         var byTarget: [DocumentID: DocumentID] = [:]
@@ -642,7 +707,8 @@ public actor ReviewInboxStore {
         // Coalesce edits behind the blocked head. Moves and lifecycle changes
         // remain ordered because an intervening path reuse changes their meaning.
         if let previous = pending.last, let priorID = previous.renameOperationID, priorID != pending.first?.renameOperationID,
-           previous.renamedDocuments.isEmpty, previous.addedDocuments.isEmpty, previous.deletedDocuments.isEmpty,
+           previous.importedFromWorkspace != true, previous.renamedDocuments.isEmpty,
+           previous.addedDocuments.isEmpty, previous.deletedDocuments.isEmpty,
            summary.renamedDocuments.isEmpty, summary.addedDocuments.isEmpty, summary.deletedDocuments.isEmpty {
             queued.changedDocuments = Set(previous.changedDocuments).union(summary.changedDocuments).sorted { $0.relativePath < $1.relativePath }
             queued.stagedAuthorities = (previous.stagedAuthorities ?? [:]).merging(authorities) { _, latest in latest }

@@ -2173,6 +2173,9 @@ public final class MarkdownEditorSession {
         }
 
         if bufferNeedsRecovery {
+            // A file can move before the debounced write. The relocation
+            // cutoff applies to when the edits began, even with no draft yet.
+            if active.draftCreatedAt == nil { activeDocument?.draftCreatedAt = nowProvider() }
             draftQueue.markChanged()
             if !isApplyingExternalRename {
                 draftQueue.scheduleSave(for: self)

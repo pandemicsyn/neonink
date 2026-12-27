@@ -212,6 +212,11 @@ struct PersistedLibraryRecord: Codable, Equatable {
     /// Committed with each move imported from the registry, even after the
     /// downstream stores have drained their queue and acknowledged the move.
     var lastWorkspaceMove: UUID?
+    /// A live transaction may have committed even when it returned an error.
+    /// Keep this marker separate so it cannot overwrite an unretired import.
+    var lastPublishedMove: UUID?
+    /// A crash after draining the queue must still force authority repair.
+    var needsAuthorityRecovery: Bool?
 }
 
 /// Actor-owned projection for the synchronous, nonthrowing query API. Apply a batch only

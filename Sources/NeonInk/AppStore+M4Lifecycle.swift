@@ -177,6 +177,7 @@ extension AppStore {
         for snapshot: LibrarySnapshot,
         reconciliation: LibraryReconciliation?,
         reviewSummary: ReviewReconcileSummary?,
+        previous: LibraryBaseline? = nil,
         isInitialBaseline: Bool,
         activeExclusions: [String],
         recovering: Bool = false,
@@ -230,7 +231,7 @@ extension AppStore {
             delta: delta,
             renameSources: renameSources,
             renameDestinations: renameDestinations,
-            staged: reviewSummary, snapshot: snapshot
+            staged: reviewSummary, snapshot: snapshot, previous: previous
         )
         guard isCurrent() else {
             return didMutate
@@ -484,7 +485,7 @@ extension AppStore {
         delta: M4SnapshotDelta,
         renameSources: Set<DocumentID>,
         renameDestinations: Set<DocumentID>,
-        staged: ReviewReconcileSummary?, snapshot: LibrarySnapshot
+        staged: ReviewReconcileSummary?, snapshot: LibrarySnapshot, previous: LibraryBaseline?
     ) async -> AnnotationReconciliationPlan {
         var recreated = await resolveRecreatedAnnotationDocumentIDs(
             added: delta.added,
@@ -501,7 +502,7 @@ extension AppStore {
             if let saved = staged?.stagedAuthorities {
                 if let former = saved[docID.relativePath] { tombstones[docID] = former.revision }
                 else { recreated.insert(docID) }
-            } else if let formerRevision = await resolveDeletedDocumentFormerRevision(for: docID) {
+            } else if let formerRevision = await resolveDeletedDocumentFormerRevision(for: docID, committed: staged != nil, previous: previous) {
                 tombstones[docID] = formerRevision
             } else {
                 // Without a last-seen revision, retain each record under its own anchor.
@@ -556,8 +557,11 @@ extension AppStore {
         )
     }
 
-    private func resolveDeletedDocumentFormerRevision(for documentID: DocumentID) async -> String? {
-        if let reviewInboxStore,
+    private func resolveDeletedDocumentFormerRevision(for documentID: DocumentID, committed: Bool, previous: LibraryBaseline?) async -> String? {
+        // After a failed write the readable Inbox row can predate an edit
+        // observed immediately before deletion. Anchor to that verified edit.
+        if !committed, let revision = previous?.lastRevision(of: documentID) { return revision }
+        if committed, let reviewInboxStore,
            let state = await reviewInboxStore.documentState(for: documentID) {
             let trimmed = state.currentRevision.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty, trimmed == state.currentRevision {

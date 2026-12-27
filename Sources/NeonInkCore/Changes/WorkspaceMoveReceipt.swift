@@ -5,11 +5,18 @@ import Foundation
 /// No note contents or file inventory are serialized in the registry.
 package struct WorkspaceMoveReceipt: Equatable, Codable, Sendable {
     package let generation: UUID?
+    package let root: LibraryRootIdentity?
     package private(set) var deferred: [ReviewReconcileSummary] = []
     private var moves: [[String: String]] = []
 
-    package init(generation: UUID?) {
+    package init(generation: UUID?, root: LibraryRootIdentity? = nil) {
         self.generation = generation
+        self.root = root
+    }
+
+    package func belongs(to library: LibraryRecord) -> Bool {
+        guard let root, library.pendingReviewReset == nil else { return false }
+        return library.rootIdentity?.matches(root) == true
     }
 
     package mutating func record(_ renamed: [DocumentID: DocumentID]) {
@@ -63,7 +70,7 @@ package struct WorkspaceMoveReceipt: Equatable, Codable, Sendable {
     /// Only navigation has already applied these moves. The Inbox, search and
     /// annotations must still reconcile from their respective durable versions.
     @concurrent
-    package func remainingChanges(from baseline: LibraryBaseline, to snapshot: LibrarySnapshot) async -> LibraryReconciliation {
+    package func remainingChanges(from baseline: LibraryBaseline, to snapshot: LibrarySnapshot) async -> (changes: LibraryReconciliation, prior: LibraryBaseline) {
         let id = baseline.libraryID
         var records = baseline.documents
         var pending = baseline.pendingPaths
@@ -90,6 +97,6 @@ package struct WorkspaceMoveReceipt: Equatable, Codable, Sendable {
         var availability = LibraryBaseline.Availability(baseline)
         availability.pendingPaths = pending
         let adjusted = LibraryBaseline(libraryID: id, documents: records, availability: availability)
-        return LibraryReconciler.reconcile(baseline: adjusted, current: snapshot)
+        return (LibraryReconciler.reconcile(baseline: adjusted, current: snapshot), adjusted)
     }
 }

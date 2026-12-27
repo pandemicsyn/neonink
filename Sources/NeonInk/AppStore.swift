@@ -667,7 +667,9 @@ public final class AppStore {
             self.didLoadAuthoritativeStateOnLaunch = false
         }
         pendingLibraryRemovals = snapshot.pendingLibraryRemovals
-        workspaceMoves = snapshot.workspaceMoves
+        workspaceMoves = snapshot.workspaceMoves.filter { id, receipt in
+            snapshot.libraries.contains { $0.id == id && receipt.belongs(to: $0) }
+        }
         // A pre-tour snapshot belongs to a returning user, even with no folders left.
         self.welcomeFlow = WelcomeFlow(
             isComplete: !snapshot.libraries.isEmpty || (snapshot.welcomeCompleted ?? (loadResult != .missing))
@@ -1071,7 +1073,7 @@ public final class AppStore {
     ) async {
         let generation = monitoringGeneration
         let libraryID = snapshot.libraryID
-        var remainingChanges: LibraryReconciliation?
+        var remainingChanges: (changes: LibraryReconciliation, prior: LibraryBaseline)?
         await snapshots.apply(
             snapshot, reconciliation: reconciliation, isInitialBaseline: isInitialBaseline, includeReview: reviewInboxStore != nil,
             monitorUpdate: monitorUpdate, savedBaseline: { self.libraryBaselines[libraryID] },
@@ -1108,14 +1110,13 @@ public final class AppStore {
                 }
                 let canPatch = needsFullCheckpoint.insert(libraryID).inserted
                 let prior = publication.projection.replacementIDs == nil ? libraryBaselines[libraryID] : nil
-                let observed = publication.cleanReplacement ? nil : remainingChanges ?? publication.reconciliation
+                let observed = publication.cleanReplacement ? nil : remainingChanges?.changes ?? publication.reconciliation
                 let moves = observed?.renamed ?? [:]
                 let moveID = moves.isEmpty ? nil : UUID()
-                let observedAt = Date()
                 recoveringMoves.remove(libraryID)
                 if publication.cleanReplacement { forgetCheckpoint(libraryID) }
                 if !moves.isEmpty {
-                    workspaceMoves[libraryID, default: WorkspaceMoveReceipt(generation: checkpointGenerations[libraryID])].record(moves)
+                    workspaceMoves[libraryID, default: WorkspaceMoveReceipt(generation: checkpointGenerations[libraryID], root: publication.library.rootIdentity)].record(moves)
                 }
                 let favoritesChanged = publishCatalog(publication, moves: moves)
                 // A restored collection can use its existing index as soon as
@@ -1130,6 +1131,7 @@ public final class AppStore {
                     if let currentDocumentID, moves[currentDocumentID] != nil { flushReadingPositions() }
                     readingPositions.beginMove(positionMoves, in: libraryID)
                 }
+                let observedAt = Date()
                 let activeDocumentRenamedTo = applySnapshotRenames(moves, in: snapshot)
                 if publication.projection.replacementIDs == nil {
                     scheduleSave()
@@ -1137,7 +1139,7 @@ public final class AppStore {
                 } else if favoritesChanged {
                     scheduleSave()
                 }
-                return (naming: namingOpenNote, renamedTo: activeDocumentRenamedTo, prior: prior, canPatch: canPatch,
+                return (naming: namingOpenNote, renamedTo: activeDocumentRenamedTo, prior: remainingChanges?.prior ?? prior, canPatch: canPatch && remainingChanges == nil,
                         positionMoves: positionMoves, operation: moveID, stagedAt: observedAt, observed: observed)
             },
             reconcile: { publication, reader, currentRoot in
@@ -1155,7 +1157,7 @@ public final class AppStore {
                        let root = publication.library.rootIdentity, live.rootIdentity?.matches(root) == true {
                         // Publication already exposed this change. Preserve the
                         // observation even if cancellation preempted the Inbox.
-                        workspaceMoves[libraryID, default: WorkspaceMoveReceipt(generation: checkpointGenerations[libraryID])]
+                        workspaceMoves[libraryID, default: WorkspaceMoveReceipt(generation: checkpointGenerations[libraryID], root: publication.library.rootIdentity)]
                             .deferChanges(changes, in: snapshot, operation: reader.operation, at: reader.stagedAt)
                         saveImmediately()
                     }
@@ -1185,7 +1187,7 @@ public final class AppStore {
                         if summary == nil, reader.operation != nil {
                             readingPositions.holdChanges(reader.positionMoves, in: libraryID)
                         }
-                        return await reconcileM4Stores(for: snapshot, reconciliation: reader.observed, reviewSummary: summary,
+                        return await reconcileM4Stores(for: snapshot, reconciliation: reader.observed, reviewSummary: summary, previous: reader.prior,
                                                        isInitialBaseline: publication.isInitialBaseline, activeExclusions: publication.library.exclusions,
                                                        isCurrent: { currentRoot() != nil })
                     },
@@ -1332,8 +1334,13 @@ public final class AppStore {
                 _ = await sourceEditor.session.flushDraft()
                 guard currentRoot() != nil else { return nil }
             }
+            var surviving: [DocumentID: RevisionReviewStore.ReconciliationMetadata]?
+            if !blockedRename, await reviewInboxStore.needsAuthorityRecovery(for: libraryID) {
+                surviving = await revisionReviewStore?.reconciliationMetadata(in: libraryID)
+                guard currentRoot() != nil else { return nil }
+            }
             let summary = try await reviewInboxStore.reconcile(complete, stageRenames: true, initialChanges: observed,
-                                                               previous: previous, operation: operation)
+                                                               previous: previous, operation: operation, surviving: surviving)
             if currentRoot() != nil, reviewStoreErrorMessage != nil { reviewStoreErrorMessage = nil }
             return (summary, false)
         } catch {
@@ -1474,7 +1481,9 @@ public final class AppStore {
         )
         snapshot.savedSearches = collections ?? savedSearches
         snapshot.pendingLibraryRemovals = pendingLibraryRemovals
-        snapshot.workspaceMoves = workspaceMoves.filter { id, _ in libraries.contains { $0.id == id && $0.pendingReviewReset == nil } }
+        snapshot.workspaceMoves = workspaceMoves.filter { id, receipt in
+            libraries.contains { $0.id == id && receipt.belongs(to: $0) }
+        }
         if currentDocument == currentDocumentID {
             snapshot.currentMarkdownMode = currentMarkdownMode?.rawValue
         }

@@ -746,6 +746,18 @@ public actor RevisionReviewStore {
         package let latestAuthority: DocumentRevisionAuthority?
     }
 
+    /// Used only to repair an Inbox baseline. Return the tracked revisions,
+    /// without reading retained sources or walking the library inventory.
+    package func reconciliationMetadata(in libraryID: UUID) -> [DocumentID: ReconciliationMetadata] {
+        let key = state.libraryKey(for: libraryID)
+        guard let library = state.libraries[key] else { return [:] }
+        var result: [DocumentID: ReconciliationMetadata] = [:]
+        for record in library.documents.values {
+            result[record.documentID] = reconciliationMetadata(for: record.documentID)
+        }
+        return result
+    }
+
     package func reconciliationMetadata(for documentID: DocumentID) -> ReconciliationMetadata? {
         let key = state.libraryKey(for: documentID.libraryID)
         guard let record = state.libraries[key]?.documents[documentID.relativePath] else { return nil }

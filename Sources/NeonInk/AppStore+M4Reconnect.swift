@@ -484,6 +484,7 @@ extension AppStore {
         folderTreesByLibrary[libraryID] = nil
         latestSnapshotsByLibrary[libraryID] = nil
         libraryBaselines[libraryID] = nil
+        forgetCheckpoint(libraryID)
         history.removeLibrary(libraryID)
         pendingFullSearchResyncLibraryIDs.insert(libraryID)
         mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: libraryID)
