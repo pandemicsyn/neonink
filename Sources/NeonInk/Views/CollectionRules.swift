@@ -56,7 +56,7 @@ extension AppStore {
         if let obstacle = countObstacle(for: search) { return obstacle }
         let scope = collectionScope(for: search)
         let token = collectionResults.token
-        let revision = tagInventoryRevision
+        let revision = collectionIndexRevision(for: search)
         let calendar = collectionResults.calendarRevision
         let ids = scope.connected.map(\.id)
         var matches = Set<DocumentID>()
@@ -79,7 +79,7 @@ extension AppStore {
         let reachable = await Task.detached { scope.connected.allSatisfy(\.isReachable) }.value
         if let obstacle = countObstacle(for: search) { return obstacle }
         guard !Task.isCancelled, scope == collectionScope(for: search), token == collectionResults.token,
-              calendar == collectionResults.calendarRevision, revision == tagInventoryRevision else { return .preparing }
+              calendar == collectionResults.calendarRevision, revision == collectionIndexRevision(for: search) else { return .preparing }
         guard reachable else { return .offline }
         return .ready(members(of: search, matches: matches).count)
     }
@@ -92,6 +92,7 @@ struct CollectionMatchCount: View {
         let reading: ReadingFilter
         let obstacle: CollectionCount?
         let index: Int
+        let favoriteSnapshot: UInt64
         let calendar: Int
         let read: Set<DocumentID>
         let changed: Set<DocumentID>
@@ -112,7 +113,7 @@ struct CollectionMatchCount: View {
             .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in store.checkCollectionDay() }
             .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in store.checkCollectionDay() }
             .task(id: Request(query: Array(search.query.utf8), scope: store.collectionScope(for: search), reading: search.reading, obstacle: obstacle,
-                              index: store.tagInventoryRevision, calendar: store.collectionResults.calendarRevision,
+                              index: store.collectionIndexRevision(for: search), favoriteSnapshot: starred ? store.favoriteSnapshotRevision : 0, calendar: store.collectionResults.calendarRevision,
                               read: reading ? store.inbox.readDocuments : [],
                               changed: reading ? store.changedSinceReading : [], favorites: starred ? store.favorites : [:])) {
                 count = .counting

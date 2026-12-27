@@ -588,7 +588,7 @@ final class LibraryReplacementBatchTests: XCTestCase {
         XCTAssertEqual(local.reconciliation?.verifiedReplacementIDs(from: returned.snapshot, to: local.snapshot),
                        ids(["Local.md", "Other.md"], in: library))
         XCTAssertTrue(local.snapshot.pendingPaths.isEmpty)
-        XCTAssertTrue(local.snapshot.folderMoves.isEmpty)
+        XCTAssertTrue(local.snapshot.listedFolderMoves(from: returned.snapshot.baseline).isEmpty)
         XCTAssertEqual(local.reconciliation?.modified.map(\.relativePath), ["Local.md"])
         await monitor.shutdown()
     }

@@ -12,10 +12,10 @@ extension AppStore {
     /// Match the exact saved bytes against the monitor and the durable review
     /// store. An earlier scan can land between two saves, even after navigation.
     @discardableResult
-    func acknowledgeEditorSaves(in snapshot: LibrarySnapshot) async -> Bool {
+    func acknowledgeEditorSaves(in snapshot: LibrarySnapshot, matching ids: Set<DocumentID>? = nil) async -> Bool {
         guard let reviewInboxStore else { return false }
         var didApply = false
-        for (id, saved) in pendingEditorSaves where id.libraryID == snapshot.libraryID {
+        for (id, saved) in pendingEditorSaves where id.libraryID == snapshot.libraryID && ids?.contains(id) != false {
             guard pendingEditorSaves[id] === saved else { continue }
             do {
                 guard try await saved.acknowledge(id, snapshot: snapshot, in: reviewInboxStore) else { continue }
@@ -50,9 +50,10 @@ extension AppStore {
             discardEditorSave(saved, for: id)
         }
         // An unchanged rescan emits no event when the watcher won the race.
-        if outcome.reconciliation?.hasChanges == false,
-           await acknowledgeEditorSaves(in: outcome.snapshot) {
-            await refreshReviewInboxFromStore()
+        let ids = Set(requested.compactMap { pendingEditorSaves[$0.key] === $0.value ? $0.key : nil })
+        if !ids.isEmpty, outcome.reconciliation?.hasChanges == false,
+           await acknowledgeEditorSaves(in: outcome.snapshot, matching: ids) {
+            await refreshReviewInboxFromStore(affected: ids)
         }
     }
 

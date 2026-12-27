@@ -62,8 +62,14 @@ extension AppStore {
     }
 
     public func refreshReviewInboxFromStore() async {
-        guard await inbox.refresh(libraries: { libraries }, offlineIDs: { offlineLibraryIDs }) else { return }
-        if let currentDocumentID { await refreshCurrentDocumentReviewState(for: currentDocumentID) }
+        await refreshReviewInboxFromStore(affected: nil)
+    }
+
+    func refreshReviewInboxFromStore(affected: Set<DocumentID>?) async {
+        guard await inbox.refresh(libraries: { libraries }, offlineIDs: { offlineLibraryIDs }, affected: affected) else { return }
+        if let currentDocumentID, inbox.lastRefreshIDs?.contains(currentDocumentID) != false {
+            await refreshCurrentDocumentReviewState(for: currentDocumentID)
+        }
     }
 
     func refreshCurrentDocumentReviewState(for documentID: DocumentID) async {

@@ -1319,13 +1319,13 @@ public final class DocumentReviewController {
                 reconcileCommittedOperationAcrossReset(operationID, for: documentID)
                 if let store {
                     Task { @MainActor [weak store] in
-                        await store?.refreshReviewInboxFromStore()
+                        await store?.refreshReviewInboxFromStore(affected: [documentID])
                     }
                 }
                 return
             }
             let previousRefresh = refreshGeneration
-            await store?.refreshReviewInboxFromStore()
+            await store?.refreshReviewInboxFromStore(affected: [documentID])
             guard sessionGeneration == expectedSession else {
                 reconcileCommittedOperationAcrossReset(operationID, for: documentID)
                 return

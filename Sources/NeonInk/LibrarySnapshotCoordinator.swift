@@ -7,8 +7,7 @@ import Observation
 @MainActor @Observable
 final class LibrarySnapshotCoordinator {
     private let queue = LibrarySnapshotQueue()
-    private(set) var revision: UInt64 = 0
-    var latest: [UUID: LibrarySnapshot] = [:] { didSet { revision &+= 1 } }
+    var latest: [UUID: LibrarySnapshot] = [:]
     var pending: [UUID: LibrarySnapshot] = [:]
     private(set) var applying: [UUID: Int] = [:]
 
@@ -22,6 +21,7 @@ final class LibrarySnapshotCoordinator {
     struct Catalog {
         let items: [DocumentItem]?
         let tree: [FolderNode]?
+        var baseline: LibraryBaseline?
     }
 
     func apply<Context>(
@@ -59,7 +59,8 @@ final class LibrarySnapshotCoordinator {
 
             @MainActor func matchingRoot() -> Registration? {
                 guard !Task.isCancelled, let live = registration(), live.library.rootPath == registered.rootPath,
-                      live.library.rootIdentity == identity else { return nil }
+                      live.library.rootIdentity == identity, live.library.exclusions == registered.exclusions,
+                      snapshot.matchesExclusions(live.library.exclusions) else { return nil }
                 return live
             }
             @MainActor func ready() -> Registration? {
@@ -84,11 +85,13 @@ final class LibrarySnapshotCoordinator {
                 isInitialBaseline = reconciliation == nil
             }
             await resolvedSnapshot(snapshot)
-            guard ready() != nil else { return }
+            guard let authorized = ready() else { return }
             let previous = catalog()
+            let canReplace = !isInitialBaseline && !replaced && !current.offline && !authorized.offline && authorized.reset == nil
             let projection = await LibrarySnapshotProjection.prepare(
                 snapshot, reconciliation: reconciliation, includeReview: includeReview,
-                previousItems: previous.tree == nil ? nil : previous.items, previousFolders: latest[id]?.folders
+                previousItems: previous.tree == nil ? nil : previous.items, previousFolders: latest[id]?.folders,
+                previousSnapshot: canReplace ? latest[id] : nil, previousBaseline: previous.baseline
             )
             guard ready() != nil else { return }
             // A directory can change during projection without a monitor callback.
@@ -100,10 +103,15 @@ final class LibrarySnapshotCoordinator {
                   root.path == LibraryFileSystem.canonicalDirectoryURL(for: live.library.rootURL).path else { return }
 
             let replacement = replaced || live.reset != nil
+            if let ids = projection.replacementIDs {
+                // A block, removal or reconnect can clear the predecessor during preparation.
+                guard !replacement, !live.offline, let prior = latest[id],
+                      reconciliation?.verifiedReplacementIDs(from: prior, to: snapshot) == ids else { return }
+            }
             let publication = LibrarySnapshotPublication(
                 snapshot: snapshot, library: live.library, projection: projection, previousTree: previous.tree,
                 previousFolders: latest[id]?.folders, wasOffline: current.offline, cleanReplacement: replacement,
-                reconciliation: replacement ? nil : reconciliation, isInitialBaseline: replacement || isInitialBaseline
+                reconciliation: replacement ? nil : projection.reconciliation, isInitialBaseline: replacement || isInitialBaseline
             )
             applying[id, default: 0] += 1
             defer {

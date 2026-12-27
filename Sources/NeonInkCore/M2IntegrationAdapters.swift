@@ -5,6 +5,23 @@ import Foundation
 /// Bridges successful `LibrarySnapshot` / `LibraryReconciliation` outputs from `LibraryChangeMonitor`
 /// into `ReviewLibrarySnapshot` inputs for `ReviewInboxStore.reconcile(_:)`.
 public enum ReviewSnapshotAdapter {
+    private static func document(_ doc: DocumentSnapshot) -> ReviewSnapshotDocument {
+        let item = doc.item
+        return ReviewSnapshotDocument(
+            id: item.id, title: item.title, format: item.format, contentRevision: doc.revision,
+            fileSize: item.fileSize, modifiedAt: item.modifiedAt, filesystemIdentity: doc.filesystemIdentity
+        )
+    }
+
+    /// Only for `reconcileChanges`. A partial snapshot carries no lifecycle instructions.
+    package static func replacements(in snapshot: LibrarySnapshot, ids: Set<DocumentID>) -> ReviewLibrarySnapshot {
+        ReviewLibrarySnapshot(
+            libraryID: snapshot.libraryID,
+            documents: ids.compactMap { snapshot.documents[$0].map(document) },
+            capturedAt: snapshot.capturedAt
+        )
+    }
+
     public static func makeReviewLibrarySnapshot(
         from snapshot: LibrarySnapshot,
         reconciliation: LibraryReconciliation? = nil,
@@ -27,18 +44,7 @@ public enum ReviewSnapshotAdapter {
         package init(_ snapshot: LibrarySnapshot, sortedItems: [DocumentItem], reconciliation: LibraryReconciliation?) {
             libraryID = snapshot.libraryID
             capturedAt = snapshot.capturedAt
-            documents = sortedItems.compactMap { item in
-                guard let doc = snapshot.documents[item.id] else { return nil }
-                return ReviewSnapshotDocument(
-                    id: item.id,
-                    title: item.title,
-                    format: item.format,
-                    contentRevision: doc.revision,
-                    fileSize: item.fileSize,
-                    modifiedAt: item.modifiedAt,
-                    filesystemIdentity: doc.filesystemIdentity
-                )
-            }
+            documents = sortedItems.compactMap { snapshot.documents[$0.id].map(ReviewSnapshotAdapter.document) }
             pending = Set(snapshot.pendingPaths.keys.map { DocumentID(libraryID: snapshot.libraryID, relativePath: $0) })
             downloaded = (reconciliation?.availabilityChanged ?? []).filter { snapshot.documents[$0] != nil }
             if let reconciliation, reconciliation.libraryID == snapshot.libraryID {

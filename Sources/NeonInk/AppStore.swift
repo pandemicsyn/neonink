@@ -68,18 +68,30 @@ public final class AppStore {
 
     private(set) var documentLocations = DocumentLocations()
     private(set) var documentCatalogRevision: UInt64 = 0
-    public var documentsByLibrary: [UUID: [DocumentItem]] = [:] {
-        didSet {
+    private(set) var documentInventoryRevision: UInt64 = 0
+    private(set) var libraryCatalogRevisions: [UUID: UInt64] = [:]
+    private(set) var libraryInventoryRevisions: [UUID: UInt64] = [:]
+    private var catalogItems: [UUID: [DocumentItem]] = [:]
+    public var documentsByLibrary: [UUID: [DocumentItem]] {
+        get { catalogItems }
+        set {
+            let oldValue = catalogItems
+            catalogItems = newValue
             if let notice = documentDownload, notice.phase != .waiting {
                 let id = notice.request.id
-                if documentsByLibrary[id.libraryID]?.first(where: { $0.id == id })?.isCloudOnly == false,
+                if newValue[id.libraryID]?.first(where: { $0.id == id })?.isCloudOnly == false,
                    oldValue[id.libraryID]?.first(where: { $0.id == id })?.isCloudOnly == true {
                     documentDownload?.phase = .ready
                 }
             }
-            documentLocations.update(from: oldValue, to: documentsByLibrary)
+            for id in Set(oldValue.keys).union(newValue.keys) where oldValue[id] != newValue[id] {
+                wikiIndexes[id] = nil
+                libraryCatalogRevisions[id, default: 0] &+= 1
+                libraryInventoryRevisions[id, default: 0] &+= 1
+            }
+            documentLocations.update(from: oldValue, to: newValue)
             documentCatalogRevision &+= 1
-            wikiIndexes.removeAll()
+            documentInventoryRevision &+= 1
         }
     }
 
@@ -170,6 +182,22 @@ public final class AppStore {
     var searchCursor: SearchCursor?
     var selectTransferredQuery = false
     var tagInventoryRevision = 0
+    private(set) var searchIndexRevision = 0
+    private(set) var libraryIndexRevisions: [UUID: LibraryIndexUpdates.Revisions] = [:]
+    @ObservationIgnored private var pendingIndexUpdates: [UUID: LibraryIndexUpdates] = [:]
+
+    func tagRevision(in libraryID: UUID?) -> Int {
+        libraryID.map { libraryIndexRevisions[$0]?.tags ?? 0 } ?? tagInventoryRevision
+    }
+
+    func collectionIndexRevision(for search: SavedSearch) -> Int {
+        guard search.needsIndex else { return 0 }
+        let query = DocumentSearchQuery(parsing: search.query)
+        return search.connected(libraries, offline: offlineLibraryIDs).reduce(0) {
+            max($0, libraryIndexRevisions[$1.id]?.revision(for: query) ?? 0)
+        }
+    }
+
     var queryFocusRequest = 0
     private var searchDestination: SearchResultRowItem?
     @ObservationIgnored private var resumeDestination: NavigationEntry?
@@ -400,7 +428,7 @@ public final class AppStore {
 
     var quickOpenCatalog: QuickOpenCatalog {
         QuickOpenCatalog(libraries: libraries, offlineLibraryIDs: offlineLibraryIDs, libraryID: documentScope.libraryID,
-                         documentCatalogRevision: documentCatalogRevision, documentsByLibrary: documentsByLibrary,
+                         inventoryRevision: documentInventoryRevision, documentsByLibrary: documentsByLibrary,
                          documentLocations: documentLocations)
     }
 
@@ -503,13 +531,19 @@ public final class AppStore {
     @ObservationIgnored var recoveringMoves: Set<UUID> = []
     var libraryBaselines: [UUID: LibraryBaseline] = [:]
     private let snapshots = LibrarySnapshotCoordinator()
-    var snapshotRevision: UInt64 { snapshots.revision }
+    @ObservationIgnored private var reviewNeedsFullSync = Set<UUID>()
+    @ObservationIgnored private var missedReviewEdits: [UUID: MissedReviewEdits] = [:]
+    private(set) var favoriteSnapshotRevision: UInt64 = 0
     /// Reconnects that haven't finished reopening the selected note. Two can overlap for one library.
     private(set) var reconnecting: [UUID: Int] = [:]
     func isPublishingSnapshot(for id: UUID) -> Bool { snapshots.applying[id, default: 0] > 0 }
     var latestSnapshotsByLibrary: [UUID: LibrarySnapshot] {
         get { snapshots.latest }
-        set { snapshots.latest = newValue }
+        set {
+            snapshots.latest = newValue
+            documentInventoryRevision &+= 1
+            favoriteSnapshotRevision &+= 1
+        }
     }
 
     var activeLoadToken: UInt64 { pipeline.token }
@@ -1062,7 +1096,10 @@ public final class AppStore {
                                           showMissingBanner: false, scannedRootIdentity: snapshot.scannedRootIdentity)
             },
             awaitReset: { await cleanReplacementResetTasks[libraryID]?.value },
-            catalog: { .init(items: documentsByLibrary[libraryID], tree: folderTreesByLibrary[libraryID]) },
+            catalog: {
+                .init(items: documentsByLibrary[libraryID], tree: folderTreesByLibrary[libraryID],
+                      baseline: reviewNeedsFullSync.contains(libraryID) ? nil : libraryBaselines[libraryID])
+            },
             publish: { publication in
                 let snapshot = publication.snapshot
                 // A rejected delivery must not change the index's refresh scope.
@@ -1070,14 +1107,15 @@ public final class AppStore {
                     if case .coldStart = monitorUpdate.change { pendingFullSearchResyncLibraryIDs.insert(libraryID) }
                     if monitorUpdate.isRecovery { pendingFullSearchResyncLibraryIDs.insert(libraryID) }
                 }
-                let prior = needsFullCheckpoint.insert(libraryID).inserted ? libraryBaselines[libraryID] : nil
+                let canPatch = needsFullCheckpoint.insert(libraryID).inserted
+                let prior = publication.projection.replacementIDs == nil ? libraryBaselines[libraryID] : nil
                 let moves = publication.cleanReplacement ? [:] : remainingMoves ?? publication.reconciliation?.renamed ?? [:]
                 recoveringMoves.remove(libraryID)
                 if publication.cleanReplacement { forgetCheckpoint(libraryID) }
                 if !moves.isEmpty, let saved = checkpointGenerations[libraryID] {
                     workspaceMoves[libraryID, default: WorkspaceMoveReceipt(generation: saved)].record(moves)
                 }
-                publishCatalog(publication, moves: moves)
+                let favoritesChanged = publishCatalog(publication, moves: moves)
                 // A restored collection can use its existing index as soon as
                 // discovery verifies this folder, even if the next sync fails.
                 // A replacement folder must wait for its own index.
@@ -1091,19 +1129,38 @@ public final class AppStore {
                     readingPositions.beginMove(positionMoves, in: libraryID)
                 }
                 let activeDocumentRenamedTo = applySnapshotRenames(moves, in: snapshot)
-                scheduleSave()
-                refreshMCPAccessState()
-                return (naming: namingOpenNote, renamedTo: activeDocumentRenamedTo, prior: prior, positionMoves: positionMoves)
+                if publication.projection.replacementIDs == nil {
+                    scheduleSave()
+                    refreshMCPAccessState()
+                } else if favoritesChanged {
+                    scheduleSave()
+                }
+                return (naming: namingOpenNote, renamedTo: activeDocumentRenamedTo, prior: prior, canPatch: canPatch, positionMoves: positionMoves)
             },
             reconcile: { publication, reader, currentRoot in
                 let snapshot = publication.snapshot
+                // Clear the marker only after the Inbox accepted this generation.
+                // An interrupted turn must also recover before applying another patch.
+                reviewNeedsFullSync.insert(libraryID)
                 var reviewSucceeded = false
+                var inboxUpdates = publication.projection.replacementIDs
+                var indexScheduled = false
                 defer {
                     if !reader.positionMoves.isEmpty { readingPositions.endMove(in: libraryID) }
+                    // Publication already advanced the catalog. A cancelled
+                    // turn may still owe the index the edits in this scan.
+                    if !indexScheduled, library(for: libraryID) != nil {
+                        pendingFullSearchResyncLibraryIDs.insert(libraryID)
+                    }
                 }
                 await publication.synchronize(
                     currentRoot: currentRoot,
-                    review: { await reconcileSnapshotReview(publication, currentRoot: currentRoot) },
+                    review: {
+                        let result = await reconcileSnapshotReview(publication, currentRoot: currentRoot)
+                        reviewSucceeded = result != nil
+                        if result?.incremental != true { inboxUpdates = nil }
+                        return result?.summary
+                    },
                     annotations: { summary in
                         // Never replay a monitor rename without a receipt after an Inbox write failed.
                         if summary == nil, let open = sourceEditor.session.documentID, publication.reconciliation?.renamed[open] != nil {
@@ -1118,24 +1175,43 @@ public final class AppStore {
                                                        isInitialBaseline: publication.isInitialBaseline, activeExclusions: publication.library.exclusions,
                                                        isCurrent: { currentRoot() != nil })
                     },
-                    notifyChange: { libraryStateDidChange(libraryID) },
+                    notifyChange: {
+                        if let ids = publication.projection.replacementIDs,
+                           !sourceEditor.isOpening, ![currentDocumentID, sourceEditor.session.documentID].compactMap({ $0 }).contains(where: ids.contains) {
+                            return
+                        }
+                        libraryStateDidChange(libraryID)
+                    },
                     consumeRequests: {
                         mcpRescanScheduledLibraryIDs.remove(libraryID)
-                        _ = await consumePendingMCPReviewRequests(forLibraryID: libraryID)
+                        if await consumePendingMCPReviewRequests(forLibraryID: libraryID) { inboxUpdates = nil }
                     },
                     acknowledgeSaves: {
-                        if !pendingEditorSaves.isEmpty { await acknowledgeEditorSaves(in: snapshot) }
+                        if !pendingEditorSaves.isEmpty { await acknowledgeEditorSaves(in: snapshot, matching: inboxUpdates) }
                     },
-                    replayRead: { await replayDeferredReadReceipt(in: snapshot) },
+                    replayRead: {
+                        guard reviewSucceeded, let id = inboxReads.deferred?.documentID, inboxUpdates?.contains(id) != false else { return }
+                        await replayDeferredReadReceipt(in: snapshot)
+                    },
                     index: { library in
                         scheduleSearchSync(for: library, snapshot: snapshot, reconciliation: publication.reconciliation,
-                                           initialBaseline: publication.isInitialBaseline)
+                                           initialBaseline: publication.isInitialBaseline, replacements: publication.projection.replacements)
+                        indexScheduled = true
                     },
                     refreshInbox: {
-                        await refreshReviewInboxFromStore()
+                        if await inbox.refresh(libraries: { libraries }, offlineIDs: { offlineLibraryIDs }, affected: inboxUpdates) {
+                            inboxUpdates = inbox.lastRefreshIDs
+                            // A read can also evict a comparison in the active library.
+                            if let id = currentDocumentID, id.libraryID != libraryID, inboxUpdates?.contains(id) != false {
+                                await refreshCurrentDocumentReviewState(for: id)
+                            }
+                        }
                         inbox.awaitingInitialScan.remove(libraryID)
                     },
-                    activeDocument: { currentDocumentID },
+                    activeDocument: {
+                        guard let id = currentDocumentID, inboxUpdates?.contains(id) != false else { return nil }
+                        return id
+                    },
                     refreshReview: { await refreshCurrentDocumentReviewState(for: $0) },
                     updateReader: { id, mutated in
                         await updateSnapshotReader(publication, activeDocID: id, activeDocumentRenamedTo: reader.renamedTo,
@@ -1143,13 +1219,15 @@ public final class AppStore {
                     }
                 )
                 guard reviewSucceeded, let library = currentRoot(), library.exclusions == publication.library.exclusions else { return }
-                await commitCheckpoint(for: library, previous: reader.prior, replacements: nil, currentRoot: currentRoot)
+                reviewNeedsFullSync.remove(libraryID)
+                await commitCheckpoint(for: library, previous: reader.canPatch ? reader.prior : nil,
+                                       replacements: reader.canPatch ? publication.projection.replacementIDs : nil, currentRoot: currentRoot)
             },
             finish: { finishItemFeedback(libraryID) }
         )
     }
 
-    private func publishCatalog(_ publication: LibrarySnapshotPublication, moves: [DocumentID: DocumentID]) {
+    private func publishCatalog(_ publication: LibrarySnapshotPublication, moves: [DocumentID: DocumentID]) -> Bool {
         let snapshot = publication.snapshot
         let libraryID = snapshot.libraryID
         let projection = publication.projection
@@ -1159,7 +1237,26 @@ public final class AppStore {
         if offlineLibraryIDs.remove(libraryID) != nil {
             pendingFullSearchResyncLibraryIDs.insert(libraryID)
         }
-        reconcileFavorites(snapshot, library: publication.library, renamed: moves)
+        let favoritesChanged = reconcileFavorites(snapshot, library: publication.library,
+                                                  renamed: moves,
+                                                  replacementIDs: projection.replacementIDs)
+        if favoritesChanged || projection.replacementIDs?.contains(where: { favorites[$0] != nil }) != false {
+            favoriteSnapshotRevision &+= 1
+        }
+        libraryBaselines[libraryID] = projection.baseline
+        if let replacements = projection.replacements {
+            // Paths and availability are unchanged. Preserve the folder tree,
+            // disambiguation labels, wiki path index and collection scope.
+            if !replacements.previousItems.isEmpty {
+                catalogItems[libraryID] = projection.items
+                documentCatalogRevision &+= 1
+            }
+            if !replacements.previousItems.isEmpty || publication.reconciliation?.modified.isEmpty == false {
+                libraryCatalogRevisions[libraryID, default: 0] &+= 1
+            }
+            recentChanges.replace(replacements, in: snapshot)
+            return favoritesChanged
+        }
         let items = projection.items
         documentsByLibrary[libraryID] = items
         if let tree = projection.replacementTree {
@@ -1175,47 +1272,108 @@ public final class AppStore {
         }
         invalidateRecentlyChangedItems(purgeStaleCache: false)
 
-        // Persist updated LibraryBaseline outside user libraries for cold-start reconciliation.
-        libraryBaselines[libraryID] = projection.baseline
+        return favoritesChanged
+    }
+
+    /// Keep the first uncommitted edit per document during an Inbox outage. If
+    /// A → B fails to commit and the next scan sees A again, observing B first
+    /// still advances the review generation and prevents approval resurrection.
+    private struct MissedReviewEdits {
+        let root: LibraryRootIdentity?
+        let exclusions: [String]
+        let capturedAt: Date
+        var documents: [DocumentID: ReviewSnapshotDocument] = [:]
+        var pathsStillMatch = true
+
+        mutating func remember(_ publication: LibrarySnapshotPublication) {
+            // Never apply a later edit at a reused path to the note that held
+            // that path before a failed move. Earlier observations still belong
+            // to the committed Inbox, before the outstanding lifecycle changes.
+            guard pathsStillMatch, !publication.isInitialBaseline, let changes = publication.reconciliation,
+                  changes.renamed.isEmpty, changes.added.isEmpty, changes.removed.isEmpty, changes.availabilityChanged.isEmpty else {
+                pathsStillMatch = false
+                return
+            }
+            let modified = Set(changes.modified).subtracting(documents.keys)
+            guard !modified.isEmpty else { return }
+            let edits = ReviewSnapshotAdapter.replacements(in: publication.snapshot, ids: modified)
+            for document in edits.documents { documents[document.id] = document }
+        }
     }
 
     private func reconcileSnapshotReview(
         _ publication: LibrarySnapshotPublication,
         currentRoot: @MainActor () -> LibraryRecord?
-    ) async -> ReviewReconcileSummary? {
-        if let reviewInboxStore, let reviewSnapshot = publication.projection.review?.snapshot(
-            cleanReplacement: publication.cleanReplacement, activeExclusions: publication.library.exclusions
-        ) {
-            do {
-                let libraryID = publication.library.id
-                while let pending = await reviewInboxStore.pendingRename(for: libraryID) {
-                    _ = await reconcileM4Stores(for: publication.snapshot, reconciliation: nil, reviewSummary: pending,
-                                                isInitialBaseline: false, activeExclusions: publication.library.exclusions, recovering: true,
-                                                isCurrent: { currentRoot() != nil })
-                    if await reviewInboxStore.pendingRename(for: libraryID)?.renameOperationID == pending.renameOperationID { break }
-                }
-                guard currentRoot() != nil else { return nil }
-                // Establish a first draft before the operation's reuse cutoff.
-                if let id = sourceEditor.session.documentID, reviewSnapshot.renames[id] != nil {
-                    _ = await sourceEditor.session.flushDraft()
-                    guard currentRoot() != nil else { return nil }
-                }
-                let summary = try await reviewInboxStore.reconcile(reviewSnapshot, stageRenames: true)
-                guard currentRoot() != nil else { return nil }
-                if reviewStoreErrorMessage != nil {
-                    reviewStoreErrorMessage = nil
-                }
-                return summary
-            } catch {
-                guard currentRoot() != nil else { return nil }
-                CrashReporting.record(error, operation: "review_store.reconcile")
-                let message = "Could not update Inbox state: \(error.localizedDescription)"
-                reviewStoreErrorMessage = message
-                showBanner(message, kind: .warning)
-            }
+    ) async -> (summary: ReviewReconcileSummary, incremental: Bool)? {
+        guard let reviewInboxStore else { return nil }
+        let libraryID = publication.library.id
+        let snapshot = publication.snapshot
+        let changes = publication.projection.replacements?.reviewChanges
+        if publication.cleanReplacement || missedReviewEdits[libraryID]?.root != publication.library.rootIdentity ||
+            missedReviewEdits[libraryID]?.exclusions != publication.library.exclusions {
+            missedReviewEdits[libraryID] = nil
         }
-
-        return nil
+        do {
+            var blockedRename = false
+            while let pending = await reviewInboxStore.pendingRename(for: libraryID) {
+                _ = await reconcileM4Stores(for: snapshot, reconciliation: nil, reviewSummary: pending,
+                                            isInitialBaseline: false, activeExclusions: publication.library.exclusions, recovering: true,
+                                            isCurrent: { currentRoot() != nil })
+                if await reviewInboxStore.pendingRename(for: libraryID)?.renameOperationID == pending.renameOperationID {
+                    blockedRename = true
+                    break
+                }
+            }
+            guard currentRoot() != nil else { return nil }
+            if !blockedRename, let missed = missedReviewEdits[libraryID], !missed.documents.isEmpty {
+                let replay = ReviewLibrarySnapshot(libraryID: libraryID, documents: Array(missed.documents.values),
+                                                   capturedAt: missed.capturedAt)
+                do {
+                    let summary = try await reviewInboxStore.reconcileChanges(replay)
+                    guard currentRoot() != nil else { return nil }
+                    _ = await reconcileM4Stores(for: snapshot, reconciliation: nil, reviewSummary: summary,
+                                                isInitialBaseline: false, activeExclusions: publication.library.exclusions,
+                                                isCurrent: { currentRoot() != nil })
+                } catch ReviewStoreError.requiresFullReconciliation {
+                    // The Inbox itself lost its baseline. Only the current complete
+                    // snapshot can re-establish presence and rename authority.
+                }
+                guard currentRoot() != nil else { return nil }
+            }
+            if !blockedRename, let changes {
+                do {
+                    let summary = try await reviewInboxStore.reconcileChanges(changes)
+                    guard currentRoot() != nil else { return nil }
+                    return (summary, true)
+                } catch ReviewStoreError.requiresFullReconciliation {
+                    // Unknown or disconnected records must recover from a full inventory.
+                }
+            }
+            let prepared = await publication.projection.completeReview(for: snapshot, reconciliation: publication.reconciliation)
+            guard currentRoot() != nil else { return nil }
+            let complete = prepared.snapshot(cleanReplacement: publication.cleanReplacement,
+                                             activeExclusions: publication.library.exclusions)
+            // Establish a first draft before the operation's reuse cutoff.
+            if let id = sourceEditor.session.documentID, complete.renames[id] != nil {
+                _ = await sourceEditor.session.flushDraft()
+                guard currentRoot() != nil else { return nil }
+            }
+            let summary = try await reviewInboxStore.reconcile(complete, stageRenames: true)
+            guard currentRoot() != nil else { return nil }
+            missedReviewEdits[libraryID] = nil
+            if reviewStoreErrorMessage != nil { reviewStoreErrorMessage = nil }
+            return (summary, false)
+        } catch {
+            guard currentRoot() != nil else { return nil }
+            missedReviewEdits[libraryID, default: MissedReviewEdits(
+                root: publication.library.rootIdentity, exclusions: publication.library.exclusions, capturedAt: snapshot.capturedAt
+            )].remember(publication)
+            CrashReporting.record(error, operation: "review_store.reconcile")
+            let message = "Could not update Inbox state: \(error.localizedDescription)"
+            reviewStoreErrorMessage = message
+            showBanner(message, kind: .warning)
+            return nil
+        }
     }
 
     private func updateSnapshotReader(
@@ -1390,7 +1548,15 @@ public final class AppStore {
         searchSession.onRebuildingStateChange = { [weak self] isRebuilding in
             self?.isRebuildingSearchIndex = isRebuilding
             self?.refreshCollection()
-            if !isRebuilding { self?.tagInventoryRevision &+= 1 }
+            if !isRebuilding, let self {
+                tagInventoryRevision &+= 1
+                searchIndexRevision &+= 1
+                for library in libraries {
+                    libraryIndexRevisions[library.id, default: .init()].record(
+                        .init(content: true, dates: true, tags: true, aliases: true), at: searchIndexRevision
+                    )
+                }
+            }
         }
         searchSession.onSearchStateChange = { [weak self] state in
             self?.searchState = state
@@ -1440,12 +1606,19 @@ public final class AppStore {
     }
 
     public func executeSearchNow() {
-        searchSession.searchWorkspace(
+        searchSession.executeSearch(
             query: searchQuery,
             scope: searchScope,
             libraries: libraries,
             offlineLibraryIDs: offlineLibraryIDs,
-            documentsByLibrary: documentsByLibrary
+            modifiedDatesByDocumentID: [:],
+            modifiedAt: { [weak self] id in
+                guard let self else { return nil }
+                if let snapshot = latestSnapshotsByLibrary[id.libraryID] {
+                    return snapshot.documents[id]?.item.modifiedAt
+                }
+                return documentsByLibrary[id.libraryID]?.first { $0.id == id }?.modifiedAt
+            }
         )
     }
 
@@ -1512,32 +1685,61 @@ public final class AppStore {
         for library: LibraryRecord,
         snapshot: LibrarySnapshot,
         reconciliation: LibraryReconciliation?,
-        initialBaseline: Bool
+        initialBaseline: Bool,
+        replacements: LibrarySnapshotProjection.Replacements?
     ) {
-        // Never cancel prior per-library work or drop events during rebuild:
-        // `SearchIndexCoordinator` merges dirty paths and drains catch-up work automatically.
         let libraryID = library.id
-        lastSearchSyncTask = searchSession.indexSnapshot(
-            for: library,
-            snapshot: snapshot,
-            reconciliation: reconciliation,
-            initialBaseline: initialBaseline,
-            pendingFullSync: &pendingFullSearchResyncLibraryIDs,
-            isLibraryPresent: { [weak self] in
-                self?.library(for: libraryID) != nil
+        let updates = pendingIndexUpdates[libraryID] ?? LibraryIndexUpdates()
+        pendingIndexUpdates[libraryID] = updates
+        let previous = pendingFullSearchResyncLibraryIDs.contains(libraryID) ? nil : replacements?.previousRevisions
+        let datesChanged = replacements?.previousItems.contains {
+            snapshot.documents[$0.key]?.item.modifiedAt != $0.value.modifiedAt
+        } == true
+        let present: @MainActor () -> Bool = { [weak self] in
+            guard let self, let current = self.library(for: libraryID) else { return false }
+            return current.rootIdentity == library.rootIdentity && current.rootPath == library.rootPath &&
+                current.exclusions == library.exclusions && !offlineLibraryIDs.contains(libraryID)
+        }
+        lastSearchSyncTask = updates.schedule(
+            searchCoordinator, previousRevisions: previous, contentChanged: reconciliation?.modified.isEmpty == false, datesChanged: datesChanged,
+            enqueue: { [weak self] onSynced in
+                guard let self, present() else { return nil }
+                return searchSession.indexSnapshot(
+                    for: library, snapshot: snapshot, reconciliation: reconciliation, initialBaseline: initialBaseline,
+                    pendingFullSync: &pendingFullSearchResyncLibraryIDs, isLibraryPresent: present, onSynced: onSynced
+                )
             },
-            onSynced: { [weak self] in
-                guard let self else { return }
-                self.tagInventoryRevision &+= 1
-                self.refreshCollection()
-                if self.isSearchSelected && !self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    self.executeSearchNow()
+            publish: { [weak self, weak updates] changes, failed in
+                guard let self, pendingIndexUpdates[libraryID] === updates else { return }
+                pendingIndexUpdates[libraryID] = nil
+                guard present() else {
+                    if self.library(for: libraryID) != nil { pendingFullSearchResyncLibraryIDs.insert(libraryID) }
+                    return
                 }
-                if self.currentDocumentID?.libraryID == libraryID {
-                    self.refreshBacklinksForCurrentDocument()
-                }
+                if failed { pendingFullSearchResyncLibraryIDs.insert(libraryID) }
+                publishSearchChanges(changes, in: libraryID)
             }
         )
+    }
+
+    private func publishSearchChanges(_ changes: LibraryIndexUpdates.Changes, in libraryID: UUID) {
+        if changes.hasChanges {
+            searchIndexRevision &+= 1
+            libraryIndexRevisions[libraryID, default: .init()].record(changes, at: searchIndexRevision)
+        }
+        if changes.tags { tagInventoryRevision &+= 1 }
+        if let search = activeCollection, search.needsIndex, search.scope.libraryID == nil || search.scope.libraryID == libraryID,
+           changes.affects(DocumentSearchQuery(parsing: search.query)) || collectionResults.phase != .ready ||
+           !collectionResults.rewritten.isEmpty {
+            refreshCollection()
+        }
+        if changes.hasChanges, isSearchSelected, searchScope.libraryID == nil || searchScope.libraryID == libraryID,
+           !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            executeSearchNow()
+        }
+        if changes.links || changes.aliases, currentDocumentID?.libraryID == libraryID {
+            refreshBacklinksForCurrentDocument()
+        }
     }
 
     /// Launch, scans and searches can all report the same damaged index. One rebuild covers them.
@@ -2126,6 +2328,12 @@ public final class AppStore {
         documentsByLibrary[id] = nil
         folderTreesByLibrary[id] = nil
         latestSnapshotsByLibrary[id] = nil
+        missedReviewEdits[id] = nil
+        reviewNeedsFullSync.remove(id)
+        pendingIndexUpdates[id] = nil
+        libraryCatalogRevisions[id] = nil
+        libraryInventoryRevisions[id] = nil
+        libraryIndexRevisions[id] = nil
         pendingItemScans[id] = nil
         if lastTrashedItem?.libraryID == id { lastTrashedItem = nil; itemFeedback.recovery = nil }
         if itemFeedback.receipt?.target.id.libraryID == id { itemFeedback.receipt = nil }
@@ -2809,7 +3017,7 @@ public final class AppStore {
                 try await self.inboxReads.record(in: reviewInboxStore, token: token, id: id, revision: revision,
                                                  sourceText: sourceText, isCurrent: isCurrent, rescan: { libraryID in
                                                      if !self.scanningLibraryIDs.contains(libraryID) { await self.rescanForInbox(libraryID) }
-                                                 }, refresh: self.refreshReviewInboxFromStore)
+                                                 }, refresh: { await self.refreshReviewInboxFromStore(affected: [id]) })
             } catch {
                 if automatic { self.reportReadError(error) }
                 else { self.showBanner("Could not mark “\(id.fileName)” read: \(error.localizedDescription)", kind: .warning) }

@@ -116,7 +116,7 @@ public struct FullTextSearchView: View {
         guard TagInput(query, anyToken: true) != nil, let store else { return nil }
         let connected = suggestionLibraries
         guard !connected.isEmpty else { return nil }
-        return TagInventoryKey(libraries: connected, revision: store.tagInventoryRevision)
+        return TagInventoryKey(libraries: connected, revision: store.tagRevision(in: effectiveScope.libraryID))
     }
 
     private var choices: [SearchChoice] {

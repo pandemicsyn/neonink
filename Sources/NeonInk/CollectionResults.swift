@@ -43,7 +43,6 @@ final class CollectionResults {
     struct Scope: Equatable {
         let connected: [SearchLibraryScope]
         let catalog: UInt64
-        let snapshots: UInt64
         let indexed: Bool
     }
 
@@ -65,6 +64,7 @@ final class CollectionResults {
     struct Membership: Equatable {
         let search: SavedSearch
         let scope: Scope
+        let favoriteSnapshot: UInt64
         let favorites: [DocumentID: DocumentFavorite]
         let matches: Set<DocumentID>
         let read: Set<DocumentID>
@@ -190,8 +190,8 @@ extension AppStore {
     }
 
     func collectionScope(for search: SavedSearch) -> CollectionResults.Scope {
-        .init(connected: collectionLibraries(for: search).map(SearchLibraryScope.init), catalog: documentCatalogRevision,
-              snapshots: snapshotRevision, indexed: search.needsIndex)
+        .init(connected: collectionLibraries(for: search).map(SearchLibraryScope.init), catalog: documentInventoryRevision,
+              indexed: search.needsIndex)
     }
 
     private func eligibleDocuments(in scope: CollectionResults.Scope) -> Set<DocumentID> {
@@ -215,7 +215,8 @@ extension AppStore {
     func members(of search: SavedSearch, matches: Set<DocumentID>, retained: DocumentID? = nil) -> Set<DocumentID> {
         guard !search.needsIndex || !matches.isEmpty else { return [] }
         let key = CollectionResults.Membership(
-            search: search, scope: collectionScope(for: search), favorites: search.reading.favoritesOnly ? favorites : [:],
+            search: search, scope: collectionScope(for: search),
+            favoriteSnapshot: search.reading.favoritesOnly ? favoriteSnapshotRevision : 0, favorites: search.reading.favoritesOnly ? favorites : [:],
             matches: matches, read: search.reading.status == .unread || search.reading.status == .read ? inbox.readDocuments : [],
             changed: search.reading.status == .changedSinceLastRead ? changedSinceReading : [], retained: retained
         )

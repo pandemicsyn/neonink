@@ -356,13 +356,19 @@ public struct LibrarySnapshot: Equatable, Sendable {
     /// Deterministically sorted list of discovered `DocumentItem`s, matching `LibraryFileSystem.scanLibrary` order.
     public var sortedItems: [DocumentItem] {
         (documents.values.map(\.item) + cloudDocuments.values + unavailableDocuments.values)
-            .sorted { lhs, rhs in
-                let cmp = lhs.relativePath.localizedStandardCompare(rhs.relativePath)
-                if cmp != .orderedSame {
-                    return cmp == .orderedAscending
-                }
-                return lhs.relativePath < rhs.relativePath
-            }
+            .sorted { Self.pathPrecedes($0.relativePath, $1.relativePath) }
+    }
+
+    /// Synthetic snapshots can omit the scope. A scan of an older scope cannot
+    /// establish the current catalog after a change to library exclusions.
+    package func matchesExclusions(_ exclusions: [String]) -> Bool {
+        scannedExclusions == nil || scannedExclusions == exclusions
+    }
+
+    /// Keep binary searches of the published catalog in lockstep with full discovery.
+    package static func pathPrecedes(_ lhs: String, _ rhs: String) -> Bool {
+        let comparison = lhs.localizedStandardCompare(rhs)
+        return comparison == .orderedSame ? lhs < rhs : comparison == .orderedAscending
     }
 
     /// Lightweight metadata map suitable for reconciliation or persistence.
@@ -380,7 +386,7 @@ public struct LibrarySnapshot: Equatable, Sendable {
 /// Encodes documents as a deterministically sorted array for clean JSON/SQLite portability.
 public struct LibraryBaseline: Equatable, Codable, Sendable {
     public let libraryID: UUID
-    public let documents: [DocumentID: DocumentRevisionMetadata]
+    public private(set) var documents: [DocumentID: DocumentRevisionMetadata]
     struct PendingEntry: Codable, Equatable, Sendable {
         var lastRevision: String?
         var identity: CloudFileIdentity?
@@ -437,6 +443,16 @@ public struct LibraryBaseline: Equatable, Codable, Sendable {
         let deferred = Set(current.unlistedFolders.compactMap { current.folderIdentities[$0] })
         for (path, identity) in previous.folderIdentities where deferred.contains(identity) {
             unlistedIdentities[path] = identity
+        }
+    }
+
+    /// A verified same-path batch cannot change cloud history or membership. Mutate
+    /// one copy of the map for the whole batch, retaining unchanged file evidence.
+    package mutating func applyReplacements(from snapshot: LibrarySnapshot, ids: Set<DocumentID>) {
+        for id in ids {
+            if let metadata = snapshot.documents[id]?.metadata, documents[id] != metadata {
+                documents[id] = metadata
+            }
         }
     }
 

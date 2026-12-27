@@ -16,6 +16,9 @@ struct EditorCompletionSource: Sendable, Equatable {
     let metadataRevision: Int
     var libraryLabel = ""
     var locations = DocumentLocations()
+    var inventoryRevision: UInt64?
+    var aliasRevision: Int?
+    var snapshot: LibrarySnapshot?
 
     static let buffer = Self(library: nil, path: "", items: [], search: nil, revision: 0, metadataRevision: 0)
 
@@ -23,7 +26,8 @@ struct EditorCompletionSource: Sendable, Equatable {
         lhs.library?.id == rhs.library?.id && lhs.library?.exclusions == rhs.library?.exclusions &&
             lhs.library?.rootPath == rhs.library?.rootPath && lhs.library?.rootIdentity == rhs.library?.rootIdentity &&
             lhs.path == rhs.path && lhs.libraryLabel == rhs.libraryLabel && lhs.search === rhs.search &&
-            lhs.revision == rhs.revision && lhs.metadataRevision == rhs.metadataRevision
+            lhs.revision == rhs.revision && lhs.metadataRevision == rhs.metadataRevision &&
+            lhs.inventoryRevision == rhs.inventoryRevision && lhs.aliasRevision == rhs.aliasRevision
     }
 }
 
@@ -32,8 +36,11 @@ extension AppStore {
         guard let id, let library = library(for: id.libraryID), !offlineLibraryIDs.contains(id.libraryID),
               !SearchExclusions.isExcluded(relativePath: id.relativePath, in: library) else { return .buffer }
         return .init(library: library, path: id.relativePath, items: documentsByLibrary[id.libraryID] ?? [],
-                     search: searchCoordinator, revision: documentCatalogRevision, metadataRevision: tagInventoryRevision,
-                     libraryLabel: libraryLabel(for: id.libraryID), locations: documentLocations)
+                     search: searchCoordinator, revision: libraryCatalogRevisions[id.libraryID, default: 0],
+                     metadataRevision: tagRevision(in: id.libraryID),
+                     libraryLabel: libraryLabel(for: id.libraryID), locations: documentLocations,
+                     inventoryRevision: libraryInventoryRevisions[id.libraryID, default: 0],
+                     aliasRevision: libraryIndexRevisions[id.libraryID]?.aliases ?? 0, snapshot: latestSnapshotsByLibrary[id.libraryID])
     }
 }
 
@@ -48,11 +55,19 @@ actor EditorCompletionProvider {
     private var headings: (path: String, file: File?, catalog: CompletionCatalog)?
 
     private struct File: Equatable {
+        let revision: String?
         let size: Int64
         let modifiedAt: Date?
 
         init?(_ source: EditorCompletionSource, _ path: String) {
+            if let library = source.library, let doc = source.snapshot?.documents[DocumentID(libraryID: library.id, relativePath: path)] {
+                revision = doc.revision
+                size = doc.item.fileSize
+                modifiedAt = nil
+                return
+            }
             guard let item = source.items.first(where: { $0.relativePath == path }) else { return nil }
+            revision = nil
             size = item.fileSize
             modifiedAt = item.modifiedAt
         }
@@ -66,12 +81,16 @@ actor EditorCompletionProvider {
             // These don't change the set of available targets.
             let inventoryChanged = snapshot.library?.exclusions != source.library?.exclusions ||
                 snapshot.library?.rootPath != source.library?.rootPath || snapshot.library?.rootIdentity != source.library?.rootIdentity ||
-                (snapshot.revision != source.revision && !snapshot.items.elementsEqual(source.items) {
+                snapshot.inventoryRevision != source.inventoryRevision ||
+                (snapshot.inventoryRevision == nil && snapshot.revision != source.revision && !snapshot.items.elementsEqual(source.items) {
                     $0.id == $1.id && $0.isCloudOnly == $1.isCloudOnly && $0.format == $1.format
                 })
             if inventoryChanged { eligible = nil }
-            if inventoryChanged || snapshot.metadataRevision != source.metadataRevision || snapshot.search !== source.search {
+            if inventoryChanged || (snapshot.aliasRevision ?? snapshot.metadataRevision) != (source.aliasRevision ?? source.metadataRevision) ||
+                snapshot.search !== source.search {
                 notes = nil
+            }
+            if inventoryChanged || snapshot.metadataRevision != source.metadataRevision || snapshot.search !== source.search {
                 indexedTags = nil
                 tags = nil
             }

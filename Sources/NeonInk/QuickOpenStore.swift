@@ -6,7 +6,7 @@ struct QuickOpenCatalog {
     let libraries: [LibraryRecord]
     let offlineLibraryIDs: Set<UUID>
     let libraryID: UUID?
-    let documentCatalogRevision: UInt64
+    let inventoryRevision: UInt64
     let documentsByLibrary: [UUID: [DocumentItem]]
     let documentLocations: DocumentLocations
 }
@@ -62,8 +62,8 @@ struct QuickOpenMatches {
     }
 }
 
-/// Keep only this sheet’s latest search. The revision covers document metadata
-/// and the location index without comparing entire catalogs on every arrow key.
+/// Quick Open displays names, paths and availability. File dates and sizes
+/// don't affect a result, and edits shouldn't repeat a whole-catalog search.
 @MainActor final class QuickOpenCache {
     private struct Library: Equatable {
         let id: UUID
@@ -85,7 +85,7 @@ struct QuickOpenMatches {
         let online = catalog.libraries.filter { !catalog.offlineLibraryIDs.contains($0.id) }
         let key = Key(query: query, scope: scope, library: catalog.libraryID,
                       online: online.map { Library(id: $0.id, name: $0.displayName) },
-                      revision: catalog.documentCatalogRevision)
+                      revision: catalog.inventoryRevision)
         if let cached, cached.key == key { return cached.matches }
 
         let matches = QuickOpenMatches(query: query, scope: scope, library: key.library, libraries: online,
