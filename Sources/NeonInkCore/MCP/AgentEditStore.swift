@@ -15,6 +15,30 @@ public struct AgentEdit: Codable, Identifiable, Equatable, Sendable {
     public let resultingRevision: String
     public let timestamp: Date
     public let metadata: ReviewSubmissionMetadata?
+    /// The file this edit left behind. Missing in history from earlier versions.
+    var savedFile: SavedFile?
+
+    struct SavedFile: Codable, Equatable, Sendable {
+        let fileNumber: UInt64
+        let version: DocumentFileVersion
+    }
+
+    /// Whether the file was saved again after this edit, even if its bytes match. This can only
+    /// rule the edit out. It says nothing about who made the later save.
+    package func wasSavedOver(by document: DocumentSnapshot) -> Bool {
+        guard let savedFile, let current = document.fileVersion, let identity = document.filesystemIdentity else { return false }
+        let saved = savedFile.version
+        // Downloading an iCloud file again can change its number and counters. Its date stays.
+        if !document.isUbiquitous, saved.hasWriteGeneration, current.hasWriteGeneration {
+            // A volume can get another device number when it reconnects. Tags, dates and moves
+            // leave these counters alone.
+            return savedFile.fileNumber != identity.fileNumber
+                || saved.inodeGeneration != current.inodeGeneration
+                || saved.writeGeneration != current.writeGeneration
+        }
+        // Without a usable counter, file numbers may not last either. Some volumes round dates to two seconds.
+        return abs(saved.modifiedAt.timeIntervalSince(current.modifiedAt)) > 2
+    }
 }
 
 /// Retains the last 1,000 edits across libraries. A missing or malformed snapshot starts empty.
@@ -56,10 +80,13 @@ public struct AgentEditStore: Sendable {
 
     /// `library` is the record the write was authorized against, including its verified folder identity.
     package func append(_ result: DocumentWriteResult, in library: LibraryRecord, metadata: ReviewSubmissionMetadata?) throws {
-        let record = AgentEdit(id: UUID(), libraryID: result.libraryID, path: result.path,
+        var record = AgentEdit(id: UUID(), libraryID: result.libraryID, path: result.path,
                                operation: result.operation == .create ? .create : .update,
                                previousRevision: result.previousRevision, resultingRevision: result.revision,
                                timestamp: Date(), metadata: metadata)
+        if let identity = result.filesystemIdentity, let version = result.fileVersion {
+            record.savedFile = .init(fileNumber: identity.fileNumber, version: version)
+        }
         try update { records in
             // Removal and folder replacement save the registration, then clear records under this lock.
             // Checking here keeps a delayed writer from restoring the old folder's history.

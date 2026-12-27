@@ -152,6 +152,110 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertFalse(store.canOpenChange(try XCTUnwrap(group.files.first { $0.documentID.libraryID == libraries[1].id })))
     }
 
+    func testDirectSaveRestoringAgentBytesKeepsItsOwnRow() async throws {
+        let root = try makeTempDirectory(prefix: "ChangesRestored")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Notes", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("report.html")
+        try Data("Start".utf8).write(to: file)
+        let library = LibraryRecord(displayName: "Notes", rootPath: folder.path)
+        let (store, persistence, _) = try makeStore(appSupportDir: root.appendingPathComponent("State"), libraries: [library])
+        defer { store.shutdownMonitoring() }
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
+        let activity = AgentEditStore(stateURL: persistence.fileURL)
+        let id = DocumentID(libraryID: library.id, relativePath: "report.html")
+
+        func agentSave(_ content: String) throws {
+            let authorized = try store.mcpAccessStore.authorizeWrite(libraryID: library.id)
+            let revision = try DocumentRevisionHasher.sha256Hex(data: Data(contentsOf: file))
+            let result = try MCPWriteService.apply(
+                library: authorized, path: "report.html", expectedRevision: revision, content: content, sectionID: nil,
+                preview: false, stateURL: persistence.fileURL, resolveSection: MCPReadService.sectionRange,
+                reauthorize: { authorized }
+            )
+            try activity.append(result, in: authorized, metadata: .init(agent: "A"))
+        }
+        func rows() async throws -> [RecentlyChangedRowItem] {
+            let snapshot = try await scanSnapshot(for: library)
+            return try RecentlyChangedPresentation.buildSnapshot(
+                from: [.init(libraryID: library.id, displayName: "Notes", items: snapshot.documents.values.map(\.item))],
+                agentRows: RecentlyChangedPresentation.agentRows(
+                    activity.records(), names: [library.id: "Notes"], snapshots: [library.id: snapshot]
+                )
+            ).allItems
+        }
+        func assertAgentRowIsCurrent(_ message: String) async throws {
+            let current = try await rows()
+            XCTAssertEqual(current.map(\.agentName), ["A"], message)
+            XCTAssertEqual(current.first?.available, true, message)
+        }
+        func assertDirectRow(_ message: String) async throws {
+            let current = try await rows()
+            XCTAssertEqual(current.count, 2, message)
+            XCTAssertEqual(current.first { $0.agentName == nil }?.documentID, id, message)
+            XCTAssertEqual(current.first { $0.agentName == "A" }?.superseded, true, message)
+        }
+
+        // Metadata changes and moves aren't new saves.
+        try agentSave("Agent")
+        try await assertAgentRowIsCurrent("after saving")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)], ofItemAtPath: file.path)
+        try FileManager.default.moveItem(at: file, to: folder.appendingPathComponent("moved.html"))
+        try FileManager.default.moveItem(at: folder.appendingPathComponent("moved.html"), to: file)
+        try await assertAgentRowIsCurrent("after a touch and a move")
+
+        // Edit in place, then restore the same bytes and date.
+        let saved = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date)
+        for text in ["Reader", "Agent"] {
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.truncate(atOffset: 0)
+            try handle.write(contentsOf: Data(text.utf8))
+            try handle.close()
+        }
+        try FileManager.default.setAttributes([.modificationDate: saved], ofItemAtPath: file.path)
+        try await assertDirectRow("after an in-place restore")
+
+        // Most editors replace the file.
+        try Data("Reader".utf8).write(to: file, options: .atomic)
+        try agentSave("Agent")
+        try Data("Agent".utf8).write(to: file, options: .atomic)
+        let replaced = try await rows()
+        XCTAssertEqual(replaced.filter { $0.agentName == nil }.count, 1)
+        XCTAssertFalse(replaced.contains { $0.agentName != nil && $0.available })
+
+        // Downloading an iCloud file again changes its counters but keeps its date.
+        let snapshot = try await scanSnapshot(for: library)
+        var downloaded = try XCTUnwrap(snapshot.documents[id])
+        let version = try XCTUnwrap(downloaded.fileVersion)
+        var remote = try XCTUnwrap(activity.records().last)
+        remote.savedFile = .init(fileNumber: 0, version: version)
+        XCTAssertTrue(remote.wasSavedOver(by: downloaded))
+        downloaded.isUbiquitous = true
+        XCTAssertFalse(remote.wasSavedOver(by: downloaded))
+
+        // Volumes without a write counter fall back to the date, allowing for rounding.
+        var document = try XCTUnwrap(snapshot.documents[id])
+        let current = try XCTUnwrap(document.fileVersion)
+        document.fileVersion = .init(modifiedSeconds: current.modifiedSeconds, modifiedNanoseconds: 0,
+                                     inodeGeneration: 0, writeGeneration: nil)
+        for (seconds, savedOver) in [(0, false), (-1, false), (-10, true)] {
+            var edit = try XCTUnwrap(activity.records().last)
+            edit.savedFile = .init(fileNumber: 0, version: .init(
+                modifiedSeconds: current.modifiedSeconds + seconds, modifiedNanoseconds: 0, inodeGeneration: 0, writeGeneration: nil
+            ))
+            XCTAssertEqual(edit.wasSavedOver(by: document), savedOver, "\(seconds)")
+        }
+
+        // History saved by earlier versions has no evidence, so matching bytes still count.
+        let old = try XCTUnwrap(activity.records().last)
+        let earlier = AgentEdit(id: old.id, libraryID: old.libraryID, path: old.path, operation: old.operation,
+                                previousRevision: old.previousRevision, resultingRevision: old.resultingRevision,
+                                timestamp: old.timestamp, metadata: old.metadata)
+        try JSONEncoder().encode([earlier]).write(to: activity.fileURL, options: .atomic)
+        try await assertAgentRowIsCurrent("without evidence")
+    }
+
     func testReplacedFolderEditsCannotReturnFromAnEarlierRead() async throws {
         let root = try makeTempDirectory(prefix: "ChangesReplacement")
         defer { try? FileManager.default.removeItem(at: root) }

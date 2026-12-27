@@ -94,6 +94,8 @@ public struct DocumentWriteResult: Codable, Equatable, Hashable, Sendable {
     /// open descriptor inside the write transaction (`nil` for previews or JSON-decoded wire results).
     /// Omitted from `Codable` encoding so host filesystem identifiers are never exposed over MCP.
     public let filesystemIdentity: FilesystemIdentity?
+    /// Write counters of the committed file, set only by a change. Never encoded, like the identity.
+    var fileVersion: DocumentFileVersion?
 
     public init(
         libraryID: UUID,
