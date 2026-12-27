@@ -595,9 +595,10 @@ public actor LibraryChangeMonitor {
         if let launchBaseline {
             cache = .coldStart(launchBaseline)
         } else if let dirtyRelativePaths, let previous = state.currentSnapshot {
-            if allowReplacement, !state.pendingRequiresDiscovery, dirtyRelativePaths.count == 1, let path = dirtyRelativePaths.first,
-               state.watchedRootIdentity == previous.scannedRootIdentity {
-                cache = .replacement(previous, path: path)
+            if allowReplacement, !state.pendingRequiresDiscovery, !dirtyRelativePaths.isEmpty,
+               state.watchedRootPath == previous.rootPath, let watchedRoot = state.watchedRootIdentity,
+               watchedRoot == previous.scannedRootIdentity {
+                cache = .replacement(previous, paths: dirtyRelativePaths)
             } else {
                 cache = .live(previous, dirtyPaths: dirtyRelativePaths)
             }
@@ -676,11 +677,11 @@ public actor LibraryChangeMonitor {
                     previous: previousSnapshot,
                     current: snapshot
                 )
+                let shouldPublish = wasUnavailable || snapshot.prepareForPublication(after: previousSnapshot, changes: reconciliation)
                 updatedState.currentSnapshot = snapshot
                 states[libraryID] = updatedState
 
-                if reconciliation.hasChanges || !reconciliation.modificationDateChanged.isEmpty || wasUnavailable
-                    || !snapshot.hasSameItemInventory(as: previousSnapshot) {
+                if shouldPublish {
                     emit(.updated(snapshot: snapshot, reconciliation: reconciliation))
                 }
                 finalResult = .success(

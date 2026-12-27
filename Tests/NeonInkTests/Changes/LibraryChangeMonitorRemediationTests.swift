@@ -194,17 +194,18 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         try overwriteInPlacePreservingSizeAndMtime(at: url, newContent: "[b](b.md)")
         let expected = DocumentRevisionHasher.sha256Hex(data: Data("[b](b.md)".utf8))
 
-        // A targeted save scan can run before this file's own event arrives. It must
-        // carry over the old write counter with the old digest if the app quits then.
+        // Discovery can run before this file's own event arrives. Even a path
+        // outside the dirty set needs a matching counter before reusing its digest.
         counter.withLock { $0 = 11 }
-        let targeted = try await scanner.scanSnapshot(
+        let discovered = try await scanner.scanSnapshot(
             for: library, reusing: .live(first, dirtyPaths: ["Other.md"])
         ).get()
-        XCTAssertEqual(targeted.baseline, first.baseline)
-        XCTAssertEqual(hashes.withLock { $0 }, 1)
+        XCTAssertEqual(discovered.documents[id]?.revision, expected)
+        XCTAssertEqual(discovered.baseline.documents[id]?.fileVersion?.writeGeneration, 11)
+        XCTAssertEqual(hashes.withLock { $0 }, 2)
         for generation: UInt32? in [11, 0, nil] {
             counter.withLock { $0 = generation }
-            let result = try await scanner.scanAndReconcile(library, against: targeted.baseline).get()
+            let result = try await scanner.scanAndReconcile(library, against: first.baseline).get()
             XCTAssertEqual(result.reconciliation?.modified, [id])
             XCTAssertEqual(result.snapshot.documents[id]?.revision, expected)
             if (generation ?? 0) == 0 {
@@ -223,7 +224,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         XCTAssertEqual(upgraded.snapshot.documents[id]?.revision, expected)
         XCTAssertNotNil(upgraded.snapshot.baseline.documents[id]?.fileVersion)
         _ = try await scanner.scanAndReconcile(library, against: upgraded.snapshot.baseline).get()
-        XCTAssertEqual(hashes.withLock { $0 }, 5)
+        XCTAssertEqual(hashes.withLock { $0 }, 6)
 
         // A damaged digest must be repaired even when the filesystem evidence matches.
         var damaged = DocumentRevisionMetadata(
@@ -235,7 +236,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
             library, against: LibraryBaseline(libraryID: library.id, metadata: [damaged])
         ).get()
         XCTAssertEqual(repaired.snapshot.documents[id]?.revision, expected)
-        XCTAssertEqual(hashes.withLock { $0 }, 6)
+        XCTAssertEqual(hashes.withLock { $0 }, 7)
     }
 
     func testChangingGenerationDuringBothHashAttemptsNeverSeedsTheNextLaunch() async throws {
@@ -251,6 +252,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         XCTAssertEqual(calls.withLock { $0 }, 3)
         XCTAssertNil(try XCTUnwrap(snapshot.documents.values.first).fileVersion)
         XCTAssertNil(try XCTUnwrap(snapshot.baseline.documents.values.first).fileVersion)
+        XCTAssertNil(snapshot.scanGeneration)
     }
 
     // MARK: - B4: Late Subscription & Startup Ordering

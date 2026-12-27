@@ -166,12 +166,62 @@ public struct DocumentSnapshot: Hashable, Identifiable, Sendable {
 
 /// Point-in-time snapshot of all discovered documents in a library, keyed by `DocumentID`.
 public struct LibrarySnapshot: Equatable, Sendable {
+    /// Process-local evidence. Keep only the previous tokens, never a chain of snapshots
+    /// or identity tables. A synthetic snapshot cannot supply a scanner generation.
+    final class Generation: Sendable {}
+
+    private var scan: LibrarySnapshotScanner.VerifiedScan?
+    var scanGeneration: Generation? { scan?.generation }
+    var inventoryGeneration: Generation? { scan?.inventoryGeneration }
+    var identityCounts: [FilesystemIdentity: Int]? { scan?.identityCounts }
+
+    mutating func finishScan(_ verified: LibrarySnapshotScanner.VerifiedScan) {
+        scan = verified
+    }
+
+    func replacementIDs(from previous: Self) -> Set<DocumentID>? {
+        // The monitor can have confirmed one or more silent echoes since the
+        // last event. Accept its exact input or that exact published inventory.
+        guard let scan, let prior = previous.scanGeneration,
+              prior === scan.predecessor || prior === scan.publishedPredecessor else { return nil }
+        return scan.replacementIDs
+    }
+
+    /// Discovery evidence is a cache, independent of snapshot value equality.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.scanStartedAt == rhs.scanStartedAt && lhs.capturedAt == rhs.capturedAt && lhs.hasSameInventory(as: rhs)
+    }
+
+    private func hasSameInventory(as other: Self) -> Bool {
+        libraryID == other.libraryID && rootPath == other.rootPath &&
+            scannedRootIdentity == other.scannedRootIdentity && scannedExclusions == other.scannedExclusions &&
+            documents == other.documents && folders == other.folders &&
+            cloudDocuments == other.cloudDocuments && isICloudDrive == other.isICloudDrive &&
+            unavailableDocuments == other.unavailableDocuments && unlistedFolders == other.unlistedFolders &&
+            folderIdentities == other.folderIdentities && folderMoves == other.folderMoves && pendingPaths == other.pendingPaths
+    }
+
+    /// Keep the last published generation across silent scans while giving each
+    /// result its own token. Only full discovery needs to compare the inventory.
+    mutating func prepareForPublication(after previous: Self, changes: LibraryReconciliation) -> Bool {
+        if changes.hasChanges || !changes.modificationDateChanged.isEmpty || !changes.availabilityChanged.isEmpty { return true }
+        guard scan != nil || previous.scan != nil else { return !hasSameItemInventory(as: previous) }
+        guard let published = previous.inventoryGeneration, scan != nil else { return true }
+        if changes.verifiedReplacementIDs(from: previous, to: self) != nil {
+            // A new inode or write counter still matters to the checkpoint.
+            return inventoryGeneration !== published
+        }
+        guard scan?.predecessor == nil, hasSameInventory(as: previous) else { return true }
+        scan?.inventoryGeneration = published
+        return false
+    }
+
     /// Identity of the directory pinned during discovery. Synthetic snapshots may omit it.
     public let scannedRootIdentity: FilesystemIdentity?
     /// Visible directory paths, including those without supported documents.
-    public internal(set) var folders: Set<String> = []
+    public internal(set) var folders: Set<String> = [] { didSet { scan = nil } }
     /// Only a completed filesystem scan can supply the inventory used for search.
-    var scannedExclusions: [String]?
+    var scannedExclusions: [String]? { didSet { scan = nil } }
     public let libraryID: UUID
     public let rootPath: String
     /// Discovery can overlap a move that completes before capturedAt.
@@ -179,14 +229,14 @@ public struct LibrarySnapshot: Equatable, Sendable {
     public let capturedAt: Date
     public let documents: [DocumentID: DocumentSnapshot]
     /// Name-only inventory. No revision until downloaded.
-    public internal(set) var cloudDocuments: [DocumentID: DocumentItem] = [:]
-    public internal(set) var isICloudDrive = false
-    var unavailableDocuments: [DocumentID: DocumentItem] = [:]
+    public internal(set) var cloudDocuments: [DocumentID: DocumentItem] = [:] { didSet { scan = nil } }
+    public internal(set) var isICloudDrive = false { didSet { scan = nil } }
+    var unavailableDocuments: [DocumentID: DocumentItem] = [:] { didSet { scan = nil } }
     /// Paths whose children could not be enumerated. The empty path means the library root.
-    package internal(set) var unlistedFolders: Set<String> = []
-    var folderIdentities: [String: CloudFileIdentity] = [:]
-    var folderMoves: [DocumentID: DocumentID] = [:]
-    var pendingPaths: [String: LibraryBaseline.PendingEntry] = [:]
+    package internal(set) var unlistedFolders: Set<String> = [] { didSet { scan = nil } }
+    var folderIdentities: [String: CloudFileIdentity] = [:] { didSet { scan = nil } }
+    var folderMoves: [DocumentID: DocumentID] = [:] { didSet { scan = nil } }
+    var pendingPaths: [String: LibraryBaseline.PendingEntry] = [:] { didSet { scan = nil } }
 
     package func isAwaitingContent(_ id: DocumentID) -> Bool {
         id.libraryID == libraryID && pendingPaths[id.relativePath] != nil
