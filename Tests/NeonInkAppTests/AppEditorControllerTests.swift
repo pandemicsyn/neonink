@@ -370,14 +370,16 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
     private func withLiveWorkspace(
         _ source: String,
+        vault: Bool = false,
         check: @MainActor (AppStore, MarkdownSourceTextView, NSPanel, URL) async throws -> Void
     ) async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let root = workspace.appendingPathComponent("Notes", isDirectory: true)
-        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let url = try writeUTF8(source, to: "note.md", in: root)
+        if vault { try writeUTF8("{}", to: ".obsidian/app.json", in: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
         let id = DocumentID(libraryID: library.id, relativePath: "note.md")
-        let url = try writeUTF8(source, to: id.relativePath, in: root)
         let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
         let host = NSHostingView(rootView: ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession()).environment(AppSceneCoordinator()))
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
@@ -399,6 +401,22 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         try await check(store, XCTUnwrap(sourceView(host)), panel, url)
         store.sourceEditor.selectMode(.read)
         _ = await store.sourceEditor.flushPendingDraft()
+    }
+
+    private func settled(_ panel: NSPanel, _ condition: @MainActor () -> Bool) async -> Bool {
+        await waitUntil {
+            panel.contentView?.layoutSubtreeIfNeeded()
+            return condition()
+        }
+    }
+
+    private func isVisible(_ offset: Int, in view: MarkdownSourceTextView) -> Bool {
+        guard let manager = view.textLayoutManager, let content = manager.textContentManager,
+              let location = content.location(content.documentRange.location, offsetBy: offset) else { return false }
+        manager.textViewportLayoutController.layoutViewport()
+        guard let fragment = manager.textLayoutFragment(for: location) else { return false }
+        let frame = fragment.layoutFragmentFrame.offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
+        return frame.height > 0 && view.visibleRect.intersects(frame)
     }
 
     private func topParagraph(_ view: MarkdownSourceTextView) -> String? {
@@ -853,6 +871,196 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertEqual(store.sourceEditor.text, source)
             XCTAssertFalse(store.sourceEditor.session.hasUnsavedChanges)
             XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), source)
+        }
+    }
+
+    /// Follow suggestions and Outline rows into a closed section of a vault
+    /// note. Hidden comments and breaks shift both titles and offsets.
+    func testHeadingJumpsRevealFoldedVaultSections() async throws {
+        func filler(_ name: String) -> String { (1...40).map { "\(name) \($0)" }.joined(separator: "\n\n") }
+        let source = """
+        # Trip %% private 🦊 %%
+
+        ## Line 1<br>Line 2
+
+        \(filler("Break"))
+
+        %%
+        ## Plan
+
+        Secret
+        %%
+
+        ## Plan
+
+        \(filler("First"))
+
+        ## Plan %% draft %%
+
+        \(filler("Second"))
+
+        # Other
+
+        \(filler("Other"))
+        """
+        try await withLiveWorkspace(source, vault: true) { store, view, panel, url in
+            defer { store.shutdownMonitoring() }
+            guard await settled(panel, { view.folding?.buttons.isEmpty == false && store.folds.model != nil }) else { return XCTFail("No Live controls") }
+            let regions = try XCTUnwrap(store.folds.model?.regions)
+            XCTAssertEqual(regions.map(\.kind), [1, 2, 2, 2, 1].map { .heading(level: $0) })
+            let trip = regions[0].id, other = regions[4].id
+            let outline = try XCTUnwrap(store.loadedDocument?.outline)
+            XCTAssertEqual(outline.map(\.title), ["Trip", "Line 1 Line 2", "Plan", "Plan", "Other"])
+
+            let id = try XCTUnwrap(store.currentDocumentID)
+            let provider = EditorCompletionProvider(store.completionSource(for: id))
+            func target(_ name: String, _ index: Int) async throws -> String {
+                let text = source + "\n\n[[#" + name
+                let token = try XCTUnwrap(MarkdownCompletion.token(in: text as NSString, caret: text.utf16.count))
+                let rows = await provider.results(token, text: text)
+                XCTAssertEqual(rows.count, name == "Plan" ? 2 : 1, "\(rows)")
+                return try XCTUnwrap(rows.indices.contains(index) ? rows[index].target : nil)
+            }
+            let first = (source as NSString).range(of: "## Plan\n\nFirst").location
+            let jumps = try await [
+                (target("Line", 0), outline[1], (source as NSString).range(of: "## Line 1").location),
+                (target("Plan", 0), outline[2], first),
+                (target("Plan", 1), outline[3], (source as NSString).range(of: "## Plan %%").location)
+            ]
+            for (link, heading, offset) in jumps {
+                for outlineJump in [false, true] {
+                    let label = "Live \(heading.id), Outline \(outlineJump)"
+                    view.folding?.performFold(.none)
+                    view.setSelectedRange(NSRange())
+                    view.folding?.toggle(trip)
+                    view.folding?.toggle(other)
+                    XCTAssertEqual(store.folds.closed, [trip, other], label)
+                    XCTAssertTrue(view.foldFilter?.hidden.contains { $0.contains(offset) } == true, label)
+                    if outlineJump { store.jumpToHeading(heading) } else { store.followHeading(link) }
+                    let reached = await settled(panel) { store.folds.closed == [other] && view.selectedRange() == NSRange(location: offset, length: 0) && isVisible(offset, in: view) }
+                    XCTAssertTrue(reached, "\(label): \(view.selectedRange()), \(store.folds.closed.count) closed")
+                    XCTAssertEqual(view.foldFilter?.hidden, [regions[4].body.utf16], label)
+                    XCTAssertNil(store.banners.statusBanner, label)
+                }
+            }
+            XCTAssertEqual(view.string, source)
+            XCTAssertFalse(store.sourceEditor.session.hasUnsavedChanges)
+
+            store.sourceEditor.selectMode(.read)
+            guard await settled(panel, {
+                !store.sourceEditor.isEditing && store.folds.reader?.textView != nil && store.folds.model != nil && !store.folds.isUsingEditor
+            }) else { return XCTFail("Read didn't open") }
+            let rendered = try XCTUnwrap(store.renderedDocument)
+            for (link, heading, _) in jumps {
+                let place = try XCTUnwrap(rendered.headings.first { $0.id == heading.id }).range.location
+                for outlineJump in [false, true] {
+                    let label = "Read \(heading.id), Outline \(outlineJump)"
+                    let reader = try XCTUnwrap(store.folds.reader)
+                    let text = try XCTUnwrap(reader.textView)
+                    reader.performFold(.none)
+                    store.activeHeadingID = nil
+                    store.folds.close([trip, other])
+                    let folded = await settled(panel) { !text.string.contains("Line 1") && !text.string.contains("Other 1") }
+                    XCTAssertTrue(folded, label)
+                    if outlineJump { store.jumpToHeading(heading) } else { store.followHeading(link) }
+                    let reached = await settled(panel) {
+                        guard store.folds.closed == [other], let y = reader.lineY(place) else { return false }
+                        // The view can't scroll past either end.
+                        let end = max(0, text.frame.height - text.visibleRect.height)
+                        return abs(text.visibleRect.minY - min(max(0, y - 16), end)) < 2
+                    }
+                    XCTAssertTrue(reached, "\(label): line \(String(describing: reader.lineY(place))), view \(text.visibleRect)")
+                    XCTAssertEqual(store.activeHeadingID, heading.id, label)
+                    XCTAssertTrue(text.string.contains("First 1"), label)
+                    XCTAssertFalse(text.string.contains("Other 1") || text.string.contains("Secret"), label)
+                    XCTAssertNil(store.banners.statusBanner, label)
+                }
+            }
+            XCTAssertEqual(try Data(contentsOf: url), Data(source.utf8))
+        }
+    }
+
+    func testTagRenameInLiveKeepsUntouchedFoldAndText() async throws {
+        let original = """
+        # Trip
+
+        #travel %% ask about #travel/japan %%
+
+        # Packing
+
+        Passport 🧳 and `#travel`
+
+        # Notes
+
+        #travel again
+
+        # Food
+
+        Noodles
+        """
+        let renamed = """
+        # Trip
+
+        #holidays %% ask about #holidays/japan %%
+
+        # Packing
+
+        Passport 🧳 and `#travel`
+
+        # Notes
+
+        #holidays again
+
+        # Food
+
+        Noodles
+        """
+        try await withLiveWorkspace(original, vault: true) { store, view, panel, url in
+            defer { store.shutdownMonitoring() }
+            let id = try XCTUnwrap(store.currentDocumentID)
+            let library = try XCTUnwrap(store.library(for: id.libraryID))
+            let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+            await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+            await flushDocumentWork(store)
+            guard await settled(panel, { view.folding?.buttons.count == 4 && store.folds.model != nil }) else { return XCTFail("No Live controls") }
+            let regions = try XCTUnwrap(store.folds.model?.regions)
+            // Close two untouched sections, on either side of one that changes.
+            for index in [1, 2, 3] { view.folding?.toggle(regions[index].id) }
+            XCTAssertEqual(store.folds.closed, Set(regions[1...3].map(\.id)))
+            let kept = Set([regions[1].id, regions[3].id])
+
+            let rename = try XCTUnwrap(TagRename(from: "travel", to: "holidays"))
+            let plan = try await store.previewTagRename(rename, in: library)
+            XCTAssertEqual(plan.rows.map(\.count), [3])
+            XCTAssertEqual(plan.rows.map(\.hidden.count), [1])
+            let result = try await store.applyTagRename(plan)
+            XCTAssertTrue(result.remaining.isEmpty)
+            await flushDocumentWork(store)
+            let bodies = [("\nPassport", "# Notes"), ("\nNoodles", nil)].map { start, end in
+                let text = renamed as NSString
+                return text.range(of: start).location..<(end.map { text.range(of: $0).location } ?? text.length)
+            }
+            let restored = await settled(panel) { view.string == renamed && store.folds.model != nil && store.folds.liveCount == bodies.count && view.foldFilter?.hidden == bodies }
+            XCTAssertTrue(restored, "\(view.string), \(String(describing: view.foldFilter?.hidden))")
+            XCTAssertEqual(store.folds.closed, kept)
+            XCTAssertEqual(store.closedFolds(for: id).intersection(kept), kept)
+            XCTAssertEqual(store.sourceEditor.text, renamed)
+            XCTAssertEqual(try Data(contentsOf: url), Data(renamed.utf8))
+            XCTAssertFalse(store.sourceEditor.session.hasActiveConflict || store.sourceEditor.session.hasUnsavedChanges)
+
+            // The next edit and save start from the renamed text, folds included.
+            let offset = (renamed as NSString).range(of: "again").upperBound
+            view.insertText("!", replacementRange: NSRange(location: offset, length: 0))
+            _ = await store.sourceEditor.session.save()
+            let edited = renamed.replacingOccurrences(of: "again", with: "again!")
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), edited)
+            XCTAssertEqual(view.string, edited)
+            let shifted = [bodies[0], bodies[1].lowerBound + 1..<bodies[1].upperBound + 1]
+            let stillClosed = await settled(panel) { store.folds.model != nil && store.folds.liveCount == shifted.count && view.foldFilter?.hidden == shifted }
+            XCTAssertTrue(stillClosed, String(describing: view.foldFilter?.hidden))
+            view.folding?.performFold(.none)
+            XCTAssertNil(view.foldFilter)
+            XCTAssertEqual(view.accessibilityValue(), edited)
         }
     }
 
