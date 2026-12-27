@@ -7,7 +7,6 @@ struct ReaderContainerView: View {
     @Bindable var store: AppStore
     @Environment(\.openWindow) private var openWindow
     let reviewDraftSession: ReviewInspectorDraftSession
-    @FocusState private var isFindFieldFocused: Bool
     @AppStorage(HTMLPreviewPreferences.javaScriptEnabledKey) private var runsPreviewScripts = HTMLPreviewPreferences.defaultJavaScriptEnabled
     @State private var isolatedHTMLState: IsolatedHTMLPreviewState = .idle
     @State private var readerContainerWidth: CGFloat = 720
@@ -276,7 +275,7 @@ struct ReaderContainerView: View {
             }
 
             if !capabilities.shouldDisplayEditorPane, store.find.isPresented {
-                findBar(colors: colors)
+                ReaderFindBar(find: store.find, colors: colors, readerContainerWidth: readerContainerWidth)
                 Rectangle()
                     .fill(colors.border.swiftUIColor)
                     .frame(height: 1)
@@ -370,13 +369,6 @@ struct ReaderContainerView: View {
         } action: { newWidth in
             if abs(newWidth - readerContainerWidth) >= 1 {
                 readerContainerWidth = newWidth
-            }
-        }
-        .onChange(of: store.find.isPresented) { _, presented in
-            if presented {
-                DispatchQueue.main.async {
-                    isFindFieldFocused = true
-                }
             }
         }
         .task(id: store.loadedDocument?.id) {
@@ -741,214 +733,6 @@ struct ReaderContainerView: View {
         .background(colors.accent.swiftUIColor.opacity(0.10))
     }
 
-    // MARK: - Inline Find Bar
-
-    private func findBar(colors: ThemePaletteColors) -> some View {
-        let queryBinding = Binding<String>(
-            get: { store.find.query },
-            set: { store.find.updateQuery($0) }
-        )
-
-        let matchCounterText: String = {
-            if store.find.query.isEmpty || store.find.task != nil {
-                return ""
-            }
-            if store.find.matches.isEmpty {
-                return "No matches"
-            }
-            return "\(store.find.currentIndex + 1) of \(store.find.matches.count)"
-        }()
-
-        let searchField = HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .accessibilityHidden(true)
-
-            TextField("Find in document…", text: queryBinding)
-                .textFieldStyle(.plain)
-                .autocorrectionDisabled(true)
-                .font(.system(size: 12))
-                .foregroundStyle(colors.text.swiftUIColor)
-                .focused($isFindFieldFocused)
-                .onSubmit {
-                    store.find.next()
-                }
-                .accessibilityLabel("Find query")
-
-            if !store.find.query.isEmpty {
-                Button {
-                    store.find.updateQuery("")
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear find text")
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .frame(minWidth: 160, maxWidth: 320)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(colors.readerBackground.swiftUIColor)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(
-                    isFindFieldFocused ? colors.accent.swiftUIColor.opacity(0.65) : colors.border.swiftUIColor,
-                    lineWidth: 1
-                )
-        )
-
-        let controls = HStack(spacing: 8) {
-            if !matchCounterText.isEmpty {
-                Text(matchCounterText)
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundStyle(
-                        store.find.matches.isEmpty
-                            ? colors.windowBackground.warningText.swiftUIColor
-                            : colors.mutedText.swiftUIColor
-                    )
-                    .frame(minWidth: 68, alignment: .leading)
-                    .accessibilityLabel(matchCounterText)
-            }
-
-            Button {
-                store.find.toggleCaseSensitive()
-            } label: {
-                Text("Aa")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(
-                        store.find.caseSensitive
-                            ? colors.accent.swiftUIColor
-                            : colors.mutedText.swiftUIColor
-                    )
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(store.find.caseSensitive ? colors.selection.swiftUIColor : Color.clear)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .stroke(
-                                store.find.caseSensitive
-                                    ? colors.accent.swiftUIColor.opacity(0.45)
-                                    : colors.border.swiftUIColor,
-                                lineWidth: 1
-                            )
-                    )
-            }
-            .buttonStyle(.plain)
-            .help("Case Sensitive")
-            .accessibilityLabel("Case Sensitive")
-            .accessibilityValue(store.find.caseSensitive ? "On" : "Off")
-            .accessibilityAddTraits(store.find.caseSensitive ? .isSelected : [])
-
-            HStack(spacing: 4) {
-                Button {
-                    store.find.previous()
-                } label: {
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(
-                            !store.find.canNavigate
-                                ? colors.mutedText.swiftUIColor.opacity(0.4)
-                                : colors.text.swiftUIColor
-                        )
-                        .frame(width: 24, height: 22)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(colors.readerBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-                .disabled(!store.find.canNavigate)
-                .help("Previous Match (⇧⏎)")
-                .accessibilityLabel("Previous Match")
-
-                Button {
-                    store.find.next()
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(
-                            !store.find.canNavigate
-                                ? colors.mutedText.swiftUIColor.opacity(0.4)
-                                : colors.text.swiftUIColor
-                        )
-                        .frame(width: 24, height: 22)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(colors.readerBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-                .disabled(!store.find.canNavigate)
-                .help("Next Match (⏎)")
-                .accessibilityLabel("Next Match")
-            }
-        }
-        .fixedSize()
-
-        let closeButton = Button {
-            store.find.close()
-        } label: {
-            Image(systemName: "xmark")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .frame(width: 24, height: 22)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Close Find (Esc)")
-        .accessibilityLabel("Close Find")
-
-        // Keep the field and its AppKit field editor alive across the layout
-        // change so selection and marked text survive a window resize.
-        let compact = readerContainerWidth < 480
-        let layout = compact
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-            : AnyLayout(HStackLayout(spacing: 8))
-        return HStack(alignment: compact ? .top : .center, spacing: 8) {
-            layout {
-                searchField
-                controls
-            }
-            Spacer(minLength: 4)
-            closeButton
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(colors.windowBackground.swiftUIColor)
-        .onAppear {
-            isFindFieldFocused = true
-        }
-        .onKeyPress(.escape) {
-            store.find.close()
-            return .handled
-        }
-        .onKeyPress(keys: [.return]) { press in
-            if press.modifiers.contains(.shift) {
-                store.find.previous()
-            } else {
-                store.find.next()
-            }
-            return .handled
-        }
-    }
-
     // MARK: - Editor Body
 
     @ViewBuilder
@@ -1162,6 +946,7 @@ struct ReaderContainerView: View {
             documentFormat: loaded.format,
             isSourceMode: isSourceMode,
             themeSnapshot: store.activeThemeSnapshot,
+            foldState: store.folds,
             findMatches: store.find.matches,
             activeFindMatchIndex: store.find.currentIndex,
             findRevision: store.find.revision,
@@ -1363,6 +1148,219 @@ struct ReaderContainerView: View {
                     if let id { proxy.scrollTo(id) }
                 }
             }
+        }
+    }
+}
+
+struct ReaderFindBar: View {
+    let find: ReaderFindStore
+    let colors: ThemePaletteColors
+    let readerContainerWidth: CGFloat
+    @FocusState private var isFindFieldFocused: Bool
+
+    var body: some View {
+        let queryBinding = Binding<String>(
+            get: { find.query },
+            set: { find.updateQuery($0) }
+        )
+
+        let matchCounterText: String = {
+            if find.query.isEmpty || find.task != nil {
+                return ""
+            }
+            if find.matches.isEmpty {
+                return "No matches"
+            }
+            return "\(find.currentIndex + 1) of \(find.matches.count)"
+        }()
+
+        let searchField = HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(colors.mutedText.swiftUIColor)
+                .accessibilityHidden(true)
+
+            TextField("Find in document…", text: queryBinding)
+                .textFieldStyle(.plain)
+                .autocorrectionDisabled(true)
+                .font(.system(size: 12))
+                .foregroundStyle(colors.text.swiftUIColor)
+                .focused($isFindFieldFocused)
+                .onSubmit {
+                    find.next()
+                }
+                .accessibilityLabel("Find query")
+
+            if !find.query.isEmpty {
+                Button {
+                    find.updateQuery("")
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear find text")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(minWidth: 160, maxWidth: 320)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(colors.readerBackground.swiftUIColor)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(
+                    isFindFieldFocused ? colors.accent.swiftUIColor.opacity(0.65) : colors.border.swiftUIColor,
+                    lineWidth: 1
+                )
+        )
+
+        let controls = HStack(spacing: 8) {
+            if !matchCounterText.isEmpty {
+                Text(matchCounterText)
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(
+                        find.matches.isEmpty
+                            ? colors.windowBackground.warningText.swiftUIColor
+                            : colors.mutedText.swiftUIColor
+                    )
+                    .frame(minWidth: 68, alignment: .leading)
+                    .accessibilityLabel(matchCounterText)
+            }
+
+            Button {
+                find.toggleCaseSensitive()
+            } label: {
+                Text("Aa")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(
+                        find.caseSensitive
+                            ? colors.accent.swiftUIColor
+                            : colors.mutedText.swiftUIColor
+                    )
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(find.caseSensitive ? colors.selection.swiftUIColor : Color.clear)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .stroke(
+                                find.caseSensitive
+                                    ? colors.accent.swiftUIColor.opacity(0.45)
+                                    : colors.border.swiftUIColor,
+                                lineWidth: 1
+                            )
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Case Sensitive")
+            .accessibilityLabel("Case Sensitive")
+            .accessibilityValue(find.caseSensitive ? "On" : "Off")
+            .accessibilityAddTraits(find.caseSensitive ? .isSelected : [])
+
+            HStack(spacing: 4) {
+                Button {
+                    find.previous()
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(
+                            !find.canNavigate
+                                ? colors.mutedText.swiftUIColor.opacity(0.4)
+                                : colors.text.swiftUIColor
+                        )
+                        .frame(width: 24, height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(colors.readerBackground.swiftUIColor)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(!find.canNavigate)
+                .help("Previous Match (⇧⏎)")
+                .accessibilityLabel("Previous Match")
+
+                Button {
+                    find.next()
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(
+                            !find.canNavigate
+                                ? colors.mutedText.swiftUIColor.opacity(0.4)
+                                : colors.text.swiftUIColor
+                        )
+                        .frame(width: 24, height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(colors.readerBackground.swiftUIColor)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(!find.canNavigate)
+                .help("Next Match (⏎)")
+                .accessibilityLabel("Next Match")
+            }
+        }
+        .fixedSize()
+
+        let closeButton = Button {
+            find.close()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(colors.mutedText.swiftUIColor)
+                .frame(width: 24, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Close Find (Esc)")
+        .accessibilityLabel("Close Find")
+
+        // Keep the field and its AppKit field editor alive across the layout
+        // change so selection and marked text survive a window resize.
+        let compact = readerContainerWidth < 480
+        let layout = compact
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return HStack(alignment: compact ? .top : .center, spacing: 8) {
+            layout {
+                searchField
+                controls
+            }
+            Spacer(minLength: 4)
+            closeButton
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(colors.windowBackground.swiftUIColor)
+        .onAppear {
+            isFindFieldFocused = true
+        }
+        .onKeyPress(.escape) {
+            find.close()
+            return .handled
+        }
+        .onKeyPress(keys: [.return]) { press in
+            if press.modifiers.contains(.shift) {
+                find.previous()
+            } else {
+                find.next()
+            }
+            return .handled
         }
     }
 }

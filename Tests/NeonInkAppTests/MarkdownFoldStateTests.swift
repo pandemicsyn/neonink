@@ -211,4 +211,43 @@ final class MarkdownFoldStateTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertNil(store.folds.pending)
         XCTAssertEqual(store.folds.hidden, [body])
     }
+
+    func testCancelledRenderDoesNotStrandFoldsWhenReloadFails() async throws {
+        let base = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let library = LibraryRecord(displayName: "Shelf", rootPath: base.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "A.md")
+        let url = try writeUTF8(source, to: id.relativePath, in: base)
+        let (store, _, _) = try makeStore(appSupportDir: base.appendingPathComponent("Profile"), libraries: [library])
+        defer { store.shutdownMonitoring() }
+        store.currentDocumentID = id
+        store.loadedDocument = try DocumentLoader.load(documentID: id, in: library)
+        store.reRenderPreservingAnchor()
+        let rendering = try XCTUnwrap(store.renderTask)
+        XCTAssertNil(store.folds.pending)
+        try FileManager.default.removeItem(at: url)
+        store.reloadCurrentDocumentPreservingAnchor(for: id, skipEntryRootGuard: true)
+        XCTAssertTrue(rendering.isCancelled)
+        await rendering.value
+        await store.folds.pending?.value
+        XCTAssertEqual(store.loadedDocument?.sourceText, source)
+        XCTAssertEqual(store.folds.model?.regions.count, 4)
+    }
+
+    func testMissingRenderTreeDoesNotDeferFoldsInEitherWindow() async throws {
+        let base = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let url = try writeUTF8(source, to: "A.md", in: base)
+        let target = try MarkdownTarget.standalone(url)
+        let (store, _, _) = try makeStore(appSupportDir: base.appendingPathComponent("Profile"))
+        defer { store.shutdownMonitoring() }
+        let document = LoadedDocument(id: try target.load().id, fileURL: url, format: .markdown, fileSizeBytes: Int64(source.utf8.count),
+                                      sourceText: source, isTruncatedExcerpt: false, parsedDocument: nil, outline: [], fallbackReason: nil, parseDiagnostics: [])
+        store.loadedDocument = document
+        let window = MarkdownWindow(target: target, document: document, store: store, owner: MarkdownWindows())
+        await store.folds.pending?.value
+        await window.folds.pending?.value
+        XCTAssertEqual(store.folds.model?.regions.count, 4)
+        XCTAssertEqual(window.folds.model?.regions.count, 4)
+    }
 }

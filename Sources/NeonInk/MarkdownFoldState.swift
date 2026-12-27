@@ -16,6 +16,7 @@ final class MarkdownFoldState {
     // Only a disk parse or an explicit action may change the saved choices.
     @ObservationIgnored private(set) var wanted: Set<MarkdownFoldID> = []
     @ObservationIgnored private var deferredRevision: String?
+    weak var reader: SelectableReaderView.Coordinator?
     @ObservationIgnored private weak var store: AppStore?
     @ObservationIgnored private(set) var pending: Task<Void, Never>?
 
@@ -93,6 +94,8 @@ final class MarkdownFoldState {
         guard let model else { return }
         setClosed(Set(model.regions.map(\.id)))
     }
+
+    func open(_ ids: Set<MarkdownFoldID>) { setClosed(closed.subtracting(ids)) }
 
     func unfoldAll() {
         closed = []
