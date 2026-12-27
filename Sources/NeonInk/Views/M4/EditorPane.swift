@@ -843,14 +843,14 @@ extension EditorPane {
     private var statusBar: some View {
         let metrics = undoController.lineIndexCache.cursorMetrics(for: text, selection: selection)
 
-        return HStack(spacing: 12) {
+        return EditorStatusRow {
             statusBarMetrics(metrics: metrics)
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel(
                     "Line \(metrics.line), Column \(metrics.column)"
                         + (metrics.selectedCharacterCount > 0 ? ", \(metrics.selectedCharacterCount) characters selected" : "")
                 )
+        } accessories: {
             EditorStatusAccessories(hint: modelHint, receipt: receipt, receipts: receipts, colors: colors)
         }
         .padding(.horizontal, 14)

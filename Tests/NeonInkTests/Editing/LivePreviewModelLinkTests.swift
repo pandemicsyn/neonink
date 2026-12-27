@@ -75,6 +75,35 @@ final class LivePreviewModelLinkTests: XCTestCase {
         return (preview, view, window)
     }
 
+    func testTouchingLinksAnswerForTheirOwnCubes() throws {
+        let text = "Start\n[A](A.stl)[B](B.stl)\nEnd"
+        let (preview, _, window) = try editor(text)
+        defer { preview.detach(); window.close() }
+        for name in ["A", "B"] {
+            let cube = try XCTUnwrap(preview.glyphRect(at: (text as NSString).range(of: "[" + name).location))
+            XCTAssertGreaterThan(cube.width, 4)
+            for x in [cube.minX + 1, cube.midX, cube.maxX - 1] {
+                XCTAssertEqual(preview.modelLink(at: NSPoint(x: x, y: cube.midY))?.name, name + ".stl", "\(name) \(x - cube.minX)")
+            }
+        }
+    }
+
+    func testRenderedTableDoesNotOfferAModelPreview() throws {
+        let text = "[Ridge](Ridge.stl) | Notes\n--- | ---\n[Peak](Peak.stl) | B\n\nEnd"
+        let (preview, view, window) = try editor(text)
+        defer { preview.detach(); window.close() }
+        view.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+        preview.selectionDidChange()
+        view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        let table = try XCTUnwrap(preview.glyphRect(at: 0))
+        XCTAssertGreaterThan(table.height, 30, "The table must be rendered")
+        for x in stride(from: table.minX + 4, to: table.maxX, by: 12) {
+            for y in stride(from: table.minY + 2, to: table.maxY, by: 6) {
+                XCTAssertNil(preview.modelLink(at: NSPoint(x: x, y: y)), "\(x) \(y)")
+            }
+        }
+    }
+
     func testCubeAndLabelOpenTheModelWithoutReadingTheFile() throws {
         let checked = ICloudDrive(metadata: { url in
             XCTFail("Drawing or clicking a link inspected \(url.lastPathComponent)")

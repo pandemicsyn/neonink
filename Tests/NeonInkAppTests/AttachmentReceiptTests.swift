@@ -337,7 +337,7 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         }
     }
 
-    func testStatusControlsGiveUpTitlesWhenSpaceRunsOut() {
+    func testMessageFitsNarrowWidths() {
         let library = LibraryRecord(displayName: "Notes", rootPath: "/private/tmp/none")
         let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "A.md"))
         let receipts = AttachmentReceipts()
@@ -349,8 +349,99 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             host.layoutSubtreeIfNeeded()
             XCTAssertLessThan(host.fittingSize.height, 200)
         }
-        let button = NSHostingView(rootView: AttachmentReceiptButton(receipt: receipt, receipts: receipts, colors: colors, showsTitle: false))
-        XCTAssertLessThan(button.fittingSize.width, 24)
+    }
+
+    @MainActor private final class Widths {
+        var metrics: CGFloat = 0
+        var accessories: CGFloat = 0
+    }
+
+    func testStatusBarKeepsThePositionAndDropsTitlesFirst() async throws {
+        try await withWorkspace("") { space in
+            let view = space.view
+            space.window.makeFirstResponder(view)
+            try await paste([outside("Ridge.stl", in: space)], in: space)
+            let hint = try XCTUnwrap(view.modelHint)
+            let hinted = await waitUntil { hint.hint == .caret(name: "Ridge.stl") }
+            XCTAssertTrue(hinted)
+            let receipts = space.receipts
+            let colors = AppearancePreferences.default.snapshot(for: .light).colors
+            let widths = Widths()
+            func position() -> some View {
+                Text("Ln 1234, Col 56 (789 selected)").font(.system(size: 11, design: .monospaced)).lineLimit(1)
+            }
+            let ideal = NSHostingView(rootView: position()).fittingSize.width
+            let host = NSHostingView(rootView: EditorStatusRow {
+                position().onGeometryChange(for: CGFloat.self) { $0.size.width } action: { widths.metrics = $0 }
+            } accessories: {
+                EditorStatusAccessories(hint: hint, receipt: receipts.latest, receipts: receipts, colors: colors)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { widths.accessories = $0 }
+            })
+            let window = NSPanel(contentRect: NSRect(x: -4000, y: -4000, width: 700, height: 30), styleMask: .borderless, backing: .buffered, defer: false)
+            window.contentView = host
+            defer { window.orderOut(nil); window.contentView = nil }
+            window.orderBack(nil)
+            var shown: [CGFloat] = []
+            for width in [CGFloat(700), ideal + 200, ideal + 70] {
+                widths.accessories = 0
+                window.setContentSize(NSSize(width: width, height: 30))
+                let settled = await waitUntil { host.layoutSubtreeIfNeeded(); return widths.accessories > 0 }
+                XCTAssertTrue(settled, "\(width)")
+                XCTAssertGreaterThanOrEqual(widths.metrics, ideal - 1, "\(width)")
+                XCTAssertLessThanOrEqual(widths.metrics + widths.accessories, width, "\(width)")
+                shown.append(widths.accessories)
+            }
+            XCTAssertEqual(shown, shown.sorted(by: >))
+            XCTAssertEqual(Set(shown).count, 3, "Each step gives up one title: \(shown)")
+        }
+    }
+
+    func testPreviewButtonStaysWhenKeyboardFocusLeavesTheText() async throws {
+        try await withWorkspace("[Ridge](Ridge.stl)\n\nEnd") { space in
+            let view = space.view
+            let hint = try XCTUnwrap(view.modelHint)
+            space.window.makeFirstResponder(nil)
+            view.setSelectedRange(NSRange(location: 2, length: 0))
+            hint.update()
+            XCTAssertNil(hint.hint, "Don’t offer it before someone is writing")
+            space.window.makeFirstResponder(view)
+            hint.update()
+            XCTAssertEqual(hint.hint, .caret(name: "Ridge.stl"))
+            space.window.makeFirstResponder(nil)
+            hint.update()
+            XCTAssertEqual(hint.hint, .caret(name: "Ridge.stl"))
+            var opened: [String] = []
+            view.onOpenLink = { opened.append($0) }
+            hint.preview()
+            XCTAssertEqual(opened, ["Ridge.stl"])
+            view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+            hint.update()
+            XCTAssertNil(hint.hint)
+        }
+    }
+
+    func testMessageOpenForAnotherNoteStillKeepsTheNewLinkVisible() async {
+        let library = LibraryRecord(displayName: "Notes", rootPath: "/private/tmp/none")
+        func context(_ path: String) -> WikiLibrary {
+            WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: path))
+        }
+        for (previous, waits) in [("Other.md", true), ("A.md", false)] {
+            let view = MarkdownSourceTextView.makeTextKit2Editor()
+            let receipts = AttachmentReceipts()
+            receipts.record(AttachmentReceipt(context: context(previous), copies: ["attachments/B.stl"]))
+            let current = context("A.md")
+            view.attachments = EditorAttachmentController(message: { _, _ in }) {
+                .init(copy: { _ in AttachmentResult(markdown: "[A.stl](attachments/A.stl)", copies: ["attachments/A.stl"]) },
+                      current: { true }, context: current, receipts: receipts)
+            }
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            board.setString("file:///private/tmp/A.stl", forType: .fileURL)
+            view.paste(from: board)
+            let recorded = await waitUntil { receipts.latest?.copies == ["attachments/A.stl"] }
+            XCTAssertTrue(recorded)
+            XCTAssertEqual(view.insertionAwaitingResize != nil, waits, previous)
+        }
     }
 
     func testChordInsideATaskOpensItsModelAndElsewhereTogglesTheTask() async throws {

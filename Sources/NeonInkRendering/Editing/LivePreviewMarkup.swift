@@ -154,14 +154,14 @@ struct LivePreviewMarkup {
     }
 
     /// Includes both edges, so the link is found as soon as it has been inserted.
-    func modelLink(in line: String, at offset: Int) -> LivePreviewModelLink? {
-        guard let document else { return nil }
-        for token in tokens(in: line) {
+    /// Two links that touch share an edge, so both can match.
+    func modelLinks(in line: String, at offset: Int) -> [LivePreviewModelLink] {
+        guard let document else { return [] }
+        return tokens(in: line).compactMap { token in
             guard case .link(let href) = token.kind, (token.span.location...NSMaxRange(token.span)).contains(offset),
-                  let name = LivePreviewModelLink.name(of: href, from: document) else { continue }
+                  let name = LivePreviewModelLink.name(of: href, from: document) else { return nil }
             return LivePreviewModelLink(href: href, name: name, range: token.span)
         }
-        return nil
     }
 
     static func isIndentedCode(_ line: String) -> Bool {

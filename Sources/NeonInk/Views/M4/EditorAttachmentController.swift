@@ -139,7 +139,9 @@ final class EditorAttachmentController {
                 }
                 let success = inputs.count == 1 ? "Added an attachment." : "Added \(inputs.count) attachments."
                 if progressShown { message(success, false) }
-                if !result.copies.isEmpty, request.receipts?.isExpanded == false { view.insertionAwaitingResize = view.selectedRange() }
+                // A message left open for another note isn't on screen here.
+                let showing = request.receipts?.isExpanded == true && request.receipts?.receipt(for: request.context?.source) != nil
+                if !result.copies.isEmpty, request.receipts != nil, !showing { view.insertionAwaitingResize = view.selectedRange() }
                 if let receipt = request.record(result, of: inputs.count, linked: true) {
                     announce("\(receipt.title). \(receipt.detail)")
                 } else if result.copies.isEmpty {

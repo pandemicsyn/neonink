@@ -18,6 +18,11 @@ final class EditorModelHint: NSObject {
     @ObservationIgnored private var pointer: NSPoint?
     @ObservationIgnored private var scheduled = false
 
+    /// A tracking area doesn't retain its owner.
+    isolated deinit {
+        if let tracking { view?.removeTrackingArea(tracking) }
+    }
+
     func attach(_ view: MarkdownSourceTextView) {
         detach()
         self.view = view
@@ -52,7 +57,10 @@ final class EditorModelHint: NSObject {
     func update() {
         var next: Hint?
         if let view, view.onOpenLink != nil, let preview = view.livePreview {
-            if view.window?.firstResponder === view, let model = preview.selectedModel {
+            // Keep the button while keyboard focus moves from the text to it.
+            var showsCaret = view.window?.firstResponder === view
+            if case .caret = hint { showsCaret = true }
+            if showsCaret, let model = preview.selectedModel {
                 next = .caret(name: model.name)
             } else if let pointer, let model = preview.modelLink(at: view.convert(pointer, from: nil)) {
                 next = .pointer(name: model.name)
@@ -111,7 +119,21 @@ struct EditorModelHintView: View {
     }
 }
 
-/// Give up titles before the controls touch the line and column.
+/// Lay out the line and column first. Accessories get the rest of the width.
+struct EditorStatusRow<Metrics: View, Accessories: View>: View {
+    @ViewBuilder let metrics: Metrics
+    @ViewBuilder let accessories: Accessories
+
+    var body: some View {
+        HStack(spacing: 12) {
+            metrics.layoutPriority(2)
+            Spacer(minLength: 0)
+            accessories.layoutPriority(1)
+        }
+    }
+}
+
+/// Give up titles before the line and column lose any space.
 struct EditorStatusAccessories: View {
     let hint: EditorModelHint
     let receipt: AttachmentReceipt?
