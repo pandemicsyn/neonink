@@ -151,7 +151,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
 
         let accessStore = MCPAccessStore(stateURL: stateURL)
         try accessStore.setAccessLevel(.readOnly, for: readOnlyLib.id)
-        try accessStore.setAccessLevel(.readWrite, for: readWriteLib.id)
+        try accessStore.setAccessLevel(.readWrite, for: readWriteLib.id, automaticReview: true)
 
         let reviewQueue = MCPReviewQueue(stateURL: stateURL)
         return TempWorkspace(
@@ -312,7 +312,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
 
             await fixture.grant(nil)
             try await denied(args, "service_unavailable")
-            try workspace.accessStore.setAccessLevel(.readWrite, for: id)
+            try workspace.accessStore.setAccessLevel(.readWrite, for: id, automaticReview: true)
             let saved = try await client.callTool("create_document", arguments: save)
             XCTAssertEqual(saved.payload["review_queued"]?.boolValue, true)
             let revised = try await client.callTool("update_section", arguments: edit)

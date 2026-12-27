@@ -11,6 +11,7 @@ package struct AgentDocumentSubmissions: Sendable {
     package enum ReviewOutcome: Equatable, Sendable {
         case preview
         case unchanged
+        case quiet
         case queued(canonicalPath: String)
         case failed
     }
@@ -63,21 +64,27 @@ package struct AgentDocumentSubmissions: Sendable {
         do {
             let outcome: ReviewOutcome
             if changed {
+                // The file is already committed, even if the service retires or access changes now.
+                try? AgentEditStore(stateURL: accessStore.stateURL).append(result, in: library, metadata: metadata)
                 try checkLifetime()
                 beforeAutomaticReview?()
-                do {
-                    let submission = try submit(
-                        library: library, path: result.path, expectedRevision: result.revision,
-                        metadata: metadata, automatic: true
-                    )
-                    outcome = .queued(canonicalPath: submission.canonicalPath)
-                } catch let cancellation as CancellationError {
-                    throw cancellation
-                } catch let accessError as MCPAccessError {
-                    throw accessError
-                } catch {
-                    // Queue storage failed or a later edit won the race.
-                    outcome = .failed
+                if try !refreshedWriteGrant(library).automaticReview {
+                    outcome = .quiet
+                } else {
+                    do {
+                        let submission = try submit(
+                            library: library, path: result.path, expectedRevision: result.revision,
+                            metadata: metadata, automatic: true
+                        )
+                        outcome = .queued(canonicalPath: submission.canonicalPath)
+                    } catch let cancellation as CancellationError {
+                        throw cancellation
+                    } catch let accessError as MCPAccessError {
+                        throw accessError
+                    } catch {
+                        // Queue storage failed or a later edit won the race.
+                        outcome = .failed
+                    }
                 }
             } else {
                 outcome = result.preview || !result.applied ? .preview : .unchanged
@@ -92,10 +99,14 @@ package struct AgentDocumentSubmissions: Sendable {
     }
 
     private func refreshedWriteLibrary(_ library: LibraryRecord) throws -> LibraryRecord {
+        try refreshedWriteGrant(library).library
+    }
+
+    private func refreshedWriteGrant(_ library: LibraryRecord) throws -> (library: LibraryRecord, automaticReview: Bool) {
         try checkLifetime()
-        let active = try accessStore.authorizeWrite(libraryID: library.id)
-        guard LibraryScopeID(active) == LibraryScopeID(library) else { throw MCPAccessError.accessDenied }
-        return active
+        let grant = try accessStore.writeGrant(libraryID: library.id)
+        guard LibraryScopeID(grant.library) == LibraryScopeID(library) else { throw MCPAccessError.accessDenied }
+        return grant
     }
 
     package func requestReview(

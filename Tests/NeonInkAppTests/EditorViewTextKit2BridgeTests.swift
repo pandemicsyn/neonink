@@ -935,7 +935,7 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             themeSnapshot: darkTheme,
             actions: actions
         )
-        let conflictHost = NSHostingView(rootView: conflictPane)
+        let conflictHost = NSHostingView(rootView: conflictPane.environment(\.completionSource, .buffer))
         conflictHost.frame = NSRect(x: 0, y: 0, width: 1000, height: 640)
         conflictHost.layoutSubtreeIfNeeded()
         XCTAssertTrue(findSourceTextViews(in: conflictHost).isEmpty, "Conflicts start in Diff.")
@@ -953,6 +953,7 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         conflictHost.layoutSubtreeIfNeeded()
         let conflictTextViews = findSourceTextViews(in: conflictHost)
         XCTAssertEqual(conflictTextViews.count, 2)
+        XCTAssertTrue(conflictTextViews.allSatisfy { $0.completion == nil })
         let draftViews = conflictTextViews.filter { $0.isEditable }
         let diskViews = conflictTextViews.filter { !$0.isEditable }
         XCTAssertEqual(draftViews.count, 1)

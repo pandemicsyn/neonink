@@ -363,7 +363,7 @@ enum AppLifecyclePolicy {
             return .search
         case "inbox", "review-inbox", "reviewinbox":
             return .reviewInbox
-        case "recently-changed", "recentlychanged", "recent":
+        case "changes", "recently-changed", "recentlychanged", "recent":
             return .recentlyChanged
         default:
             return nil

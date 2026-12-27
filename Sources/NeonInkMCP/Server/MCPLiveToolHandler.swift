@@ -502,7 +502,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             )
             let (responsePath, reviewQueued, reviewWarning): (String, Bool?, String?) = switch review {
             case .preview: (result.path, nil, nil)
-            case .unchanged: (result.path, false, nil)
+            case .unchanged, .quiet: (result.path, false, nil)
             case .queued(let canonicalPath): (canonicalPath, true, nil)
             case .failed: (result.path, false, Self.automaticReviewEnqueueFailureWarning)
             }

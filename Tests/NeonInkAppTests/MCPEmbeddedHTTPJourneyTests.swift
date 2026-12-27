@@ -190,7 +190,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         }
         XCTAssertTrue(baselined, "Initial baselines must complete for both libraries.")
 
-        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: sharedLibraryID))
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: sharedLibraryID, automaticReview: true))
         XCTAssertEqual(store.mcpAccessLevel(for: privateLibraryID), .off)
         return (store, reviewStore, privateLibraryID, sharedLibraryID)
     }
@@ -289,6 +289,141 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         }
     }
 
+    func testChangesCleanupAndExplicitInboxRequests() async throws {
+        let workspace = try await bootstrapBaselinedWorkspace(prefix: "ChangesCleanup")
+        let store = workspace.store
+        defer {
+            store.shutdownMonitoring()
+            try? FileManager.default.removeItem(at: workspace.fixture.baseDir)
+        }
+        let id = workspace.sharedLibraryID
+        let url = workspace.fixture.stateURL
+        let handler = MCPLiveToolHandler(accessStore: MCPAccessStore(stateURL: url), reviewQueue: MCPReviewQueue(stateURL: url))
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: id, automaticReview: false))
+        let meta = ReviewSubmissionMetadata(agent: "Tidy", session: .init(provider: "example", id: "cleanup"))
+        var revisions: [String] = []
+        for index in 0..<100 {
+            let saved = try await handler.createDocument(.init(libraryID: id, path: "note-\(index).md", content: "# Note \(index)", preview: false, meta: meta))
+            XCTAssertEqual(saved.reviewQueued, false)
+            revisions.append(saved.resultingRevision)
+        }
+        let scanned = await rescanAndWaitForRevision(store: store, reviewStore: workspace.reviewStore, libraryID: id,
+                                                     documentID: .init(libraryID: id, relativePath: "note-99.md"),
+                                                     expectedRevision: revisions[99], timeoutSeconds: 15)
+        XCTAssertTrue(scanned)
+        XCTAssertFalse(store.showsInboxRow)
+        XCTAssertEqual(store.reviewInboxCounts.needsReview, 0)
+        store.selectReviewInbox()
+        XCTAssertTrue(store.showsInboxRow)
+        store.selectRecentlyChanged(scope: .library(id))
+        XCTAssertFalse(store.showsInboxRow)
+        let grouped = await waitUntil {
+            store.recentFeed.contains { $0.files.count == 100 && $0.files.allSatisfy(\.available) }
+        }
+        XCTAssertTrue(grouped)
+        let groups = store.recentFeed.filter { !$0.files.isEmpty }
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertFalse(store.recentFeed.contains { $0.files.isEmpty && $0.fileName.hasPrefix("note-") })
+        let group = try XCTUnwrap(groups.first)
+        XCTAssertEqual(group.agentName, "Tidy")
+        store.openRecentlyChangedItem(group)
+        XCTAssertEqual(store.recentFeed.filter { $0.files.isEmpty && $0.agentName != nil }.count, 100)
+        store.openRecentlyChangedItem(group)
+
+        for index in 0..<2 {
+            _ = try await handler.requestReview(.init(libraryID: id, path: "note-\(index).md", expectedRevision: revisions[index]))
+        }
+        await store.drainMCPReviewQueue()
+        let pending = await waitUntil {
+            await store.refreshReviewInboxFromStore()
+            return store.reviewInboxCounts.needsReview == 2
+        }
+        XCTAssertTrue(pending)
+        XCTAssertTrue(store.showsInboxRow)
+        XCTAssertEqual(Set(store.reviewInboxEntries.map(\.documentID.relativePath)), ["note-0.md", "note-1.md"])
+        store.selectReviewInbox()
+        store.markInboxEntriesReviewed(store.reviewInboxEntries)
+        let cleared = await waitUntil { store.reviewInboxCounts.needsReview == 0 }
+        XCTAssertTrue(cleared)
+        XCTAssertTrue(store.showsInboxRow)
+        store.selectRecentlyChanged()
+        XCTAssertFalse(store.showsInboxRow)
+
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: id, automaticReview: true))
+        var revision = try await handler.createDocument(.init(libraryID: id, path: "auto.html", content: "First", preview: false, meta: meta)).resultingRevision
+        for index in 1...3 {
+            revision = try await handler.replaceReport(.init(libraryID: id, path: "auto.html", expectedRevision: revision,
+                                                             content: "Edit \(index)", preview: false, meta: meta)).resultingRevision
+        }
+        let auto = DocumentID(libraryID: id, relativePath: "auto.html")
+        let delivered = await rescanAndWaitForRevision(store: store, reviewStore: workspace.reviewStore, libraryID: id, documentID: auto, expectedRevision: revision)
+        XCTAssertTrue(delivered)
+        let automatic = await waitUntil {
+            store.reviewInboxCounts.needsReview == 1 && store.recentFeed.first(where: { !$0.files.isEmpty })?.files.first?.editCount == 4
+        }
+        XCTAssertTrue(automatic)
+        XCTAssertEqual(store.reviewInboxEntries.filter { !$0.isReviewed }.map(\.documentID), [auto])
+    }
+
+    func testChangesAfterDirectEditAndMove() async throws {
+        let workspace = try await bootstrapBaselinedWorkspace(prefix: "ChangesMove")
+        let store = workspace.store
+        defer {
+            store.shutdownMonitoring()
+            try? FileManager.default.removeItem(at: workspace.fixture.baseDir)
+        }
+        let id = workspace.sharedLibraryID
+        let url = workspace.fixture.stateURL
+        let handler = MCPLiveToolHandler(accessStore: MCPAccessStore(stateURL: url), reviewQueue: MCPReviewQueue(stateURL: url))
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: id, automaticReview: false))
+        let doc = DocumentID(libraryID: id, relativePath: "note.md")
+        let saved = try await handler.createDocument(.init(libraryID: id, path: doc.relativePath, content: "First", preview: false, meta: .init(agent: "Tidy")))
+        let scanned = await rescanAndWaitForRevision(store: store, reviewStore: workspace.reviewStore, libraryID: id,
+                                                     documentID: doc, expectedRevision: saved.resultingRevision)
+        XCTAssertTrue(scanned)
+        store.selectRecentlyChanged()
+        let ready = await waitUntil { store.recentFeed.contains { $0.documentID == doc && $0.agentName == "Tidy" && $0.available } }
+        XCTAssertTrue(ready)
+        let row = try XCTUnwrap(store.recentFeed.first { $0.documentID == doc })
+        XCTAssertFalse(store.canCompareChange(row))
+        _ = try await workspace.reviewStore.markRead(documentID: doc, expectedRevision: saved.resultingRevision, sourceText: "First")
+        let file = workspace.fixture.sharedRoot.appendingPathComponent(doc.relativePath)
+        try Data("Second".utf8).write(to: file)
+        _ = await store.changeMonitor.rescan(libraryID: id, forceFullHash: true)
+        let changed = await waitUntil { store.recentFeed.contains { $0.documentID == doc && $0.agentName == nil && store.canCompareChange($0) } }
+        XCTAssertTrue(changed)
+        // The earlier edit still leads to the file, but only its current row offers a comparison.
+        let earlier = try XCTUnwrap(store.recentFeed.first { $0.documentID == doc && $0.agentName == "Tidy" })
+        XCTAssertTrue(earlier.superseded)
+        XCTAssertFalse(store.canCompareChange(earlier))
+        XCTAssertTrue(store.canOpenChange(earlier))
+        store.showOnlyChangesSinceReading = true
+        XCTAssertEqual(store.recentFeed.map(\.documentID), [doc])
+        let direct = try XCTUnwrap(store.recentFeed.first)
+        XCTAssertNil(direct.agentName)
+        store.compareChange(direct)
+        let compared = await waitUntil { store.isDocumentChangesPresented }
+        XCTAssertTrue(compared)
+        XCTAssertEqual(store.currentDocumentComparison?.priorText, "First")
+        store.showOnlyChangesSinceReading = false
+        store.openRecentlyChangedItem(earlier)
+        let reopened = await waitUntil { !store.isDocumentChangesPresented && store.currentDocumentID == doc && store.currentDocumentRevision != nil }
+        XCTAssertTrue(reopened)
+        XCTAssertNotEqual(store.currentDocumentRevision, saved.resultingRevision)
+        try FileManager.default.moveItem(at: file, to: workspace.fixture.sharedRoot.appendingPathComponent("moved.md"))
+        _ = await store.changeMonitor.rescan(libraryID: id, forceFullHash: true)
+        let moved = await waitUntil {
+            store.recentFeed.contains { $0.fileName == "moved.md" && $0.agentName == nil } &&
+                store.recentFeed.filter { $0.documentID == doc }.count == 1
+        }
+        XCTAssertTrue(moved)
+        let missing = try XCTUnwrap(store.recentFeed.first { $0.documentID == doc })
+        XCTAssertFalse(missing.superseded)
+        XCTAssertFalse(store.canOpenChange(missing))
+        XCTAssertFalse(store.canOpenChange(earlier))
+        XCTAssertFalse(store.canCompareChange(missing))
+    }
+
     func testCommandLineParity() async throws {
         let workspace = try await bootstrapBaselinedWorkspace(prefix: "CLIJourney")
         defer {
@@ -374,8 +509,15 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertEqual(state.submissionMetadata?.agent, "codex")
             XCTAssertEqual(state.submissionMetadata?.session?.id.lowercased(), library.lowercased())
             _ = try await cli(["review", library + ":cli.md", "--revision", current])
+            XCTAssertTrue(workspace.store.setMCPAccessLevel(.readWrite, for: workspace.sharedLibraryID, automaticReview: false))
             let report = library + ":reports/benchmark.html"
-            _ = try await cli(["create", report, "--stdin", "--apply"], input: "<html>Original</html>")
+            let quiet = try await cli(["create", report, "--stdin", "--apply"], input: "<html>Original</html>")
+            XCTAssertEqual(quiet["review_queued"] as? Bool, false)
+            XCTAssertNil(quiet["review_warning"])
+            let records = try AgentEditStore(stateURL: workspace.fixture.stateURL).records()
+            XCTAssertEqual(records.map(\.path), ["cli.md", "reports/benchmark.html"])
+            XCTAssertEqual(records.first?.metadata?.session?.id.lowercased(), library.lowercased())
+            XCTAssertNil(records.last?.metadata)
             let metadata = try await cli(["metadata", report])
             let reportRevision = try XCTUnwrap(metadata["revision"] as? String)
             _ = try await cli(["replace", report, "--revision", reportRevision, "--stdin"], input: "<html>Preview</html>")
@@ -580,7 +722,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(retainedR1?.text, fixture.initialPlanText)
 
         // Grant explicit Read & Write access ONLY to Shared Workspace; keep Private Vault Off.
-        XCTAssertTrue(store1.setMCPAccessLevel(.readWrite, for: sharedLibraryID))
+        XCTAssertTrue(store1.setMCPAccessLevel(.readWrite, for: sharedLibraryID, automaticReview: true))
         XCTAssertEqual(store1.mcpAccessLevel(for: privateLibraryID), .off)
         XCTAssertEqual(store1.mcpAccessLevel(for: sharedLibraryID), .readWrite)
 
@@ -1372,7 +1514,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 XCTAssertEqual(revokedRead.payload["error"]?.objectValue?["code"]?.stringValue, "access_denied")
 
                 // Re-grant readWrite before quitting so session 2 can revise the reviewed report.
-                XCTAssertTrue(store1.setMCPAccessLevel(.readWrite, for: sharedLibraryID))
+                XCTAssertTrue(store1.setMCPAccessLevel(.readWrite, for: sharedLibraryID, automaticReview: true))
                 await service1.notifyLibrariesChanged()
 
                 client1.invalidate()

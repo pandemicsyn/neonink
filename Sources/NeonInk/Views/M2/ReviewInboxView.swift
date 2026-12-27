@@ -18,7 +18,7 @@ extension DocumentListSelection where Row == ReviewInboxRowItem {
 
 /// Themed Inbox presentation component tracking per-revision reading and Inbox review independently.
 ///
-/// Only submissions enter Inbox: successful changed MCP writes automatically submit, and explicit
+/// Only submissions enter Inbox: libraries can opt into automatic requests for agent edits, and explicit
 /// `request_review` calls submit or enrich a precise revision. Filesystem-only edits do not enter Inbox.
 ///
 /// Defaults to `ReviewInboxPresentationFilter.needsReview` (all pending submissions, including opened ones).
@@ -712,7 +712,7 @@ public struct ReviewInboxView: View {
                 title: hasOfflineLibrariesInAllScope ? "Connected libraries are clear" : "Your Inbox is empty",
                 message: hasOfflineLibrariesInAllScope
                     ? "No submissions are waiting in your connected libraries. Offline libraries stay hidden until reconnected."
-                    : "Your agents’ files and review requests appear here. Your own edits stay out of the Inbox.",
+                    : "Review requests from your agents appear here. Your own edits stay out of the Inbox.",
                 colors: colors
             )
         }

@@ -7,6 +7,8 @@ struct DocumentWriteHooks: Sendable {
     var afterTempFileWriteBeforeSync: (@Sendable () throws -> Void)?
     var beforeAtomicRename: (@Sendable () throws -> Void)?
 
+    var exclusiveRenameError: Int32?
+
     static let none = DocumentWriteHooks()
 }
 
@@ -418,7 +420,20 @@ enum PinnedDocumentWriteTransaction {
         }
 
         let commitFileName = isCreate ? target.fileName : prepared.onDiskFileName
-        let resultPath = isCreate ? target.relativePath : prepared.canonicalRelativePath
+        let resultPath: String
+        if isCreate {
+            // Existing parent components may have been addressed with different casing.
+            guard let parent = DocumentPathUtilities.realPathForFD(verifiedParentDir.fd),
+                  let canonical = DocumentPathUtilities.relativePath(
+                      fromRootRealPath: commitRoot.realPath, toFileRealPath: (parent as NSString).appendingPathComponent(commitFileName),
+                      isCaseSensitive: !commitCaseInsensitive
+                  ), DocumentWritePathGuard.pathsMatch(canonical, target.relativePath, isCaseSensitive: !commitCaseInsensitive) else {
+                throw DocumentWriteError.ioFailure(operation: "path_confinement", errno: ESTALE)
+            }
+            resultPath = canonical
+        } else {
+            resultPath = prepared.canonicalRelativePath
+        }
 
         let committedViaLink = try commitStagedFile(
             libraryID: library.id,
@@ -469,7 +484,7 @@ enum PinnedDocumentWriteTransaction {
         let diff: DocumentWriteDiff
     }
 
-    private struct StagedTempFile {
+    struct StagedTempFile {
         let name: String
         let identity: FilesystemIdentity
     }
@@ -649,7 +664,7 @@ enum PinnedDocumentWriteTransaction {
         }
     }
 
-    private static func stageTempFile(
+    static func stageTempFile(
         parentFD: Int32,
         bytes: Data,
         isCreate: Bool,
@@ -718,6 +733,26 @@ enum PinnedDocumentWriteTransaction {
         return StagedTempFile(name: tempName, identity: identity)
     }
 
+    /// Both operations publish exclusively. A hard link keeps the staging name
+    /// and inode, so the caller must still remove the staging name on success.
+    static func publishExclusive(parentFD: Int32, tempName: String, name: String, hooks: DocumentWriteHooks) throws -> Bool {
+        let code: Int32
+        if let injected = hooks.exclusiveRenameError {
+            code = injected
+        } else if Darwin.renameatx_np(parentFD, tempName, parentFD, name, UInt32(RENAME_EXCL)) == 0 {
+            _ = Darwin.fsync(parentFD)
+            return false
+        } else {
+            code = errno
+        }
+        guard code == ENOTSUP else { throw DocumentWriteError.ioFailure(operation: "rename", errno: code) }
+        guard Darwin.linkat(parentFD, tempName, parentFD, name, 0) == 0 else {
+            throw DocumentWriteError.ioFailure(operation: "linkat", errno: errno)
+        }
+        _ = Darwin.fsync(parentFD)
+        return true
+    }
+
     /// Commits a previously staged, fsynced, and closed temporary file atomically into `parentFD`.
     /// Returns `true` if committed via `linkat` fallback (caller should unlink `tempName`), `false` if renamed.
     private static func commitStagedFile(
@@ -732,43 +767,10 @@ enum PinnedDocumentWriteTransaction {
         try hooks.beforeAtomicRename?()
 
         if isCreate {
-            // Atomic no-clobber create via macOS renameatx_np(RENAME_EXCL).
-            let renameResult = Darwin.renameatx_np(
-                parentFD,
-                tempName,
-                parentFD,
-                targetFileName,
-                UInt32(RENAME_EXCL)
-            )
-            if renameResult == 0 {
-                _ = Darwin.fsync(parentFD)
-                return false
-            }
-
-            let err = errno
-            if err == ENOTSUP {
-                // POSIX atomic no-clobber fallback: linkat fails with EEXIST if target appeared.
-                if Darwin.linkat(parentFD, tempName, parentFD, targetFileName, 0) == 0 {
-                    _ = Darwin.fsync(parentFD)
-                    return true
-                }
-                let linkErr = errno
-                if linkErr == EEXIST {
-                    throw try makeConcurrentCreateConflictError(
-                        libraryID: libraryID,
-                        parentFD: parentFD,
-                        target: target
-                    )
-                }
-                throw DocumentWriteError.ioFailure(operation: "linkat", errno: linkErr)
-            } else if err == EEXIST {
-                throw try makeConcurrentCreateConflictError(
-                    libraryID: libraryID,
-                    parentFD: parentFD,
-                    target: target
-                )
-            } else {
-                throw DocumentWriteError.ioFailure(operation: "rename", errno: err)
+            do {
+                return try publishExclusive(parentFD: parentFD, tempName: tempName, name: targetFileName, hooks: hooks)
+            } catch DocumentWriteError.ioFailure(_, EEXIST) {
+                throw try makeConcurrentCreateConflictError(libraryID: libraryID, parentFD: parentFD, target: target)
             }
         } else {
             if Darwin.renameat(parentFD, tempName, parentFD, targetFileName) != 0 {

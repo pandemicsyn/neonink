@@ -414,9 +414,12 @@ public struct FullTextSearchView: View {
                 }
             }
             .labelsHidden()
+            .lineLimit(1)
+            .frame(minWidth: 0, maxWidth: .infinity)
 
-            Spacer(minLength: 4)
-
+            if let store {
+                SaveCollectionButton(store: store, query: query, scope: effectiveScope)
+            }
             if !completing, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, case .results = state,
                resultCount > 0 || indexingProgress == nil {
                 Text(resultCount == 1 ? "1 result" : "\(resultCount) results")
@@ -646,7 +649,7 @@ extension WorkspaceMiddlePane {
         switch self {
         case .documents: "Documents"
         case .search: "Search"
-        case .recentlyChanged: "Recently Changed"
+        case .recentlyChanged: "Changes"
         case .reviewInbox: "Inbox"
         }
     }
@@ -656,6 +659,8 @@ enum SearchPassage {
     static func match(_ result: SearchResultRowItem, in text: NSString, from start: Int) -> NSRange? {
         let segments = result.snippetSegments()
         guard let token = segments.first(where: \.isHighlighted)?.text, !token.isEmpty else { return nil }
+        // A visual line break occupies the same UTF-16 width as the indexed space.
+        let text = text.replacingOccurrences(of: "\u{2028}", with: " ") as NSString
         let low = max(0, min(text.length, start))
         var scope = NSRange(location: low, length: text.length - low)
         let options: NSString.CompareOptions = [.caseInsensitive, .diacriticInsensitive]

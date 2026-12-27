@@ -10,6 +10,26 @@ script/check --filter 'AgentServerModelTests/testPackagedDesktopHelperWithoutKey
 
 The test signs a temporary copy of the debug helper ad hoc, packages it with the app’s archive code, unpacks the extension and runs the exact command in its manifest. Separate pair, forget and server processes share a synthetic secret in a temporary file. The file storage is compiled only into debug builds. Before sending the secret, the test asks the helper to confirm it will use the file and stops otherwise. It covers signature checks by audit token, both handshakes, library permissions, pause, rotation, port changes, restart, disconnect and revocation. It can’t show Keychain prompts, Developer ID checks or how Claude installs the extension.
 
+## Developer ID helper without Keychain storage
+
+Opt in on a Mac with a Developer ID Application identity installed. No Claude installation is needed.
+
+```sh
+NEONINK_QA_DEVELOPER_ID='Developer ID Application: Example Company (TEAMID)' NEONINK_QA_TEAM_ID=TEAMID \
+  script/check --filter 'AgentServerModelTests/testDeveloperIDHelperWithoutKeychain'
+```
+
+The test signs a temporary copy of the debug helper with hardened runtime and runs the same steps as the test above. Packaging and pairing use the app’s own signing requirement: an Apple certificate chain, the `neonink` identifier and your Team ID. It also checks that another team and an ad hoc copy are refused before any secret is sent. Expect one passed test with no skips.
+
+The app and helper use synthetic credentials in memory and a temporary file. `codesign` uses your signing key, so macOS may ask for access. Choose **Allow** to approve just this use. The helper isn’t notarized or timestamped. This test can’t show how a release build’s helper uses Keychain or how Claude installs the extension.
+
+To check a packaged release without using a signing key, run:
+
+```sh
+codesign --verify --strict -R='anchor apple generic and identifier "neonink" and certificate leaf[subject.OU] = "TEAMID"' \
+  "/path/to/Neon Ink.app/Contents/Helpers/neonink"
+```
+
 ## Helper with Keychain
 
 Run only on a disposable macOS account with an unlocked, empty login keychain. No Claude installation is needed. The normal release helper has no QA override.

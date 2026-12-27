@@ -95,6 +95,11 @@ struct AgentMenuBarContent: View {
             openReaderWindow()
         }
 
+        Button("Changes") {
+            store.selectRecentlyChanged()
+            openReaderWindow()
+        }
+
         Button("Agent Settings…") {
             openAgentSettings()
         }

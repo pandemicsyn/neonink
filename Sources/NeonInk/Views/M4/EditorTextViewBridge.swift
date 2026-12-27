@@ -46,9 +46,17 @@ public final class MarkdownSourceTextView: NSTextView {
 
     @objc private func researchSelectedText() { onResearchSelection?() }
 
+    var completion: EditorCompletionController?
+
+    override public func doCommand(by selector: Selector) {
+        if completion?.handle(selector) == true { return }
+        super.doCommand(by: selector)
+    }
+
     var onCancelDraft: (() -> Void)?
 
     override public func cancelOperation(_ sender: Any?) {
+        if completion?.handle(#selector(cancelOperation(_:))) == true { return }
         if let onCancelDraft, !hasMarkedText(), enclosingScrollView?.isFindBarVisible != true {
             onCancelDraft()
         } else {
@@ -63,7 +71,10 @@ public final class MarkdownSourceTextView: NSTextView {
     }
 
     override public func viewDidMoveToWindow() {
+        completion?.close()
         super.viewDidMoveToWindow()
+        // AppKit can leave a mounted text view unregistered until its editable state changes.
+        if window != nil { updateDragTypeRegistration() }
         scheduleFocusIfAttached()
     }
 
@@ -95,6 +106,7 @@ public final class MarkdownSourceTextView: NSTextView {
         "Edit Markdown in Live Preview. Move the insertion point to see formatting. Command-click a link to open it. Option-Command-Return toggles a task or shows image options. Changes save automatically. Command-S saves now."
 
     func setPresentation(_ document: LivePreviewDocument?, theme: ResolvedThemeSnapshot) {
+        completion?.close()
         let position = MarkdownViewport.capture(in: self)
         livePreview?.detach()
         if let document {
@@ -128,6 +140,7 @@ public final class MarkdownSourceTextView: NSTextView {
 
     override public func resignFirstResponder() -> Bool {
         let accepted = super.resignFirstResponder()
+        if accepted { completion?.close() }
         if accepted { livePreview?.selectionDidChange(focused: enclosingScrollView?.isFindBarVisible == true) }
         return accepted
     }
@@ -250,6 +263,7 @@ public final class MarkdownSourceTextView: NSTextView {
         clearUndoStack: Bool = true,
         preservingViewport: Bool = false
     ) {
+        completion?.reset()
         let normalized = EditorSourceNormalizer.normalizeToLF(rawText)
         var position = preservingViewport ? MarkdownViewport.capture(in: self) : nil
         if let offset = position?.offset {
@@ -415,21 +429,40 @@ public final class MarkdownSourceTextView: NSTextView {
         return true
     }
 
-    // MARK: - Plain LF-Normalized Paste
+    // MARK: - Paste and Drop
+
+    var attachments: EditorAttachmentController?
 
     override public func paste(_ sender: Any?) {
-        guard isEditable else {
-            NSSound.beep()
-            return
-        }
-        guard let rawString = NSPasteboard.general.string(forType: .string) else {
-            return
-        }
-        _ = insertPlainLFText(rawString, actionName: "Paste")
+        paste(from: .general)
     }
 
     override public func pasteAsPlainText(_ sender: Any?) {
-        paste(sender)
+        paste(from: .general, plain: true)
+    }
+
+    override public var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        super.readablePasteboardTypes + (attachments == nil ? [] : EditorAttachmentController.types)
+    }
+
+    override public var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        super.acceptableDragTypes + EditorAttachmentController.types
+    }
+
+    override public func dragOperation(for dragInfo: NSDraggingInfo, type: NSPasteboard.PasteboardType) -> NSDragOperation {
+        let standard = super.dragOperation(for: dragInfo, type: type) // Native insertion indicator.
+        guard EditorAttachmentController.accepts(dragInfo.draggingPasteboard) else { return standard }
+        return isEditable && attachments != nil && dragInfo.draggingSourceOperationMask.contains(.copy) ? .copy : []
+    }
+
+    override public func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let board = sender.draggingPasteboard
+        guard EditorAttachmentController.accepts(board) else { return super.performDragOperation(sender) }
+        defer { cleanUpAfterDragOperation() }
+        guard isEditable, let attachments else { return false }
+        let offset = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
+        attachments.receive(board, in: self, at: offset)
+        return true
     }
 
     // MARK: - Keyboard Shortcuts
@@ -570,6 +603,7 @@ public final class EditorUndoController {
     }
 
     private func handleUndoOrRedoNotification() {
+        textView?.completion?.close()
         if let coordinator = activeCoordinator {
             coordinator.syncTextAndSelectionToParentIfNeeded()
             return
@@ -890,6 +924,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         coordinator.scrollView = scrollView
         coordinator.textView = textView
         coordinator.installObservers()
+        EditorCompletionController.configure(textView, source: isEditable && context.environment.isEnabled ? context.environment.completionSource : nil,
+                                             document: documentID, theme: themeSnapshot)
 
         coordinator.syncInitialContent(
             text: text,
@@ -930,6 +966,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         }
 
         coordinator.syncPresentation(themeSnapshot)
+        EditorCompletionController.configure(textView, source: isEditable && context.environment.isEnabled ? context.environment.completionSource : nil,
+                                             document: documentID, theme: themeSnapshot)
         coordinator.updateColumnInsets()
         coordinator.syncExternalStateIfNeeded(
             incomingText: text,
@@ -991,6 +1029,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         }
 
         func dismantle(from scrollView: NSScrollView) {
+            if undoController.activeCoordinator === self { textView?.completion?.close() }
             isDismantled = true
             if let frameObserver {
                 NotificationCenter.default.removeObserver(frameObserver)
@@ -1282,9 +1321,14 @@ public struct EditorTextViewBridge: NSViewRepresentable {
 
         public func textDidChange(_ notification: Notification) {
             syncTextAndSelectionToParentIfNeeded()
+            if isApplyingProgrammaticUpdate { textView?.completion?.close() }
+            else if let text = undoController.lastSynchronizedText {
+                textView?.completion?.changed(text)
+            }
         }
 
         public func textViewDidChangeSelection(_ notification: Notification) {
+            textView?.completion?.selectionChanged()
             if let textView {
                 let reveal = textView.window?.firstResponder === textView || textView.enclosingScrollView?.isFindBarVisible == true
                 textView.livePreview?.selectionDidChange(focused: reveal)

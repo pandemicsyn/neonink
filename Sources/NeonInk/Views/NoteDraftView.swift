@@ -59,7 +59,12 @@ struct NoteDraftView: View {
                 onSaveShortcut: { Task { await store.saveNote(draft) } },
                 onReturnToReaderShortcut: { store.returnFromDraft() }
             )
+            .environment(\.completionSource, store.completionSource(for: draft.buffer.location.map {
+                DocumentID(libraryID: $0.library.id, relativePath: ($0.directory as NSString).appendingPathComponent(draft.id.uuidString + ".md"))
+            }))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onAppear { undo.textView?.attachments = .draft(draft, store: store) }
+            .onDisappear { undo.textView?.attachments = nil }
             Divider()
             if let error = store.noteDrafts.recoveryError {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {

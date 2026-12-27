@@ -262,7 +262,7 @@ public enum MCPToolCatalog {
     private static func createDocumentTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.createDocument.rawValue,
-            description: "Create a new Markdown or HTML document in a read/write shared library. Defaults to preview: true. Pass preview: false to commit atomically and add the new revision to Inbox. Use optional meta for review context. Include meta.session only if you know both the provider and ID. Omit if unknown and never invent identifiers.",
+            description: "Create a new Markdown or HTML document in a read/write shared library. Defaults to preview: true. Pass preview: false to commit atomically. Saves stay out of Inbox by default. Check review_queued and use request_review only when a person’s attention is needed. Use optional meta for context. Include meta.session only if you know both the provider and ID. Omit if unknown and never invent identifiers.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
@@ -291,7 +291,7 @@ public enum MCPToolCatalog {
     private static func updateSectionTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.updateSection.rawValue,
-            description: "Replace one Markdown section (including its heading) using the revision-bound section_id. Defaults to preview: true. Pass preview: false to commit atomically. Committed edits that change bytes add the resulting revision to Inbox. Use optional meta for review context. Include meta.session only if you know both the provider and ID. Omit if unknown and never invent identifiers.",
+            description: "Replace one Markdown section (including its heading) using the revision-bound section_id. Defaults to preview: true. Pass preview: false to commit atomically. Saves stay out of Inbox by default. Check review_queued and use request_review only when a person’s attention is needed. Use optional meta for context. Include meta.session only if you know both the provider and ID. Omit if unknown and never invent identifiers.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
@@ -325,7 +325,7 @@ public enum MCPToolCatalog {
     private static func replaceReportTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.replaceReport.rawValue,
-            description: "Replace a complete standalone HTML file atomically using expected_revision. Defaults to preview: true. Pass preview: false to commit. Committed replacements that change bytes add the resulting revision to Inbox. Use optional meta for review context. Include meta.session only if you know both the provider and ID. Omit if unknown and never invent identifiers.",
+            description: "Replace a complete standalone HTML file atomically using expected_revision. Defaults to preview: true. Pass preview: false to commit. Saves stay out of Inbox by default. Check review_queued and use request_review only when a person’s attention is needed. Use optional meta for context. Include meta.session only if you know both the provider and ID. Omit if unknown and never invent identifiers.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
@@ -357,7 +357,7 @@ public enum MCPToolCatalog {
     private static func requestReviewTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.requestReview.rawValue,
-            description: "Submit a Markdown document or standalone HTML file in a read/write shared library to Inbox after verifying expected_revision, or enrich an already-queued revision with optional meta. Include meta.session only if you know both the provider and ID. Omit if unknown and never invent identifiers.",
+            description: "Only when a person’s attention is needed, submit a Markdown document or standalone HTML file in a read/write shared library to Inbox after verifying expected_revision, or enrich an already-queued revision with optional meta. Include meta.session only if you know both the provider and ID. Omit if unknown and never invent identifiers.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),

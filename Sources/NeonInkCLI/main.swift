@@ -41,6 +41,7 @@ tools | schema TOOL | call TOOL [JSON | --stdin]
 Use a shared library name or UUID for LIB. Paths are relative to the library.
 Use --key=value for option values starting with --.
 Pipe UTF-8 content to --stdin. Create, update and replace preview unless you add --apply.
+Saves stay out of Inbox by default. Use review only when a person’s attention is needed.
 Use Settings → Agents → Copy Token, then run pbpaste | neonink auth login.
 Set NEON_INK_MCP_PORT for a custom port or NEON_INK_MCP_TOKEN for automation.
 Agent apps can run neonink mcp to connect over stdio.
@@ -67,8 +68,10 @@ Keep tokens private. Respect grants and exclusions. Never fall back to filesyste
    Include the heading and nested content. Use create for new files or replace for complete HTML reports.
    Inspect the preview. To save an authorized change repeat with the same input and --apply.
    On conflict, reread and preview again. Never substitute a new revision blindly.
-4. Changed saves go to Inbox. Check review_queued and review_warning.
-   For an existing file use `neonink review "$DOC" --revision "$REV" --title "Summary"`.
+4. Saves stay out of Inbox unless the library has automatic requests enabled.
+   Check review_queued and review_warning. A false value without a warning is normal.
+   Only when a person’s attention is needed and review isn’t queued, use the saved
+   resulting_revision as REV in `neonink review "$DOC" --revision "$REV" --title "Summary"`.
    Read shared feedback with `neonink comments "$DOC" --json`. Reply using the current revision.
    Replies and review requests take effect immediately. Leave resolution and approval to the reviewer.
 
@@ -179,7 +182,7 @@ for word in CommandLine.arguments.dropFirst() {
 if words.isEmpty || showHelp {
     if let spec = Command.commands.first(where: { $0.name == words.first }) {
         print("Usage: neonink " + spec.usage + " [--json]")
-        if spec.optional.contains("apply") { print("Preview by default. Add --apply to save.") }
+        if spec.optional.contains("apply") { print("Preview by default. Add --apply to save. Use review only when a person’s attention is needed.") }
     } else { print(help) }
     exit(0)
 }

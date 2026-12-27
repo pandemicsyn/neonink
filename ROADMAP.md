@@ -106,7 +106,9 @@ The folder tree on disk stays at the center of navigation. Start with [creating 
 - [x] Follow wiki links to notes and headings from the reader and Live Preview. Use the same targets for backlinks. Offer a choice when multiple paths match.
 - [x] Use the same wiki link resolution rules in rename previews. Show changed choices and aliases, and leave wiki links for manual review.
 - [x] Show embedded local images at the requested size and offer a way to open or reveal other file attachments. Keep lookups inside the library and respect exclusions.
-- [ ] Respect an [Obsidian vault’s line breaks](docs/features.md#import-obsidian-vaults) and render `<br>` as a break. Hide `%% comments %%` in Read and show edits to them in source comparisons. Preserve unfamiliar properties and plugin blocks through edits without running plugin code.
+- [x] Respect an [Obsidian vault’s line breaks](docs/features.md#import-obsidian-vaults) and render `<br>` as a break. Hide `%% comments %%` in Read and show edits to them in source comparisons. Preserve unfamiliar properties and plugin blocks through edits without running plugin code.
+
+The [vault reading tests](Tests/NeonInkTests/ObsidianReadingTests.swift) cover line-break settings, comments beside code, math and links, and positions around hidden text. The full build and test suite passed on a Mac mini. In the app, we read the same synthetic notes in a vault and an ordinary folder with strict line breaks off, then turned them on in the vault. Find and search landed on the right text. After a Source edit and a pasted image, only those changes appeared in the saved file. Both comment blocks and every other byte stayed the same.
 
 **Automated checks** cover [creation](Tests/NeonInkAppTests/LibraryCreationTests.swift), [file operations](Tests/NeonInkTests/LibraryItemOperationTests.swift), [move previews and repairs](Tests/NeonInkAppTests/LinkImpactTests.swift), [creation, navigation and read state](Tests/NeonInkAppTests/WorkspaceCreationJourneyTests.swift), [drafts, notes and reading positions](Tests/NeonInkAppTests/LibraryItemLifecycleTests.swift), [vault discovery](Tests/NeonInkAppTests/ObsidianVaultTests.swift), [Bear conversion](Tests/NeonInkTests/BearImportTests.swift), [tag queries](Tests/NeonInkTests/Search/TagSearchTests.swift), [wiki links and images](Tests/NeonInkTests/WikiTests.swift) and [search and backlinks after folder changes](Tests/NeonInkTests/LibraryOrganizationSearchTests.swift). We also tested a vault created in Obsidian 1.15.1 and two TextBundles exported by Bear 3.0.7. The original Markdown, attachments and export files stayed byte-for-byte identical.
 
@@ -132,7 +134,9 @@ The [MCP guide](docs/mcp.md) covers the 15 tools in beta 7 and the [web research
 ### Favorites and collections
 
 - [x] Star a Markdown note or HTML file and find it in Favorites across libraries. Keep stars in local app data, private from agents.
-- [ ] Save a search that combines tags, text, library and reading filters as a [smart collection](docs/features.md#tags-and-smart-collections). Update matches as notes change. Keep saved searches private on this Mac, outside the library folders.
+- [x] Save a search that combines tags, text, library and reading filters as a [smart collection](docs/features.md#tags-and-smart-collections). Update matches as notes change. Keep saved searches private on this Mac, outside the library folders.
+
+The [collection](Tests/NeonInkAppTests/CollectionTests.swift), [saved search](Tests/NeonInkAppTests/SavedSearchTests.swift) and [keyboard shortcut](Tests/NeonInkAppTests/CollectionShortcutTests.swift) tests cover combined filters, relaunch, reconnecting a library and removal. The full build and test suite passed on a Mac mini. In the app, we saved, edited, renamed and removed collections with synthetic notes. Every note file stayed byte-for-byte identical through the shortcut checks, and removing a collection kept its notes and favorites.
 
 The [Favorites tests](Tests/NeonInkAppTests/FavoritesTests.swift) cover private storage, drafts, library changes, renames and Trash recovery. The build passed `script/verify` on a Mac mini. We starred two notes named Aurora and an HTML file, filtered by library, removed a star while reading and reopened the app in Favorites. Every sample file kept its original bytes.
 
@@ -179,10 +183,14 @@ Ask Codex to tidy a folder of notes. See what changed when you’re ready. If th
 
 ### Changes and optional review
 
-- [ ] Turn **Recently Changed** into **Changes**, a chronological record of edits. Group agent edits by session when a session reference is available. Show direct file edits without guessing who made them. Offer comparisons when an earlier version is available.
-- [ ] Send routine agent saves to Changes. By default, only an explicit review request goes to **Inbox**. Let people opt into automatic requests for each writable library. Keep preview, conflict and permission checks in both modes.
-- [ ] Hide the Inbox sidebar entry when there’s nothing pending. Keep reviewed items accessible from the menu and keyboard. Preserve existing requests through upgrades and flag later edits to a requested revision.
-- [ ] Keep comments, comparisons and optional approval available on demand. Only a person can approve a specific revision. A later edit clears that approval. Saving, reading and clearing a request never imply approval.
+- [x] Turn **Recently Changed** into **Changes**, a chronological record of edits. Group agent edits by session when a session reference is available. Show direct file edits without guessing who made them. Offer comparisons when an earlier version is available.
+  - Tested with agent sessions across files, repeated identical saves, later direct edits, moves and offline libraries. **Compare with Last Read Version** appears only when that version is still available.
+- [x] Send routine agent saves to Changes. By default, only an explicit review request goes to **Inbox**. Let people opt into automatic requests for each writable library. Keep preview, conflict and permission checks in both modes.
+  - Tested with 100 agent saves in one session, two explicit requests, repeated saves with automatic requests on, access downgrades and storage failures.
+- [x] Hide the Inbox sidebar entry when there’s nothing pending. Keep reviewed items accessible from the menu and keyboard. Preserve existing requests through upgrades and flag later edits to a requested revision.
+  - Tested through launch, upgrade, pending and reviewed requests, and later edits. Inbox stays available from the menu and with ⇧⌘I.
+- [x] Keep comments, comparisons and optional approval available on demand. Only a person can approve a specific revision. A later edit clears that approval. Saving, reading and clearing a request never imply approval.
+  - Tested through reads, saves, cleared requests, later edits, reverts and attempts to change approval from outside the app.
 
 ### Connect an agent
 
@@ -197,8 +205,8 @@ Ask Codex to tidy a folder of notes. See what changed when you’re ready. If th
 
 Stay in the editor while linking notes, adding files and working through long outlines.
 
-- [ ] Suggest notes and headings after `[[` and tags after `#`. Show folder paths for duplicate names, support keyboard selection and leave code alone.
-- [ ] Paste images and drop images or STL files into a note. Reuse files already in the library. Copy outside files to a predictable attachment folder without overwriting existing files. Insert relative Markdown references that show images or open the [3D viewer](docs/features.md#stl-models).
+- [x] Suggest notes and headings after `[[` and tags after `#`. Show folder paths for duplicate names, support keyboard selection and leave code alone. The [editor tests](Tests/NeonInkAppTests/EditorCompletionTests.swift) cover duplicate names, keyboard and mouse selection, autosave and Undo. The [Markdown tests](Tests/NeonInkTests/MarkdownCompletionTests.swift) cover code, links and existing text.
+- [x] Paste images and drop images or STL files into a note. Reuse files already in the library. Copy outside files to a predictable attachment folder without overwriting existing files. Insert relative Markdown references that show images or open the [3D viewer](docs/features.md#stl-models). The [attachment tests](Tests/NeonInkAppTests/EditorAttachmentTests.swift) cover drops at the pointer in Live and Source, typing during a copy and Undo. The [file tests](Tests/NeonInkTests/AttachmentWriterTests.swift) cover reuse, name collisions and failed copies.
 - [ ] Fold headings and nested lists in Read and Live. Remember folds locally and reveal hidden targets when using Find, the outline or a link. Folding leaves the Markdown untouched.
 - [ ] Preview the files affected by a tag rename or merge. Update inline tags and YAML tags safely, preserve code and keep saved searches useful.
 - [ ] Add filters for unfinished tasks, dates and attachments. Combine them with text and tags in searches and smart collections.
