@@ -375,3 +375,185 @@ final class ReviewDeferredChangesTests: XCTestCase {
         XCTAssertEqual(deleted?.currentRevision, "B3")
     }
 }
+
+extension ReviewDeferredChangesTests {
+    func testFirstBaselineDeletesOnlyVerifiedMissingImportsAndRecreatesIdenticalBytes() async throws {
+        for disconnected in [false, true] {
+            let root = try makeTempDirectory(prefix: "ReviewMissingImports")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let store = try ReviewInboxStore(storageDirectoryURL: root)
+            let old = id("Old.md"), moved = id("Moved.md"), edited = id("Edited.md")
+            let pending = id("Pending.md"), unlisted = id("Cloud/Hidden.md"), excluded = id("Private/Plan.md")
+            let before = snapshot(["Old.md": "old", "Edited.md": "old"])
+            let imported = snapshot([
+                "Moved.md": "moved", "Edited.md": "edited", "Pending.md": "pending",
+                "Cloud/Hidden.md": "hidden", "Private/Plan.md": "private"
+            ])
+            let changes = LibraryReconciliation(libraryID: library, added: [pending, unlisted, excluded],
+                                                modified: [edited, moved], renamed: [old: moved])
+            var receipt = WorkspaceMoveReceipt(generation: nil)
+            let operation = UUID()
+            receipt.deferChanges(changes, in: imported, previous: before.baseline, operation: operation, at: start)
+            try await store.stageDeferredChanges(receipt.deferred, in: library)
+            try await store.finishRename(operation, for: library)
+            if disconnected { try await store.markLibraryDisconnected(libraryID: library, at: start) }
+
+            var scan = snapshot([:])
+            scan.pendingPaths["Pending.md"] = .init()
+            scan.unlistedFolders = ["Cloud", "Private"]
+            let recovery = ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: scan, activeExclusions: ["Private"])
+            let resumed = try ReviewInboxStore(storageDirectoryURL: root)
+            let summary = try await resumed.reconcile(recovery, stageRenames: true, initialChanges: .empty(libraryID: library),
+                                                      previous: nil, surviving: [:])
+            XCTAssertTrue(summary.wasInitialBaseline)
+            XCTAssertEqual(summary.reconnectedFromDisconnected, disconnected)
+            XCTAssertEqual(summary.deletedDocuments, [edited, moved])
+            XCTAssertEqual(summary.excludedDocuments, [excluded])
+            XCTAssertEqual(summary.stagedAuthorities, [
+                "Edited.md": .init(revision: "edited", revisionGeneration: 1),
+                "Moved.md": .init(revision: "moved", revisionGeneration: 1)
+            ])
+            let deletion = try XCTUnwrap(summary.renameOperationID)
+            let reopened = try ReviewInboxStore(storageDirectoryURL: root)
+            let queued = await reopened.pendingRename(for: library)
+            XCTAssertEqual(queued, summary)
+            try await reopened.finishRename(deletion, for: library)
+            let again = try await reopened.reconcile(recovery, stageRenames: true)
+            XCTAssertTrue(again.deletedDocuments.isEmpty)
+            XCTAssertNil(again.renameOperationID)
+            let expected: [DocumentID: ReviewDocumentPresence] = [
+                edited: .deleted, moved: .deleted, pending: .present, unlisted: .present, excluded: .excluded
+            ]
+            for (id, presence) in expected {
+                let state = await reopened.documentState(for: id)
+                XCTAssertEqual(state?.presence, presence, id.relativePath)
+            }
+
+            let restored = try await reopened.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: imported))
+            XCTAssertEqual(restored.addedDocuments, [edited, moved])
+            XCTAssertEqual(restored.restoredDocuments, [excluded])
+            for id in [edited, moved] {
+                let current = await reopened.documentState(for: id)
+                XCTAssertEqual(current?.revisionGeneration, 2)
+                XCTAssertNil(current?.renamedFrom)
+                XCTAssertNil(current?.previousRevision)
+            }
+        }
+    }
+
+    func testFirstBaselineRecreatesImportedDeletionEvenWhenCheckpointMatches() async throws {
+        let root = try makeTempDirectory(prefix: "ReviewRestoredImport")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try ReviewInboxStore(storageDirectoryURL: root)
+        let note = id("Plan.md")
+        let original = snapshot(["Plan.md": "same"])
+        let operation = UUID()
+        var receipt = WorkspaceMoveReceipt(generation: nil)
+        receipt.deferChanges(.init(libraryID: library, removed: [note]), in: snapshot([:]), previous: original.baseline, operation: operation, at: start)
+        try await store.stageDeferredChanges(receipt.deferred, in: library)
+        try await store.finishRename(operation, for: library)
+        let tombstone = await store.documentState(for: note)
+        XCTAssertEqual(tombstone?.presence, .deleted)
+
+        let recovery = ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: original)
+        let summary = try await store.reconcile(recovery, stageRenames: true, initialChanges: .empty(libraryID: library),
+                                                previous: original.baseline, surviving: [
+                                                    note: .init(isDeleted: true, latestAuthority: .init(revision: "same", revisionGeneration: 41))
+                                                ])
+        XCTAssertTrue(summary.wasInitialBaseline)
+        XCTAssertEqual(summary.addedDocuments, [note])
+        XCTAssertTrue(summary.changedDocuments.isEmpty)
+        XCTAssertEqual(summary.stagedAuthorities?["Plan.md"], .init(revision: "same", revisionGeneration: 42))
+        let recreation = try XCTUnwrap(summary.renameOperationID)
+        let reopened = try ReviewInboxStore(storageDirectoryURL: root)
+        let queued = await reopened.pendingRename(for: library)
+        XCTAssertEqual(queued?.renameOperationID, recreation)
+        XCTAssertEqual(queued?.addedDocuments, [note])
+        XCTAssertEqual(queued?.stagedAuthorities, summary.stagedAuthorities)
+        try await reopened.finishRename(recreation, for: library)
+        let again = try await reopened.reconcile(recovery, stageRenames: true)
+        XCTAssertNil(again.renameOperationID)
+        XCTAssertEqual(again.unchangedCount, 1)
+        let current = await reopened.documentState(for: note)
+        XCTAssertEqual(current?.presence, .present)
+        XCTAssertEqual(current?.revisionGeneration, 42)
+        XCTAssertEqual(current?.status, .baseline)
+        XCTAssertNil(current?.deletedAt)
+    }
+
+    func testFirstBaselineStagesImportedRevertWithTheRestOfTheMonitorChanges() async throws {
+        let root = try makeTempDirectory(prefix: "ReviewImportedRevert")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try ReviewInboxStore(storageDirectoryURL: root)
+        let edited = id("Edited.md"), other = id("Other.md"), added = id("New.md"), removed = id("Removed.md")
+        let before = snapshot(["Edited.md": "original", "Other.md": "before", "Removed.md": "removed", "Unchanged.md": "stable"])
+        let imported = snapshot(["Edited.md": "intermediate"])
+        let final = snapshot(["Edited.md": "original", "Other.md": "after", "New.md": "added", "Unchanged.md": "stable"])
+        var receipt = WorkspaceMoveReceipt(generation: nil)
+        let operation = UUID()
+        receipt.deferChanges(.init(libraryID: library, modified: [edited]), in: imported, previous: before.baseline, operation: operation, at: start)
+        try await store.stageDeferredChanges(receipt.deferred, in: library)
+        let monitor = LibraryReconciler.reconcile(previous: before, current: final)
+        XCTAssertEqual(monitor.modified, [other])
+        let recovered = ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: final, reconciliation: monitor)
+        let summary = try await store.reconcile(recovered, stageRenames: true, initialChanges: monitor, previous: before.baseline)
+        XCTAssertTrue(summary.wasInitialBaseline)
+        XCTAssertEqual(summary.changedDocuments, [edited, other])
+        XCTAssertEqual(summary.addedDocuments, [added])
+        XCTAssertEqual(summary.deletedDocuments, [removed])
+        XCTAssertEqual(summary.stagedPreviousRevisions, ["Edited.md": "intermediate", "Other.md": "before"])
+        XCTAssertEqual(summary.stagedAuthorities, [
+            "Edited.md": .init(revision: "original", revisionGeneration: 2),
+            "Other.md": .init(revision: "after", revisionGeneration: 1),
+            "New.md": .init(revision: "added", revisionGeneration: 0),
+            "Removed.md": .init(revision: "removed", revisionGeneration: 0)
+        ])
+        let replay = try XCTUnwrap(summary.renameOperationID)
+        let reopened = try ReviewInboxStore(storageDirectoryURL: root)
+        let queued = await reopened.pendingRenames(for: library)
+        XCTAssertEqual(queued.compactMap(\.renameOperationID), [operation, replay])
+        XCTAssertEqual(queued.last?.stagedAuthorities, summary.stagedAuthorities)
+        XCTAssertEqual(queued.last?.baselinedDocuments, [])
+        let history = await reopened.history()
+        XCTAssertEqual(history.map(\.kind), [.libraryBaselined(documentCount: 4)])
+    }
+
+    func testFirstBaselineCarriesImportsThroughMovesWithoutLeakingToReusedSources() async throws {
+        let root = try makeTempDirectory(prefix: "ReviewMovedImports")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try ReviewInboxStore(storageDirectoryURL: root)
+        let a = id("A.md"), b = id("B.md"), c = id("C.md"), d = id("D.md")
+        let checkpoint = snapshot(["A.md": "first", "C.md": "other"])
+        let imported = snapshot(["A.md": "edited", "C.md": "offline"])
+        let operation = UUID()
+        var receipt = WorkspaceMoveReceipt(generation: nil)
+        receipt.deferChanges(.init(libraryID: library, modified: [a, c]), in: imported, previous: checkpoint.baseline, operation: operation, at: start)
+        try await store.stageDeferredChanges(receipt.deferred, in: library)
+        try await store.finishRename(operation, for: library)
+
+        var final = snapshot(["A.md": "replacement", "B.md": "edited again"])
+        final.pendingPaths["D.md"] = .init()
+        let changes = LibraryReconciliation(libraryID: library, added: [a], modified: [b], renamed: [a: b, c: d])
+        let scan = ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: final, reconciliation: changes)
+        let move = UUID()
+        let summary = try await store.reconcile(scan, stageRenames: true, initialChanges: changes, previous: checkpoint.baseline, operation: move)
+        XCTAssertEqual(summary.renameOperationID, move)
+        XCTAssertEqual(summary.renamedDocuments.map(\.to), [b, d])
+        XCTAssertEqual(summary.renamedDocuments.map(\.contentChanged), [true, false])
+        XCTAssertEqual(summary.addedDocuments, [a])
+        XCTAssertEqual(summary.changedDocuments, [b])
+        XCTAssertTrue(summary.deletedDocuments.isEmpty)
+        XCTAssertEqual(summary.stagedAuthorities, [
+            "A.md": .init(revision: "replacement", revisionGeneration: 0),
+            "B.md": .init(revision: "edited again", revisionGeneration: 2),
+            "D.md": .init(revision: "offline", revisionGeneration: 1)
+        ])
+        let reopened = try ReviewInboxStore(storageDirectoryURL: root)
+        let oldSource = await reopened.documentState(for: c)
+        let pending = await reopened.documentState(for: d)
+        let fresh = await reopened.documentState(for: a)
+        XCTAssertNil(oldSource)
+        XCTAssertEqual(pending?.renamedFrom, c)
+        XCTAssertNil(fresh?.previousRevision)
+    }
+}

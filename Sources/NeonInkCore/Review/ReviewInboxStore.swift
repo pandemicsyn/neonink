@@ -282,7 +282,7 @@ public actor ReviewInboxStore {
         guard let library = storage.libraries[snapshot.libraryID],
               library.record.isBaselined, library.record.needsAuthorityRecovery != true,
               library.record.connectionState.isConnected, library.pendingRenames.isEmpty,
-              snapshot.renames.isEmpty, snapshot.pendingDocumentIDs.isEmpty, snapshot.downloadedDocumentIDs.isEmpty,
+              snapshot.renames.isEmpty, snapshot.pendingDocumentIDs.isEmpty, snapshot.unlistedFolders.isEmpty, snapshot.downloadedDocumentIDs.isEmpty,
               snapshot.excludedDocumentIDs.isEmpty, snapshot.activeExclusions?.isEmpty != false else {
             throw ReviewStoreError.requiresFullReconciliation
         }
@@ -501,21 +501,10 @@ public actor ReviewInboxStore {
                 kind: .libraryBaselined(documentCount: baselinedDocs.count)
             ))
 
-            let delta = stageRenames && !snapshot.renames.isEmpty
-                ? baselineDelta(snapshot, changes: initialChanges, previous: previous, updates: &updates)
+            let staged = current?.documents ?? [:]
+            let delta = !staged.isEmpty || (stageRenames && !snapshot.renames.isEmpty)
+                ? baselineDelta(snapshot, staged: staged, changes: initialChanges, previous: previous, updates: &updates)
                 : BaselineDelta()
-            // An interrupted import can already have observed an intermediate
-            // edit or deletion, even though this is the first complete scan.
-            if let current, !current.documents.isEmpty {
-                for (path, staged) in current.documents {
-                    let id = staged.id
-                    guard id.relativePath == path, var record = updates.documents[id] else { continue }
-                    let changed = staged.currentRevision != record.currentRevision || staged.presence == .deleted
-                    let floor = staged.revisionGeneration
-                    record.revisionGeneration = max(record.revisionGeneration, changed && floor < .max ? floor + 1 : floor)
-                    updates.documents[id] = record
-                }
-            }
             var summary = ReviewReconcileSummary(
                 libraryID: snapshot.libraryID,
                 wasInitialBaseline: true,
@@ -524,14 +513,14 @@ public actor ReviewInboxStore {
                 addedDocuments: delta.added,
                 changedDocuments: delta.modified,
                 renamedDocuments: delta.moves,
-                deletedDocuments: delta.removed,
-                excludedDocuments: [],
-                restoredDocuments: [],
+                deletedDocuments: delta.presence.deleted,
+                excludedDocuments: delta.presence.excluded,
+                restoredDocuments: delta.presence.restored,
                 unchangedCount: 0,
                 reconciledAt: timestamp
             )
-            if !delta.moves.isEmpty {
-                stage(&summary, pending: [], updates: &updates, priorAuthorities: delta.priorAuthorities)
+            if stageRenames, !delta.moves.isEmpty || delta.hasChanges {
+                stage(&summary, pending: current?.pendingRenames ?? [], updates: &updates, priorAuthorities: delta.priorAuthorities)
             }
             return (updates, summary)
         }
@@ -584,9 +573,7 @@ public actor ReviewInboxStore {
 
         var addedDocuments: [DocumentID] = []
         var changedDocuments: [DocumentID] = []
-        var deletedDocuments: [DocumentID] = []
-        var excludedDocuments: [DocumentID] = []
-        var restoredDocuments: [DocumentID] = []
+        var presence = PresenceChanges()
         var unchangedCount = 0
 
         // Phase 2: Reconcile all incoming present documents.
@@ -636,7 +623,7 @@ public actor ReviewInboxStore {
             }
 
             if oldPresence == .excluded {
-                restoredDocuments.append(incoming.id)
+                presence.restored.append(incoming.id)
                 if record.hasSubmission {
                     updates.history.append(ReviewHistoryEvent(
                         libraryID: snapshot.libraryID, documentID: incoming.id, documentFormat: incoming.format, timestamp: timestamp,
@@ -664,47 +651,7 @@ public actor ReviewInboxStore {
             guard incomingByPath[oldPath] == nil, !consumedSourcePaths.contains(oldPath) else {
                 continue
             }
-            var oldRecord = previousDocs[oldPath]!
-            // Eviction says nothing about the current bytes. Preserve submissions and retained sources.
-            if snapshot.pendingDocumentIDs.contains(oldRecord.id) {
-                if oldRecord.presence == .disconnected || oldRecord.presence == .excluded {
-                    oldRecord.presence = .present
-                    oldRecord.excludedAt = nil
-                    restoredDocuments.append(oldRecord.id)
-                }
-                oldRecord.filesystemIdentity = nil
-                if oldRecord != previousDocs[oldPath] { updates.documents[oldRecord.id] = oldRecord }
-                continue
-            }
-            switch oldRecord.presence {
-            case .present, .disconnected:
-                let isExcluded = snapshot.excludedDocumentIDs.contains(oldRecord.id)
-                    || (snapshot.activeExclusions.map {
-                        LibraryFileSystem.isPathExcluded(relativePath: oldPath, exclusions: $0)
-                    } ?? false)
-
-                if isExcluded {
-                    oldRecord.presence = .excluded
-                    oldRecord.excludedAt = timestamp
-                    updates.documents[oldRecord.id] = oldRecord
-                    excludedDocuments.append(oldRecord.id)
-                    if oldRecord.hasSubmission {
-                        updates.history.append(ReviewHistoryEvent(
-                            libraryID: snapshot.libraryID,
-                            documentID: oldRecord.id,
-                            documentFormat: oldRecord.format,
-                            timestamp: timestamp,
-                            kind: .documentExcluded(lastRevision: oldRecord.currentRevision)
-                        ))
-                    }
-                } else {
-                    delete(oldRecord, at: timestamp, updates: &updates)
-                    deletedDocuments.append(oldRecord.id)
-                }
-
-            case .deleted, .excluded:
-                break
-            }
+            reconcileMissing(previousDocs[oldPath]!, in: snapshot, presence: &presence, updates: &updates)
         }
 
         var summary = ReviewReconcileSummary(
@@ -715,15 +662,15 @@ public actor ReviewInboxStore {
             addedDocuments: addedDocuments,
             changedDocuments: changedDocuments,
             renamedDocuments: renamedDocuments,
-            deletedDocuments: deletedDocuments,
-            excludedDocuments: excludedDocuments,
-            restoredDocuments: restoredDocuments,
+            deletedDocuments: presence.deleted,
+            excludedDocuments: presence.excluded,
+            restoredDocuments: presence.restored,
             unchangedCount: unchangedCount,
             reconciledAt: timestamp
         )
         // A failed participant must not stop the Inbox tracking later scans.
         // Keep subsequent deltas in order until their predecessor can finish.
-        let hasDelta = !addedDocuments.isEmpty || !deletedDocuments.isEmpty || !changedDocuments.isEmpty
+        let hasDelta = !addedDocuments.isEmpty || !presence.deleted.isEmpty || !changedDocuments.isEmpty
         let pending = current?.pendingRenames ?? []
         if stageRenames, !renamedDocuments.isEmpty || (!pending.isEmpty && hasDelta) {
             stage(&summary, pending: pending, updates: &updates)
@@ -736,18 +683,66 @@ public actor ReviewInboxStore {
         return (updates, summary)
     }
 
+    private struct PresenceChanges {
+        var deleted: [DocumentID] = []
+        var excluded: [DocumentID] = []
+        var restored: [DocumentID] = []
+    }
+
+    /// Imported rows can predate the first complete scan. Apply the same
+    /// availability and exclusion rules on that scan as on every later one.
+    private func reconcileMissing(
+        _ original: PersistedDocumentRecord, in snapshot: ReviewLibrarySnapshot,
+        presence: inout PresenceChanges, updates: inout ReviewChanges
+    ) {
+        guard original.presence != .deleted,
+              original.presence != .excluded || snapshot.pendingDocumentIDs.contains(original.id) else { return }
+        var record = original
+        let isExcluded = snapshot.excludedDocumentIDs.contains(record.id)
+            || (snapshot.activeExclusions.map { LibraryFileSystem.isPathExcluded(relativePath: record.id.relativePath, exclusions: $0) } ?? false)
+        if !isExcluded, snapshot.hasUnverifiedAbsence(record.id) {
+            if record.presence == .disconnected || record.presence == .excluded {
+                record.presence = .present
+                record.excludedAt = nil
+                presence.restored.append(record.id)
+            }
+            record.filesystemIdentity = nil
+            if record != original { updates.documents[record.id] = record }
+            return
+        }
+        guard record.presence == .present || record.presence == .disconnected else { return }
+        if isExcluded {
+            record.presence = .excluded
+            record.excludedAt = snapshot.capturedAt
+            updates.documents[record.id] = record
+            presence.excluded.append(record.id)
+            if record.hasSubmission {
+                updates.history.append(ReviewHistoryEvent(
+                    libraryID: snapshot.libraryID, documentID: record.id, documentFormat: record.format,
+                    timestamp: snapshot.capturedAt, kind: .documentExcluded(lastRevision: record.currentRevision)
+                ))
+            }
+        } else {
+            delete(record, at: snapshot.capturedAt, updates: &updates)
+            presence.deleted.append(record.id)
+        }
+    }
+
     private struct BaselineDelta {
         var moves: [ReviewRenamedDocument] = []
         var modified: [DocumentID] = []
         var added: [DocumentID] = []
-        var removed: [DocumentID] = []
+        var presence = PresenceChanges()
         var priorAuthorities: [String: DocumentRevisionAuthority] = [:]
+
+        var hasChanges: Bool { !added.isEmpty || !modified.isEmpty || !presence.deleted.isEmpty }
     }
 
     /// Every participant must see the same changes on the first pass and on
-    /// replay. The new Inbox has no records for deleted or cloud-only files.
+    /// replay. Imported observations take precedence over an older checkpoint.
     private func baselineDelta(
-        _ snapshot: ReviewLibrarySnapshot, changes: LibraryReconciliation?, previous: LibraryBaseline?, updates: inout ReviewChanges
+        _ snapshot: ReviewLibrarySnapshot, staged: [String: PersistedDocumentRecord],
+        changes: LibraryReconciliation?, previous: LibraryBaseline?, updates: inout ReviewChanges
     ) -> BaselineDelta {
         let rules = LibraryFileSystem.ExclusionRules(snapshot.activeExclusions ?? [])
         func eligible(_ id: DocumentID) -> Bool {
@@ -765,37 +760,92 @@ public actor ReviewInboxStore {
             if byTarget.updateValue(source, forKey: target) != nil { ambiguous.insert(target) }
         }
         for target in ambiguous { byTarget[target] = nil }
+        let sources = Set(byTarget.values)
         var delta = BaselineDelta()
-        guard !byTarget.isEmpty else { return delta }
-        if let changes, changes.libraryID == snapshot.libraryID {
-            delta.added = changes.added.filter { eligible($0) && updates.documents[$0] != nil && byTarget[$0] == nil }
-            delta.modified = changes.modified.filter { eligible($0) && updates.documents[$0] != nil }
-            delta.removed = changes.removed.filter {
-                eligible($0) && updates.documents[$0] == nil && !snapshot.pendingDocumentIDs.contains($0) && snapshot.renames[$0] == nil
-            }
+        if !staged.isEmpty {
+            reconcileImportedRows(staged, in: snapshot, byTarget: byTarget, sources: sources, delta: &delta, updates: &updates)
         }
 
+        // A staged first scan supersedes the monitor delta downstream. Include
+        // every eligible checkpoint change not already covered by an import.
+        if !byTarget.isEmpty || delta.hasChanges, let changes, changes.libraryID == snapshot.libraryID {
+            for id in changes.added where eligible(id) && updates.documents[id] != nil && byTarget[id] == nil {
+                if staged[id.relativePath] == nil || sources.contains(id) { delta.added.append(id) }
+            }
+            for id in changes.modified where eligible(id) && updates.documents[id] != nil {
+                let source = byTarget[id] ?? id
+                guard staged[source.relativePath] == nil else { continue }
+                delta.modified.append(id)
+                updates.documents[id]?.previousRevision = previousRevision(source)
+                updates.documents[id]?.revisionGeneration = 1
+            }
+            for id in changes.removed where eligible(id) && staged[id.relativePath] == nil && updates.documents[id] == nil
+                && !snapshot.hasUnverifiedAbsence(id) && snapshot.renames[id] == nil {
+                delta.presence.deleted.append(id)
+                if let revision = previousRevision(id) {
+                    delta.priorAuthorities[id.relativePath] = DocumentRevisionAuthority(revision: revision, revisionGeneration: 0)
+                }
+            }
+        }
+        if !staged.isEmpty {
+            delta.added.sort { $0.relativePath < $1.relativePath }
+            delta.modified.sort { $0.relativePath < $1.relativePath }
+            delta.presence.deleted.sort { $0.relativePath < $1.relativePath }
+        }
         let modified = Set(delta.modified)
         delta.moves = byTarget.map { target, source in
             ReviewRenamedDocument(from: source, to: target, matchedByFilesystemIdentity: false, contentChanged: modified.contains(target))
         }.sorted { $0.to.relativePath < $1.to.relativePath }
-        // A monitor checkpoint supplies revisions, but no Inbox generations.
-        // Keep this observed change distinct from both the baseline and a revert.
-        for id in delta.modified {
-            updates.documents[id]?.previousRevision = previousRevision(byTarget[id] ?? id)
-            updates.documents[id]?.revisionGeneration = 1
-        }
-        for id in delta.removed {
-            if let revision = previousRevision(id) {
-                delta.priorAuthorities[id.relativePath] = DocumentRevisionAuthority(revision: revision, revisionGeneration: 0)
-            }
-        }
         for (target, source) in byTarget where snapshot.pendingDocumentIDs.contains(target) {
             if let revision = previousRevision(source) {
                 delta.priorAuthorities[target.relativePath] = DocumentRevisionAuthority(revision: revision, revisionGeneration: 0)
             }
         }
         return delta
+    }
+
+    private func reconcileImportedRows(
+        _ staged: [String: PersistedDocumentRecord], in snapshot: ReviewLibrarySnapshot,
+        byTarget: [DocumentID: DocumentID], sources: Set<DocumentID>, delta: inout BaselineDelta, updates: inout ReviewChanges
+    ) {
+        // Read all move sources from the original rows so a swap or a new
+        // note at a vacated path cannot inherit the wrong generation.
+        for incoming in snapshot.documents {
+            let id = incoming.id
+            let source = byTarget[id] ?? id
+            guard source != id || !sources.contains(id), var record = staged[source.relativePath] else { continue }
+            if record.presence == .deleted {
+                guard source == id else { continue }
+                updates.documents[id] = recreated(record, with: incoming, at: snapshot.capturedAt)
+                delta.added.append(id)
+                continue
+            }
+            if record.observe(incoming, at: snapshot.capturedAt) { delta.modified.append(id) }
+            if source != id {
+                record.renamedFrom = source
+                record.lastRenamedAt = snapshot.capturedAt
+            }
+            updates.documents[id] = record
+        }
+        for (target, source) in byTarget where snapshot.pendingDocumentIDs.contains(target) {
+            guard var record = staged[source.relativePath], record.presence != .deleted else { continue }
+            record.id = target
+            record.format = target.format
+            record.title = (target.fileName as NSString).deletingPathExtension
+            record.presence = .present
+            record.filesystemIdentity = nil
+            record.renamedFrom = source
+            record.lastRenamedAt = snapshot.capturedAt
+            updates.documents[target] = record
+        }
+        for path in staged.keys.sorted() {
+            guard let record = staged[path], updates.documents[record.id] == nil else { continue }
+            if sources.contains(record.id) || byTarget[record.id] != nil {
+                updates.removed.insert(record.id)
+            } else {
+                reconcileMissing(record, in: snapshot, presence: &delta.presence, updates: &updates)
+            }
+        }
     }
 
     private func stage(

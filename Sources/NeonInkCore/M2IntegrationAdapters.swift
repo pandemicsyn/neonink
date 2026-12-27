@@ -38,6 +38,7 @@ public enum ReviewSnapshotAdapter {
         private let capturedAt: Date
         private let documents: [ReviewSnapshotDocument]
         private let pending: Set<DocumentID>
+        private let unlistedFolders: Set<String>
         private let downloaded: Set<DocumentID>
         private let renames: [DocumentID: DocumentID]
 
@@ -46,6 +47,7 @@ public enum ReviewSnapshotAdapter {
             capturedAt = snapshot.capturedAt
             documents = sortedItems.compactMap { snapshot.documents[$0.id].map(ReviewSnapshotAdapter.document) }
             pending = Set(snapshot.pendingPaths.keys.map { DocumentID(libraryID: snapshot.libraryID, relativePath: $0) })
+            unlistedFolders = snapshot.unlistedFolders
             downloaded = (reconciliation?.availabilityChanged ?? []).filter { snapshot.documents[$0] != nil }
             if let reconciliation, reconciliation.libraryID == snapshot.libraryID {
                 renames = reconciliation.renamed
@@ -61,6 +63,7 @@ public enum ReviewSnapshotAdapter {
                 documents: documents,
                 renames: cleanReplacement ? [:] : remainingRenames ?? renames,
                 pendingDocumentIDs: pending,
+                unlistedFolders: unlistedFolders,
                 downloadedDocumentIDs: cleanReplacement ? [] : downloaded,
                 activeExclusions: activeExclusions,
                 capturedAt: capturedAt

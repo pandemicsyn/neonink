@@ -126,6 +126,7 @@ final class ReviewInboxChangesTests: XCTestCase {
             .init(libraryID: library, documents: [changed, c]),
             .init(libraryID: library, documents: [changed], renames: [b.id: c.id]),
             .init(libraryID: library, documents: [changed], pendingDocumentIDs: [b.id]),
+            .init(libraryID: library, documents: [changed], unlistedFolders: ["Cloud"]),
             .init(libraryID: library, documents: [changed], downloadedDocumentIDs: [b.id]),
             .init(libraryID: library, documents: [changed], excludedDocumentIDs: [b.id]),
             .init(libraryID: library, documents: [changed], activeExclusions: ["B.md"])

@@ -45,6 +45,8 @@ public struct ReviewLibrarySnapshot: Equatable, Sendable {
     public let excludedDocumentIDs: Set<DocumentID>
     /// Paths that are present but have no readable bytes in this scan.
     public let pendingDocumentIDs: Set<DocumentID>
+    /// A checkpoint may lack the names of children in an unlisted folder.
+    public let unlistedFolders: Set<String>
     public let downloadedDocumentIDs: Set<DocumentID>
     /// Optional active exclusion names or path patterns (such as `LibraryRecord.exclusions`)
     /// used to classify missing previously tracked documents as `.excluded` instead of `.deleted`.
@@ -57,6 +59,7 @@ public struct ReviewLibrarySnapshot: Equatable, Sendable {
         renames: [DocumentID: DocumentID] = [:],
         excludedDocumentIDs: Set<DocumentID> = [],
         pendingDocumentIDs: Set<DocumentID> = [],
+        unlistedFolders: Set<String> = [],
         downloadedDocumentIDs: Set<DocumentID> = [],
         activeExclusions: [String]? = nil,
         capturedAt: Date = Date()
@@ -66,9 +69,16 @@ public struct ReviewLibrarySnapshot: Equatable, Sendable {
         self.renames = renames
         self.excludedDocumentIDs = excludedDocumentIDs
         self.pendingDocumentIDs = pendingDocumentIDs
+        self.unlistedFolders = unlistedFolders
         self.downloadedDocumentIDs = downloadedDocumentIDs
         self.activeExclusions = activeExclusions
         self.capturedAt = capturedAt
+    }
+
+    func hasUnverifiedAbsence(_ id: DocumentID) -> Bool {
+        pendingDocumentIDs.contains(id) || unlistedFolders.contains {
+            $0.isEmpty || LibraryFileSystem.pathSuffix(id.relativePath, afterFolderPrefix: $0 + "/") != nil
+        }
     }
 }
 
