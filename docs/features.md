@@ -174,7 +174,7 @@ The sidebar follows the folders you see in Finder. Add `#travel/iceland` and `#p
 
 **Unread** includes notes you’ve never opened and notes that changed since you last read them. **Changed Since Last Read** shows only the latter. When you open an unread note, it stays in the list until you move on. Matches update as notes, tags and stars change.
 
-Choose a collection in the sidebar to open it. Right-click its name to edit, rename or remove it. You can also focus it and press ⌘Return to edit. If its library is offline, reconnect the library. If you removed the library, edit the collection to choose another one.
+Choose a collection in the sidebar to open it. Right-click its name to edit, rename or remove it. You can also focus it and press ⌘Return to edit, ⌥Return to rename or ⌘Delete to remove. If its library is offline, reconnect the library. If you removed the library, edit the collection to choose another one.
 
 Collections stay on this Mac, private from agents. Removing a collection leaves your notes and favorites unchanged.
 

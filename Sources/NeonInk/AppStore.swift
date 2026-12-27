@@ -145,6 +145,8 @@ public final class AppStore {
 
     var itemFeedback = ItemFeedback()
     var focusedLibraryItem: LibraryTarget?
+    var focusedCollection: UUID?
+    var collectionRequest: CollectionRequest?
     @ObservationIgnored var pendingFolderFocus: Task<Void, Never>?
     var organizingItem = false
     var lastTrashedItem: LibraryItemPlan.TrashReceipt?
@@ -3074,6 +3076,7 @@ public final class AppStore {
     public func openFind() {
         pendingFolderFocus?.cancel()
         focusedLibraryItem = nil
+        focusedCollection = nil
         if sourceEditor.isEditing {
             sourceEditor.find(.showFindPanel)
             return

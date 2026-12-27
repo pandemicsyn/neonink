@@ -184,7 +184,10 @@ struct DocumentListView: View {
         }
         .onChange(of: isFilterFocused) { _, focused in
             store.itemFeedback.filterFocused = focused
-            if focused { store.focusedLibraryItem = nil }
+            if focused {
+                store.focusedLibraryItem = nil
+                store.focusedCollection = nil
+            }
             if focused && keyboardSelection == nil {
                 keyboardSelection = store.listFilterQuery.isEmpty ? store.currentDocumentID : nil
             }

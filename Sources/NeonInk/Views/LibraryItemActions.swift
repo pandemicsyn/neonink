@@ -14,6 +14,7 @@ struct LibraryTarget: Equatable {
 extension FocusedValues {
     @Entry var favoriteTarget: DocumentID?
     @Entry var libraryTarget: LibraryTarget?
+    @Entry var collectionTarget: UUID?
 }
 
 @MainActor
@@ -337,8 +338,10 @@ extension AppStore {
     }
 
     func setItemFocus(_ target: LibraryTarget, active: Bool) {
-        if active { focusedLibraryItem = target }
-        else if focusedLibraryItem == target { focusedLibraryItem = nil }
+        if active {
+            focusedCollection = nil
+            focusedLibraryItem = target
+        } else if focusedLibraryItem == target { focusedLibraryItem = nil }
     }
 
     private func activateItemReader(command: ItemCommand, itemName: String) -> NSWindow? {
