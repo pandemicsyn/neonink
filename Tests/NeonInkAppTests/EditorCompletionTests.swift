@@ -29,6 +29,14 @@ final class EditorCompletionTests: XCTestCase {
         load(original)
     }
 
+    private func suggestions(in panel: NSPanel?) -> [CompletionRowButton] {
+        panel?.contentView?.subviews.compactMap { $0 as? CompletionRowButton } ?? []
+    }
+
+    private func hint(in panel: NSPanel?) -> String? {
+        panel?.contentView?.subviews.lazy.compactMap { $0 as? NSTextField }.first?.stringValue
+    }
+
     private func load(_ text: String) {
         view.replaceDocumentTextWithoutUndo(text, selection: .init(location: text.utf16.count), clearUndoStack: true)
         view.layoutSubtreeIfNeeded()
@@ -370,7 +378,7 @@ extension EditorCompletionTests: AppStoreFactoryTestSupport, BoolWaitUntilTestSu
         await controller.request?.value
         let panel = try XCTUnwrap(controller.panel)
         XCTAssertTrue(panel.parent === window)
-        XCTAssertEqual(panel.contentView?.subviews.compactMap { $0.accessibilityLabel() }, ["East/Aurora.md", "West/Aurora.md"])
+        XCTAssertEqual(suggestions(in: panel).map { $0.accessibilityLabel() }, ["Aurora.md, Field Journal › East", "Aurora.md, Field Journal › West"])
         view.doCommand(by: #selector(NSResponder.moveDown(_:)))
         let saved = await waitUntil(timeout: 10) {
             store.documentCatalogRevision > revision && store.tagInventoryRevision > metadata &&
@@ -399,7 +407,7 @@ extension EditorCompletionTests: AppStoreFactoryTestSupport, BoolWaitUntilTestSu
         host.layoutSubtreeIfNeeded()
         await controller.request?.value
         XCTAssertTrue(tags === controller.panel)
-        XCTAssertEqual(tags.contentView?.subviews.compactMap { $0.accessibilityLabel() }, ["#travel", "#travel/japan"])
+        XCTAssertEqual(suggestions(in: tags).map { $0.accessibilityLabel() }, ["#travel", "#travel/japan, Nested in #travel"])
         view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         XCTAssertEqual(view.string, "Today See [[West/Aurora]] #travel")
         // A complete tag is still suggested when it exists in another note.
@@ -714,5 +722,106 @@ extension EditorCompletionTests {
     private func rows(_ text: String, from provider: EditorCompletionProvider, snapshot: EditorCompletionSource? = nil) async throws -> [CompletionRow] {
         let token = try XCTUnwrap(MarkdownCompletion.token(in: text as NSString, caret: text.utf16.count))
         return await provider.results(token, text: text, snapshot: snapshot)
+    }
+}
+
+extension EditorCompletionTests {
+    /// A long shared path can't fit at 280 points. Each row must still show the
+    /// folder that tells it apart, and say the whole path to VoiceOver.
+    func testDuplicateNotesKeepTheirFolderAtEveryWidth() async throws {
+        host()
+        defer { cleanup() }
+        let library = LibraryRecord(displayName: "Northlight", rootPath: "/tmp/Northlight")
+        let tail = "Expeditions/2027"
+        let paths = ["\(tail)/Iceland/Photography/Aurora.md", "\(tail)/North/Photography/Aurora.md", "Aurora Notes.md"]
+        let items = paths.map { path in
+            DocumentItem(id: DocumentID(libraryID: library.id, relativePath: path), title: path,
+                         fileName: (path as NSString).lastPathComponent, relativePath: path,
+                         directoryPath: (path as NSString).deletingLastPathComponent, format: .markdown, fileSize: 10, modifiedAt: nil)
+        }
+        let source = EditorCompletionSource(library: library, path: "Today.md", items: items, search: nil, revision: 1, metadataRevision: 1,
+                                            libraryLabel: "Northlight", locations: DocumentLocations([library.id: items]))
+        EditorCompletionController.configure(view, source: source, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
+        for width in [280.0, 700] {
+            window.setContentSize(NSSize(width: width, height: 320))
+            view.frame = try XCTUnwrap(window.contentView).bounds
+            load("[[Aur")
+            await completion.request?.value
+            let panel = try XCTUnwrap(completion.panel)
+            let rows = suggestions(in: panel)
+            XCTAssertEqual(rows.map { $0.accessibilityLabel() }, [
+                "Aurora Notes.md, Northlight",
+                "Aurora.md, Northlight › Expeditions › 2027 › Iceland › Photography",
+                "Aurora.md, Northlight › Expeditions › 2027 › North › Photography"
+            ])
+            if width == 280 {
+                XCTAssertEqual(rows.map(\.visibleDetail), ["Northlight", "Northlight › Iceland", "Northlight › North"])
+            } else {
+                XCTAssertEqual(rows.last?.visibleDetail, "Northlight › Expeditions › 2027 › North › Photography")
+            }
+            let editor = window.convertToScreen(view.convert(view.visibleRect, to: nil))
+            XCTAssertGreaterThanOrEqual(panel.frame.minX, editor.minX + 12)
+            XCTAssertLessThanOrEqual(panel.frame.maxX, editor.maxX - 12)
+            for row in rows {
+                for label in row.subviews { XCTAssertTrue(row.bounds.contains(label.frame), "\(width) \(label.frame)") }
+            }
+        }
+        view.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        view.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertEqual(view.string, "[[Iceland/Photography/Aurora]]")
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, "[[Aur")
+    }
+
+    func testKeysAreExplainedAndEscapeSurvivesAutosave() async throws {
+        host()
+        defer { cleanup() }
+        await completion.request?.value
+        XCTAssertEqual(completion.panel?.contentView?.accessibilityHelp(), EditorCompletionController.keyHelp)
+        XCTAssertTrue(try XCTUnwrap(hint(in: completion.panel)).contains("↩ or ⇥ Insert     esc Dismiss"))
+        view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(view.string, original + "ne]]")
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, original)
+        load(original)
+        await completion.request?.value
+        view.cancelOperation(nil)
+        XCTAssertNil(completion.panel)
+        let saved = EditorCompletionSource(library: nil, path: "", items: [], search: nil, revision: 9, metadataRevision: 9)
+        EditorCompletionController.configure(view, source: saved, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
+        await completion.request?.value
+        view.insertText("n", replacementRange: view.selectedRange())
+        completion.changed(view.string)
+        await completion.request?.value
+        XCTAssertNil(completion.panel)
+        XCTAssertEqual(view.string, original + "n")
+    }
+
+    func testNestedTagNamesItsParentAndClicksReachTheRow() async throws {
+        host()
+        defer { cleanup() }
+        let library = LibraryRecord(displayName: "Northlight", rootPath: "/tmp/Northlight")
+        let source = EditorCompletionSource(library: library, path: "Today.md", items: [], search: nil, revision: 1, metadataRevision: 1)
+        EditorCompletionController.configure(view, source: source, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
+        let start = "#trip #trip/north #trips\n\nGo #tri"
+        load(start)
+        await completion.request?.value
+        let rows = suggestions(in: completion.panel)
+        XCTAssertEqual(rows.map { $0.accessibilityLabel() }, ["#trip", "#trip/north, Nested in #trip", "#trips"])
+        XCTAssertEqual(rows.map(\.visibleDetail), [nil, "Nested in #trip", nil])
+        view.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        XCTAssertEqual(rows.map { $0.isAccessibilitySelected() }, [false, true, false])
+        view.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertEqual(view.string, "#trip #trip/north #trips\n\nGo #trip/north")
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, start)
+        load(start)
+        await completion.request?.value
+        let last = try XCTUnwrap(suggestions(in: completion.panel).last)
+        let title = try XCTUnwrap(last.subviews.first { ($0 as? NSTextField)?.stringValue == "#trips" })
+        let point = last.convert(NSPoint(x: title.frame.midX, y: title.frame.midY), to: last.superview)
+        XCTAssertTrue(last.hitTest(point) === last)
+        last.performClick(nil)
+        XCTAssertEqual(view.string, "#trip #trip/north #trips\n\nGo #trips")
     }
 }

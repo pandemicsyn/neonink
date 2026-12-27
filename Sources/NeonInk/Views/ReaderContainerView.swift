@@ -968,6 +968,7 @@ struct ReaderContainerView: View {
                     Task { @MainActor in await store?.showDiagramInDocument(origin) }
                 }
             },
+            tagLibrary: store.libraryLabel(for: loaded.id.libraryID),
             onContentWidthChange: { width in
                 guard !store.isPresentingWhatsNew, store.loadedDocument?.id == loaded.id else { return }
                 store.reRenderPreservingAnchor(contentWidth: width)

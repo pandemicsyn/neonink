@@ -546,7 +546,7 @@ private struct DocumentRowView: View {
                         .font(.callout)
                         .foregroundStyle(selected ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
                         .lineLimit(1)
-                        .truncationMode(.tail)
+                        .truncationMode(.middle)
                 }
             }
             .foregroundStyle(colors.text.swiftUIColor)

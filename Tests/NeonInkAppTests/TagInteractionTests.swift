@@ -90,13 +90,54 @@ final class TagInteractionTests: XCTestCase {
         XCTAssertTrue(view.selectTag(backwards: false))
         var opened: String?
         view.onLinkTap = { opened = $0 }
-        let action = try XCTUnwrap(view.accessibilityCustomActions()?.first { $0.name == "Search tag film" })
+        let action = try XCTUnwrap(view.accessibilityCustomActions()?.first { $0.name == "Find #film" })
         XCTAssertEqual(action.handler?(), true)
         XCTAssertEqual(opened, href)
         XCTAssertEqual(view.selectedRange(), selection)
         XCTAssertEqual((view.string as NSString).substring(with: selection), "#film")
         view.setSelectedRange(NSRange(location: 0, length: 0))
         XCTAssertEqual(action.handler?(), false)
+    }
+
+    func testHoverNamesTagAndLibraryButKeepsOrdinaryAddresses() throws {
+        func reader(library: String?) -> SelectableReaderView {
+            SelectableReaderView(
+                renderedDocument: nil, sourceText: nil, sourceRevision: nil, documentFormat: .markdown, isSourceMode: false,
+                themeSnapshot: AppearancePreferences.default.snapshot(for: .light), findMatches: [], activeFindMatchIndex: 0,
+                findRevision: 0, scrollTarget: nil, scrollRequestRevision: 0, tagLibrary: library,
+                onContentWidthChange: { _ in }, onReadingPositionChange: { _, _ in }, onLinkTap: { _ in }
+            )
+        }
+        let coordinator = reader(library: "Northlight").makeCoordinator()
+        let scroll = coordinator.makeScrollView()
+        defer { coordinator.teardownObservers() }
+        let view = try XCTUnwrap(scroll.documentView as? NeonInkTextView)
+        let storage = try XCTUnwrap(view.textStorage)
+        storage.setAttributedString(NSAttributedString(string: "#travel #été/côte #trip/north site"))
+        func range(_ text: String) -> NSRange { (storage.string as NSString).range(of: text) }
+        for tag in ["#travel", "#été/côte", "#trip/north"] {
+            storage.addAttribute(.link, value: try XCTUnwrap(URL(string: XCTUnwrap(TagLink.matches(tag).first).href)), range: range(tag))
+        }
+        let address = "https://example.com/?neonink-tag=dHJhdmVs"
+        storage.addAttribute(.link, value: try XCTUnwrap(URL(string: address)), range: range("site"))
+        // AppKit sends link addresses through this delegate method while the setting is on.
+        XCTAssertTrue(view.displaysLinkToolTips)
+        XCTAssertTrue(view.delegate === coordinator)
+        func hover(_ text: String) -> String? {
+            let index = range(text).location
+            let link = storage.attribute(.link, at: index, effectiveRange: nil) as? URL
+            return view.delegate?.textView?(view, willDisplayToolTip: link?.absoluteString ?? "", forCharacterAt: index)
+        }
+        XCTAssertEqual(hover("#travel"), "Find #travel in Northlight")
+        XCTAssertEqual(hover("#été/côte"), "Find #été/côte in Northlight")
+        XCTAssertEqual(hover("#trip/north"), "Find #trip/north in Northlight")
+        XCTAssertEqual(hover("site"), address)
+        view.setSelectedRange(range("#travel"))
+        XCTAssertTrue(view.accessibilityCustomActions()?.contains { $0.name == "Find #travel in Northlight" } == true)
+        // Release notes and standalone files have no library to search.
+        coordinator.parent = reader(library: nil)
+        XCTAssertNil(hover("#travel"))
+        XCTAssertEqual(hover("site"), address)
     }
 
     func testTagNavigationSpansStyleRunsAndStopsOnlyOnce() throws {

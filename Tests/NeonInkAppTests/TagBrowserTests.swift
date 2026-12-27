@@ -79,6 +79,30 @@ import XCTest
         model.toggle("travel/iceland")
         XCTAssertEqual(model.matches.count, 4)
         let target = try XCTUnwrap(model.matches.first { $0.libraryID == second.id })
+        // Rename needs no selected note. Escape leaves the browser as it was.
+        XCTAssertNil(model.document)
+        window.alphaValue = 0
+        window.orderFront(nil)
+        let rows = model.rows
+        let shortcut = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .option, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        XCTAssertTrue(window.performKeyEquivalent(with: shortcut))
+        try await wait { window.attachedSheet != nil }
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        let escape = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: sheet.windowNumber,
+            context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
+        ))
+        XCTAssertTrue(sheet.performKeyEquivalent(with: escape))
+        try await wait { window.attachedSheet == nil }
+        XCTAssertTrue(store.showsTagBrowser)
+        XCTAssertEqual(model.selected, "travel/iceland")
+        XCTAssertEqual(model.rows, rows)
+        XCTAssertNil(model.scope)
+        let untouched = try String(contentsOf: root.appendingPathComponent("Studio/Blue hour.md"), encoding: .utf8)
+        XCTAssertEqual(untouched, "#travel/iceland #photography")
         XCTAssertEqual(target.fileName, "Blue hour.md")
         model.document = target
         store.rebuildSearchIndex()
@@ -126,13 +150,21 @@ import XCTest
             TagBrowser.emptyLibraryDescription,
             "Type #travel in a note. Your tag will appear here."
         )
-        XCTAssertNil(TagBrowser.countFooterNote(failed: false, loaded: true, hasTags: false))
-        XCTAssertNil(TagBrowser.countFooterNote(failed: true, loaded: true, hasTags: true))
-        XCTAssertNil(TagBrowser.countFooterNote(failed: false, loaded: false, hasTags: true))
-        XCTAssertEqual(
-            TagBrowser.countFooterNote(failed: false, loaded: true, hasTags: true),
-            "The count for #travel includes notes tagged #travel/iceland."
-        )
+        let tree = TagTree(["travel": [], "travel/north": [], "trip": [], "trip/a": [], "trip/b": [],
+                            "deep": [], "deep/er": [], "deep/er/still": [], "leaf": []])
+        func note(_ tag: String?, failed: Bool = false, loaded: Bool = true) -> String? {
+            TagBrowser.countFooterNote(failed: failed, loaded: loaded, selected: tag, tree: tree)
+        }
+        XCTAssertNil(note(nil))
+        XCTAssertNil(note("travel", failed: true))
+        XCTAssertNil(note("travel", loaded: false))
+        XCTAssertNil(note("leaf"))
+        XCTAssertNil(note("travel/north"))
+        XCTAssertEqual(note("travel"), "Includes #travel/north. Each note counts once.")
+        XCTAssertEqual(note("trip"), "Includes nested tags. Each note counts once.")
+        XCTAssertEqual(note("deep"), "Includes nested tags. Each note counts once.")
+        XCTAssertEqual(TagBrowser.noteCountLabel(1), "1 note")
+        XCTAssertEqual(TagBrowser.noteCountLabel(7), "7 notes")
         XCTAssertEqual(IndexingProgressView.title(for: "Harbor"), "Updating search in Harbor…")
     }
 

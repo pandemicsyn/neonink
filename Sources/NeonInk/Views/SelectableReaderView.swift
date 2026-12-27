@@ -97,6 +97,11 @@ final class NeonInkTextView: NSTextView {
         return menu
     }
 
+    /// Name the tag and the library its search will cover.
+    static func tagDestination(_ tag: String, in library: String?) -> String {
+        "Find #\(tag)" + (library.map { " in \($0)" } ?? "")
+    }
+
     private var focusedTag: (href: String, name: String)? {
         let selection = selectedRange()
         guard let storage = textStorage, selection.location < storage.length else { return nil }
@@ -255,7 +260,7 @@ final class NeonInkTextView: NSTextView {
         let overlayActions = accessibleOverlayActions?() ?? []
         var combined = base + overlayActions
         if let tag = focusedTag {
-            combined.append(NSAccessibilityCustomAction(name: "Search tag " + tag.name) { [weak self] in
+            combined.append(NSAccessibilityCustomAction(name: Self.tagDestination(tag.name, in: reader?.parent.tagLibrary)) { [weak self] in
                 guard let self, self.focusedTag?.href == tag.href, let onLinkTap = self.onLinkTap else { return false }
                 onLinkTap(tag.href)
                 return true
@@ -285,6 +290,8 @@ struct SelectableReaderView: NSViewRepresentable {
     let passageSelectionController: PassageSelectionController?
     let mermaidSnapshotService: MermaidSnapshotService?
     let diagramViewer: ((DiagramWindowOrigin) -> MermaidDiagramZoomWindowController)?
+    /// The library a tag searches. Leave it out where tags don't lead anywhere.
+    let tagLibrary: String?
     let onContentWidthChange: (CGFloat) -> Void
     let onReadingPositionChange: (Int, Double) -> Void
     let onLinkTap: (String) -> Void
@@ -309,6 +316,7 @@ struct SelectableReaderView: NSViewRepresentable {
         passageSelectionController: PassageSelectionController? = nil,
         mermaidSnapshotService: MermaidSnapshotService? = nil,
         diagramViewer: ((DiagramWindowOrigin) -> MermaidDiagramZoomWindowController)? = nil,
+        tagLibrary: String? = nil,
         onContentWidthChange: @escaping (CGFloat) -> Void,
         onReadingPositionChange: @escaping (Int, Double) -> Void,
         onLinkTap: @escaping (String) -> Void
@@ -332,6 +340,7 @@ struct SelectableReaderView: NSViewRepresentable {
         self.passageSelectionController = passageSelectionController
         self.mermaidSnapshotService = mermaidSnapshotService
         self.diagramViewer = diagramViewer
+        self.tagLibrary = tagLibrary
         self.onContentWidthChange = onContentWidthChange
         self.onReadingPositionChange = onReadingPositionChange
         self.onLinkTap = onLinkTap
@@ -1018,6 +1027,15 @@ struct SelectableReaderView: NSViewRepresentable {
         }
 
         // MARK: - NSTextViewDelegate
+
+        /// AppKit proposes the raw address. Describe a tag's search instead and
+        /// leave ordinary links alone.
+        func textView(_ textView: NSTextView, willDisplayToolTip tooltip: String, forCharacterAt characterIndex: Int) -> String? {
+            guard let storage = textView.textStorage, characterIndex < storage.length else { return tooltip }
+            let link = storage.attribute(.link, at: characterIndex, effectiveRange: nil)
+            guard let href = (link as? URL)?.absoluteString ?? link as? String, let tag = TagLink.decode(href) else { return tooltip }
+            return parent.tagLibrary.map { NeonInkTextView.tagDestination(tag, in: $0) }
+        }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !isApplyingTextStorageUpdate,
