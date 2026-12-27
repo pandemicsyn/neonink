@@ -76,6 +76,170 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
     // MARK: - 1. Mid-Rebuild Updates After Disk Scan Drain Cleanly
 
+    func testCoalescedReplacementsDuringRebuildDropStaleSnapshotsAndReadTheirUnionOnce() async throws {
+        let workspace = try makeAutoCleaningTempDirectory()
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let ids = (0..<120).map { DocumentID(libraryID: library.id, relativePath: "\($0).md") }
+        for id in ids { try writeUTF8("Original", to: id.relativePath, in: root, atomic: false) }
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
+        let metadata = Mutex<[Int]>([])
+        let reads = Mutex<[String]>([])
+        await index.observeSyncMetadataForTesting { count in metadata.withLock { $0.append(count) } }
+        await coordinator.setHooks(onRebuildDidScanDisk: {
+            do {
+                await index.observeSyncForTesting { event in
+                    if case .read(let path) = event { reads.withLock { $0.append(path) } }
+                }
+                for id in ids.prefix(21) { try writeUTF8("Scanned", to: id.relativePath, in: root) }
+                let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+                for range in [0..<15, 10..<21] {
+                    let diff = LibraryReconciliation(libraryID: library.id, modified: Array(ids[range]))
+                    try await coordinator.enqueueSync(for: library, reconciliation: diff, forceFullSync: false, snapshot: snapshot)
+                }
+                // The monitor snapshot is already obsolete by the time the rebuild drains.
+                for id in ids.prefix(21) { try writeUTF8("Newest \(id.fileName)", to: id.relativePath, in: root) }
+            } catch { XCTFail("Failed to queue edits: \(error)") }
+        })
+        let result = try await coordinator.rebuild(libraries: [library])
+        await coordinator.setHooks()
+        XCTAssertEqual(result.totalIndexedDocuments, 120)
+        XCTAssertEqual(metadata.withLock { $0 }, [0, 21])
+        XCTAssertEqual(reads.withLock { $0.sorted() }, ids.prefix(21).map(\.relativePath).sorted())
+        let current = try await index.indexedRevisions(for: library.id)
+        for id in ids.prefix(21) {
+            XCTAssertEqual(current[id.relativePath], sha256("Newest \(id.fileName)"))
+        }
+        let pending = await coordinator.hasPendingWork()
+        XCTAssertFalse(pending)
+    }
+
+    func testQueuedEditsSurviveAnActiveReplacementAndCancellationOfItsCaller() async throws {
+        for cancel in [false, true] {
+            let workspace = try makeAutoCleaningTempDirectory()
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let ids = (0..<40).map { DocumentID(libraryID: library.id, relativePath: "\($0).md") }
+            for id in ids { try writeUTF8("Original", to: id.relativePath, in: root, atomic: false) }
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
+            _ = try await index.syncLibrary(library)
+            let started = expectation(description: "Second document opened")
+            let completed = expectation(description: "Later changes committed")
+            completed.expectedFulfillmentCount = cancel ? 1 : 2
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            let once = Mutex(true)
+            let rows = Mutex<[Int]>([])
+            await index.observeSyncMetadataForTesting { count in rows.withLock { $0.append(count) } }
+            await index.observeSyncForTesting { event in
+                guard event == .read("1.md"), once.withLock({ pending in defer { pending = false }; return pending }) else { return }
+                started.fulfill()
+                XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+            }
+            await coordinator.setHooks(onLibrarySyncCompleted: { _ in completed.fulfill() })
+            try writeUTF8("First", to: "0.md", in: root)
+            try writeUTF8("Second", to: "1.md", in: root)
+            let work = Task {
+                let diff = LibraryReconciliation(libraryID: library.id, modified: Array(ids.prefix(2)))
+                try await coordinator.enqueueSync(for: library, reconciliation: diff, forceFullSync: false)
+            }
+            await fulfillment(of: [started], timeout: 10)
+            for id in [ids[0], ids[2], ids[2]] {
+                try writeUTF8("Newest \(id.fileName)", to: id.relativePath, in: root)
+                try await coordinator.enqueueSync(for: library, reconciliation: LibraryReconciliation(libraryID: library.id, modified: [id]),
+                                                  forceFullSync: false)
+            }
+            if cancel { work.cancel() }
+            release.signal()
+            do {
+                try await work.value
+                XCTAssertFalse(cancel)
+            } catch LibraryScanError.cancelled where cancel {}
+            await fulfillment(of: [completed], timeout: 10)
+            let revisions = try await index.indexedRevisions(for: library.id)
+            XCTAssertEqual(revisions["0.md"], sha256("Newest 0.md"))
+            XCTAssertEqual(revisions["1.md"], sha256("Second"))
+            XCTAssertEqual(revisions["2.md"], sha256("Newest 2.md"))
+            // An earlier file was replaced while the second one was open. Discovery repairs that race.
+            XCTAssertEqual(rows.withLock { $0 }, cancel ? [2, 40] : [2, 40, 2])
+            let pending = await coordinator.hasPendingWork()
+            XCTAssertFalse(pending)
+        }
+    }
+
+    func testQueuedWorkRetainsRootIdentityWithoutReusingScannedBytes() async throws {
+        let workspace = try makeAutoCleaningTempDirectory()
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "Plan.md")
+        try writeUTF8("Original", to: id.relativePath, in: root)
+        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
+        await coordinator.setHooks(onRebuildDidScanDisk: {
+            do {
+                let diff = LibraryReconciliation(libraryID: library.id, modified: [id])
+                try await coordinator.enqueueSync(for: library, reconciliation: diff, forceFullSync: false, snapshot: snapshot)
+                try FileManager.default.moveItem(at: root, to: workspace.appendingPathComponent("Parked"))
+                try writeUTF8("Wrong library", to: id.relativePath, in: root)
+            } catch { XCTFail("Could not replace the queued root: \(error)") }
+        })
+        let result = try await coordinator.rebuild(libraries: [library])
+        await coordinator.setHooks()
+        XCTAssertEqual(result.unavailableLibraryIDs, [library.id])
+        let remaining = try await index.indexedRevisions(for: library.id)
+        XCTAssertEqual(remaining, [id.relativePath: sha256("Original")])
+    }
+
+    func testCancelledRebuildDoesNotCancelAnIndependentlyQueuedEdit() async throws {
+        for duringDrain in [false, true] {
+            let workspace = try makeAutoCleaningTempDirectory()
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let id = DocumentID(libraryID: library.id, relativePath: "Plan.md")
+            try writeUTF8("Original", to: id.relativePath, in: root)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
+            _ = try await index.syncLibrary(library)
+            let completed = expectation(description: "Queued work committed independently")
+            let enqueue: @Sendable () async -> Void = {
+                do {
+                    try writeUTF8("Newest", to: id.relativePath, in: root)
+                    let diff = LibraryReconciliation(libraryID: library.id, modified: [id])
+                    try await coordinator.enqueueSync(for: library, reconciliation: diff, forceFullSync: false)
+                    if duringDrain {
+                        let once = Mutex(true)
+                        await index.observeSyncForTesting { event in
+                            guard event == .read(id.relativePath), once.withLock({ pending in defer { pending = false }; return pending }) else { return }
+                            withUnsafeCurrentTask { $0?.cancel() }
+                        }
+                    } else {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                    }
+                } catch { XCTFail("Could not queue later work: \(error)") }
+            }
+            await coordinator.setHooks(
+                onLibrarySyncCompleted: { _ in completed.fulfill() },
+                onRebuildDidStart: duringDrain ? nil : enqueue,
+                onRebuildDidScanDisk: duringDrain ? enqueue : nil
+            )
+            let request = Task { try await coordinator.rebuild(libraries: [library]) }
+            do {
+                _ = try await request.value
+                XCTFail("Expected cancellation")
+            } catch is CancellationError where !duringDrain {
+            } catch LibraryScanError.cancelled where duringDrain {}
+            await fulfillment(of: [completed], timeout: 10)
+            await coordinator.setHooks()
+            let current = try await index.indexedRevisions(for: library.id)
+            XCTAssertEqual(current, [id.relativePath: sha256("Newest")])
+            let pending = await coordinator.hasPendingWork()
+            XCTAssertFalse(pending)
+        }
+    }
+
     func testLaunchSyncQueuedDuringRebuildReadsChangesMadeAfterItsSnapshot() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }

@@ -103,6 +103,9 @@ public actor SearchIndex {
     let database: SearchDatabase
     private var pendingRecoveryID: UUID?
     var lastMembership: Membership?
+    /// Only a successful inventory sync establishes the scope and size for subsequent replacements.
+    /// A newly opened connection always verifies the library before accepting patches.
+    var synchronizedLibraries: [UUID: SearchLibraryCoverage] = [:]
 
     enum SyncActivity: Equatable, Sendable {
         case read(String)
@@ -110,6 +113,7 @@ public actor SearchIndex {
     }
 
     private(set) var onSyncActivity: (@Sendable (SyncActivity) -> Void)?
+    private(set) var onSyncMetadataRead: (@Sendable (Int) -> Void)?
 
     func observeSyncForTesting(_ observer: @escaping @Sendable (SyncActivity) -> Void) {
         onSyncActivity = observer
@@ -117,6 +121,10 @@ public actor SearchIndex {
 
     func observeStatementsForTesting(_ observer: (@Sendable (String) -> Void)?) {
         database.onStatementForTesting = observer
+    }
+
+    func observeSyncMetadataForTesting(_ observer: @escaping @Sendable (Int) -> Void) {
+        onSyncMetadataRead = observer
     }
 
     public static func deleteDatabase(at databaseURL: URL) throws {
@@ -154,6 +162,7 @@ public actor SearchIndex {
     }
 
     public func upsert(_ record: SearchRecord) throws {
+        synchronizedLibraries[record.libraryID] = nil
         try database.transaction {
             try replace(record)
         }
@@ -161,6 +170,7 @@ public actor SearchIndex {
 
     public func upsert(_ records: [SearchRecord]) throws {
         guard !records.isEmpty else { return }
+        for record in records { synchronizedLibraries[record.libraryID] = nil }
         try database.transaction {
             for record in records {
                 try replace(record)
@@ -169,12 +179,14 @@ public actor SearchIndex {
     }
 
     public func delete(libraryID: UUID, relativePath: String) throws {
+        synchronizedLibraries[libraryID] = nil
         try database.transaction {
             try erase(libraryID, relativePath)
         }
     }
 
     public func removeLibrary(_ libraryID: UUID) throws {
+        synchronizedLibraries[libraryID] = nil
         try database.transaction {
             try database.run("DELETE FROM documents WHERE library = ?", [libraryID.uuidString])
         }
@@ -182,6 +194,7 @@ public actor SearchIndex {
 
     /// Atomically replaces all indexed documents for a single library without affecting other libraries.
     public func replaceLibrary(_ libraryID: UUID, records: [SearchRecord]) throws {
+        synchronizedLibraries[libraryID] = nil
         try database.transaction {
             try database.run("DELETE FROM documents WHERE library = ?", [libraryID.uuidString])
             for record in records where record.libraryID == libraryID {
@@ -192,6 +205,7 @@ public actor SearchIndex {
 
     /// Removes indexed documents belonging to libraries outside `allowedLibraryIDs`.
     public func pruneLibraries(keeping allowedLibraryIDs: Set<UUID>) throws {
+        synchronizedLibraries = synchronizedLibraries.filter { allowedLibraryIDs.contains($0.key) }
         try database.transaction {
             if allowedLibraryIDs.isEmpty {
                 try database.run("DELETE FROM documents")
@@ -208,6 +222,7 @@ public actor SearchIndex {
 
     /// Clears all indexed documents, FTS entries, and backlinks.
     public func reset() throws {
+        synchronizedLibraries.removeAll()
         try database.transaction {
             try database.run("DELETE FROM documents")
         }
@@ -542,12 +557,10 @@ public actor SearchIndex {
         }
     }
 
-    func indexedDocuments(for libraryID: UUID) throws -> [String: IndexedDocument] {
+    func indexedDocuments(for libraryID: UUID, paths: [String]? = nil) throws -> [String: IndexedDocument] {
         var revisions: [String: IndexedDocument] = [:]
-        try database.run(
-            "SELECT path, revision, excerpt_source_revision, modified FROM documents WHERE library = ?",
-            [libraryID.uuidString]
-        ) { statement in
+        let sql = "SELECT path, revision, excerpt_source_revision, modified FROM documents WHERE library = ?"
+        func collect(_ statement: OpaquePointer) {
             let path = SearchDatabase.text(statement, 0)
             let source = SearchDatabase.text(statement, 2)
             revisions[path] = IndexedDocument(
@@ -556,12 +569,23 @@ public actor SearchIndex {
                 modified: sqlite3_column_type(statement, 3) == SQLITE_NULL ? nil : SearchDatabase.int64(statement, 3)
             )
         }
+        if let paths {
+            // Keep each lookup within SQLite's parameter limit, even for a large checkout.
+            for start in stride(from: 0, to: paths.count, by: 500) {
+                if Task.isCancelled { throw LibraryScanError.cancelled }
+                let chunk = paths[start...].prefix(500)
+                let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                try database.run(sql + " AND path IN (\(placeholders))", [libraryID.uuidString] + chunk, row: collect)
+            }
+        } else {
+            try database.run(sql, [libraryID.uuidString], row: collect)
+        }
         return revisions
     }
 
-    func updateModification(_ item: DocumentItem) throws {
+    func updateModification(_ document: DocumentID, to modified: Date?) throws {
         try database.run("UPDATE documents SET modified = ? WHERE library = ? AND path = ?",
-                         bindings: [.timestamp(item.modifiedAt), .text(item.id.libraryID.uuidString), .text(item.relativePath)])
+                         bindings: [.timestamp(modified), .text(document.libraryID.uuidString), .text(document.relativePath)])
     }
 
     func setExcerptSourceRevision(_ revision: String, for id: DocumentID) throws {
@@ -625,6 +649,7 @@ public actor SearchIndex {
     }
 
     func performRebuild(_ populate: () throws -> Void) throws {
+        synchronizedLibraries.removeAll()
         try database.transaction {
             try database.run("DELETE FROM documents")
             try populate()
