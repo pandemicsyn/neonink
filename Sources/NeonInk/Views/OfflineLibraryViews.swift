@@ -1,3 +1,4 @@
+import AppKit
 import NeonInkCore
 import NeonInkRendering
 import SwiftUI
@@ -20,30 +21,147 @@ struct OfflineLibraryActions: View {
 
     @ViewBuilder private var buttons: some View {
         // Keep the button enabled while it works so keyboard focus stays here.
-        Button { refresh(libraries.items.map(\.id)) } label: {
-            Text("Refresh").opacity(isRefreshing ? 0 : 1)
-                .overlay { if isRefreshing { ProgressView().controlSize(.mini) } }
-        }
-        .fixedSize()
-        .help("Look for the folder in the same place." + (libraries.accessWarning == nil ? "" : " Agent access stays the same."))
-        .accessibilityLabel(libraries.single.map { "Refresh \($0.name)" } ?? "Refresh offline libraries")
-        .accessibilityValue(isRefreshing ? "Checking" : "")
-        if let library = libraries.single {
-            Button("Reconnect Folder…") { reconnect(library.id) }
-                .fixedSize()
-                .help(libraries.accessWarning ?? "Choose the folder in its current location.")
-                .accessibilityLabel("Reconnect \(library.name)")
-                .accessibilityHint(libraries.accessWarning ?? "Choose the folder in its current location.")
-        } else {
-            Menu("Reconnect Folder…") {
-                ForEach(libraries.items) { library in
-                    Button(library.name) { reconnect(library.id) }
+        OfflineActionButton(
+            title: "Refresh", label: libraries.single.map { "Refresh \($0.name)" } ?? "Refresh offline libraries",
+            help: "Look for the folder in the same place." + (libraries.accessWarning == nil ? "" : " Agent access stays the same."),
+            isWorking: isRefreshing
+        ) { refresh(libraries.items.map(\.id)) }
+            .fixedSize()
+            .overlay {
+                if isRefreshing {
+                    ProgressView().controlSize(.mini).allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
+        if let library = libraries.single {
+            OfflineActionButton(
+                title: "Reconnect Folder…", label: "Reconnect \(library.name)",
+                help: libraries.accessWarning ?? "Choose the folder in its current location."
+            ) { reconnect(library.id) }
+                .fixedSize()
+        } else {
+            OfflineActionMenu(
+                title: "Reconnect Folder…", help: libraries.accessWarning ?? "Choose a library to reconnect.",
+                libraries: libraries.items, choose: reconnect
+            )
             .fixedSize()
-            .help(libraries.accessWarning ?? "Choose a library to reconnect.")
-            .accessibilityHint(libraries.accessWarning ?? "Choose a library to reconnect.")
         }
+    }
+}
+
+/// Tab skips SwiftUI buttons unless Keyboard Navigation is on in System Settings, and these may be the only
+/// way back to a library. AppKit controls can join the Tab order either way and stay a single stop.
+private struct OfflineActionButton: NSViewRepresentable {
+    let title: String
+    let label: String
+    let help: String
+    var isWorking = false
+    let action: () -> Void
+
+    func makeNSView(context: Context) -> KeyboardButton {
+        let button = KeyboardButton(title: title, target: nil, action: #selector(KeyboardButton.press))
+        button.target = button
+        button.bezelStyle = .push
+        return button
+    }
+
+    func updateNSView(_ button: KeyboardButton, context: Context) {
+        button.onPress = action
+        button.match(context.environment, help: help)
+        // The clear title keeps the button’s width under the spinner.
+        button.title = title
+        if isWorking {
+            button.attributedTitle = NSAttributedString(string: title, attributes: [
+                .foregroundColor: NSColor.clear, .font: button.font ?? .systemFont(ofSize: NSFont.systemFontSize)
+            ])
+        }
+        button.setAccessibilityLabel(label)
+        button.setAccessibilityValue(isWorking ? "Checking" : nil)
+    }
+}
+
+private struct OfflineActionMenu: NSViewRepresentable {
+    let title: String
+    let help: String
+    let libraries: [OfflineLibraries.Item]
+    let choose: (UUID) -> Void
+
+    func makeNSView(context: Context) -> KeyboardMenuButton {
+        let button = KeyboardMenuButton(frame: .zero, pullsDown: true)
+        button.bezelStyle = .push
+        return button
+    }
+
+    func updateNSView(_ button: KeyboardMenuButton, context: Context) {
+        button.onChoose = choose
+        button.match(context.environment, help: help)
+        button.show(title, choices: libraries.map { .init(id: $0.id, name: $0.name) })
+    }
+}
+
+private extension NSButton {
+    func match(_ environment: EnvironmentValues, help: String) {
+        controlSize = environment.controlSize == .small ? .small : .regular
+        font = .systemFont(ofSize: NSFont.systemFontSize(for: controlSize))
+        isEnabled = environment.isEnabled
+        toolTip = help
+        setAccessibilityHelp(help)
+    }
+
+    var canTakeKeyboardFocus: Bool { isEnabled && !isHiddenOrHasHiddenAncestor }
+
+    /// Space presses the focused control once, however long someone holds it.
+    func handleSpace(_ event: NSEvent) -> Bool {
+        guard event.charactersIgnoringModifiers == " ",
+              event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) else { return false }
+        if !event.isARepeat { performClick(nil) }
+        return true
+    }
+}
+
+final class KeyboardButton: NSButton {
+    var onPress: (() -> Void)?
+
+    override var canBecomeKeyView: Bool { canTakeKeyboardFocus }
+
+    override func keyDown(with event: NSEvent) {
+        if !handleSpace(event) { super.keyDown(with: event) }
+    }
+
+    @objc func press() { onPress?() }
+}
+
+class KeyboardMenuButton: NSPopUpButton {
+    struct Choice: Equatable {
+        let id: UUID
+        let name: String
+    }
+
+    var onChoose: ((UUID) -> Void)?
+    private var choices: [Choice] = []
+
+    override var canBecomeKeyView: Bool { canTakeKeyboardFocus }
+
+    override func keyDown(with event: NSEvent) {
+        if !handleSpace(event) { super.keyDown(with: event) }
+    }
+
+    /// Rebuilds only when the libraries change, so an update can’t disturb an open menu.
+    func show(_ title: String, choices: [Choice]) {
+        guard let menu, self.choices != choices else { return }
+        self.choices = choices
+        menu.removeAllItems()
+        // A pull-down shows its first item as the button’s title.
+        menu.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
+        for choice in choices {
+            let item = NSMenuItem(title: choice.name, action: #selector(choose), keyEquivalent: "")
+            item.target = self
+            item.representedObject = choice.id
+            menu.addItem(item)
+        }
+    }
+
+    @objc private func choose(_ item: NSMenuItem) {
+        if let id = item.representedObject as? UUID { onChoose?(id) }
     }
 }
 
