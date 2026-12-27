@@ -1,0 +1,120 @@
+import AppKit
+import NeonInkCore
+import NeonInkRendering
+
+extension SelectableReaderView.Coordinator {
+    func reveal(_ target: NSRange) {
+        guard !appliedClosed.isEmpty, let state = parent.foldState else { return }
+        let ids = projection.controls.compactMap { control -> MarkdownFoldID? in
+            let body = control.fold.body
+            let hit = target.length == 0 ? NSLocationInRange(target.location, body) : NSIntersectionRange(target, body).length > 0
+            return hit && appliedClosed.contains(control.id) ? control.id : nil
+        }
+        guard !ids.isEmpty else { return }
+        state.open(Set(ids))
+        applyViewUpdate(parent)
+    }
+
+    enum FoldAction { case current, all, none }
+
+    func performFold(_ action: FoldAction) {
+        guard let state = parent.foldState, let textView, !textView.researchCovered, !projection.controls.isEmpty else { return }
+        switch action {
+        case .all: state.foldAll()
+        case .none: state.unfoldAll()
+        case .current:
+            if let lastToggle, textView.foldButtons[lastToggle] != nil, let control = projection.controls.first(where: { $0.id == lastToggle }) {
+                toggle(control)
+                return
+            }
+            let selection = textView.selectedRange()
+            let offset = projection.full(selection.length > 0 || selection.location > 0 ? selection.location : visibleCharacters().location)
+            guard let control = projection.controls.last(where: {
+                $0.fold.label.location <= offset && NSMaxRange($0.fold.body) > offset
+            }) ?? projection.controls.first(where: { textView.foldButtons[$0.id] != nil }) else { return }
+            toggle(control)
+            return
+        }
+        applyViewUpdate(parent)
+    }
+
+    @objc private func toggleButton(_ sender: NSButton) {
+        guard let control = projection.controls.first(where: { textView?.foldButtons[$0.id] === sender }) else { return }
+        toggle(control)
+    }
+
+    private func toggle(_ control: ReaderProjection.Control) {
+        guard let textView, !textView.researchCovered, let state = parent.foldState, let scrollView else { return }
+        let offset = control.fold.label.location
+        let before = lineY(offset) - textView.visibleRect.minY
+        state.toggle(control.id)
+        applyViewUpdate(parent)
+        let y = lineY(offset) - before
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: min(max(0, y), max(0, textView.frame.height - scrollView.contentSize.height))))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        updateFoldButtons()
+        lastToggle = control.id
+    }
+
+    private func lineY(_ full: Int) -> CGFloat {
+        guard let textView, let layoutManager, let container = textView.textContainer else { return 0 }
+        let location = projection.displayed(full)
+        if !layoutManager.allowsNonContiguousLayout { layoutManager.ensureLayout(for: container) }
+        else { layoutManager.ensureLayout(forCharacterRange: NSRange(location: location, length: 1)) }
+        let glyph = layoutManager.glyphIndexForCharacter(at: location)
+        return layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY + textView.textContainerOrigin.y
+    }
+
+    private func visibleCharacters() -> NSRange {
+        guard let textView, let layoutManager, let container = textView.textContainer else { return NSRange() }
+        let rect = textView.visibleRect.offsetBy(dx: -textView.textContainerOrigin.x, dy: -textView.textContainerOrigin.y)
+        let glyphs = layoutManager.glyphRange(forBoundingRect: rect, in: container)
+        return layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+    }
+
+    /// Mount only visible controls. Looking up every glyph would defeat lazy layout.
+    func updateFoldButtons() {
+        guard !refreshingButtons, !isApplyingTextStorageUpdate, let textView, let layoutManager,
+              !projection.controls.isEmpty || !textView.foldButtons.isEmpty else { return }
+        refreshingButtons = true
+        defer { refreshingButtons = false }
+        let visible = visibleCharacters()
+        var mounted = Set<MarkdownFoldID>()
+        var low = 0, high = buttonLocations.count
+        while low < high {
+            let mid = (low + high) / 2
+            if buttonLocations[mid].range.location < visible.location { low = mid + 1 }
+            else { high = mid }
+        }
+        for (control, range) in buttonLocations[low...] {
+            guard range.location < NSMaxRange(visible) else { break }
+            guard let storage = textView.textStorage, NSMaxRange(range) <= storage.length else { continue }
+            let glyph = layoutManager.glyphIndexForCharacter(at: range.location)
+            let rect = layoutManager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+            let button = textView.foldButtons[control.id] ?? NSButton()
+            let closed = appliedClosed.contains(control.id)
+            if button.superview == nil {
+                button.isBordered = false
+                button.imagePosition = .imageOnly
+                button.target = self
+                button.action = #selector(toggleButton(_:))
+                textView.addSubview(button)
+                textView.foldButtons[control.id] = button
+            }
+            let label = UTF16TextUtilities.safeSubstring(in: storage.mutableString, range: NSRange(location: range.location, length: min(100, range.length)))
+            button.image = NSImage(systemSymbolName: closed ? "chevron.right.circle.fill" : "chevron.down", accessibilityDescription: nil)
+            button.contentTintColor = closed ? currentThemeColors.accent.nsColor : currentThemeColors.mutedText.nsColor
+            button.toolTip = closed ? "Unfold \(label)" : "Fold \(label)"
+            button.setAccessibilityLabel(button.toolTip)
+            button.setAccessibilityExpanded(!closed)
+            button.setAccessibilityValue(closed ? "Collapsed" : "Expanded")
+            let size = min(22, textView.textContainerOrigin.x)
+            button.frame = NSRect(x: max(0, textView.textContainerOrigin.x - size - 2),
+                                  y: textView.textContainerOrigin.y + rect.midY - size / 2, width: size, height: size)
+            mounted.insert(control.id)
+        }
+        for id in textView.foldButtons.keys where !mounted.contains(id) {
+            textView.foldButtons.removeValue(forKey: id)?.removeFromSuperview()
+        }
+    }
+}

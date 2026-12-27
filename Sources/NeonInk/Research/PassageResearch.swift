@@ -229,13 +229,16 @@ extension AppStore {
                 guard sourceEditor.isEditing, sourceEditor.text == research.markdown else { return }
                 view = sourceEditor.readingPosition.view
             }
-            guard let view, Range(research.selection, in: view.string) != nil else { return }
+            let reader = (view as? NeonInkTextView)?.reader
+            reader?.reveal(research.selection)
+            let selection = reader?.projection.displayed(research.selection) ?? research.selection
+            guard let view, Range(selection, in: view.string) != nil else { return }
             view.window?.makeFirstResponder(view)
-            view.setSelectedRange(research.selection)
+            view.setSelectedRange(selection)
             if let viewport = research.viewport, viewport.width == view.visibleRect.width {
                 view.scroll(viewport.origin)
             } else {
-                view.scrollRangeToVisible(research.selection)
+                view.scrollRangeToVisible(selection)
             }
         }
     }

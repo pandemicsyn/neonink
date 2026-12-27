@@ -2876,12 +2876,14 @@ public final class AppStore {
         if presentationMode == .richMarkdown, let rendered = renderedDocument {
             var anchor = rendered.makeReadingAnchor(atCharacterOffset: characterOffset, scrollFraction: scrollFraction)
             if let view = passageSelection.linkView, let layout = view.layoutManager,
-               let revision = loadedDocument?.contentRevision, characterOffset < layout.textStorage?.length ?? 0,
-               characterOffset >= 0 {
-                let glyph = layout.glyphIndexForCharacter(at: characterOffset)
-                let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-                anchor.viewport = .init(revision: revision, length: rendered.attributedString.length,
-                                        lineY: line.minY + view.textContainerOrigin.y - view.visibleRect.minY)
+               let revision = loadedDocument?.contentRevision, characterOffset >= 0 {
+                let displayed = (view as? NeonInkTextView)?.reader?.projection.displayed(characterOffset) ?? characterOffset
+                if displayed < (layout.textStorage?.length ?? 0) {
+                    let glyph = layout.glyphIndexForCharacter(at: displayed)
+                    let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                    anchor.viewport = .init(revision: revision, length: rendered.attributedString.length,
+                                            lineY: line.minY + view.textContainerOrigin.y - view.visibleRect.minY)
+                }
             }
             currentLiveAnchor = anchor
             activeHeadingID = rendered.activeHeading(atCharacterOffset: characterOffset)?.id

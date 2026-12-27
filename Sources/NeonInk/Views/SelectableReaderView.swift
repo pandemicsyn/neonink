@@ -41,6 +41,21 @@ final class NeonInkTextView: NSTextView {
     weak var passageActions: PassageSelectionController?
     var isReadingMarkdown = true
 
+    /// Printing (including Save as PDF) must not depend on the folded viewport.
+    func printableReader() -> NSTextView? {
+        guard let reader, !reader.appliedClosed.isEmpty, let full = reader.parent.effectiveRenderedDocument else { return nil }
+        let copy = NSTextView(frame: NSRect(origin: .zero, size: frame.size))
+        copy.textContainerInset = textContainerInset
+        copy.textStorage?.setAttributedString(full.attributedString)
+        copy.sizeToFit()
+        return copy
+    }
+
+    override func printView(_ sender: Any?) {
+        if let copy = printableReader() { copy.printView(sender) }
+        else { super.printView(sender) }
+    }
+
     override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
         if isReadingMarkdown, type == .string, let textStorage {
             let selection = (textStorage.string as NSString).substring(with: selectedRange())
@@ -53,7 +68,9 @@ final class NeonInkTextView: NSTextView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = super.menu(for: event) ?? NSMenu()
-        passageActions?.appendSelectionActions(to: menu)
+        if reader == nil || reader?.projection.selection(selectedRange()) != nil {
+            passageActions?.appendSelectionActions(to: menu)
+        }
         return menu
     }
 
@@ -95,6 +112,8 @@ final class NeonInkTextView: NSTextView {
 
     var onLinkTap: ((String) -> Void)?
     var onFirstResponderChange: ((Bool) -> Void)?
+    var foldButtons: [MarkdownFoldID: NSButton] = [:]
+    var reader: SelectableReaderView.Coordinator? { delegate as? SelectableReaderView.Coordinator }
     var accessibleOverlayViews: [NSView] = []
     var accessibleOverlayActions: (() -> [NSAccessibilityCustomAction])?
 
@@ -116,7 +135,7 @@ final class NeonInkTextView: NSTextView {
     }
 
     override func clicked(onLink link: Any, at charIndex: Int) {
-        passageActions?.linkIndex = charIndex
+        passageActions?.linkIndex = reader?.projection.full(charIndex) ?? charIndex
         if let url = link as? URL {
             onLinkTap?(url.absoluteString)
         } else if let str = link as? String {
@@ -152,7 +171,7 @@ final class NeonInkTextView: NSTextView {
     }
 
     private func visibleAccessibleOverlays() -> [NSView] {
-        accessibleOverlayViews.filter { $0.superview === self && !$0.isHidden }
+        (accessibleOverlayViews + Array(foldButtons.values)).filter { $0.superview === self && !$0.isHidden }
     }
 
     /// Registering AppKit accessibility overrides can synchronously query the
@@ -233,6 +252,7 @@ struct SelectableReaderView: NSViewRepresentable {
     let documentFormat: DocumentFormat
     let isSourceMode: Bool
     let themeSnapshot: ResolvedThemeSnapshot
+    let foldState: MarkdownFoldState?
     let findMatches: [NSRange]
     let activeFindMatchIndex: Int
     let findRevision: Int
@@ -256,6 +276,7 @@ struct SelectableReaderView: NSViewRepresentable {
         documentFormat: DocumentFormat,
         isSourceMode: Bool,
         themeSnapshot: ResolvedThemeSnapshot,
+        foldState: MarkdownFoldState? = nil,
         findMatches: [NSRange],
         activeFindMatchIndex: Int,
         findRevision: Int,
@@ -278,6 +299,7 @@ struct SelectableReaderView: NSViewRepresentable {
         self.documentFormat = documentFormat
         self.isSourceMode = isSourceMode
         self.themeSnapshot = themeSnapshot
+        self.foldState = isSourceMode || foldState?.documentID != documentID ? nil : foldState
         self.findMatches = findMatches
         self.activeFindMatchIndex = activeFindMatchIndex
         self.findRevision = findRevision
@@ -293,7 +315,10 @@ struct SelectableReaderView: NSViewRepresentable {
     }
 
     var effectiveRenderedDocument: RenderedMarkdownDocument? {
-        isSourceMode ? nil : currentRender
+        guard !isSourceMode else { return nil }
+        // Never install a full string while remembered folds await their map.
+        if let foldState, !foldState.closed.isEmpty, foldState.model == nil { return nil }
+        return currentRender
     }
 
     private var currentRender: RenderedMarkdownDocument? {
@@ -324,6 +349,7 @@ struct SelectableReaderView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        if coordinator.parent.foldState?.reader === coordinator { coordinator.parent.foldState?.reader = nil }
         coordinator.detachMermaidController()
         coordinator.detachFromPassageController()
         coordinator.teardownObservers()
@@ -348,6 +374,13 @@ struct SelectableReaderView: NSViewRepresentable {
             let generation: UInt64
         }
 
+        var projection = ReaderProjection(.empty, model: nil, closed: [])
+        var displayedDocument: RenderedMarkdownDocument?
+        var appliedClosed = Set<MarkdownFoldID>()
+        var modelReady = false
+        var refreshingButtons = false
+        var buttonLocations: [(control: ReaderProjection.Control, range: NSRange)] = []
+        var lastToggle: MarkdownFoldID?
         var parent: SelectableReaderView
         weak var scrollView: NSScrollView?
         weak var textView: NeonInkTextView?
@@ -478,6 +511,7 @@ struct SelectableReaderView: NSViewRepresentable {
 
         func applyViewUpdate(_ view: SelectableReaderView) {
             let backlinkChanged = parent.isBacklinkHighlight != view.isBacklinkHighlight
+            if parent.foldState !== view.foldState, parent.foldState?.reader === self { parent.foldState?.reader = nil }
             parent = view
 
             guard let scrollView,
@@ -535,9 +569,33 @@ struct SelectableReaderView: NSViewRepresentable {
                 themeSnapshot: view.isSourceMode ? view.themeSnapshot : nil
             )
 
+            let closed = view.foldState?.closed ?? []
+            let ready = view.foldState?.model != nil
+            let replace = lastContentSignature != contentSignature
+            let reproject = replace || appliedClosed != closed || modelReady != ready
+            let oldDisplay = displayedDocument
+            if reproject {
+                appliedClosed = closed
+                modelReady = ready
+                projection = ReaderProjection(effectiveRenderedDocument ?? .empty, model: view.foldState?.model, closed: closed)
+                displayedDocument = effectiveRenderedDocument.map(projection.display)
+                buttonLocations = projection.controls.compactMap { control in
+                    let range = projection.displayed(control.fold.label)
+                    return range.length == 0 ? nil : (control, range)
+                }.sorted { $0.range.location < $1.range.location }
+                if let state = view.foldState {
+                    DispatchQueue.main.async { [weak self, weak state] in
+                        guard let self, let state, self.parent.foldState === state, self.textView != nil else { return }
+                        if !self.buttonLocations.isEmpty { state.reader = self }
+                        else if state.reader === self { state.reader = nil }
+                    }
+                }
+                if replace { lastToggle = nil }
+            }
+            let projectionChanged = !replace && oldDisplay?.attributedString !== displayedDocument?.attributedString
             var needsHighlightReapply = colorsChanged
 
-            if lastContentSignature != contentSignature {
+            if replace || projectionChanged {
                 cancelPendingScroll()
                 let previousSignature = lastContentSignature
                 let previousSelectedRange = textView.selectedRange()
@@ -571,7 +629,7 @@ struct SelectableReaderView: NSViewRepresentable {
                     )
                     layoutManager.codeBlockRanges = []
                     textView.textStorage?.setAttributedString(attr)
-                } else if let renderedDocument = effectiveRenderedDocument {
+                } else if let renderedDocument = displayedDocument {
                     layoutManager.codeBlockRanges = renderedDocument.codeBlockRanges
                     textView.textStorage?.setAttributedString(renderedDocument.attributedString)
                     if let storage = textView.textStorage, !renderedDocument.mermaidDiagrams.isEmpty {
@@ -589,33 +647,39 @@ struct SelectableReaderView: NSViewRepresentable {
                 layoutManager.allowsNonContiguousLayout = (textView.textStorage?.length ?? 0) > 131_072
                 textView.needsDisplay = true
 
-                let newVisibleLength = textView.textStorage?.length ?? 0
-                let newVisibleText: String? = (previousVisibleText != nil && previousVisibleLength == newVisibleLength)
-                    ? textView.textStorage?.string
-                    : nil
-                handleContentUpdate(
-                    previousSignature: previousSignature,
-                    newSignature: contentSignature,
-                    previousVisibleText: previousVisibleText,
-                    newVisibleText: newVisibleText,
-                    previousSelectedRange: previousSelectedRange
-                )
-                // A downloaded embed can replace its filename with one attachment
-                // character. Never apply old offsets to the newly rendered prose.
-                if previousSelectedRange.length > 0, let previousVisibleText, let revision = contentSignature.sourceRevision,
-                   newVisibleText != previousVisibleText, let current = textView.textStorage?.string,
-                   let quote = TextQuoteAnchor.capture(in: previousVisibleText, range: previousSelectedRange, surface: .renderedMarkdown, revision: revision),
-                   case .attached(let range) = quote.resolve(in: current, revision: revision, ignoringRangeHint: true) {
-                    textView.setSelectedRange(range)
+                if projectionChanged {
+                    // The full document and passage generation are unchanged.
+                    textView.setSelectedRange(NSRange(location: 0, length: 0))
+                    clearPublishedSelection()
+                } else {
+                    let newVisibleLength = textView.textStorage?.length ?? 0
+                    let newVisibleText: String? = (previousVisibleText != nil && previousVisibleLength == newVisibleLength)
+                        ? textView.textStorage?.string
+                        : nil
+                    handleContentUpdate(
+                        previousSignature: previousSignature,
+                        newSignature: contentSignature,
+                        previousVisibleText: previousVisibleText,
+                        newVisibleText: newVisibleText,
+                        previousSelectedRange: previousSelectedRange
+                    )
+                    // A downloaded embed can replace its filename with one attachment
+                    // character. Never apply old offsets to the newly rendered prose.
+                    if previousSelectedRange.length > 0, let previousVisibleText, let revision = contentSignature.sourceRevision,
+                       newVisibleText != previousVisibleText, let current = textView.textStorage?.string,
+                       let quote = TextQuoteAnchor.capture(in: previousVisibleText, range: previousSelectedRange, surface: .renderedMarkdown, revision: revision),
+                       case .attached(let range) = quote.resolve(in: current, revision: revision, ignoringRangeHint: true) {
+                        textView.setSelectedRange(range)
+                    }
                 }
                 needsHighlightReapply = true
             }
 
             let previousIndex = currentActiveFindIndex
             currentActiveFindIndex = view.activeFindMatchIndex
-            if lastFindRevision != view.findRevision || backlinkChanged {
+            if lastFindRevision != view.findRevision || backlinkChanged || reproject {
                 lastFindRevision = view.findRevision
-                currentFindMatches = view.findMatches
+                currentFindMatches = view.findMatches.map(projection.displayed)
                 needsHighlightReapply = true
             }
 
@@ -626,7 +690,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 // passage underlines and every other temporary attribute untouched.
                 for index in [previousIndex, currentActiveFindIndex] where currentFindMatches.indices.contains(index) {
                     let range = currentFindMatches[index]
-                    guard NSMaxRange(range) <= storage.length else { continue }
+                    guard range.length > 0, NSMaxRange(range) <= storage.length else { continue }
                     layoutManager.addTemporaryAttribute(
                         .backgroundColor,
                         value: findColor(active: index == currentActiveFindIndex),
@@ -637,20 +701,22 @@ struct SelectableReaderView: NSViewRepresentable {
 
             if lastScrollRequestRevision != view.scrollRequestRevision,
                let target = view.scrollTarget,
-               hasLoadedDocumentContent {
+               hasLoadedDocumentContent, closed.isEmpty || ready {
                 lastScrollRequestRevision = view.scrollRequestRevision
                 var viewport: NSRect?
                 if let entry = view.passageSelectionController?.returningSelection,
                    entry.documentID == view.documentID, entry.revision == view.sourceRevision,
-                   let range = entry.selection, NSMaxRange(range) <= (textView.textStorage?.length ?? 0) {
+                   let range = entry.selection, NSMaxRange(range) <= (effectiveRenderedDocument?.attributedString.length ?? textView.textStorage?.length ?? 0) {
                     view.passageSelectionController?.returningSelection = nil
-                    textView.setSelectedRange(range)
+                    reveal(range)
+                    textView.setSelectedRange(projection.displayed(range))
                     viewport = entry.viewport
                 }
                 applyScrollTarget(target, viewport: viewport)
             }
 
-            syncMermaidDiagrams(view: view, effectiveRenderedDocument: effectiveRenderedDocument)
+            syncMermaidDiagrams(view: view, effectiveRenderedDocument: displayedDocument)
+            updateFoldButtons()
         }
 
         private func syncMermaidDiagrams(
@@ -718,6 +784,7 @@ struct SelectableReaderView: NSViewRepresentable {
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.updateColumnInsets()
+                    self?.updateFoldButtons()
                 }
             }
             scrollView.contentView.postsFrameChangedNotifications = true
@@ -879,6 +946,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 return
             }
 
+            lastToggle = nil
             let selectedRange = textView.selectedRange()
             let isUnfocusedInWindow = (textView.window != nil && textView.window?.firstResponder !== textView)
 
@@ -907,17 +975,17 @@ struct SelectableReaderView: NSViewRepresentable {
             source: PassageSelectionSource
         ) -> Bool {
             let clamped = UTF16TextUtilities.safeRange(range, in: storage.mutableString)
-            guard clamped.length > 0 else { return false }
+            guard clamped.length > 0, let full = projection.selection(clamped) else { clearPublishedSelection(); return false }
             let preview = boundedPreview(in: storage, range: clamped)
             preservedSelection = PreservedSelection(
-                range: clamped,
+                range: full,
                 preview: preview,
                 generation: activePassageGeneration
             )
             passageController?.adapterDidUpdateSelection(
                 self,
                 generation: activePassageGeneration,
-                utf16Range: clamped,
+                utf16Range: full,
                 previewText: preview,
                 source: source
             )
@@ -1040,7 +1108,8 @@ struct SelectableReaderView: NSViewRepresentable {
                 return lhs.utf16Range.location < rhs.utf16Range.location
             }
             for item in orderedPassages {
-                guard NSMaxRange(item.utf16Range) <= storage.length else { continue }
+                let range = projection.displayed(item.utf16Range)
+                guard range.length > 0, NSMaxRange(range) <= storage.length else { continue }
                 let roleColors = PassageHighlightPalette.colors(
                     for: item.role,
                     isEmphasized: item.isEmphasized,
@@ -1049,17 +1118,17 @@ struct SelectableReaderView: NSViewRepresentable {
                 layoutManager.addTemporaryAttribute(
                     .backgroundColor,
                     value: roleColors.nsBackgroundColor,
-                    forCharacterRange: item.utf16Range
+                    forCharacterRange: range
                 )
                 layoutManager.addTemporaryAttribute(
                     .underlineStyle,
                     value: NSUnderlineStyle.single.rawValue,
-                    forCharacterRange: item.utf16Range
+                    forCharacterRange: range
                 )
                 layoutManager.addTemporaryAttribute(
                     .underlineColor,
                     value: roleColors.nsUnderlineColor,
-                    forCharacterRange: item.utf16Range
+                    forCharacterRange: range
                 )
             }
 
@@ -1068,7 +1137,7 @@ struct SelectableReaderView: NSViewRepresentable {
             let passiveColor = findColor(active: false)
             let activeColor = findColor(active: true)
             for (index, range) in currentFindMatches.enumerated() {
-                guard NSMaxRange(range) <= storage.length else { continue }
+                guard range.length > 0, NSMaxRange(range) <= storage.length else { continue }
                 if parent.isBacklinkHighlight, index == currentActiveFindIndex {
                     layoutManager.addTemporaryAttributes([
                         .foregroundColor: currentThemeColors.text.nsColor,
@@ -1089,7 +1158,6 @@ struct SelectableReaderView: NSViewRepresentable {
             guard let textView, layoutManager != nil, textView.textContainer != nil,
                   let scrollView else { return }
             cancelPendingScroll()
-            let generation = scrollGeneration
             let totalLength = textView.textStorage?.length ?? 0
             guard totalLength > 0 else {
                 scrollView.contentView.scroll(to: .zero)
@@ -1097,46 +1165,58 @@ struct SelectableReaderView: NSViewRepresentable {
                 return
             }
 
+            func jump(_ offset: Int, heading: Bool = false) -> LineTarget {
+                reveal(NSRange(location: offset, length: 0))
+                return .jump(offset: projection.displayed(offset), heading: heading)
+            }
             let line: LineTarget
             switch target {
             case .characterOffset(let offset):
-                line = .jump(offset: offset)
+                line = jump(offset)
             case .anchor(let anchor):
                 if !parent.isSourceMode, let rendered = parent.effectiveRenderedDocument {
                     let position = rendered.readingPosition(for: anchor, revision: parent.sourceRevision, source: parent.sourceText)
-                    if position.exact, rendered.attributedString.length == totalLength {
-                        line = .restore(anchor)
+                    if position.exact {
+                        reveal(NSRange(location: position.offset, length: 0))
+                        var mapped = anchor
+                        mapped.characterOffset = projection.displayed(position.offset)
+                        line = .restore(mapped)
                     } else {
-                        line = .jump(offset: position.offset)
+                        line = jump(position.offset)
                     }
                 } else if parent.isSourceMode,
                           let sourceText = parent.sourceText,
                           !anchor.snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !anchor.headingPath.isEmpty {
                     let sourceSnapshot = AnchorDocumentSnapshot.source(text: sourceText, format: parent.documentFormat)
                     let offset = sourceSnapshot.sourceOffset(for: anchor, rendered: parent.currentRender, revision: parent.sourceRevision)
-                    line = .jump(offset: offset)
+                    line = jump(offset)
                 } else {
                     line = .jump(offset: anchor.characterOffset)
                 }
             case .diagram(let id):
                 guard let diagram = parent.effectiveRenderedDocument?.mermaidDiagrams.first(where: { $0.id == id }) else { return }
+                reveal(diagram.range)
+                let attachment = projection.displayed(diagram.attachmentRange)
                 textView.window?.makeKeyAndOrderFront(nil)
                 textView.window?.makeFirstResponder(textView)
-                textView.scrollRangeToVisible(diagram.attachmentRange)
+                textView.scrollRangeToVisible(attachment)
                 mermaidController?.handleViewportChanged()
-                textView.showFindIndicator(for: diagram.attachmentRange)
+                textView.showFindIndicator(for: attachment)
                 AccessibilityNotification.Announcement("Diagram \(diagram.index + 1) in \(parent.documentID?.fileName ?? "the document")").post()
                 return
             case .headingID(let id):
                 guard let heading = parent.effectiveRenderedDocument?.headings.first(where: { $0.id == id }) else { return }
-                line = .jump(offset: heading.range.location, heading: true)
+                line = jump(heading.range.location, heading: true)
             case .headingSlug(let slug):
                 let heading = parent.effectiveRenderedDocument?.heading(forSlug: slug)
-                line = .jump(offset: heading?.range.location ?? 0, heading: true)
+                line = jump(heading?.range.location ?? 0, heading: true)
             case .range(let range):
-                line = .jump(offset: range.location)
+                reveal(range)
+                line = .jump(offset: projection.displayed(range.location))
             }
 
+            lastToggle = nil
+            let generation = scrollGeneration
             isApplyingProgrammaticUpdate = true
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.scrollGeneration == generation else { return }
@@ -1153,7 +1233,8 @@ struct SelectableReaderView: NSViewRepresentable {
 
         private func scrollToCharacterRange(_ range: NSRange) -> Bool {
             cancelPendingScroll()
-            return placeLine(.jump(offset: range.location))
+            reveal(range)
+            return placeLine(.jump(offset: projection.displayed(range.location)))
         }
 
         /// Keep the requested line through diagram layout, even when the initial
@@ -1204,12 +1285,13 @@ struct SelectableReaderView: NSViewRepresentable {
         }
 
         private func handleScrollBoundsChange() {
-            defer { mermaidController?.handleViewportChanged() }
+            defer { mermaidController?.handleViewportChanged(); updateFoldButtons() }
             guard !isApplyingProgrammaticUpdate, let bounds = scrollView?.contentView.bounds,
                   bounds.size == viewportSize else { return }
             // AppKit can snap a fractional origin to a pixel after layout.
             // Compare to the placed line so small real scrolls still add up.
             if let placement, abs(bounds.minY - placement.y) < 1 { return }
+            lastToggle = nil
             placement = nil
             schedulePositionReport()
         }
@@ -1248,7 +1330,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 return
             case .jump(let offset, _):
                 // Near the end of a note the top line can belong to a previous section.
-                parent.onReadingPositionChange(min(max(0, offset), storage.length - 1), fraction)
+                parent.onReadingPositionChange(projection.full(min(max(0, offset), storage.length - 1)), fraction)
                 return
             case nil:
                 break
@@ -1263,7 +1345,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 max(0, layoutManager.characterIndexForGlyph(at: glyphIndex)),
                 max(0, storage.length - 1)
             )
-            parent.onReadingPositionChange(charIndex, fraction)
+            parent.onReadingPositionChange(projection.full(charIndex), fraction)
         }
 
         private func boundedPreview(in storage: NSTextStorage, range: NSRange) -> String {
@@ -1345,7 +1427,7 @@ extension SelectableReaderView.Coordinator: PassageSurfaceAdapter {
             return .failure(failure)
         }
 
-        let visibleText = storage.string
+        let visibleText = parent.effectiveRenderedDocument?.attributedString.string ?? storage.string
         let nsVisible = visibleText as NSString
         let liveRange = textView.selectedRange()
         let isFirstResponderInWindow = (textView.window != nil && textView.window?.firstResponder === textView)
@@ -1354,7 +1436,7 @@ extension SelectableReaderView.Coordinator: PassageSurfaceAdapter {
         let resolvedRange: NSRange?
         let selectionSource: PassageSelectionSource
         if liveRange.length > 0 {
-            let safe = UTF16TextUtilities.safeRange(liveRange, in: nsVisible)
+            let safe = UTF16TextUtilities.safeRange(projection.selection(liveRange) ?? NSRange(), in: nsVisible)
             if safe.length > 0 {
                 resolvedRange = safe
                 selectionSource = isUnfocusedInWindow ? .preservedAcrossFocusLoss : .live
@@ -1412,7 +1494,7 @@ extension SelectableReaderView.Coordinator: PassageSurfaceAdapter {
                 documentGeneration: expectedGeneration,
                 documentURL: currentDocumentIdentity?.documentURL,
                 contentRevision: currentDocumentIdentity?.contentRevision,
-                visibleText: storage.string
+                visibleText: parent.effectiveRenderedDocument?.attributedString.string ?? storage.string
             )
         )
     }
@@ -1429,7 +1511,8 @@ extension SelectableReaderView.Coordinator: PassageSurfaceAdapter {
             return .failure(failure)
         }
 
-        let totalLength = storage.length
+        let fullText = (parent.effectiveRenderedDocument?.attributedString.string ?? storage.string) as NSString
+        let totalLength = fullText.length
         var validHighlights: [PassageHighlight] = []
         var skippedCount = 0
 
@@ -1441,7 +1524,7 @@ extension SelectableReaderView.Coordinator: PassageSurfaceAdapter {
                 skippedCount += 1
                 continue
             }
-            let safe = UTF16TextUtilities.safeRange(item.utf16Range, in: storage.mutableString)
+            let safe = UTF16TextUtilities.safeRange(item.utf16Range, in: fullText)
             guard safe.length > 0 else {
                 skippedCount += 1
                 continue
@@ -1481,7 +1564,8 @@ extension SelectableReaderView.Coordinator: PassageSurfaceAdapter {
             return .failure(failure)
         }
 
-        let totalLength = storage.length
+        let fullText = (parent.effectiveRenderedDocument?.attributedString.string ?? storage.string) as NSString
+        let totalLength = fullText.length
         guard totalLength > 0 else {
             return .failure(.emptyDocument)
         }
@@ -1493,7 +1577,7 @@ extension SelectableReaderView.Coordinator: PassageSurfaceAdapter {
             return .failure(.rangeOutOfBounds(requested: range, documentUTF16Length: totalLength))
         }
 
-        let resolvedRange = UTF16TextUtilities.safeRange(range, in: storage.mutableString)
+        let resolvedRange = UTF16TextUtilities.safeRange(range, in: fullText)
         let didScroll = scrollToCharacterRange(resolvedRange)
 
         return .success(
@@ -1518,7 +1602,8 @@ extension SelectableReaderView.Coordinator: PassageSurfaceAdapter {
             return .failure(failure)
         }
 
-        guard storage.length > 0 else {
+        let fullText = (parent.effectiveRenderedDocument?.attributedString.string ?? storage.string) as NSString
+        guard fullText.length > 0 else {
             return .failure(.emptyDocument)
         }
 
@@ -1541,7 +1626,7 @@ extension SelectableReaderView.Coordinator: PassageSurfaceAdapter {
             )
         }
 
-        let safeRange = UTF16TextUtilities.safeRange(resolution.utf16Range, in: storage.mutableString)
+        let safeRange = UTF16TextUtilities.safeRange(resolution.utf16Range, in: fullText)
         let didScroll = scrollToCharacterRange(safeRange)
 
         return .success(

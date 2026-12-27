@@ -768,6 +768,16 @@ struct NeonInkCommands: Commands {
         }
 
         CommandGroup(after: .toolbar) {
+            let folds = coordinator.files.key?.folds ?? store.folds
+            if let model = folds.model, !model.regions.isEmpty, folds.reader != nil {
+                Button("Fold or Unfold Section") { folds.reader?.performFold(.current) }
+                    .keyboardShortcut("f", modifiers: [.command, .option, .control])
+                Button("Fold All") { folds.reader?.performFold(.all) }
+                    .disabled(folds.closed.count == model.regions.count)
+                Button("Unfold All") { folds.reader?.performFold(.none) }
+                    .disabled(folds.closed.isEmpty)
+                Divider()
+            }
             Button(store.isDistractionFree ? "Exit Focus" : "Enter Focus") {
                 openMainReaderWindow()
                 store.isDistractionFree.toggle()
