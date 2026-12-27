@@ -787,6 +787,14 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
             XCTAssertEqual(retainedBefore?.text, planAText)
             XCTAssertEqual(store.reviewInboxEntries.map(\.documentID), [planDocID])
 
+            let edits = AgentEditStore(stateURL: store.mcpAccessStore.stateURL)
+            try FileManager.default.createDirectory(at: edits.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode([lib.id, UUID()].map {
+                AgentEdit(id: UUID(), libraryID: $0, path: "plan.md", operation: .update, previousRevision: nil,
+                          resultingRevision: planARev, timestamp: Date(), metadata: nil)
+            }).write(to: edits.fileURL)
+            XCTAssertEqual(try edits.records().count, 2)
+
             let scanner = LibrarySnapshotScanner()
             let snapA = try await scanner.scanSnapshot(for: lib).get()
 
@@ -837,6 +845,9 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
 
             XCTAssertEqual(store.library(for: lib.id)?.rootIdentity, expectedIdentityB)
             XCTAssertTrue(store.reviewInboxEntries.isEmpty, "Path \(path): old Inbox entries must be cleared.")
+            let remaining = try edits.records()
+            XCTAssertEqual(remaining.count, 1, "Path \(path): other libraries keep their edits.")
+            XCTAssertFalse(remaining.contains { $0.libraryID == lib.id }, "Path \(path): old agent edits must be cleared.")
 
             let oldOnlyState = await reviewStore.documentState(for: oldOnlyDocID)
             XCTAssertNil(oldOnlyState, "Path \(path): old directory files must not linger as deleted tombstones.")
@@ -854,6 +865,65 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
             XCTAssertFalse(planBState.isPendingInInbox)
             XCTAssertFalse(planBState.hasChangesSinceLastRead)
         }
+    }
+
+    func testFailedReplacementSaveKeepsOldEditsAndRefreshRetries() async throws {
+        let workspace = try makeTempDirectory(prefix: "M4FailedIdentitySave")
+        let support = workspace.appendingPathComponent("Support", isDirectory: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: support.path)
+            try? FileManager.default.removeItem(at: workspace)
+        }
+        let root = workspace.appendingPathComponent("Plans", isDirectory: true)
+        try writeUTF8("# Old\n", to: "old.md", in: root)
+        let (store, persistence, _) = try makeStore(appSupportDir: support)
+        defer { store.shutdownMonitoring() }
+        let id = try XCTUnwrap(store.addLibrary(url: root)).id
+        func names() -> [String] { store.documentsByLibrary[id]?.map(\.relativePath) ?? [] }
+        let indexed = await waitUntil { names() == ["old.md"] }
+        XCTAssertTrue(indexed)
+        store.saveImmediately()
+        let library = try XCTUnwrap(store.library(for: id))
+        XCTAssertNotNil(library.rootIdentity)
+
+        let edits = AgentEditStore(stateURL: store.mcpAccessStore.stateURL)
+        func record(_ path: String) throws {
+            try edits.append(DocumentWriteResult(
+                libraryID: id, path: path, format: .markdown, operation: .create, preview: false, applied: true,
+                previousRevision: nil, revision: sha256(path), byteCount: 1, diff: DocumentWriteDiff(
+                    unifiedDiff: "", truncated: false, addedLines: 1, removedLines: 0, totalHunks: 1,
+                    hasChanges: true, priorBytes: 0, newBytes: 1
+                )
+            ), in: library, metadata: nil)
+        }
+        try record("old.md")
+
+        // The activity folder stays writable, so only saving the registration fails.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: support.path)
+        try FileManager.default.moveItem(at: root, to: workspace.appendingPathComponent("Old"))
+        try writeUTF8("# New\n", to: "new.md", in: root)
+        store.scanLibrary(id: id)
+        let paused = await waitUntil {
+            store.offlineLibraryIDs.contains(id) && store.statusBanner?.message.contains("Refresh") == true
+        }
+        XCTAssertTrue(paused)
+        // The folder stays watched, so a plain rescan would report no change. Refresh has to start over.
+        let monitoring = await store.changeMonitor.isMonitoring(libraryID: id)
+        XCTAssertTrue(monitoring)
+        XCTAssertFalse(names().contains("new.md"))
+        XCTAssertEqual(store.library(for: id)?.rootIdentity, library.rootIdentity)
+        XCTAssertNil(store.library(for: id)?.pendingReviewReset)
+        try record("delayed.md")
+        XCTAssertEqual(try edits.records().map(\.path), ["old.md", "delayed.md"])
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: support.path)
+        store.refreshAllLibraries()
+        let recovered = await waitUntil { names() == ["new.md"] && !store.offlineLibraryIDs.contains(id) }
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(persistence.load().libraries.first?.rootIdentity, LibraryRootIdentity.capture(at: root))
+        XCTAssertTrue(try edits.records().isEmpty)
+        try record("delayed.md")
+        XCTAssertTrue(try edits.records().isEmpty)
     }
 
     func testInterruptedReplacementRetriesFailedQueueResetBeforeIdenticalFileCanBeReviewed() async throws {

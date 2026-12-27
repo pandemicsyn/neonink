@@ -185,6 +185,7 @@ Ask Codex to tidy a folder of notes. See what changed when you’re ready. If th
 
 - [ ] Turn **Recently Changed** into **Changes**, a chronological record of edits. Group agent edits by session when a session reference is available. Show direct file edits without guessing who made them. Offer comparisons when an earlier version is available.
 - [ ] Send routine agent saves to Changes. By default, only an explicit review request goes to **Inbox**. Let people opt into automatic requests for each writable library. Keep preview, conflict and permission checks in both modes.
+  - Quiet saves, explicit requests and the choice for each library pass automated tests, including 100 quiet saves with two requests and repeated automatic saves. Showing agent saves in Changes is still to come.
 - [ ] Hide the Inbox sidebar entry when there’s nothing pending. Keep reviewed items accessible from the menu and keyboard. Preserve existing requests through upgrades and flag later edits to a requested revision.
 - [ ] Keep comments, comparisons and optional approval available on demand. Only a person can approve a specific revision. A later edit clears that approval. Saving, reading and clearing a request never imply approval.
 

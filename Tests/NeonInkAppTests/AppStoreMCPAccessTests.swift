@@ -1,10 +1,12 @@
 import Foundation
 @testable import NeonInk
 @testable import NeonInkCore
+import NeonInkMCP
+import Synchronization
 import XCTest
 
 @MainActor
-final class AppStoreMCPAccessTests: XCTestCase {
+final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
     // MARK: - Helpers
 
     private func makeStore(appSupportDir: URL) throws -> (store: AppStore, persistence: PersistenceStore) {
@@ -61,6 +63,18 @@ final class AppStoreMCPAccessTests: XCTestCase {
         }
         XCTAssertNoThrow(try serverView.authorize(libraryID: libB.id, write: true))
 
+        // A grant without the new field is the legacy format.
+        XCTAssertFalse(try String(contentsOf: serverView.accessFileURL, encoding: .utf8).contains("automaticReview"))
+        XCTAssertFalse(try serverView.writeGrant(libraryID: libB.id).automaticReview)
+        let sharingID = try serverView.sharingID(for: libB.id)
+        XCTAssertTrue(LibrarySharingViewLogic.canSave(selectedLevel: .readWrite, automaticReviewChanged: true,
+                                                      grantStatus: .active(.readWrite), isOffline: false, storeErrorMessage: nil))
+        XCTAssertFalse(LibrarySharingViewLogic.canSave(selectedLevel: .readOnly, automaticReviewChanged: true,
+                                                       grantStatus: .active(.readOnly), isOffline: false, storeErrorMessage: nil))
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: libB.id, automaticReview: true))
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: libB.id))
+        XCTAssertEqual(try serverView.sharingID(for: libB.id), sharingID)
+
         // Relaunch a fresh AppStore against the same persistence directory.
         let (relaunched, _) = try makeStore(appSupportDir: appSupport)
         defer { relaunched.shutdownMonitoring() }
@@ -70,6 +84,12 @@ final class AppStoreMCPAccessTests: XCTestCase {
         XCTAssertEqual(relaunched.mcpGrantStatus(for: libA.id), .active(.readOnly))
         XCTAssertEqual(relaunched.mcpGrantStatus(for: libB.id), .active(.readWrite))
 
+        XCTAssertEqual(relaunched.automaticReviewLibraryIDs, [libB.id])
+        XCTAssertTrue(relaunched.setMCPAccessLevel(.readOnly, for: libB.id))
+        XCTAssertTrue(relaunched.setMCPAccessLevel(.readWrite, for: libB.id))
+        XCTAssertFalse(try serverView.writeGrant(libraryID: libB.id).automaticReview)
+        XCTAssertTrue(relaunched.setMCPAccessLevel(.readWrite, for: libB.id, automaticReview: true))
+
         // Revoke via AppStore -> server immediately denies on next call.
         XCTAssertTrue(relaunched.setMCPAccessLevel(.off, for: libB.id))
         XCTAssertEqual(relaunched.mcpAccessLevel(for: libB.id), .off)
@@ -78,9 +98,108 @@ final class AppStoreMCPAccessTests: XCTestCase {
         }
         XCTAssertEqual(try serverView.sharedLibraries().map(\.id), [libA.id])
 
+        XCTAssertTrue(relaunched.setMCPAccessLevel(.readWrite, for: libB.id))
+        XCTAssertFalse(try serverView.writeGrant(libraryID: libB.id).automaticReview)
+        XCTAssertNotEqual(try serverView.sharingID(for: libB.id), sharingID)
+
         // User library folders remain strictly untouched.
         XCTAssertEqual(try directorySnapshot(at: rootA), beforeA)
         XCTAssertEqual(try directorySnapshot(at: rootB), beforeB)
+    }
+
+    func testUpgradeKeepsUnreadRequestAndWritableGrantWithRevokedServer() async throws {
+        final class SyntheticTokens: MCPTokenStore {
+            let value = Mutex<String?>("synthetic")
+            func load() throws -> String? { value.withLock { $0 } }
+            func remove() throws { value.withLock { $0 = nil } }
+            func replace() throws -> String {
+                XCTFail("Upgrade must not create a token")
+                throw CocoaError(.fileWriteNoPermission)
+            }
+        }
+
+        let workspace = try makeTempDirectory(prefix: "QuietUpgrade")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let suite = "QuietUpgrade-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tokens = SyntheticTokens()
+        let support = workspace.appendingPathComponent("Support")
+        let root = workspace.appendingPathComponent("Project")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let data = Data("# Unread".utf8)
+        try data.write(to: root.appendingPathComponent("plan.md"))
+        let revision = DocumentRevisionHasher.sha256Hex(data: data)
+        let (original, persistence) = try makeStore(appSupportDir: support)
+        original.agentServer = AgentServerModel(store: original, defaults: defaults, tokens: tokens)
+        defer { original.shutdownMonitoring() }
+        let library = try XCTUnwrap(original.addLibrary(url: root))
+        await original.lastMonitoringTask?.value
+        XCTAssertTrue(original.setMCPAccessLevel(.readWrite, for: library.id))
+        let access = MCPAccessStore(stateURL: persistence.fileURL)
+        let grant = try Data(contentsOf: access.accessFileURL)
+        XCTAssertFalse(String(decoding: grant, as: UTF8.self).contains("automaticReview"))
+        let queue = MCPReviewQueue(stateURL: persistence.fileURL)
+        try queue.submit(library: library, path: "plan.md", revision: revision, requestedAt: Date(), isAutomatic: true)
+        // Requests stay pending until the first scan sets a baseline, so one early drain isn't enough.
+        let applied = await waitUntil {
+            await original.drainMCPReviewQueue()
+            return queue.hasAcknowledged(libraryID: library.id, path: "plan.md", revision: revision)
+        }
+        XCTAssertTrue(applied)
+        await original.agentServer.revokeToken()
+        original.shutdownMonitoring()
+
+        let (restored, _) = try makeStore(appSupportDir: support)
+        defer { restored.shutdownMonitoring() }
+        restored.agentServer = AgentServerModel(store: restored, defaults: defaults, tokens: tokens)
+        await restored.agentServer.startIfEnabled()
+        restored.restoreOnLaunch()
+        await restored.restoreOnLaunchTask?.value
+        await restored.lastMonitoringTask?.value
+        await restored.refreshReviewInboxFromStore()
+        XCTAssertFalse(restored.agentServer.enabled)
+        XCTAssertFalse(restored.agentServer.isRunning)
+        XCTAssertFalse(restored.agentServer.hasToken)
+        XCTAssertNil(try tokens.load())
+        XCTAssertEqual(restored.mcpAccessLevel(for: library.id), .readWrite)
+        XCTAssertTrue(restored.automaticReviewLibraryIDs.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: access.accessFileURL), grant)
+        XCTAssertTrue(queue.hasAcknowledged(libraryID: library.id, path: "plan.md", revision: revision))
+        let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        XCTAssertEqual(restored.reviewInboxEntries.map(\.documentID), [id])
+        let loaded = await restored.reviewInboxStore?.documentState(for: id)
+        let state = try XCTUnwrap(loaded)
+        XCTAssertTrue(state.isPendingInInbox)
+        XCTAssertTrue(state.isAutomaticSubmission)
+        XCTAssertEqual(state.status, .unread)
+        XCTAssertNil(state.lastReviewedRevision)
+        let approval = await restored.revisionReviewStore?.currentApprovalStatus(for: state)
+        XCTAssertEqual(approval, .notApproved)
+    }
+
+    func testRemovalClearsOnlyTheRemovedLibraryActivity() async throws {
+        let workspace = try makeTempDirectory(prefix: "AgentActivityRemoval")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let (store, persistence) = try makeStore(appSupportDir: workspace.appendingPathComponent("Support"))
+        defer { store.shutdownMonitoring() }
+        let activity = AgentEditStore(stateURL: persistence.fileURL)
+        let handler = store.makeMCPToolHandler()
+        var ids = [UUID]()
+        for name in ["A", "B"] {
+            let root = workspace.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let library = try XCTUnwrap(store.addLibrary(url: root))
+            await store.lastMonitoringTask?.value
+            ids.append(library.id)
+            XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
+            _ = try await handler.createDocument(.init(libraryID: library.id, path: "note.md", content: name, preview: false))
+        }
+        XCTAssertEqual(try activity.records().map(\.libraryID), ids)
+        store.removeLibrary(id: ids[0])
+        await store.lastRemoveLibraryTask?.value
+        XCTAssertEqual(try activity.records().map(\.libraryID), [ids[1]])
+        XCTAssertEqual(try String(contentsOf: workspace.appendingPathComponent("A/note.md"), encoding: .utf8), "A")
     }
 
     // MARK: - 2. Removal Revokes Grant Immediately
