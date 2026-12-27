@@ -69,6 +69,9 @@ struct LibraryItemActions: View {
     let store: AppStore
     let target: LibraryTarget
     var requiresFocus = false
+    /// Turn these off in a menu that stays in the window. Its key equivalents could act on
+    /// the row under the pointer, while the Library menu’s follow keyboard focus.
+    var showsShortcuts = true
 
     /// A menu assembled before navigation may still receive its key equivalent.
     private var available: Bool {
@@ -91,16 +94,16 @@ struct LibraryItemActions: View {
             Button("Rename…", systemImage: "pencil") {
                 guard available else { return }
                 store.organize(target.id, action: .move, directory: target.id.directoryPath, rename: true)
-            }.keyboardShortcut("e", modifiers: [.command, .shift])
+            }.keyboardShortcut(showsShortcuts ? KeyboardShortcut("e", modifiers: [.command, .shift]) : nil)
             Button("Move To…", systemImage: "folder") {
                 guard available else { return }
                 store.chooseFolder(target.id)
-            }.keyboardShortcut("j", modifiers: [.command, .shift])
+            }.keyboardShortcut(showsShortcuts ? KeyboardShortcut("j", modifiers: [.command, .shift]) : nil)
             Divider()
             Button("Move to Trash…", systemImage: "trash", role: .destructive) {
                 guard available else { return }
                 store.organize(target.id, action: .trash)
-            }.keyboardShortcut(.delete, modifiers: .command)
+            }.keyboardShortcut(showsShortcuts ? KeyboardShortcut(.delete, modifiers: .command) : nil)
         }
     }
 }
@@ -112,7 +115,7 @@ extension View {
         let row = focusable()
             .focusEffectDisabled()
             .overlay {
-                if folder && store.focusedLibraryItem == target {
+                if folder && store.focusedLibraryItem == target && store.itemFeedback.showsFocus {
                     RoundedRectangle(cornerRadius: 7).strokeBorder(store.activeColors.accent.swiftUIColor, lineWidth: 2)
                         .allowsHitTesting(false)
                 }
@@ -200,6 +203,7 @@ struct ItemReaderWindow: NSViewRepresentable {
             // AppKit routes Edit commands before SwiftUI's key handlers. Handle
             // only the focused tree/list item and leave all text responders alone.
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
+                if event.window === self?.window { self?.store?.itemFeedback.noteInput(event) }
                 // A click may activate a SwiftUI button without publishing a FocusState change.
                 // Drop the old target before the new button or text control handles the event.
                 if event.window === self?.window, event.type == .leftMouseDown || event.keyCode == 48 { // Tab

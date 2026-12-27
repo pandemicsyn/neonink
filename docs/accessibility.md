@@ -30,7 +30,7 @@ Opening Research sends nothing. Check the search text before pressing **⌘Retur
 
 Press **⌘N** to create a Markdown file in the selected folder. The title is selected. Type a name and press Return to write in Live Preview, or press Escape to keep the current name. Use **⌥⌘U** to switch between Live and Source. Both save automatically. Press **⌘S** to save immediately. Use **⌘[** to go back. To finish a private note from an earlier version, choose **Resume Note**.
 
-For a new folder, press **⇧⌘N**, type the name in the sidebar and press Return to create it or Escape to cancel.
+For a new folder, press **⇧⌘N** or choose **New Folder** from a library or folder’s VoiceOver actions. Type the name in the sidebar and press Return to create it or Escape to cancel.
 
 The outlined row is the keyboard target. After creating, renaming or moving a selected folder, you can use its file commands immediately. Creating a folder while writing an unsaved note returns focus to the editor. The filled row marked **Open** identifies the document in the reader. With the reader empty, check the path and press Return from the filter or list to open the highlighted document. After following a link or going Back, focus a row again to use file shortcuts. From an empty document filter, press **↑** or **↓** to move focus into the list. To paste, choose a destination within the same library. Copy and Paste still act on text in the editor.
 

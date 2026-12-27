@@ -56,7 +56,7 @@ AREAS = {
     "mermaid": ("Mermaid", "Mermaid snapshots, cache, Markdown layout and zoom"),
     "search": ("Search", "SQLite FTS search index, sync, and backlinks"),
     "library": (
-        "Library|RecentlyChangedTests|WorkspaceNavigationTests|M2|M4ReconnectTests|M4ReplacedRootTests|AppStoreM4LifecycleTests",
+        "Library|SidebarRowTests|RecentlyChangedTests|WorkspaceNavigationTests|M2|M4ReconnectTests|M4ReplacedRootTests|AppStoreM4LifecycleTests",
         "Library scanning, change monitoring, navigation, and folder recovery",
     ),
 }

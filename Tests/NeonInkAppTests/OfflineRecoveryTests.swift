@@ -198,13 +198,12 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         for library in libraries {
             XCTAssertTrue(store.listOffersRecovery(for: library.id))
             XCTAssertFalse(store.readerOffersRecovery(for: library.id))
-            XCTAssertFalse(store.sidebarOffersRecovery(for: library.id))
         }
-        // With no note open, the reader explains the first and the sidebar keeps the rest.
+        // With no note open, the reader explains the first. The others stay in the sidebar.
         store.currentDocumentID = nil
         XCTAssertNil(store.allLibrariesOffline)
         XCTAssertTrue(store.readerOffersRecovery(for: libraries[0].id))
-        XCTAssertTrue(store.sidebarOffersRecovery(for: libraries[1].id))
+        XCTAssertFalse(store.readerOffersRecovery(for: libraries[1].id))
     }
 
     func testKeyboardLeavesAnOfflineRowForTheOpenNote() {
@@ -304,23 +303,27 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         // With nothing open or listed, the reader offers recovery in All Libraries.
         store.selectedSidebar = .allLibraries
         XCTAssertEqual(store.restingReader, .reconnect(away.id))
-        XCTAssertFalse(store.sidebarOffersRecovery(for: away.id))
-        // A waiting note offers it in the reader. A note from another library leaves it to the sidebar.
+        // A waiting note offers it in the reader. A note from another library doesn’t.
         store.currentDocumentID = DocumentID(libraryID: away.id, relativePath: "Fresh Snow.md")
         XCTAssertTrue(store.readerOffersRecovery(for: away.id))
-        XCTAssertFalse(store.sidebarOffersRecovery(for: away.id))
+        XCTAssertFalse(store.listOffersRecovery(for: away.id))
         store.currentDocumentID = DocumentID(libraryID: here.id, relativePath: "Plan.md")
         XCTAssertFalse(store.readerOffersRecovery(for: away.id))
-        XCTAssertTrue(store.sidebarOffersRecovery(for: away.id))
+        XCTAssertFalse(store.listOffersRecovery(for: away.id))
+        // Selecting the library in the sidebar brings it up in the list.
+        store.selectedSidebar = .library(away.id)
+        XCTAssertTrue(store.listOffersRecovery(for: away.id))
+        store.selectedSidebar = .allLibraries
         store.currentDocumentID = nil
         // What’s New covers the reader, like a draft does.
         store.isPresentingWhatsNew = true
-        XCTAssertTrue(store.sidebarOffersRecovery(for: away.id))
+        XCTAssertFalse(store.readerOffersRecovery(for: away.id))
         store.isPresentingWhatsNew = false
         store.noteDrafts.active = NoteDraft(NoteBuffer(id: UUID(), text: "Draft"))
         for sidebar in [SidebarSelection.allLibraries, .library(away.id)] {
             store.selectedSidebar = sidebar
-            XCTAssertTrue(store.sidebarOffersRecovery(for: away.id), "A draft covers the list and the reader")
+            XCTAssertFalse(store.listOffersRecovery(for: away.id), "A draft covers the list and the reader")
+            XCTAssertFalse(store.readerOffersRecovery(for: away.id))
         }
         store.noteDrafts.active = nil
 
