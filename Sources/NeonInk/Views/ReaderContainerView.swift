@@ -491,12 +491,24 @@ struct ReaderContainerView: View {
                 .foregroundStyle(tint)
                 .accessibilityHidden(true)
 
-            Text(banner.message)
-                .font(.system(size: 12))
-                .foregroundStyle(colors.text.swiftUIColor)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 8)
+            if let action = banner.action {
+                // Keep the button on screen when the message needs more than one line.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        bannerMessage(banner, colors: colors)
+                        Spacer(minLength: 8)
+                        bannerAction(action, tint: tint)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        bannerMessage(banner, colors: colors)
+                        bannerAction(action, tint: tint)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                bannerMessage(banner, colors: colors)
+                Spacer(minLength: 8)
+            }
 
             if let detail = banner.detail {
                 Button("Details") {
@@ -536,6 +548,21 @@ struct ReaderContainerView: View {
         .padding(.vertical, 8)
         .background(tint.opacity(0.12))
         .onChange(of: banner.id) { _, _ in showsBannerDetails = false }
+    }
+
+    private func bannerMessage(_ banner: StatusBanner, colors: ThemePaletteColors) -> some View {
+        Text(banner.message)
+            .font(.system(size: 12))
+            .foregroundStyle(colors.text.swiftUIColor)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func bannerAction(_ action: StatusBanner.Action, tint: Color) -> some View {
+        Button(action.title) { action.perform() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .tint(tint)
+            .fixedSize()
     }
 
     private func fallbackBanner(

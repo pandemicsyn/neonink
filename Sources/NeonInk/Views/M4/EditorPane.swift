@@ -93,7 +93,10 @@ public struct EditorPane: View {
               view.livePreview != nil, previewDocument != nil else { return }
         if view.folding?.documentID != id {
             view.folding?.detach()
-            view.folding = LiveFolding(view: view, state: store.folds, documentID: id) { [weak store] in store?.showBanner($0) }
+            let limit = LiveLimitNotice(store: store, documentID: id)
+            let folding = LiveFolding(view: view, state: store.folds, documentID: id) { limit.show($0) }
+            folding.onDetach = { limit.withdraw() }
+            view.folding = folding
         }
         view.folding?.sync()
     }

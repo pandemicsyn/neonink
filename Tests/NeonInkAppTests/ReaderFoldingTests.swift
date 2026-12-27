@@ -382,11 +382,33 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
                     let lineText = (text.string as NSString).substring(with: line).trimmingCharacters(in: .newlines)
                     let glyphs = lm.glyphRange(forCharacterRange: NSRange(location: line.location, length: lineText.utf16.count), actualCharacterRange: nil)
                     let bounds = lm.boundingRect(forGlyphRange: glyphs, in: try XCTUnwrap(text.textContainer)).offsetBy(dx: text.textContainerOrigin.x, dy: text.textContainerOrigin.y)
-                    XCTAssertGreaterThanOrEqual(button.frame.minX, bounds.maxX + 3, "\(lineText) \(bounds) \(button.frame)")
+                    let edge = try XCTUnwrap(c.edges(of: glyphs)).upperBound + text.textContainerOrigin.x
+                    XCTAssertEqual(edge, try rightmostInk(of: text, in: bounds), accuracy: 4, lineText)
+                    XCTAssertEqual(button.frame.minX - edge, 4, accuracy: 1, lineText)
+                    XCTAssertGreaterThanOrEqual(button.frame.minX, edge + 3, "\(lineText) \(bounds) \(button.frame)")
                     XCTAssertLessThanOrEqual(button.frame.maxX, text.bounds.maxX + 1)
                 }
             }
         }
+    }
+
+    /// The last drawn pixel on a line, without its controls.
+    private func rightmostInk(of text: NeonInkTextView, in line: NSRect) throws -> CGFloat {
+        text.foldButtons.values.forEach { $0.isHidden = true }
+        defer { text.foldButtons.values.forEach { $0.isHidden = false } }
+        let image = try XCTUnwrap(text.bitmapImageRepForCachingDisplay(in: text.bounds))
+        text.cacheDisplay(in: text.bounds, to: image)
+        let scale = CGFloat(image.pixelsWide) / text.bounds.width
+        let background = try XCTUnwrap(image.colorAt(x: image.pixelsWide - 1, y: Int(line.midY * scale))?.usingColorSpace(.sRGB))
+        for x in stride(from: image.pixelsWide - 2, through: 0, by: -1) {
+            for y in Int(line.minY * scale)..<min(image.pixelsHigh, Int(line.maxY * scale)) {
+                guard let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                let difference = abs(color.redComponent - background.redComponent) + abs(color.greenComponent - background.greenComponent)
+                    + abs(color.blueComponent - background.blueComponent)
+                if difference > 0.5 { return CGFloat(x + 1) / scale }
+            }
+        }
+        return 0
     }
 
     func testReadingWhileSavedFoldsArePending() async throws {

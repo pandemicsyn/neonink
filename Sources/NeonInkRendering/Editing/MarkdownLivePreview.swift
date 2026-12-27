@@ -22,6 +22,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
     private let media: LivePreviewMedia
     private let markup: LivePreviewMarkup
     private let tables: LivePreviewTables
+    private let lists = LivePreviewLists()
     private var pendingTableRefresh: NSRange?
     private var active = NSNotFound
 
@@ -30,6 +31,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
     public var isLoadingImages: Bool { media.isLoadingImages }
     public var diagramRenderCount: Int { media.renderCount }
     var tableParseCount: Int { tables.parseCount }
+    var listParseCount: Int { lists.parseCount }
 
     public init(document: LivePreviewDocument, theme: ResolvedThemeSnapshot) {
         media = LivePreviewMedia(document: document.fileURL, libraryRoot: document.libraryRoot,
@@ -55,6 +57,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         active = view.window?.firstResponder === view ? view.selectedRange().location : NSNotFound
         media.index(storage.mutableString)
         tables.reset()
+        lists.reset()
         selectTable(at: active, in: storage.mutableString)
         storage.delegate = self
         content.delegate = self
@@ -64,6 +67,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
     public func detach() {
         media.detach()
         tables.reset()
+        lists.reset()
         pendingTableRefresh = nil
         guard let view else { return }
         if view.textStorage?.delegate === self { view.textStorage?.delegate = nil }
@@ -83,9 +87,13 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         media.textStorage(storage, willProcessEditing: mask, range: range, changeInLength: delta)
         guard range.location != NSNotFound, NSMaxRange(range) <= storage.length else {
             tables.reset()
+            lists.reset()
             return
         }
-        let affected = tables.didEdit(storage.mutableString, range: range, delta: delta)
+        let text = storage.mutableString
+        let restyled = lists.didEdit(text, range: range, delta: delta, isFenced: isFenced)
+        let table = tables.didEdit(text, range: range, delta: delta)
+        let affected = restyled.map { NSUnionRange($0, table ?? $0) } ?? table
         if let pending = pendingTableRefresh {
             let start = min(pending.location, range.location)
             let end = min(storage.length, max(NSMaxRange(range), NSMaxRange(pending) + max(delta, 0)))
@@ -102,9 +110,21 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         }
     }
 
+    private func isFenced(_ offset: Int) -> Bool {
+        media.isCode(at: offset) || media.block(at: offset) != nil
+    }
+
+    private func listContext(at line: NSRange, in text: NSString) -> LivePreviewLists.Context? {
+        lists.context(at: line, in: text, isFenced: isFenced)
+    }
+
+    /// Without a list to explain it, four columns of whitespace mean code.
+    private func isIndentedCode(_ line: String, context: LivePreviewLists.Context?) -> Bool {
+        context == .code || (context == nil && LivePreviewMarkup.isIndentedCode(line) && !line.allSatisfy(\.isWhitespace))
+    }
+
     private func selectTable(at offset: Int, in source: NSString) {
-        let fenced = media.isCode(at: offset) || media.block(at: offset) != nil
-        tables.select(fenced ? NSNotFound : offset, in: source)
+        tables.select(isFenced(offset) ? NSNotFound : offset, in: source)
     }
 
     /// Invalidating layout alone reuses cached NSTextParagraph objects with stale syntax.
@@ -181,7 +201,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             // brackets only when the insertion point enters the marker.
             if old.length <= LivePreviewMarkup.maxLength,
                [9, 32, 42, 43, 45].contains(source.character(at: old.location)),
-               let box = markup.task(in: source.substring(with: old)),
+               let box = markup.task(in: source.substring(with: old), context: listContext(at: old, in: source)),
                box.containsBracketOffset(previous - old.location) != box.containsBracketOffset(next - old.location) {
                 refresh(old)
             }
@@ -199,7 +219,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             if let oldTable, NSLocationInRange(line.location, oldTable) { continue }
             if let newTable, NSLocationInRange(line.location, newTable) { continue }
             guard media.block(at: line.location) == nil, !media.isCode(at: line.location) else { continue }
-            if markup.hasSyntax(source.substring(with: line)) { refresh(line) }
+            if markup.hasSyntax(source.substring(with: line), context: listContext(at: line, in: source)) { refresh(line) }
         }
     }
 
@@ -237,7 +257,8 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             return markup.codeParagraph(storage: storage, range: range)
         }
         if let table = tables.paragraph(line, range: range, text: storage.mutableString, container: view?.textContainer) { return table }
-        if LivePreviewMarkup.isIndentedCode(line) {
+        let context = listContext(at: range, in: storage.mutableString)
+        if isIndentedCode(line, context: context) {
             return markup.codeParagraph(storage: storage, range: range)
         }
         if LivePreviewMedia.imagePrefix(in: line) != nil, let preview = media.paragraph(line, range: range, storage: storage, active: active) {
@@ -246,7 +267,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         let reveal = NSLocationInRange(active, range)
             || (active == storage.length && NSMaxRange(range) == active && line.last?.isNewline != true)
         return markup.paragraph(line, range: range, storage: storage, reveal: reveal,
-                                caret: reveal ? active - range.location : nil)
+                                caret: reveal ? active - range.location : nil, context: context)
     }
 
     private func isDownload(_ attachment: NSTextAttachment) -> Bool {
@@ -291,11 +312,13 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         let range = text.paragraphRange(for: NSRange(location: offset, length: 0))
         guard range.length > 0, range.length <= LivePreviewMarkup.maxLength else { return false }
         let line = text.substring(with: range)
-        guard !media.isCode(at: range.location), !LivePreviewMarkup.isIndentedCode(line) else { return false }
+        guard !media.isCode(at: range.location) else { return false }
+        let context = listContext(at: range, in: text)
+        guard !isIndentedCode(line, context: context) else { return false }
         let diagram = media.block(at: range.location)
         if let openLink {
             guard diagram == nil,
-                  let href = markup.link(in: line, at: offset - range.location) else { return false }
+                  let href = markup.link(in: line, at: offset - range.location, context: context) else { return false }
             openLink(href)
             return true
         }
@@ -313,7 +336,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             view.setSelectedRange(NSRange(location: target, length: 0))
             return true
         }
-        guard let box = markup.task(in: line),
+        guard let box = markup.task(in: line, context: context),
               !box.containsBracketOffset(active - range.location),
               let glyph = glyphRect(at: range.location + box.marker.location),
               glyph.insetBy(dx: -3, dy: -2).contains(point) else { return false }
@@ -327,7 +350,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         let range = text.paragraphRange(for: NSRange(location: caret, length: 0))
         guard range.length > 0, range.length <= LivePreviewMarkup.maxLength,
               media.block(at: range.location) == nil, !media.isCode(at: range.location),
-              let box = markup.task(in: text.substring(with: range)) else { return nil }
+              let box = markup.task(in: text.substring(with: range), context: listContext(at: range, in: text)) else { return nil }
         return (box, range)
     }
 

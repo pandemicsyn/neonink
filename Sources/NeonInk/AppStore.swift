@@ -3022,6 +3022,7 @@ public final class AppStore {
             } else {
                 sourceEditor.selection = selection
             }
+            sourceEditor.readingPosition.view?.folding?.arrive(at: selection.location)
             return
         }
         if showSourceView {

@@ -105,6 +105,12 @@ public final class AppEditorController {
         }
     }
 
+    /// Opens Read at the text on screen, which can be far from the insertion point.
+    func readCurrentParagraph() {
+        guard isEditing, paneState?.canReturnToReader != false else { return }
+        returnToReader(sourceUTF16Offset: readingPosition.offsetIfCaretIsOffscreen())
+    }
+
     public struct FindRequest: Equatable {
         let id = UUID()
         let action: NSFindPanelAction

@@ -23,7 +23,7 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
                 let folding = try XCTUnwrap(editor.folding)
                 folding.performFold(.all)
                 let declined = try XCTUnwrap(store.statusBanner?.message)
-                XCTAssertTrue(declined.hasPrefix("These folds would hide more than"))
+                XCTAssertTrue(declined.hasSuffix("Nothing was folded. Read can fold more."))
                 shifts[width] = try await self.expectNotice("Fold All at \(width)", in: window, columns: before, editor: editor, top: top)
 
                 store.banners.dismissBanner()
@@ -42,7 +42,7 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
                 store.sourceEditor.selectMode(.live)
                 guard await self.waitUntil(condition: {
                     window.contentView?.layoutSubtreeIfNeeded()
-                    return store.statusBanner?.message.hasPrefix("These folds hide more than") == true
+                    return store.statusBanner?.message.hasSuffix("Read still has your saved folds.") == true
                 }) else { return XCTFail("No message for saved folds") }
                 let reopened = try XCTUnwrap(self.editor(in: window))
                 _ = try await self.expectNotice("saved folds at \(width)", in: window, columns: before, editor: reopened, top: top)
@@ -58,6 +58,79 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         }
         // The message wraps in the narrower column instead of being cut off.
         XCTAssertGreaterThan(shifts[920] ?? 0, shifts[1_240] ?? .infinity)
+    }
+
+    func testLimitNoticeOffersReadAtTheSameParagraph() async throws {
+        let section = { (n: Int) in "## Section \(n)\n\n" + (1...1_560).map { "Line \($0) of section \(n).\n" }.joined(separator: "\n") }
+        let source = "# Over the limit\n\n" + (1...2).map(section).joined(separator: "\n\n")
+        for (width, inspector) in [(CGFloat(920), false), (1_240, true)] {
+            try await withWorkspace(source, width: width) { store, window in
+                store.showOutline = inspector
+                for _ in 0..<15 { try await Task.sleep(for: .milliseconds(20)); window.contentView?.layoutSubtreeIfNeeded() }
+                let editor = try XCTUnwrap(self.editor(in: window))
+                let folding = try XCTUnwrap(editor.folding)
+                editor.scrollRangeToVisible((source as NSString).range(of: "Line 700 of section 1."))
+                for _ in 0..<5 { try await Task.sleep(for: .milliseconds(20)); window.contentView?.layoutSubtreeIfNeeded() }
+                let top = self.top(of: editor)
+                folding.performFold(.all)
+                let banner = try XCTUnwrap(store.statusBanner)
+                XCTAssertEqual(banner.action?.title, "Switch to Read")
+                for _ in 0..<8 { try await Task.sleep(for: .milliseconds(20)); window.contentView?.layoutSubtreeIfNeeded() }
+
+                let content = try XCTUnwrap(window.contentView)
+                let pane = self.frame(try XCTUnwrap(editor.enclosingScrollView))
+                // SwiftUI backs each focusable control with a view of the same size.
+                // The notice runs above the inspector too.
+                let notice = NSRect(x: pane.minX, y: 52, width: width - pane.minX, height: self.top(of: editor) - top)
+                let controls = self.descendants(content).filter { String(describing: type(of: $0)).contains("FocusRing") }.map(self.frame).filter { notice.contains($0) }
+                guard controls.count == 2 else { return XCTFail("Switch to Read and close at \(width): \(controls)") }
+                XCTAssertTrue(controls.contains { $0.width > 80 && $0.height >= 18 }, "\(controls)")
+                XCTAssertTrue(controls.contains { $0.width == 22 }, "\(controls)")
+                XCTAssertFalse(controls[0].intersects(controls[1]))
+
+                // Dismissing it, as the timer does, leaves everything alone.
+                store.banners.dismissBanner()
+                XCTAssertEqual(store.sourceEditor.mode, .live)
+                XCTAssertTrue(store.folds.closed.isEmpty)
+                XCTAssertNil(editor.foldFilter)
+                XCTAssertEqual(editor.string, source)
+
+                let line = (source as NSString).range(of: "Line 700 of section 1.").location
+                XCTAssertEqual(CGFloat(try XCTUnwrap(store.sourceEditor.readingPosition.offsetIfCaretIsOffscreen())), CGFloat(line), accuracy: 1_000)
+                banner.action?.perform()
+                guard await self.waitUntil(timeout: 5, condition: {
+                    content.layoutSubtreeIfNeeded()
+                    return store.sourceEditor.mode == .read && self.visibleReaderText(in: window).contains("Line 700 of section 1.")
+                }) else { return XCTFail("Read opened somewhere else at \(width): \(self.visibleReaderText(in: window).prefix(200))") }
+                XCTAssertTrue(store.folds.closed.isEmpty)
+                // A notice left on screen can’t act on another mode.
+                banner.action?.perform()
+                XCTAssertEqual(store.sourceEditor.mode, .read)
+            }
+        }
+    }
+
+    func testLimitNoticeLeavesWithItsEditor() async throws {
+        let source = "# Long\n\n" + String(repeating: "line\n", count: LiveFoldFilter.limit + 2)
+        try await withWorkspace(source, width: 920) { store, window in
+            let folding = try XCTUnwrap(self.editor(in: window)?.folding)
+            folding.performFold(.all)
+            XCTAssertNotNil(store.statusBanner?.action)
+            store.sourceEditor.selectMode(.source)
+            let gone = await self.waitUntil {
+                window.contentView?.layoutSubtreeIfNeeded()
+                return store.statusBanner == nil
+            }
+            XCTAssertTrue(gone)
+        }
+    }
+
+    private func visibleReaderText(in window: NSWindow) -> String {
+        guard let view = window.contentView.map(descendants)?.lazy.compactMap({ $0 as? NeonInkTextView }).first,
+              let manager = view.layoutManager, let container = view.textContainer else { return "" }
+        let rect = view.visibleRect.offsetBy(dx: -view.textContainerOrigin.x, dy: -view.textContainerOrigin.y)
+        let glyphs = manager.glyphRange(forBoundingRect: rect, in: container)
+        return (view.string as NSString).substring(with: manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil))
     }
 
     private func expectNotice(_ step: String, in window: NSWindow, columns: [NSRect], editor: MarkdownSourceTextView, top: CGFloat, line: UInt = #line) async throws -> CGFloat {

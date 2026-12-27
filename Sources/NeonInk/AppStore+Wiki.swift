@@ -166,6 +166,7 @@ extension AppStore {
             let selection = EditorSelection(location: entry.utf16Range.location)
             sourceEditor.selection = selection
             sourceEditor.readingPosition.reveal(selection)
+            sourceEditor.readingPosition.view?.folding?.arrive(at: selection.location)
         } else if let match = renderedDocument?.heading(forSlug: heading) {
             history.record(navigationEntry(id))
             jumpToHeading(match.outline)

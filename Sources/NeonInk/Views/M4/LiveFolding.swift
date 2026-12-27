@@ -4,18 +4,26 @@ import NeonInkRendering
 
 @MainActor
 final class LiveFolding {
-    private static var declinedMessage: String {
-        "These folds would hide more than \(LiveFoldFilter.limit.formatted()) lines, which is Live’s limit. Switch to Read to fold them."
+    private static func declinedMessage(hasFolds: Bool) -> String {
+        "Live can hide up to \(LiveFoldFilter.limit.formatted()) lines. "
+            + (hasFolds ? "Your current folds haven’t changed. Read can fold more." : "Nothing was folded. Read can fold more.")
     }
 
     private static var limitMessage: String {
-        "These folds hide more than \(LiveFoldFilter.limit.formatted()) lines, which is Live’s limit. Switch to Read to see them."
+        "Live can hide up to \(LiveFoldFilter.limit.formatted()) lines, so this note is open here. Read still has your saved folds."
     }
 
     private weak var view: MarkdownSourceTextView?
     let state: MarkdownFoldState
     let documentID: DocumentID
     private let message: (String) -> Void
+    /// Withdraws a limit notice when this editor closes or changes notes.
+    var onDetach: (() -> Void)?
+    private var arrival: (label: Int, cue: SectionArrivalCue, seen: Bool)?
+    var arrivalButton: ShowSectionButton? {
+        arrival?.cue.button.superview == nil ? nil : arrival?.cue.button
+    }
+
     private(set) var buttons: [MarkdownFoldID: FoldButton] = [:]
     private var labels: [Int: LiveFoldFilter.Body] = [:]
     private var regions: [LiveFoldFilter.Body] = []
@@ -55,6 +63,7 @@ final class LiveFolding {
     private func shiftLabels() {
         guard !replacing, let storage = view?.textStorage, storage.editedMask.contains(.editedCharacters) else { return }
         didRestore = true
+        endArrival()
         let edit = storage.editedRange
         let delta = storage.changeInLength
         let oldEnd = NSMaxRange(edit) - delta
@@ -82,6 +91,7 @@ final class LiveFolding {
         trackingEdits = false
         pendingOpen.removeAll()
         didRestore = false
+        endArrival()
         labels.removeAll()
         regions.removeAll()
         regionsRevision = nil
@@ -91,6 +101,8 @@ final class LiveFolding {
     }
 
     func detach() {
+        onDetach?()
+        endArrival()
         view?.foldFilter?.install([])
         view?.foldFilter = nil
         buttons.values.forEach { $0.removeFromSuperview() }
@@ -104,6 +116,26 @@ final class LiveFolding {
                 guard let state, state.mountedLive == nil else { return }
                 state.liveCount = nil
             }
+        }
+    }
+
+    /// Marks a heading reached from a link or the outline. The caret is already there.
+    func arrive(at offset: Int) {
+        endArrival()
+        guard active, let view, let text = view.textStorage?.mutableString, offset < text.length else { return }
+        let label = text.paragraphRange(for: NSRange(location: offset, length: 0)).location
+        arrival = (label, SectionArrivalCue(in: view), false)
+        schedule()
+    }
+
+    func endArrival() {
+        guard let arrival else { return }
+        self.arrival = nil
+        arrival.cue.remove()
+        guard view?.foldFilter?.reservedLabel != nil else { return }
+        // This can run while TextKit is processing an edit.
+        DispatchQueue.main.async { [weak self] in
+            if self?.arrival == nil { self?.view?.foldFilter?.reservedLabel = nil }
         }
     }
 
@@ -269,7 +301,7 @@ final class LiveFolding {
     private func close(_ bodies: [LiveFoldFilter.Body]) {
         guard let view, let length = view.textStorage?.length else { return }
         guard LiveFoldFilter(view).fits(bodies) else {
-            message(Self.declinedMessage)
+            message(Self.declinedMessage(hasFolds: view.foldFilter?.hidden.isEmpty == false))
             return
         }
         for body in bodies where view.selectedRanges.contains(where: { body.range.intersectsSelection($0.rangeValue, length: length) }) {
@@ -296,14 +328,19 @@ final class LiveFolding {
         let first = layout.textLayoutFragment(for: NSPoint(x: 0, y: max(0, visible.minY)))?.rangeInElement.location
         var displayed: [Int: MarkdownFoldID] = [:]
         var previous = buttons
+        var arrived = false
         buttons.removeAll(keepingCapacity: true)
-        if !visible.isEmpty, !labels.isEmpty || view.foldFilter?.hidden.isEmpty == false {
+        if !visible.isEmpty, !labels.isEmpty || view.foldFilter?.hidden.isEmpty == false || arrival != nil {
             layout.enumerateTextLayoutFragments(from: first, options: []) { fragment in
                 let frame = fragment.layoutFragmentFrame
                 guard frame.minY < visible.maxY else { return false }
                 guard frame.maxY > visible.minY else { return true }
                 let offset = storage.offset(from: storage.documentRange.location, to: fragment.rangeInElement.location)
                 let anchor = view.foldFilter?.bodies.first { $0.label == offset }
+                if offset == arrival?.label {
+                    arrived = true
+                    showArrival(fragment, body: anchor, text: text)
+                }
                 guard let id = anchor?.id ?? (trackingEdits ? visibleLabels[offset] : labels[offset]?.id), offset < text.length else { return true }
                 displayed[offset] = id
                 let collapsed = anchor != nil
@@ -312,15 +349,17 @@ final class LiveFolding {
                 let length = min(80, text.paragraphRange(for: NSRange(location: offset, length: 0)).length)
                 let title = UTF16TextUtilities.safeSubstring(in: text, range: NSRange(location: offset, length: length)).trimmingCharacters(in: .whitespacesAndNewlines)
                 let line = fragment.textLineFragments.first
-                let y = frame.minY + (line?.typographicBounds.midY ?? frame.height / 2)
+                let y = frame.minY + (line.map(Self.center(of:)) ?? frame.height / 2)
+                // The symbol stays centered in a larger target that ends just before the text.
+                let height = min(32, max(20, line?.typographicBounds.height ?? 20))
                 // A leading number can itself run left-to-right within an RTL line.
-                var x = max(0, origin.x - 24)
+                var x = max(0, origin.x - 27)
                 let rtl = layout.baseWritingDirection(at: fragment.rangeInElement.location) == .rightToLeft
                 button.configure(title: title, collapsed: collapsed, rtl: rtl, colors: view.foldColors)
                 if rtl, let line {
-                    x = origin.x + frame.minX + line.typographicBounds.maxX + 4
+                    x = origin.x + frame.minX + line.typographicBounds.maxX + 1
                 }
-                let buttonFrame = NSRect(x: x, y: round(origin.y + y - 10), width: 20, height: 20)
+                let buttonFrame = NSRect(x: x, y: round(origin.y + y - height / 2), width: 26, height: height)
                 if button.frame != buttonFrame { button.frame = buttonFrame }
                 if button.superview == nil { view.addSubview(button) }
                 buttons[id] = button
@@ -329,6 +368,52 @@ final class LiveFolding {
         }
         if !trackingEdits { visibleLabels = displayed }
         previous.values.forEach { $0.removeFromSuperview() }
+        if arrival?.seen == true, !arrived { endArrival() }
+    }
+
+    /// Extra line spacing sits above the letters. Center on the capitals
+    /// instead of the full line, which is most noticeable in a large heading.
+    private static func center(of line: NSTextLineFragment) -> CGFloat {
+        guard let font = font(of: line) else { return line.typographicBounds.midY }
+        return line.typographicBounds.minY + line.glyphOrigin.y - font.capHeight / 2
+    }
+
+    private static func font(of line: NSTextLineFragment) -> NSFont? {
+        let text = line.attributedString.string as NSString
+        let range = NSIntersectionRange(line.characterRange, NSRange(location: 0, length: text.length))
+        let skipped = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{2060}"))
+        let first = text.rangeOfCharacter(from: skipped.inverted, options: [], range: range).location
+        return first == NSNotFound ? nil : line.attributedString.attribute(.font, at: first, effectiveRange: nil) as? NSFont
+    }
+
+    private func showArrival(_ fragment: NSTextLayoutFragment, body: LiveFoldFilter.Body?, text: NSMutableString) {
+        guard let view, let arrival, let layout = view.textLayoutManager else { return }
+        self.arrival?.seen = true
+        let origin = view.textContainerOrigin
+        let frame = fragment.layoutFragmentFrame
+        let lines = fragment.textLineFragments.filter { $0.characterRange.length > 0 }.map { line in
+            let bounds = line.typographicBounds.offsetBy(dx: origin.x + frame.minX, dy: origin.y + frame.minY)
+            guard let font = Self.font(of: line) else { return bounds }
+            return SectionArrivalCue.box(baseline: bounds.minY + line.glyphOrigin.y, font: font, x: bounds.minX...bounds.maxX)
+        }
+        let source = UTF16TextUtilities.safeSubstring(in: text, range: text.paragraphRange(for: NSRange(location: arrival.label, length: 0)))
+        let heading = SectionArrivalCue.Heading(
+            lines: lines, column: origin.x...(origin.x + max(0, view.textContainer?.size.width ?? 0)),
+            rtl: layout.baseWritingDirection(at: fragment.rangeInElement.location) == .rightToLeft, title: FoldButton.label(for: source)
+        )
+        if body != nil, arrival.cue.offersSection, view.foldFilter?.reservedLabel == nil, SectionArrivalCue.needsReservedSpace(for: heading) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.arrival?.label == arrival.label, let filter = self.view?.foldFilter else { return }
+                filter.reservedLabel = arrival.label
+                schedule()
+            }
+        }
+        let offered = arrivalButton != nil
+        arrival.cue.update(heading, isFolded: body != nil, colors: view.foldColors) { [weak self] in
+            guard let id = body?.id else { return }
+            self?.toggle(id)
+        }
+        if !offered { arrival.cue.offerNextStep() }
     }
 }
 
@@ -348,6 +433,13 @@ final class FoldButton: NSButton {
         collapsed ? (rtl ? "chevron.left.circle.fill" : "chevron.right.circle.fill") : "chevron.down"
     }
 
+    static func label(for source: String) -> String {
+        let label = source.replacingOccurrences(of: #"^(?:>\s*)*(?:#{1,6}(?:\s+|$)|(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s*)?)"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"!?\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return label.isEmpty ? "section" : label
+    }
+
     func configure(title: String, collapsed: Bool, rtl: Bool, colors: ThemePaletteColors?) {
         let symbol = Self.symbol(collapsed: collapsed, rtl: rtl)
         let tint = collapsed ? colors?.accent.nsColor : colors?.mutedText.nsColor
@@ -356,10 +448,7 @@ final class FoldButton: NSButton {
         previousTitle = title
         previousSymbol = symbol
         let action = collapsed ? "Unfold" : "Fold"
-        let label = title.replacingOccurrences(of: #"^(?:>\s*)*(?:#{1,6}(?:\s+|$)|(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s*)?)"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"!?\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        toolTip = "\(action) \(label.isEmpty ? "section" : label)"
+        toolTip = "\(action) \(Self.label(for: title))"
         setAccessibilityLabel(toolTip)
         setAccessibilityValue(collapsed ? "Collapsed" : "Expanded")
         setAccessibilityExpanded(!collapsed)

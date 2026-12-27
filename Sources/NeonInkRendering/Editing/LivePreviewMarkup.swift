@@ -31,6 +31,7 @@ struct LivePreviewMarkup {
     private let italic: NSFont
     private let checkbox: NSFont
     private let headingFonts: [NSFont]
+    private let bulletWidth: CGFloat
 
     init(theme: ResolvedThemeSnapshot) {
         self.theme = theme
@@ -42,6 +43,7 @@ struct LivePreviewMarkup {
         bold = typeface.nsFont(size: size, weight: .bold)
         italic = NSFontManager.shared.convert(typeface.nsFont(size: size), toHaveTrait: .italicFontMask)
         checkbox = .systemFont(ofSize: size * 1.2)
+        bulletWidth = ceil(NSAttributedString(string: "• ", attributes: [.font: typeface.nsFont(size: size)]).size().width)
         headingFonts = [2.05, 1.52, 1.24, 1.12, 1.04, 1].map { typeface.nsFont(size: size * $0, weight: .bold) }
     }
 
@@ -121,8 +123,29 @@ struct LivePreviewMarkup {
         return result
     }
 
-    func hasSyntax(_ line: String) -> Bool {
-        LivePreviewMedia.imagePrefix(in: line) != nil || !tokens(in: line).isEmpty
+    /// Read an indented line in its list. On its own, four spaces would look like code.
+    private func tokens(in line: String, context: LivePreviewLists.Context?) -> [Token] {
+        guard let context else { return tokens(in: line) }
+        guard context != .code else { return [] }
+        let indent = Self.indent(line)
+        func shift(_ range: NSRange) -> NSRange { NSRange(location: range.location + indent, length: range.length) }
+        return tokens(in: String(line.dropFirst(indent))).compactMap { token in
+            if case .text = context {
+                switch token.kind {
+                case .heading, .bullet: return nil
+                default: break
+                }
+            }
+            return Token(kind: token.kind, span: shift(token.span), body: shift(token.body))
+        }
+    }
+
+    private static func indent(_ line: String) -> Int {
+        line.utf8.prefix(while: { $0 == 32 || $0 == 9 }).count
+    }
+
+    func hasSyntax(_ line: String, context: LivePreviewLists.Context? = nil) -> Bool {
+        LivePreviewMedia.imagePrefix(in: line) != nil || !tokens(in: line, context: context).isEmpty
     }
 
     struct TaskBox {
@@ -135,14 +158,19 @@ struct LivePreviewMarkup {
         }
     }
 
-    func task(in line: String) -> TaskBox? {
-        guard !Self.isIndentedCode(line), let match = Self.taskPrefix.firstMatch(in: line, range: NSRange(location: 0, length: line.utf16.count)) else { return nil }
+    func task(in line: String, context: LivePreviewLists.Context? = nil) -> TaskBox? {
+        switch context {
+        case .item: break
+        case nil where !Self.isIndentedCode(line): break
+        default: return nil
+        }
+        guard let match = Self.taskPrefix.firstMatch(in: line, range: NSRange(location: 0, length: line.utf16.count)) else { return nil }
         let state = match.range(at: 2)
         return TaskBox(marker: match.range(at: 1), state: state, checked: (line as NSString).substring(with: state).lowercased() == "x")
     }
 
-    func link(in line: String, at offset: Int) -> String? {
-        for token in tokens(in: line) {
+    func link(in line: String, at offset: Int, context: LivePreviewLists.Context? = nil) -> String? {
+        for token in tokens(in: line, context: context) {
             if case .link(let destination) = token.kind, NSLocationInRange(offset, token.body) {
                 return destination
             }
@@ -161,12 +189,56 @@ struct LivePreviewMarkup {
         return NSTextParagraph(attributedString: display)
     }
 
-    func paragraph(_ line: String, range: NSRange, storage: NSTextStorage, reveal: Bool, caret: Int? = nil) -> NSTextParagraph? {
+    /// The leading edge of a nested line. Two spaces, four spaces and a tab
+    /// all mean one step, as they do in Read. Other lines keep their whitespace.
+    private func column(_ context: LivePreviewLists.Context?) -> CGFloat? {
+        let step = theme.typography.fontSize
+        switch context {
+        case .item(let parents) where parents > 0: return CGFloat(parents) * step
+        case .text(let parents) where parents > 0, .heading(let parents) where parents > 0:
+            return CGFloat(parents - 1) * step + bulletWidth
+        default: return nil
+        }
+    }
+
+    /// Resize the whitespace itself. Every source character keeps its own
+    /// position for the caret, and the line stays put when its markers appear.
+    private func align(_ display: NSMutableAttributedString, to column: CGFloat, indent: Int) {
+        let prefix = NSRange(location: 0, length: indent)
+        let text = display.string as NSString
+        let existing = display.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        let style = (existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        style.headIndent = column
+        let lastTab = text.range(of: "\t", options: .backwards, range: prefix)
+        if lastTab.location == NSNotFound {
+            // Kerning is shared with the next character. Leave the last space
+            // alone so it absorbs that, then measure where the text starts.
+            let sized = NSRange(location: 0, length: max(1, indent - 1))
+            func start(kern: CGFloat) -> CGFloat {
+                display.addAttribute(.kern, value: kern, range: sized)
+                let sample = NSRange(location: 0, length: min(display.length, indent + 1))
+                return CTLineGetOffsetForStringIndex(CTLineCreateWithAttributedString(display.attributedSubstring(from: sample)), indent, nil)
+            }
+            let natural = start(kern: 0), change = start(kern: 1) - natural
+            display.addAttribute(.kern, value: change > 0 ? (column - natural) / change : 0, range: sized)
+        } else {
+            let spaces = NSRange(location: NSMaxRange(lastTab), length: indent - NSMaxRange(lastTab))
+            let edge = max(1, column - display.attributedSubstring(from: spaces).size().width)
+            let tabs = (0...lastTab.location).count(where: { text.character(at: $0) == 9 })
+            style.tabStops = (1...tabs).map { NSTextTab(textAlignment: .natural, location: edge * CGFloat($0) / CGFloat(tabs)) }
+        }
+        display.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: display.length))
+    }
+
+    func paragraph(_ line: String, range: NSRange, storage: NSTextStorage, reveal: Bool, caret: Int? = nil,
+                   context: LivePreviewLists.Context? = nil) -> NSTextParagraph? {
         let local = NSRange(location: 0, length: range.length)
-        let matches = tokens(in: line)
-        guard !matches.isEmpty else { return nil }
+        let matches = tokens(in: line, context: context)
+        let column = column(context)
+        guard !matches.isEmpty || column != nil else { return nil }
         let colors = theme.colors
         let display = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
+        if let column { align(display, to: column, indent: Self.indent(line)) }
 
         func delimiter(_ span: NSRange, bullet: Bool = false) {
             guard span.length > 0 else { return }
@@ -195,13 +267,16 @@ struct LivePreviewMarkup {
             if case .heading(let number) = match.kind {
                 let level = number - 1
                 let ink = theme.useExtendedPalette ? [colors.heading1, colors.heading2, colors.heading3][min(level, 2)] : colors.text
-                display.addAttributes([.font: headingFonts[level], .foregroundColor: ink.nsColor], range: local)
+                // The whitespace in front of a nested heading is already sized.
+                let start = column == nil ? 0 : whole.location
+                display.addAttributes([.font: headingFonts[level], .foregroundColor: ink.nsColor],
+                                      range: NSRange(location: start, length: local.length - start))
                 delimiter(whole)
                 continue
             }
             if case .bullet = match.kind {
                 let bullet = match.span
-                if let box = task(in: line), box.marker.location == bullet.location {
+                if let box = task(in: line, context: context), box.marker.location == bullet.location {
                     if let caret, box.containsBracketOffset(caret) {
                         delimiter(box.marker)
                         continue
