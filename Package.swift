@@ -17,8 +17,8 @@ let package = Package(
         .package(url: "https://github.com/jpsim/Yams.git", exact: "6.4.1"),
         .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "1.0.0"),
         .package(url: "https://github.com/apple/swift-nio.git", exact: "2.106.1"),
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
-        .package(url: "https://github.com/getsentry/sentry-cocoa", exact: "9.37.1"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.1"),
+        .package(url: "https://github.com/getsentry/sentry-cocoa", exact: "9.38.0"),
         .package(
             url: "https://github.com/AnYuan/MarkdownKit",
             revision: "8f6d49f961d748b714085ccf014ef7955f88d040"
