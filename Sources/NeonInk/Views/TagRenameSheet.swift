@@ -78,6 +78,7 @@ extension AppStore {
                 try preview.apply(stateURL: state, openNote: open, beforeWrite: beforeWrite)
             }.value
         }
+        noteTagRewrite(preview.replacedRevisions(result), in: id)
         scanLibrary(id: id)
         let outcome = updateTagCollections(preview, notes: result)
         return TagRenameResult(notes: result, collections: outcome)

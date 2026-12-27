@@ -40,6 +40,12 @@ package struct TagRenamePreview: Sendable {
         revisions[path] == revision && !rows.contains { $0.id == path }
     }
 
+    /// The version each saved note had before this rename.
+    package func replacedRevisions(_ result: LinkImpact.MoveResult) -> [String: String] {
+        let remaining = Set(result.remaining)
+        return Dictionary(uniqueKeysWithValues: rows.filter { !remaining.contains($0.id) }.map { ($0.id, $0.revision) })
+    }
+
     package init(library: LibraryRecord, rename: TagRename, stateURL: URL, blocked: Set<String> = [], retry: Retry? = nil,
                  searches: [SavedSearch] = [], onlyLibrary: Bool = false) throws {
         self.library = library

@@ -419,6 +419,107 @@ final class TagRenameTests: XCTestCase {
         XCTAssertEqual(store.savedSearches.first?.query, "tag:trips")
     }
 
+    private func syncIndex(_ store: AppStore, _ f: Fixture) async throws {
+        try await settle(store, f)
+        await store.lastSearchSyncTask?.value
+        await store.collectionResults.task?.value
+    }
+
+    /// Follow every published list from the rename through the index sync. A row
+    /// that vanishes for one update is enough to move the keyboard selection.
+    private func recordRows(_ store: AppStore) -> (rows: () -> [[String]], stop: () -> Void) {
+        final class Log { var rows = [[String]]() }
+        let log = Log()
+        let task = Task { @MainActor in
+            for await rows in Observations({ store.visibleDocuments.map(\.relativePath) }) { log.rows.append(rows) }
+        }
+        return ({ log.rows }, { task.cancel() })
+    }
+
+    func testMergeKeepsOpenRowsThroughIndexSync() async throws {
+        for status in [ReadingFilter.Status.unread, .any] {
+            for matchedBefore in [false, true] {
+                let f = try Fixture()
+                defer { f.cleanup() }
+                try f.write("A.md", "#trip\n\n- [ ] Pack")
+                try f.write("B.md", (matchedBefore ? "#trip " : "") + "#travel\n\n- [ ] Book")
+                let search = SavedSearch(name: "Trip", query: "tag:trip has:task", scope: .library(f.library.id), reading: .init(status: status))
+                let store = try await workspace(f, searches: [search])
+                defer { store.shutdownMonitoring() }
+                try await syncIndex(store, f)
+                store.selectSidebar(.collection(search.id))
+                await store.collectionResults.task?.value
+                let before = matchedBefore ? ["A.md", "B.md"] : ["A.md"]
+                XCTAssertEqual(store.visibleDocuments.map(\.relativePath), before)
+                let open = DocumentID(libraryID: f.library.id, relativePath: "A.md")
+                store.openDocument(open)
+                await flushDocumentWork(store)
+                store.documentsCursor = open
+                XCTAssertTrue(store.inbox.readDocuments.contains(open))
+                XCTAssertEqual(store.visibleDocuments.map(\.relativePath), before)
+
+                let merge = try XCTUnwrap(TagRename(from: "trip", to: "travel"))
+                let plan = try await store.previewTagRename(merge, in: f.library)
+                XCTAssertTrue(plan.merge)
+                let log = recordRows(store)
+                defer { log.stop() }
+                let result = try await store.applyTagRename(plan)
+                XCTAssertEqual(result.collections, .updated)
+                XCTAssertEqual(store.activeCollection?.query, "tag:travel has:task")
+                // Nothing has read the new tag yet, so neither add B nor drop A.
+                XCTAssertEqual(store.visibleDocuments.map(\.relativePath), before)
+                for _ in 0..<500 where !store.collectionResults.rewritten.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+                try await syncIndex(store, f)
+                XCTAssertTrue(store.collectionResults.rewritten.isEmpty)
+                XCTAssertEqual(store.visibleDocuments.map(\.relativePath), ["A.md", "B.md"])
+                XCTAssertTrue(log.rows().allSatisfy { $0.contains("A.md") }, "\(log.rows())")
+                XCTAssertEqual(store.currentDocumentID, open)
+                XCTAssertEqual(DocumentListView.selection(in: store.visibleDocuments, preferred: store.documentsCursor), open)
+
+                // A person changing the filter still starts over.
+                let current = try XCTUnwrap(store.activeCollection)
+                var edited = current
+                edited.query = "tag:travel"
+                try store.saveCollection(edited, replacing: current)
+                XCTAssertTrue(store.visibleDocuments.isEmpty)
+                XCTAssertNil(store.collectionResults.retained)
+                await store.collectionResults.task?.value
+                XCTAssertEqual(store.visibleDocuments.map(\.relativePath), status == .any ? ["A.md", "B.md"] : ["B.md"])
+            }
+        }
+    }
+
+    func testStaleIndexCannotAnswerForRenamedTag() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("A.md", "#travel")
+        try f.write("B.md", "#trips")
+        let search = SavedSearch(name: "Trips", query: "tag:travel -tag:trips", scope: .library(f.library.id))
+        let store = try await workspace(f, searches: [search])
+        defer { store.shutdownMonitoring() }
+        try await syncIndex(store, f)
+        store.selectSidebar(.collection(search.id))
+        await store.collectionResults.task?.value
+        XCTAssertEqual(store.visibleDocuments.map(\.relativePath), ["A.md"])
+        let id = DocumentID(libraryID: f.library.id, relativePath: "A.md")
+        let indexed = await store.searchCoordinator.currentIndex()
+        let index = try XCTUnwrap(indexed)
+        let old = try await index.indexedRevision(libraryID: id.libraryID, relativePath: id.relativePath)
+        store.noteTagRewrite(["A.md": try XCTUnwrap(old)], in: f.library.id)
+        try store.updateSavedSearchQueries([.init(id: search.id, expectedQuery: search.query, newQuery: "tag:trips")])
+        await store.collectionResults.task?.value
+        XCTAssertEqual(store.visibleDocuments.map(\.relativePath), ["A.md"])
+        XCTAssertFalse(store.collectionResults.rewritten.isEmpty)
+
+        // An undo restores the old revision. A later scan proves that's current.
+        let scan = try await LibrarySnapshotScanner().scanAndReconcile(f.library, against: XCTUnwrap(store.latestSnapshotsByLibrary[f.library.id])).get()
+        await store.applySuccessfulSnapshot(scan.snapshot, reconciliation: scan.reconciliation, isInitialBaseline: false)
+        await store.lastSearchSyncTask?.value
+        await store.collectionResults.task?.value
+        XCTAssertTrue(store.collectionResults.rewritten.isEmpty)
+        XCTAssertEqual(store.visibleDocuments.map(\.relativePath), ["B.md"])
+    }
+
     func testCollectionPersistenceFailure() async throws {
         let f = try Fixture()
         defer { f.cleanup() }

@@ -18,7 +18,7 @@ extension AppStore {
         }
         guard conflicts.isEmpty else { throw SavedSearchError.conflicts(conflicts) }
         guard next.allSatisfy(\.hasFilters) else { throw SavedSearchError.invalid }
-        try commitSavedSearches(next)
+        try commitSavedSearches(next, renamingTags: true)
     }
 
     func saveCollection(_ draft: SavedSearch, replacing original: SavedSearch? = nil) throws {

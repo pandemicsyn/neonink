@@ -11,6 +11,9 @@ final class CollectionResults {
     private(set) var phase = Phase.loading
     private(set) var matches = Set<DocumentID>()
     var retained: DocumentID?
+    /// Notes a tag rename wrote, with the revision each one replaced. The index
+    /// can't answer for the new tag until it has read past those revisions.
+    @ObservationIgnored var rewritten: [DocumentID: (revision: String, saved: Date)] = [:]
     @ObservationIgnored private(set) var task: Task<Void, Never>?
     @ObservationIgnored private(set) var token = 0
     @ObservationIgnored private var day: Date?
@@ -70,7 +73,7 @@ final class CollectionResults {
     }
 
     func refresh(reset: Bool, search: SavedSearch?, rebuilding: Bool,
-                 fetch: @escaping @MainActor () async throws -> Set<DocumentID>) {
+                 fetch: @escaping @MainActor () async throws -> Set<DocumentID>?) {
         cancel()
         if reset || rebuilding {
             matches = []
@@ -86,7 +89,8 @@ final class CollectionResults {
             guard !Task.isCancelled else { return }
             do {
                 let ids = try await fetch()
-                guard let self, request == token, !Task.isCancelled else { return }
+                // No answer yet. Keep these rows until the next index sync asks again.
+                guard let self, let ids, request == token, !Task.isCancelled else { return }
                 matches = ids
                 phase = .ready
             } catch {
@@ -148,9 +152,36 @@ extension AppStore {
         let search = middlePane == .documents ? activeCollection : nil
         guard search != nil || collectionResults.task != nil || reset else { return }
         let connected = search?.connected(libraries, offline: offlineLibraryIDs) ?? []
-        collectionResults.refresh(reset: reset, search: search, rebuilding: isRebuildingSearchIndex) { [searchCoordinator] in
+        collectionResults.refresh(reset: reset, search: search, rebuilding: isRebuildingSearchIndex) { [weak self, searchCoordinator] in
             guard let search, !connected.isEmpty else { return [] }
+            if !reset, try await self?.awaitsTagRewrite(in: Set(connected.map(\.id))) == true { return nil }
             return try await searchCoordinator.collectionMatches(search.query, in: connected, time: time ?? .live)
         }
+    }
+
+    func noteTagRewrite(_ revisions: [String: String], in library: UUID) {
+        let now = Date()
+        for (path, revision) in revisions {
+            collectionResults.rewritten[DocumentID(libraryID: library, relativePath: path)] = (revision, now)
+        }
+    }
+
+    /// Compare revisions instead of waiting for a particular scan. The watcher
+    /// can deliver the rename before or after the collection changes.
+    private func awaitsTagRewrite(in connected: Set<UUID>) async throws -> Bool {
+        let pending = collectionResults.rewritten.filter { connected.contains($0.key.libraryID) }
+        guard !pending.isEmpty, let index = await searchCoordinator.currentIndex() else { return false }
+        for (id, old) in pending {
+            let indexed = try await index.indexedRevision(libraryID: id.libraryID, relativePath: id.relativePath)
+            // Undo can bring the old revision back before the index sees the new one.
+            let undone = latestSnapshotsByLibrary[id.libraryID].map {
+                $0.scanStartedAt > old.saved && $0.documents[id]?.revision == old.revision
+            } ?? false
+            if indexed == old.revision, !undone { return true }
+        }
+        for (id, old) in pending where collectionResults.rewritten[id]?.saved == old.saved {
+            collectionResults.rewritten[id] = nil
+        }
+        return false
     }
 }
