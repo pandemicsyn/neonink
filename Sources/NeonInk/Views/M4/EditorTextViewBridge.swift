@@ -508,6 +508,7 @@ public final class MarkdownSourceTextView: NSTextView {
         didSet {
             if oldValue, !researchCovered { folding?.resumeSync() }
             if researchCovered, window?.firstResponder === self { window?.makeFirstResponder(nil) }
+            if oldValue != researchCovered { modelHint?.refresh() }
         }
     }
 

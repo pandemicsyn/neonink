@@ -245,6 +245,7 @@ public struct EditorPane: View {
         }
         .onChange(of: state.documentID) { _, newDocumentID in
             pendingCommand = nil
+            modelHint.reset()
             undoController.resetIfNeeded(
                 documentID: newDocumentID,
                 undoResetRevision: state.undoResetRevision,

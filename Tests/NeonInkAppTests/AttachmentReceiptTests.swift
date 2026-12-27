@@ -397,7 +397,7 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
     }
 
     func testPreviewButtonStaysWhenKeyboardFocusLeavesTheText() async throws {
-        try await withWorkspace("[Ridge](Ridge.stl)\n\nEnd") { space in
+        try await withWorkspace("[Ridge](Ridge.stl)\n\n[Peak](Peak.stl)\n\nEnd") { space in
             let view = space.view
             let hint = try XCTUnwrap(view.modelHint)
             space.window.makeFirstResponder(nil)
@@ -414,9 +414,65 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             view.onOpenLink = { opened.append($0) }
             hint.preview()
             XCTAssertEqual(opened, ["Ridge.stl"])
+
+            // Clicking a sidebar also takes focus. The hint still tells the truth.
+            space.window.makeFirstResponder(nil)
+            hint.update()
+            XCTAssertFalse(hint.shortcutWorks)
+            space.layout()
+            view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            @MainActor func point(at text: String) throws {
+                let offset = (view.string as NSString).range(of: text).location + 1
+                let rect = try XCTUnwrap(view.livePreview?.glyphRect(at: offset))
+                let event = try XCTUnwrap(NSEvent.mouseEvent(
+                    with: .mouseMoved, location: view.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil), modifierFlags: [], timestamp: 0,
+                    windowNumber: space.window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+                ))
+                hint.mouseMoved(with: event)
+                hint.update()
+            }
+            try point(at: "Ridge")
+            XCTAssertEqual(hint.hint, .caret(name: "Ridge.stl"), "The pointer often rests on the link someone clicked")
+            try point(at: "Peak")
+            XCTAssertEqual(hint.hint, .pointer(name: "Peak.stl"))
+            space.window.makeFirstResponder(view)
+            hint.update()
+            XCTAssertEqual(hint.hint, .caret(name: "Ridge.stl"))
+            XCTAssertTrue(hint.shortcutWorks)
+            view.researchCovered = true
+            hint.update()
+            XCTAssertNil(hint.hint)
+            view.researchCovered = false
+            space.window.makeFirstResponder(view)
+            hint.update()
+            XCTAssertEqual(hint.hint, .caret(name: "Ridge.stl"))
+            try point(at: "End")
             view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
             hint.update()
             XCTAssertNil(hint.hint)
+        }
+    }
+
+    func testPreviewButtonDoesNotFollowSomeoneToAnotherNote() async throws {
+        try await withWorkspace("[Ridge](Ridge.stl)") { space in
+            try writeUTF8("[Peak](Peak.stl)", to: "Trips/Peak.md", in: space.root)
+            let view = space.view
+            let hint = try XCTUnwrap(view.modelHint)
+            space.window.makeFirstResponder(view)
+            view.setSelectedRange(NSRange(location: 2, length: 0))
+            hint.update()
+            XCTAssertEqual(hint.hint, .caret(name: "Ridge.stl"))
+            space.window.makeFirstResponder(nil)
+            space.store.openDocument(DocumentID(libraryID: space.library.id, relativePath: "Trips/Peak.md"))
+            await flushDocumentWork(space.store)
+            let host = try XCTUnwrap(space.window.contentView)
+            let opened = await waitUntil { space.layout(); return self.editorView(in: host)?.string == "[Peak](Peak.stl)" }
+            XCTAssertTrue(opened)
+            let current = try XCTUnwrap(editorView(in: host))
+            XCTAssertTrue(space.window.firstResponder !== current)
+            current.modelHint?.update()
+            XCTAssertNotNil(current.livePreview?.selectedModel)
+            XCTAssertNil(current.modelHint?.hint)
         }
     }
 
