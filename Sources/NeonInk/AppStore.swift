@@ -1661,6 +1661,7 @@ public final class AppStore {
         let libraryID = library.id
         let updates = pendingIndexUpdates[libraryID] ?? LibraryIndexUpdates()
         pendingIndexUpdates[libraryID] = updates
+        if library.pendingCollectionIndex != nil { pendingFullSearchResyncLibraryIDs.insert(libraryID) }
         let previous = pendingFullSearchResyncLibraryIDs.contains(libraryID) ? nil : replacements?.previousRevisions
         let datesChanged = replacements?.previousItems.contains {
             snapshot.documents[$0.key]?.item.modifiedAt != $0.value.modifiedAt
@@ -1670,7 +1671,7 @@ public final class AppStore {
             return current.rootIdentity == library.rootIdentity && current.rootPath == library.rootPath &&
                 current.exclusions == library.exclusions && !offlineLibraryIDs.contains(libraryID)
         }
-        lastSearchSyncTask = updates.schedule(
+        let sync = updates.schedule(
             searchCoordinator, previousRevisions: previous, contentChanged: reconciliation?.modified.isEmpty == false, datesChanged: datesChanged,
             enqueue: { [weak self] onSynced in
                 guard let self, present() else { return nil }
@@ -1690,6 +1691,14 @@ public final class AppStore {
                 publishSearchChanges(changes, in: libraryID)
             }
         )
+        guard library.pendingCollectionIndex != nil else {
+            lastSearchSyncTask = sync
+            return
+        }
+        lastSearchSyncTask = Task { [weak self, generation = monitoringGeneration] in
+            await sync.value
+            await self?.confirmCollectionIndex(for: library, generation: generation)
+        }
     }
 
     private func publishSearchChanges(_ changes: LibraryIndexUpdates.Changes, in libraryID: UUID) {
@@ -1729,8 +1738,11 @@ public final class AppStore {
                 guard let self else { return false }
                 return !self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             },
-            onSettledRefresh: { [weak self] in
+            onSettledRefresh: { [weak self, generation = monitoringGeneration] in
                 guard let self else { return }
+                for library in libraries where library.pendingCollectionIndex != nil {
+                    Task { [weak self] in await self?.confirmCollectionIndex(for: library, generation: generation) }
+                }
                 if !self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.executeSearchNow()
                 }

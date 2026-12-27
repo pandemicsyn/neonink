@@ -48,7 +48,8 @@ extension AppStore {
             guard !scanningLibraryIDs.contains(library.id), !isPublishingSnapshot(for: library.id),
                   let snapshot = latestSnapshotsByLibrary[library.id], SearchLibraryScope(library).accepts(snapshot) else { return .preparing }
         }
-        if search.needsIndex, isRebuildingSearchIndex || indexingProgress(for: search.scope.libraryID) != nil { return .preparing }
+        if search.needsIndex, isRebuildingSearchIndex || indexingProgress(for: search.scope.libraryID) != nil ||
+            scoped.contains(where: { $0.pendingCollectionIndex != nil }) { return .preparing }
         return nil
     }
 

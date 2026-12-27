@@ -108,6 +108,9 @@ public struct LibraryRecord: Codable, Identifiable, Equatable, Hashable, Sendabl
     public var bookmarkData: Data?
     /// Saved atomically with a replacement identity. Older registrations have no pending reset.
     public var pendingReviewReset: PendingReviewReset?
+    /// A replacement can reuse every old document ID. Keep collections off the
+    /// prior index across launches until this particular replacement commits.
+    package var pendingCollectionIndex: UUID?
     public var rootIdentity: LibraryRootIdentity?
     public var exclusions: [String]
     public var lastDocumentPath: String?

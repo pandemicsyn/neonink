@@ -6,6 +6,7 @@ import Foundation
 struct SearchLibraryCoverage: Sendable {
     let root: FilesystemIdentity
     let rootPath: String
+    let collectionReplacementID: UUID?
     let exclusions: [String]
     /// A discovered file can be absent from SQLite, for example if it isn't UTF-8.
     let discoveredCount: Int
@@ -17,6 +18,7 @@ struct SearchLibraryCoverage: Sendable {
          generation: LibrarySnapshot.Generation? = nil) {
         self.root = root
         self.rootPath = library.rootPath
+        self.collectionReplacementID = library.pendingCollectionIndex
         self.exclusions = library.exclusions
         self.discoveredCount = discoveredCount
         self.indexedCount = indexedCount
@@ -52,6 +54,17 @@ struct SearchLibraryCoverage: Sendable {
         guard changes > 0, changes <= documents else { return false }
         if limit != .max { return changes <= limit }
         return changes <= documents / (hasSnapshot ? 10 : 4)
+    }
+}
+
+package extension SearchIndex {
+    /// Enqueue can return before a worker drains the request. Only committed
+    /// full syncs and rebuilds establish coverage for a new replacement.
+    func hasIndexedReplacement(_ library: LibraryRecord) -> Bool {
+        guard let token = library.pendingCollectionIndex, let coverage = synchronizedLibraries[library.id],
+              coverage.collectionReplacementID == token, coverage.rootPath == library.rootPath,
+              coverage.exclusions == library.exclusions else { return false }
+        return (try? SearchLibraryCoverage.verifiedRoot(of: library, expecting: coverage.root)) != nil
     }
 }
 

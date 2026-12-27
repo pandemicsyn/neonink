@@ -24,8 +24,8 @@ final class CollectionResults {
     @ObservationIgnored private(set) var task: Task<Void, Never>?
     @ObservationIgnored private(set) var token = 0
     @ObservationIgnored var registrations: [SearchLibraryScope] = []
-    /// Registrations left out of the last query because discovery had not yet
-    /// verified their root. Publication can retry them independently of indexing.
+    /// A restored folder waits for discovery. A replacement also waits until
+    /// its own index has committed, even when all the relative paths match.
     @ObservationIgnored var awaitingCatalog: Set<UUID> = []
     @ObservationIgnored private var day: Date?
     @ObservationIgnored private var zone: TimeZone?
@@ -172,14 +172,28 @@ extension AppStore {
         return savedSearches.first { $0.id == id }
     }
 
-    func collectionLibraries(for search: SavedSearch) -> [LibraryRecord] {
-        search.connected(libraries, offline: offlineLibraryIDs.union(blockedMismatchedRootByLibrary.keys))
+    func collectionLibraries(for search: SavedSearch, includingPending: Bool = false) -> [LibraryRecord] {
+        let connected = search.connected(libraries, offline: offlineLibraryIDs.union(blockedMismatchedRootByLibrary.keys))
+        guard !includingPending, search.needsIndex else { return connected }
+        return connected.filter { $0.pendingCollectionIndex == nil }
+    }
+
+    func confirmCollectionIndex(for library: LibraryRecord, generation: UInt64) async {
+        guard let token = library.pendingCollectionIndex,
+              let index = await searchCoordinator.currentIndex(), await index.hasIndexedReplacement(library),
+              !Task.isCancelled, monitoringGeneration == generation,
+              let position = libraries.firstIndex(where: { $0.id == library.id }),
+              libraries[position].pendingCollectionIndex == token,
+              SearchLibraryScope(libraries[position]) == SearchLibraryScope(library) else { return }
+        libraries[position].pendingCollectionIndex = nil
+        scheduleSave()
+        if collectionResults.awaitingCatalog.contains(library.id) { refreshCollection() }
     }
 
     /// Retire an in-flight query on a scope change, without reacting to
     /// ordinary registration writes such as saving a reading position.
     func collectionRegistrationChanged() {
-        guard middlePane == .documents, let search = activeCollection, search.needsIndex else { return }
+        guard let search = activeCollection, search.needsIndex else { return }
         let before = collectionResults.registrations
         let after = search.connected(libraries, offline: []).map(SearchLibraryScope.init)
         guard before != after else { return }
@@ -268,12 +282,15 @@ extension AppStore {
     }
 
     func refreshCollection(reset: Bool = false, time: SearchTime? = nil) {
-        let search = middlePane == .documents ? activeCollection : nil
+        let selected = activeCollection
+        let search = middlePane == .documents ? selected : nil
         guard search != nil || collectionResults.task != nil || reset else { return }
-        collectionResults.registrations = search?.connected(libraries, offline: []).map(SearchLibraryScope.init) ?? []
-        let librariesInScope = search.map(collectionLibraries) ?? []
+        // A hidden collection keeps its rows. Retire them on a root change
+        // before they can reappear while the next query is debouncing.
+        collectionResults.registrations = selected?.connected(libraries, offline: []).map(SearchLibraryScope.init) ?? []
+        let librariesInScope = search.map { collectionLibraries(for: $0, includingPending: true) } ?? []
         let connected = librariesInScope.filter { library in
-            guard let snapshot = latestSnapshotsByLibrary[library.id] else { return false }
+            guard library.pendingCollectionIndex == nil, let snapshot = latestSnapshotsByLibrary[library.id] else { return false }
             return SearchLibraryScope(library).accepts(snapshot)
         }
         collectionResults.awaitingCatalog = search?.needsIndex == true

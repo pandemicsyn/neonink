@@ -471,6 +471,7 @@ extension AppStore {
         try? researchService.revokeFolderGrant(for: libraryID)
         clearBlockedMismatchedRootState(for: libraryID)
         libraries[index].pendingReviewReset = queueAlreadyReset ? .inboxOnly : .queueAndInbox
+        libraries[index].pendingCollectionIndex = UUID()
         cleanReplacementResetState[libraryID] = .needsReviewResetAndBaseline
         discardFavorites(in: libraryID)
         if currentDocumentID?.libraryID == libraryID || loadedDocument?.id.libraryID == libraryID {

@@ -39,13 +39,15 @@ final class CollectionTests: XCTestCase {
         var state = AppStateSnapshot(libraries: [first, second], selectedSidebar: .collection(search.id))
         state.savedSearches = [search]
         try persistence.save(state)
-        let index = try SearchIndex(databaseURL: persistence.searchDatabaseURL)
+        let prior = try SearchIndex(databaseURL: persistence.searchDatabaseURL)
         let libraries = [first, second]
         for library in libraries {
             let snapshot = try await scanSnapshot(for: library)
-            _ = try await index.syncLibrary(library, snapshot: snapshot)
+            _ = try await prior.syncLibrary(library, snapshot: snapshot)
             try Data("Another note".utf8).write(to: library.rootURL.appending(path: "Else.md"))
         }
+        // A fresh connection has no in-memory coverage for these unchanged roots.
+        let index = try SearchIndex(databaseURL: persistence.searchDatabaseURL)
         let store = AppStore(persistence: persistence, searchIndex: index, autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         await store.collectionResults.task?.value
@@ -459,11 +461,154 @@ final class CollectionTests: XCTestCase {
     }
 }
 
-extension CollectionTests {
+extension CollectionTests: BoolWaitUntilTestSupport {
     private func assertCount(_ expected: CollectionCount, for search: SavedSearch, in store: AppStore,
                              file: StaticString = #filePath, line: UInt = #line) async {
         let count = await store.countMatches(search)
         XCTAssertEqual(count, expected, file: file, line: line)
+    }
+
+    private func openCollection(_ search: SavedSearch, in libraries: [LibraryRecord], also saved: [SavedSearch] = []) async throws -> AppStore {
+        var state = AppStateSnapshot(libraries: libraries, selectedSidebar: .collection(search.id))
+        state.savedSearches = [search] + saved
+        try persistence.save(state)
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        for library in libraries { try await scan(library, in: store) }
+        return store
+    }
+
+    private func replaceFolder(_ library: LibraryRecord, in store: AppStore) async throws -> LibraryRecord {
+        try FileManager.default.moveItem(at: library.rootURL, to: base.appending(path: "Original"))
+        try FileManager.default.createDirectory(at: library.rootURL, withIntermediateDirectories: false)
+        try Data("# Sunset\n#coast".utf8).write(to: library.rootURL.appending(path: "0.md"))
+        var replacement = library
+        replacement.rootIdentity = try XCTUnwrap(LibraryRootIdentity.capture(at: library.rootURL))
+        XCTAssertNotEqual(library.rootIdentity, replacement.rootIdentity)
+        let snapshot = try await scanSnapshot(for: replacement)
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        await store.lastSearchSyncTask?.value
+        await store.collectionResults.task?.value
+        XCTAssertFalse(store.offlineLibraryIDs.contains(library.id))
+        XCTAssertEqual(store.latestSnapshotsByLibrary[library.id]?.scannedRootIdentity, replacement.rootIdentity?.filesystemIdentity)
+        return try XCTUnwrap(store.library(for: library.id))
+    }
+
+    func testReplacementWaitsForItsOwnIndexWithReusedPaths() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let first = try library()
+        let second = try library("More")
+        let search = SavedSearch(name: "Trips", query: "tag:travel blue")
+        let coast = SavedSearch(name: "Coast", query: "tag:coast sunset", scope: .library(first.id))
+        let unread = SavedSearch(name: "Unread", query: "", scope: .library(first.id), reading: .init(status: .unread))
+        let store = try await openCollection(search, in: [first, second], also: [coast, unread])
+        defer { store.shutdownMonitoring() }
+        let reused = DocumentID(libraryID: first.id, relativePath: "0.md")
+        let untouched = DocumentID(libraryID: second.id, relativePath: "0.md")
+        XCTAssertEqual(store.collectionIDs, [reused, untouched])
+
+        let index = try await store.searchCoordinator.openIndex().index
+        try await index.blockCollectionTestWrites()
+        let replacement = try await replaceFolder(first, in: store)
+        XCTAssertEqual(store.collectionIDs, [untouched])
+        XCTAssertEqual(store.members(of: search, matches: [reused, untouched]), [untouched])
+        await assertCount(.preparing, for: search, in: store)
+        await assertCount(.preparing, for: coast, in: store)
+        await assertCount(.ready(1), for: SavedSearch(name: "More", query: "blue", scope: .library(second.id)), in: store)
+        store.selectSidebar(.collection(unread.id))
+        XCTAssertEqual(store.collectionIDs, [reused])
+        await assertCount(.ready(1), for: unread, in: store)
+        store.selectSidebar(.collection(search.id))
+        await store.collectionResults.task?.value
+        XCTAssertEqual(store.collectionResults.matches, [untouched])
+
+        try await index.allowCollectionTestWrites()
+        try await scan(replacement, in: store)
+        XCTAssertEqual(store.collectionIDs, [untouched])
+        await assertCount(.ready(1), for: search, in: store)
+        await assertCount(.ready(1), for: coast, in: store)
+        store.selectSidebar(.collection(coast.id))
+        await store.collectionResults.task?.value
+        XCTAssertEqual(store.collectionIDs, [reused])
+    }
+
+    func testReplacementWaitsAcrossRelaunchUntilASuccessfulRebuild() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let original = try library()
+        let search = SavedSearch(name: "Trips", query: "tag:travel")
+        let first = try await openCollection(search, in: [original])
+        try await first.searchCoordinator.openIndex().index.blockCollectionTestWrites()
+        let replacement = try await replaceFolder(original, in: first)
+        let saved = try XCTUnwrap(persistence.load().libraries.first)
+        XCTAssertNil(saved.pendingReviewReset)
+        XCTAssertNotNil(saved.pendingCollectionIndex)
+        first.saveImmediately()
+        first.shutdownMonitoring()
+
+        let index = try SearchIndex(databaseURL: persistence.searchDatabaseURL)
+        try await index.blockCollectionTestWrites()
+        let store = AppStore(persistence: persistence, searchIndex: index, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        try await scan(replacement, in: store)
+        XCTAssertTrue(store.collectionIDs.isEmpty)
+        await assertCount(.preparing, for: search, in: store)
+        for writable in [false, true] {
+            if writable { try await index.allowCollectionTestWrites() }
+            store.rebuildSearchIndex()
+            let settled = await waitUntil { !store.isRebuildingSearchIndex && (!writable || store.collectionResults.phase == .ready) }
+            XCTAssertTrue(settled)
+            await store.collectionResults.task?.value
+            XCTAssertTrue(store.collectionIDs.isEmpty)
+            await assertCount(writable ? .ready(0) : .preparing, for: search, in: store)
+        }
+        await assertCount(.ready(1), for: SavedSearch(name: "Coast", query: "sunset"), in: store)
+        store.saveImmediately()
+        XCTAssertNil(try XCTUnwrap(persistence.load().libraries.first).pendingCollectionIndex)
+    }
+
+    func testReplacementWhileCollectionIsHiddenRetiresThePreviousMatches() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let original = try library()
+        let search = SavedSearch(name: "Trips", query: "blue")
+        let store = try await openCollection(search, in: [original])
+        defer { store.shutdownMonitoring() }
+        XCTAssertEqual(store.collectionRows.count, 1)
+        store.middlePane = .search
+        _ = try await replaceFolder(original, in: store)
+        store.middlePane = .documents
+        // The next refresh is debounced. Do not draw the old row in the meantime.
+        XCTAssertTrue(store.collectionRows.isEmpty)
+        await store.collectionResults.task?.value
+        XCTAssertTrue(store.collectionRows.isEmpty)
+        await assertCount(.ready(0), for: search, in: store)
+    }
+
+    func testRemovingAQueuedReplacementDoesNotBlockOtherLibraries() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let original = try library()
+        let other = try library("More")
+        let search = SavedSearch(name: "Trips", query: "blue")
+        let store = try await openCollection(search, in: [original, other])
+        defer { store.shutdownMonitoring() }
+        let started = expectation(description: "Rebuilt original library")
+        let (released, release) = AsyncStream.makeStream(of: Void.self)
+        defer { release.finish() }
+        await store.searchCoordinator.setHooks(onRebuildDidScanDisk: {
+            started.fulfill()
+            for await _ in released { break }
+        })
+        store.rebuildSearchIndex()
+        await fulfillment(of: [started], timeout: 5)
+        // The enqueue returned, but this rebuild only covered the old root.
+        let replacement = try await replaceFolder(original, in: store)
+        XCTAssertNotNil(replacement.pendingCollectionIndex)
+        store.removeLibrary(id: original.id)
+        release.yield()
+        await store.flushPendingLibraryRemovalCleanup()
+        let settled = await waitUntil { !store.isRebuildingSearchIndex }
+        XCTAssertTrue(settled)
+        await store.collectionResults.task?.value
+        XCTAssertEqual(store.collectionIDs, [DocumentID(libraryID: other.id, relativePath: "0.md")])
+        await assertCount(.ready(1), for: search, in: store)
     }
 
     func testReadingAndStarsReuseBothMembershipAndEligibilityForListAndCount() async throws {
@@ -667,5 +812,9 @@ extension CollectionTests {
 private extension SearchIndex {
     func blockCollectionTestWrites() throws {
         try database.run("PRAGMA query_only = ON")
+    }
+
+    func allowCollectionTestWrites() throws {
+        try database.run("PRAGMA query_only = OFF")
     }
 }
