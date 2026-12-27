@@ -30,7 +30,7 @@ public extension SearchRecord {
         library: LibraryRecord,
         revision: String,
         source: String,
-        discoveredPaths: Set<String>
+        discoveredPaths: Set<String>, truncated: Bool = false
     ) -> SearchRecord {
         let documentID = DocumentID(libraryID: library.id, relativePath: item.relativePath)
         let extracted: ExtractedDocumentContent
@@ -106,6 +106,8 @@ public extension SearchRecord {
             body: extracted.body,
             outboundLinks: outboundLinks
         )
+        record.modifiedAt = item.modifiedAt
+        record.facts = truncated ? nil : extracted.facts
         record.metadata = metadata
         record.candidates = linkCandidates
         record.references = extracted.references
@@ -155,6 +157,7 @@ struct IndexedLinkReference: Codable, Hashable, Sendable {
 }
 
 struct ExtractedDocumentContent {
+    var facts: SearchContentFacts? = SearchContentFacts()
     let title: String
     let headings: [String]
     let body: String
@@ -354,6 +357,7 @@ enum HTMLRecordExtractor {
         let end = scalars.endIndex
         var index = scalars.startIndex
 
+        var facts = SearchContentFacts()
         var documentTitle: String?
         var firstH1: String?
         var headings: [String] = []
@@ -417,10 +421,11 @@ enum HTMLRecordExtractor {
             activeHeadingBuffer = ""
         }
 
-        func recordHTMLLink(_ rawHref: String) {
+        func recordHTMLLink(_ rawHref: String, image: Bool) {
             let decodedHref = HTMLEntityDecoder.decode(rawHref)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !decodedHref.isEmpty else { return }
+            facts.inspect(decodedHref)
+            guard !decodedHref.isEmpty, !image || includeImages else { return }
             let offset = activeHeadingLevel == nil ? bodyBuffer.utf8.count : activeHeadingBuffer.utf8.count
             linkMarks.append((decodedHref, offset))
             recordLink(decodedHref)
@@ -558,8 +563,8 @@ enum HTMLRecordExtractor {
                 case "br":
                     appendSeparator("\n")
                 case "a", "area", "img":
-                    if tagName != "img" || includeImages, isVisible(), let hrefValue {
-                        recordHTMLLink(hrefValue)
+                    if isVisible(), let hrefValue {
+                        recordHTMLLink(hrefValue, image: tagName == "img")
                     }
                 default:
                     if let level = headingLevels[tagName] {
@@ -588,7 +593,7 @@ enum HTMLRecordExtractor {
         let title = documentTitle ?? firstH1 ?? fallbackTitle
         let body = WhitespaceNormalizer.block(bodyBuffer)
         return ExtractedDocumentContent(
-            title: title,
+            facts: facts, title: title,
             headings: headings,
             body: body,
             references: references

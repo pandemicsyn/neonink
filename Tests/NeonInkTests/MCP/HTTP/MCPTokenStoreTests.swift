@@ -1,5 +1,5 @@
 import Foundation
-@testable import NeonInkMCP
+@testable import NeonInkDesktop
 import os
 import Security
 import XCTest
@@ -115,6 +115,25 @@ private final class MockKeychainBackend: MCPKeychainBackend {
 }
 
 final class MCPTokenStoreTests: XCTestCase {
+    func testHelperSecretUsesItsOwnLocalItem() throws {
+        let backend = MockKeychainBackend()
+        let state = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        func item(_ purpose: KeychainMCPTokenStore.Purpose) -> KeychainMCPTokenStore {
+            KeychainMCPTokenStore(stateURL: state, service: purpose.rawValue, backend: backend)
+        }
+        let server = item(.desktopServer), helper = item(.desktopHelper), general = item(.server)
+        let secret = try server.replace()
+        try helper.save(secret)
+        XCTAssertNil(try general.load())
+        _ = try general.replace()
+        XCTAssertEqual(try helper.load(), secret)
+        XCTAssertThrowsError(try helper.save("bad"))
+        try helper.remove()
+        XCTAssertNil(try helper.load())
+        XCTAssertEqual(try server.load(), secret)
+        XCTAssertEqual(backend.itemCount(), 2)
+    }
+
     func testInitialLoadReturnsNilAndRemoveIsIdempotentWithoutPlaintextFiles() throws {
         let workspace = try makeTempDirectory(prefix: "MCPTokenEmpty")
         defer { try? FileManager.default.removeItem(at: workspace) }

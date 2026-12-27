@@ -333,7 +333,9 @@ final class AgentUILogicTests: XCTestCase {
         }
         XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("HTML JavaScript") }, [.privacy])
         XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("font size") }, [.reading])
-        XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("mcp") }, [.agents])
+        for query in ["mcp", "Claude", "Claude Desktop", "extension"] {
+            XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches(query) }, [.agents])
+        }
         XCTAssertNil(AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk"]))
         XCTAssertNil(AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk", "--open-settings"]))
         XCTAssertNil(AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk", "--open-settings", "unknown"]))

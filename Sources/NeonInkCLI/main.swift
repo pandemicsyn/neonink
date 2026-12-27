@@ -1,4 +1,5 @@
 import AppKit
+import NeonInkDesktop
 import NeonInkLinks
 
 @MainActor
@@ -39,6 +40,7 @@ tools | schema TOOL | call TOOL [JSON | --stdin]
 Use a shared library name or UUID for LIB. Paths are relative to the library.
 Use --key=value for option values starting with --.
 Pipe UTF-8 content to --stdin. Create, update and replace preview unless you add --apply.
+Saves stay out of Inbox by default. Use review only when a person’s attention is needed.
 Use Settings → Agents → Copy Token, then run pbpaste | neonink auth login.
 Set NEON_INK_MCP_PORT for a custom port or NEON_INK_MCP_TOKEN for automation.
 """
@@ -64,8 +66,10 @@ Keep tokens private. Respect grants and exclusions. Never fall back to filesyste
    Include the heading and nested content. Use create for new files or replace for complete HTML reports.
    Inspect the preview. To save an authorized change repeat with the same input and --apply.
    On conflict, reread and preview again. Never substitute a new revision blindly.
-4. Changed saves go to Inbox. Check review_queued and review_warning.
-   For an existing file use `neonink review "$DOC" --revision "$REV" --title "Summary"`.
+4. Saves stay out of Inbox unless the library has automatic requests enabled.
+   Check review_queued and review_warning. A false value without a warning is normal.
+   Only when a person’s attention is needed and review isn’t queued, use the saved
+   resulting_revision as REV in `neonink review "$DOC" --revision "$REV" --title "Summary"`.
    Read shared feedback with `neonink comments "$DOC" --json`. Reply using the current revision.
    Replies and review requests take effect immediately. Leave resolution and approval to the reviewer.
 
@@ -135,6 +139,29 @@ func run(_ words: [String]) async throws -> Object {
     }
 }
 
+if CommandLine.arguments.count == 2 {
+    switch CommandLine.arguments[1] {
+    #if DEBUG
+        case "desktop-qa-check":
+            // Tell the test which storage this helper will use before it sends a secret.
+            guard ProcessInfo.processInfo.environment["NEONINK_DESKTOP_QA_STATE"] != nil else { exit(1) }
+            exit(DesktopEndpoint.usesQAKeychain ? 2 : 3)
+    #endif
+    case "desktop-stdio":
+        signal(SIGPIPE, SIG_IGN)
+        await DesktopBridge().run()
+        exit(0)
+    case "desktop-pair", "desktop-forget":
+        signal(SIGPIPE, SIG_IGN)
+        do {
+            let secret = CommandLine.arguments[1] == "desktop-pair" ? try stdinText(limit: 512) : nil
+            try DesktopEndpoint.updateHelper(secret.map { Data($0.utf8) })
+            exit(0)
+        } catch { exit(1) }
+    default: break
+    }
+}
+
 var words: [String] = []
 var json = false
 var showHelp = false
@@ -149,7 +176,7 @@ for word in CommandLine.arguments.dropFirst() {
 if words.isEmpty || showHelp {
     if let spec = Command.commands.first(where: { $0.name == words.first }) {
         print("Usage: neonink " + spec.usage + " [--json]")
-        if spec.optional.contains("apply") { print("Preview by default. Add --apply to save.") }
+        if spec.optional.contains("apply") { print("Preview by default. Add --apply to save. Use review only when a person’s attention is needed.") }
     } else { print(help) }
     exit(0)
 }

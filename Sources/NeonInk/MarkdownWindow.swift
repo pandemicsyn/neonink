@@ -275,6 +275,7 @@ struct MarkdownFileView: View {
                     selection: Binding(get: { session.selection }, set: { session.updateSelection($0) }),
                     state: file.paneState, themeSnapshot: theme, actions: file.actions, standalone: true
                 )
+                .environment(\.completionSource, .buffer)
             } else {
                 HStack {
                     Label(document.fileURL.lastPathComponent, systemImage: "doc.text").lineLimit(1)

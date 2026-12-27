@@ -41,6 +41,7 @@ actor MCPHTTPRouter {
     ]
 
     private let expectedToken: String
+    private let desktopToken: String?
     private let onEvent: MCPHTTPObserver
     private let maxSubscriptionStreams: Int
     private let maxBufferedSubscriptionChunks: Int
@@ -59,10 +60,12 @@ actor MCPHTTPRouter {
     init(
         handler: any MCPToolHandler,
         token: String,
+        desktopToken: String? = nil,
         onEvent: @escaping MCPHTTPObserver
     ) {
         self.init(
             token: token,
+            desktopToken: desktopToken,
             onEvent: onEvent,
             maxSubscriptionStreams: Self.defaultMaxSubscriptionStreams,
             maxBufferedSubscriptionChunks: Self.defaultMaxBufferedSubscriptionChunks,
@@ -75,6 +78,7 @@ actor MCPHTTPRouter {
 
     init(
         token: String,
+        desktopToken: String? = nil,
         onEvent: @escaping MCPHTTPObserver,
         maxSubscriptionStreams: Int = defaultMaxSubscriptionStreams,
         maxBufferedSubscriptionChunks: Int = defaultMaxBufferedSubscriptionChunks,
@@ -82,6 +86,7 @@ actor MCPHTTPRouter {
         serverFactory: @escaping @Sendable () async throws -> MCP.Server
     ) {
         self.expectedToken = token
+        self.desktopToken = desktopToken
         self.onEvent = onEvent
         self.maxSubscriptionStreams = max(1, maxSubscriptionStreams)
         self.maxBufferedSubscriptionChunks = max(1, maxBufferedSubscriptionChunks)
@@ -125,7 +130,7 @@ actor MCPHTTPRouter {
             }
         }
 
-        let metadata = RequestEventMetadata.extract(from: request.body, excludingToken: expectedToken)
+        let metadata = RequestEventMetadata.extract(from: request.body, excludingTokens: [expectedToken, desktopToken].compactMap { $0 })
         let eventMethod = metadata.eventMethod ?? httpMethod
 
         if let protocolRejection = validateStrictStatelessProtocol(request, requestID: metadata.requestID) {
@@ -416,9 +421,11 @@ actor MCPHTTPRouter {
         }
 
         let presented = String(parts[1])
+        let general = Self.constantTimeEquals(presented, expectedToken)
+        let desktop = desktopToken.map { Self.constantTimeEquals(presented, $0) } ?? false
         guard !presented.isEmpty,
               !presented.contains(where: \.isWhitespace),
-              Self.constantTimeEquals(presented, expectedToken)
+              general || desktop
         else {
             return Self.unauthorizedResponse(error: "invalid_token")
         }
@@ -501,11 +508,11 @@ actor MCPHTTPRouter {
         return knownRPCMethods.contains(raw) ? raw : "unknown"
     }
 
-    fileprivate static func sanitizedClientName(_ raw: String?, excludingToken: String) -> String? {
+    fileprivate static func sanitizedClientName(_ raw: String?, excludingTokens: [String]) -> String? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if !excludingToken.isEmpty, trimmed.contains(excludingToken) {
+        if excludingTokens.contains(where: { !$0.isEmpty && trimmed.contains($0) }) {
             return nil
         }
 
@@ -537,7 +544,7 @@ actor MCPHTTPRouter {
 
         let cleaned = String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return nil }
-        if !excludingToken.isEmpty, cleaned.contains(excludingToken) {
+        if excludingTokens.contains(where: { !$0.isEmpty && cleaned.contains($0) }) {
             return nil
         }
         return cleaned
@@ -607,7 +614,7 @@ private struct RequestEventMetadata: Sendable {
         }
     }
 
-    static func extract(from body: Data?, excludingToken: String) -> RequestEventMetadata {
+    static func extract(from body: Data?, excludingTokens: [String]) -> RequestEventMetadata {
         guard let body, !body.isEmpty,
               let probe = try? JSONDecoder().decode(Probe.self, from: body)
         else {
@@ -625,7 +632,7 @@ private struct RequestEventMetadata: Sendable {
             requestID: probe.id,
             eventMethod: MCPHTTPRouter.allowlistedRPCMethod(probe.method),
             toolName: allowlistedTool,
-            clientName: MCPHTTPRouter.sanitizedClientName(probe.clientName, excludingToken: excludingToken),
+            clientName: MCPHTTPRouter.sanitizedClientName(probe.clientName, excludingTokens: excludingTokens),
             isSubscriptionListen: probe.method == OpenSubscriptionStream.name
         )
     }

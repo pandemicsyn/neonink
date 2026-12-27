@@ -5,6 +5,37 @@ import XCTest
 
 @MainActor
 final class TagInteractionTests: XCTestCase {
+    func testSuggestionScopePreservesUnavailableStates() {
+        let library = LibraryRecord(displayName: "Notes", rootPath: "/tmp/Notes")
+        let other = LibraryRecord(displayName: "Other", rootPath: "/tmp/Other")
+        func scope(_ state: FullTextSearchState, rebuilding: Bool = false, offline: Set<UUID> = [], id: UUID? = nil) -> [LibraryRecord] {
+            FullTextSearchView.suggestionScope(state: state, rebuilding: rebuilding, libraryID: id, libraries: [library, other], offline: offline)
+        }
+        XCTAssertTrue(scope(.idle, rebuilding: true).isEmpty)
+        XCTAssertTrue(scope(.indexing(progress: nil, message: nil)).isEmpty)
+        XCTAssertTrue(scope(.error("Unavailable")).isEmpty)
+        XCTAssertTrue(scope(.idle, offline: [library.id, other.id]).isEmpty)
+        XCTAssertTrue(scope(.idle, offline: [library.id], id: library.id).isEmpty)
+        XCTAssertEqual(scope(.searching, offline: [library.id]).map(\.id), [other.id])
+    }
+
+    func testFilterChoicesRespectCaretNegationAndLiteralSearch() throws {
+        let query = "tag:travel -HaS:a blue"
+        let caret = try XCTUnwrap(query.range(of: "-HaS:a")).upperBound
+        let input = try XCTUnwrap(TagInput(query, caret: caret))
+        XCTAssertEqual(input.filterChoices.map(\.name), ["-has:attachment"])
+        let (result, position) = input.replacing(in: query, with: input.filterChoices.first?.name)
+        XCTAssertEqual(result, "tag:travel -has:attachment blue")
+        XCTAssertEqual(result[position...], " blue")
+        XCTAssertEqual(input.replacing(in: query, with: nil).0, #"tag:travel "-HaS:a" blue"#)
+        XCTAssertNil(TagInput(#""has:""#))
+        XCTAssertNil(TagInput("has:", anyToken: true))
+        XCTAssertEqual(TagInput("modified:")?.filterChoices.map(\.name), ["modified:today", "modified:yesterday", "modified:7d"])
+        XCTAssertEqual(TagInput("modified:today")?.filterChoices.count, 0)
+        XCTAssertEqual(TagInput("has:foo")?.filterChoices.count, 0)
+        XCTAssertTrue(FullTextSearchView.queryAccessibilityHint(completing: true, input: input, hasChoices: true).contains("Control Return"))
+    }
+
     func testExplicitChoiceOnlyForOneValidHashtag() throws {
         for input in ["#", "##heading", "#123", "#travel/", "#travel and", "\"#travel\"", "word#travel", "#travel.", "`#code`", "\"word tag:\""] {
             XCTAssertNil(TagInput(input), input)

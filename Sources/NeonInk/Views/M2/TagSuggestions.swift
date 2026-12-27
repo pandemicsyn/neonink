@@ -2,11 +2,27 @@ import NeonInkCore
 import NeonInkRendering
 import SwiftUI
 
+struct SearchChoice {
+    let name: String
+    let detail: String
+}
+
 struct TagInput: Equatable {
     let range: Range<String.Index>
     let token: String
     let prefix: String
     let isHash: Bool
+    var filter: String?
+
+    var filterChoices: [SearchChoice] {
+        guard let filter else { return [] }
+        let values = filter == "has:"
+            ? [("task", "Unfinished tasks"), ("attachment", "Local attachments")]
+            : [("today", "Today"), ("yesterday", "Yesterday"), ("7d", "Last 7 days")]
+        return values.filter { $0.0.hasPrefix(prefix) && $0.0 != prefix }.map {
+            SearchChoice(name: (isNegative ? "-" : "") + filter + $0.0, detail: $0.1)
+        }
+    }
 
     init?(_ query: String, caret: String.Index? = nil, anyToken: Bool = false) {
         let words = query.split(whereSeparator: \.isWhitespace)
@@ -17,6 +33,16 @@ struct TagInput: Equatable {
             defer { for character in word where character == "\"" { quoted.toggle() } }
             guard !quoted else { continue }
             let lower = word.lowercased()
+            let unsigned = lower.dropFirst(lower.hasPrefix("-") ? 1 : 0)
+            if !anyToken, position >= word.startIndex, position <= word.endIndex,
+               let op = ["has:", "modified:"].first(where: { unsigned.hasPrefix($0) }) {
+                range = word.startIndex..<word.endIndex
+                token = String(word)
+                prefix = String(unsigned.dropFirst(op.count))
+                isHash = false
+                filter = op
+                return
+            }
             let hash = words.count == 1 && lower.hasPrefix("#")
             let negative = lower.hasPrefix("-tag:")
             guard hash || negative || lower.hasPrefix("tag:") else { continue }
@@ -47,7 +73,7 @@ struct TagInput: Equatable {
     var unfinished: Bool { !isHash && (prefix.isEmpty || prefix.hasSuffix("/")) }
 
     func replacing(in query: String, with name: String?) -> (String, String.Index) {
-        let replacement = name.map { (token.hasPrefix("-") ? "-tag:" : "tag:") + $0 } ?? "\"\(token)\""
+        let replacement = name.map { filter != nil ? $0 : (token.hasPrefix("-") ? "-tag:" : "tag:") + $0 } ?? "\"\(token)\""
         let before = String(query[..<range.lowerBound]) + replacement
         return (before + query[range.upperBound...], before.endIndex)
     }
@@ -96,6 +122,17 @@ struct TagSuggestions: View {
     static let hashSearchHint = "Also finds tags in note properties and tags under this one."
 
     static func guidance(for input: TagInput, hasMatches: Bool) -> Guidance {
+        if let filter = input.filter {
+            return Guidance(
+                heading: input.isNegative ? "Exclude matches" : "Choose a filter",
+                example: nil,
+                moreWays: filter == "has:"
+                    ? "Use -has:task to skip notes with unfinished tasks."
+                    : "Try modified:2026-12-01..2026-12-26 for a date range. Leave either end open to search before or after a date.",
+                literalActionTitle: "Search for “\(input.token)” as text",
+                literalAccessibilityHint: "Control Return searches for \(input.token) as text"
+            )
+        }
         let heading: String
         let example: String?
         if hasMatches {
@@ -130,7 +167,7 @@ struct TagSuggestions: View {
     }
 
     let input: TagInput
-    let options: [TagSuggestion]
+    let options: [SearchChoice]
     let selected: Int
     let colors: ThemePaletteColors
     let choose: (String?) -> Void
@@ -177,23 +214,27 @@ struct TagSuggestions: View {
         }
     }
 
-    private func row(_ option: TagSuggestion, index: Int) -> some View {
-        let count = option.count == 1 ? "1 note" : "\(option.count) notes"
+    private func row(_ option: SearchChoice, index: Int) -> some View {
         return Button { choose(option.name) } label: {
             HStack(spacing: 6) {
-                Image(systemName: "number").foregroundStyle(colors.accent.swiftUIColor)
-                Text(input.isHash ? "Search tag " + option.name : option.name)
-                    .font(.callout.weight(.medium)).lineLimit(2).truncationMode(.middle)
+                Image(systemName: input.filter == nil ? "number" : "line.3.horizontal.decrease.circle").foregroundStyle(colors.accent.swiftUIColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(input.isHash ? "Search tag " + option.name : option.name)
+                        .font(.callout.weight(.medium)).lineLimit(2).truncationMode(.middle)
+                    if input.filter != nil {
+                        Text(option.detail).font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
+                    }
+                }
                 Spacer(minLength: 0)
                 if input.isHash { Text("⌃↩").font(.caption).accessibilityHidden(true) }
-                Text(count).font(.caption.monospacedDigit()).fixedSize()
+                if input.filter == nil { Text(option.detail).font(.caption.monospacedDigit()).fixedSize() }
             }
             .padding(8)
             .background(colors.accent.swiftUIColor.opacity(selected == index || input.isHash ? 0.13 : 0), in: RoundedRectangle(cornerRadius: 7))
             .overlay { if selected == index { RoundedRectangle(cornerRadius: 7).stroke(colors.accent.swiftUIColor) } }
             .contentShape(Rectangle())
         }.buttonStyle(.plain)
-            .accessibilityLabel("Search tag \(option.name), \(count), including nested tags")
+            .accessibilityLabel(input.filter != nil ? "\(option.name), \(option.detail)" : "Search tag \(option.name), \(option.detail), including nested tags")
             .accessibilityAddTraits(selected == index ? .isSelected : [])
     }
 }

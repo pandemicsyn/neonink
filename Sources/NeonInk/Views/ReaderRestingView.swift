@@ -204,14 +204,14 @@ struct ReaderRestingView: View {
                 Button("View Reviewed") { store.reviewInboxFilter = .reviewed }
             } else {
                 Text("Your Inbox is empty").font(.title2).accessibilityAddTraits(.isHeader)
-                Text("Your agents’ files and review requests appear here. Your own edits stay out of the Inbox.")
+                Text("Review requests from your agents appear here. Your own edits stay out of the Inbox.")
             }
         case .noChanges:
             Text("No new changes").font(.title2).accessibilityAddTraits(.isHeader)
             Text("When a file changes after you’ve read it, you’ll see it here.")
             Button("Show All Changes") { store.showOnlyChangesSinceReading = false }
         case .noRecent(let name, let broaden):
-            Text("No recent changes").font(.title2).accessibilityAddTraits(.isHeader)
+            Text("No changes yet").font(.title2).accessibilityAddTraits(.isHeader)
             Text(name.map { "Markdown and HTML files in “\($0)” will appear here." }
                 ?? "Markdown and HTML files in your connected libraries will appear here.")
             if broaden {

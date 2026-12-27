@@ -7,6 +7,7 @@ public struct DocumentSearchQuery: Sendable, Equatable {
     public var requiredTags: [String]
     public var excludedTags: [String]
     public var untagged: Bool
+    public var predicates: [SearchPredicate] = []
 
     public init(text: String = "", requiredTags: [String] = [], excludedTags: [String] = [], untagged: Bool = false) {
         self.text = text
@@ -27,6 +28,8 @@ public struct DocumentSearchQuery: Sendable, Equatable {
                 requiredTags.append(tag)
             } else if !quoted, lower.hasPrefix("-tag:"), let tag = MarkdownMetadata.validTag(String(word.dropFirst(5))) {
                 excludedTags.append(tag)
+            } else if !quoted, let predicate = SearchPredicate(lower) {
+                predicates.append(predicate)
             } else {
                 words.append(String(word))
                 for character in word where character == "\"" { quoted.toggle() }
@@ -36,7 +39,7 @@ public struct DocumentSearchQuery: Sendable, Equatable {
     }
 }
 
-extension MarkdownMetadata {
+package extension MarkdownMetadata {
     /// Each document belongs to each branch at most once, including implicit ancestors.
     var tagPaths: Set<String> {
         var keys = Set<String>()
@@ -139,13 +142,14 @@ extension SearchIndex {
         let bindings: [SQLiteBinding]
         let query: DocumentSearchQuery
         let hasText: Bool
+        let time: SearchTime
     }
 
     /// Exclusions can change before the inventory catches up. Keep the ordinary
     /// one-page query cheap, then grow subsequent pages to avoid repeated small
     /// reads when many higher-ranked paths are no longer eligible.
     func connectedResults<Row>(
-        _ input: String, libraries: [LibraryRecord], scope: Set<UUID>, limit: Int,
+        _ input: String, libraries: [LibraryRecord], scope: Set<UUID>, limit: Int, time: SearchTime,
         result: (Row) -> SearchResult, fetch: (Selection) throws -> [Row]
     ) throws -> [Row] {
         let query = DocumentSearchQuery(parsing: input)
@@ -156,7 +160,7 @@ extension SearchIndex {
         var matches: [Row] = []
         var offset = 0
         var size = min(limit, 1024)
-        while let plan = Self.selection(query, scope: scope, limit: size, offset: offset) {
+        while let plan = Self.selection(query, scope: scope, limit: size, offset: offset, time: time) {
             let page = try fetch(plan)
             for row in page {
                 let item = result(row)
@@ -172,9 +176,9 @@ extension SearchIndex {
         return matches
     }
 
-    static func selection(_ query: DocumentSearchQuery, scope: Set<UUID>, limit: Int, offset: Int = 0) -> Selection? {
+    static func selection(_ query: DocumentSearchQuery, scope: Set<UUID>, limit: Int, offset: Int = 0, time: SearchTime = .live) -> Selection? {
         let phrase = prefixPhrase(for: query.text)
-        let count = query.requiredTags.count + query.excludedTags.count
+        let count = query.requiredTags.count + query.excludedTags.count + query.predicates.count
         guard !scope.isEmpty, limit > 0, count <= 64, !query.text.utf8.contains(0),
               phrase != nil || count > 0 || query.untagged else { return nil }
         let placeholders = Array(repeating: "?", count: scope.count).joined(separator: ",")
@@ -198,12 +202,33 @@ extension SearchIndex {
                 bindings.append(.text(MarkdownMetadata.key(tag)))
             }
         }
+        for predicate in query.predicates {
+            switch predicate {
+            case .task(let required):
+                clauses.append(required ? "d.task <> ''" : "d.task = ''")
+            case .attachment(let required):
+                clauses.append(required ? "d.attachment = 1" : "d.attachment = 0")
+            case .modified(let date, let negated):
+                guard let range = date.bounds(time) else { return nil }
+                var conditions: [String] = []
+                if let lower = range.lowerBound {
+                    conditions.append("d.modified >= ?")
+                    bindings.append(.timestamp(lower))
+                }
+                if let upper = range.upperBound {
+                    conditions.append("d.modified < ?")
+                    bindings.append(.timestamp(upper))
+                }
+                guard !conditions.isEmpty else { return nil }
+                clauses.append((negated ? "NOT " : "") + "(" + conditions.joined(separator: " AND ") + ")")
+            }
+        }
         let sql = "FROM \(from) WHERE \(clauses.joined(separator: " AND ")) ORDER BY \(order) LIMIT ? OFFSET ?"
-        return Selection(sql: sql, bindings: bindings + [.int64(Int64(limit)), .int64(Int64(offset))], query: query, hasText: phrase != nil)
+        return Selection(sql: sql, bindings: bindings + [.int64(Int64(limit)), .int64(Int64(offset))], query: query, hasText: phrase != nil, time: time)
     }
 
-    public func search(_ query: DocumentSearchQuery, allowedLibraryIDs: Set<UUID>, limit: Int = 100) throws -> [SearchResult] {
-        guard let plan = Self.selection(query, scope: allowedLibraryIDs, limit: limit) else { return [] }
+    public func search(_ query: DocumentSearchQuery, allowedLibraryIDs: Set<UUID>, limit: Int = 100, time: SearchTime = .live) throws -> [SearchResult] {
+        guard let plan = Self.selection(query, scope: allowedLibraryIDs, limit: limit, time: time) else { return [] }
         return try results("SELECT d.library, d.path, d.revision, d.title " + plan.sql, bindings: plan.bindings)
     }
 }
@@ -222,17 +247,30 @@ extension SearchIndex {
 
     /// Parent keys are synthetic. Show the deepest matching branches, without
     /// turning them into text snippets or accidental reader jump targets.
-    func tagResults(_ plan: Selection) throws -> [SearchSnippetResult] {
+    func filterResults(_ plan: Selection) throws -> [SearchSnippetResult] {
         let required = Set(plan.query.requiredTags.map(MarkdownMetadata.key))
         let evidence = required.isEmpty ? "NULL" : "(SELECT group_concat(tag, ' ') FROM document_tags WHERE source = d.id)"
         var rows: [SearchSnippetResult] = []
-        try database.run("SELECT d.library, d.path, d.revision, d.title, " + evidence + " " + plan.sql, bindings: plan.bindings) { row in
+        try database.run("SELECT d.library, d.path, d.revision, d.title, " + evidence + ", d.task, d.modified " + plan.sql, bindings: plan.bindings) { row in
             guard let library = UUID(uuidString: SearchDatabase.text(row, 0)) else { return }
             let result = SearchResult(libraryID: library, relativePath: SearchDatabase.text(row, 1),
                                       revision: SearchDatabase.text(row, 2), title: SearchDatabase.text(row, 3))
             let reason: String
-            if plan.query.untagged {
+            if plan.query.predicates.contains(.task(true)) {
+                reason = SearchDatabase.text(row, 5)
+            } else if plan.query.untagged {
                 reason = "Untagged"
+            } else if required.isEmpty, plan.query.hasDateFilter {
+                let date = Date(timeIntervalSince1970: Double(SearchDatabase.int64(row, 6)))
+                reason = "Modified " + date.formatted(Date.FormatStyle(
+                    date: .abbreviated, time: .omitted, calendar: plan.time.calendar, timeZone: plan.time.calendar.timeZone
+                ))
+            } else if required.isEmpty, plan.query.predicates.contains(.attachment(true)) {
+                reason = "Has an attachment"
+            } else if required.isEmpty, plan.query.predicates.contains(.attachment(false)) {
+                reason = "No attachments"
+            } else if required.isEmpty, plan.query.predicates.contains(.task(false)) {
+                reason = "No unfinished tasks"
             } else if required.isEmpty {
                 reason = "Without " + plan.query.excludedTags.map { "#" + $0 }.joined(separator: ", ")
             } else {

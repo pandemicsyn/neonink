@@ -386,7 +386,7 @@ public enum MCPReadService {
         pathPrefix: String? = nil,
         format: DocumentFormat? = nil,
         limit: Int = 50,
-        maxFileBytes: Int = defaultMaxFileBytes
+        maxFileBytes: Int = defaultMaxFileBytes, time: SearchTime = .live
     ) throws -> MCPSearchResult {
         let validatedPrefix = try PinnedFileAccess.validateOptionalPathPrefix(pathPrefix)
         let selectedLibraries = try selectLibraries(from: libraries, libraryID: libraryID)
@@ -399,29 +399,51 @@ public enum MCPReadService {
         let filters = DocumentSearchQuery(parsing: trimmedQuery)
         let required = Set(filters.requiredTags.map(MarkdownMetadata.key))
         let excluded = Set(filters.excludedTags.map(MarkdownMetadata.key))
-        let hasFilters = filters.untagged || !required.isEmpty || !excluded.isEmpty
+        let hasTags = filters.untagged || !required.isEmpty || !excluded.isEmpty
+        let hasFilters = hasTags || !filters.predicates.isEmpty
         // Parse operators before unquoting so "tag:travel" remains searchable prose.
         let text = hasFilters ? filters.text : trimmedQuery
         // Keep existing literal searches for JSON, attributes and other quoted source intact.
-        let quoted = hasFilters ? #"(?<!\S)"([^"]+)"(?!\S)"# : #"(?i)(?<!\S)"(-?tag:[^"\s]+|is:untagged)"(?!\S)"#
+        let quoted = hasFilters ? #"(?<!\S)"([^"]+)"(?!\S)"# : #"(?i)(?<!\S)"(-?(?:tag|has|modified):[^"\s]+|is:untagged)"(?!\S)"#
         let normalizedQuery = foldForSearch(text.replacingOccurrences(of: quoted, with: "$1", options: .regularExpression))
         let queryTerms = tokenizeForSearch(normalizedQuery)
-        guard filters.requiredTags.count + filters.excludedTags.count <= 64,
+        guard filters.requiredTags.count + filters.excludedTags.count + filters.predicates.count <= 64,
               required.isEmpty || format != .html,
               hasFilters || !queryTerms.isEmpty else {
             return MCPSearchResult(query: query, hits: [], totalMatches: 0, truncated: false)
         }
 
+        let dates = filters.predicates.compactMap { predicate -> (SearchModification.Bounds?, Bool)? in
+            guard case .modified(let date, let negated) = predicate else { return nil }
+            return (date.bounds(time), negated)
+        }
         var allHits: [MCPSearchHit] = []
         let incomplete = try scanDocuments(in: selectedLibraries, libraryID: libraryID, pathPrefix: validatedPrefix,
                                            format: required.isEmpty ? format : .markdown, maxFileBytes: maxFileBytes) { raw, source -> MCPSearchHit? in
-            let metadata = raw.format == .markdown
-                ? MarkdownMetadata.parse(source, includeInlineTags: hasFilters).metadata
-                : MarkdownMetadata()
-            if hasFilters {
+            for (range, negated) in dates {
+                guard let range, let date = raw.modifiedAt, range.contains(date) != negated else { return nil }
+            }
+            let (metadata, body) = raw.format == .markdown
+                ? MarkdownMetadata.parse(source, includeInlineTags: hasTags)
+                : (MarkdownMetadata(), source)
+            if hasTags {
                 let paths = metadata.tagPaths
                 guard required.isSubset(of: paths), excluded.isDisjoint(with: paths),
                       !filters.untagged || paths.isEmpty else { return nil }
+            }
+            if dates.count < filters.predicates.count {
+                // Never follow links or consult the workspace index during a pinned read.
+                let extracted = raw.format == .markdown
+                    ? MarkdownRecordExtractor.extract(source: body, fallbackTitle: "") { _ in }
+                    : HTMLRecordExtractor.extract(source: body, fallbackTitle: "") { _ in }
+                guard let facts = extracted.facts else { return nil }
+                for predicate in filters.predicates {
+                    switch predicate {
+                    case .task(let required) where required == facts.task.isEmpty: return nil
+                    case .attachment(let required) where required != facts.attachment: return nil
+                    default: break
+                    }
+                }
             }
             return try evaluateSearchMatch(raw: raw, source: source, aliases: metadata.aliases,
                                            normalizedQuery: normalizedQuery, queryTerms: queryTerms)

@@ -110,9 +110,11 @@ public enum MCPGrantStatus: Equatable, Hashable, Sendable {
 
 public struct MCPAccessDiagnostics: Equatable, Sendable {
     public let statusByLibraryID: [UUID: MCPGrantStatus]
+    public let automaticReviewLibraryIDs: Set<UUID>
     public let error: MCPAccessError?
 
-    public init(statusByLibraryID: [UUID: MCPGrantStatus], error: MCPAccessError?) {
+    public init(statusByLibraryID: [UUID: MCPGrantStatus], error: MCPAccessError?, automaticReviewLibraryIDs: Set<UUID> = []) {
+        self.automaticReviewLibraryIDs = automaticReviewLibraryIDs
         self.statusByLibraryID = statusByLibraryID
         self.error = error
     }

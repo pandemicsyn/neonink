@@ -49,7 +49,7 @@ If Neon Ink can’t tell where the link belongs, choose **Copy** and paste it yo
 ## Libraries and discovery
 
 - Add folders in place (`⇧⌘O`) to browse a whole repository, a project’s documentation folder or a personal notes collection. Right-click a library in the sidebar to choose **Rename…**, **Move Up**, **Move Down**, **Exclusions…**, **Reconnect Folder…** or **Remove from Neon Ink…**.
-- Removal asks for confirmation. The **Remove** button stays disabled while edits or saves are pending in that library. It leaves the source folder and files on disk intact, revokes any agent access grant and permanently clears Neon Ink’s unsaved changes, private notes, shared comments, review baselines, revision approvals, queued Inbox submissions and index entries for that library.
+- Removal asks for confirmation. The **Remove** button stays disabled while edits or saves are pending in that library. It leaves the source folder and files on disk intact, revokes any agent access grant and permanently clears Neon Ink’s unsaved changes, private notes, shared comments, review baselines, revision approvals, agent activity, queued Inbox submissions and index entries for that library.
 - Reconnecting a moved or offline library via **Reconnect Folder…** or **Reconnect** turns off any active agent access grant. When a library has unsaved changes, private notes, shared comments, review baselines, revision approvals or active editor or review work, reconnecting requires the original folder (add a different folder separately with **Add Library**).
 - Open **Exclusions…** to preview which documents a folder name or pattern would hide from scanning, search, Inbox checks and agents. Paths start at the library folder. Use **Add Rule** or **Update Rule** before saving. Custom rules appear first. Expand **Default rules** to inspect the built-in exclusions. Removing rules can make current and future files visible. Cancel leaves your settings unchanged, and saving never edits source files.
 - Watch for external changes and remember each library’s last open document and reading position.
@@ -125,9 +125,11 @@ If the vault is already inside a library, expand **Full paths** to check both lo
 
 Once indexing finishes, follow wiki links by name, alias or path. Choose **Browse tags** and select the vault to [find notes by tag](#tags-and-smart-collections). Before you [rename or move a note](#create-and-organize-files-and-folders), check which links will break or open a different file. The same links and embeds work in other Markdown libraries. When you compare saved revisions, Neon Ink shows the saved reference. Approving a revision covers only that note.
 
-**Still planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
+In **Read**, Neon Ink keeps single line breaks in a vault unless you turn on **Strict line breaks** in Obsidian. Reopen the note after changing that setting. In any Markdown library, `<br>`, `<br/>` and `<br />` start a new line, including inside table cells.
 
-- Respect the vault’s line breaks, render `<br>` as a break, hide `%% comments %%` while reading and show their changes in source comparisons. Preserve unfamiliar properties and plugin blocks when editing, without running plugin code.
+In a vault, **Read** hides paired `%% comments %%`. Switch to **Live** or **Source** to see and edit them. Comments still appear in searches and revision comparisons. They’re part of the revision you approve and can be read by agents with access to the note.
+
+Editing a paragraph leaves other properties, comments and plugin blocks in place. You can read fenced Dataview and Tasks queries as code. Neon Ink doesn’t run Obsidian plugins or templates.
 
 **Follow-up candidates.** Style callouts and highlights, preview embedded notes, sections and blocks in place and play local audio and video.
 
@@ -174,11 +176,23 @@ Search for `#travel` to see text matches. Choose **Search tag travel** (Control-
 
 Type `tag:` or `-tag:` and use the arrow keys and Return to insert a tag. Continue typing to add another filter. For example, complete `tag:travel`, press Space and add `-tag:archived`. Counts cover the chosen scope before other filters apply. Press Control-Return while suggestions are open to search for the operator as text.
 
+Type `has:` or `modified:` to see more filters. Use the arrow keys and Return to choose one. Try `tag:travel has:task -has:attachment modified:7d film` to find travel notes about film with unfinished tasks and no local attachments, last changed today or in the previous six days.
+
+- `has:task` finds unchecked Markdown list items like `- [ ] Pack film`, including numbered and nested tasks. Use `-has:task` for documents without unfinished tasks. HTML files have no Markdown tasks.
+- `has:attachment` finds local links and images like `[Guide](guide.pdf)`, `![Map](images/map.png)` and `![[Part.stl]]`. HTML links and images count too. Neon Ink recognizes a fixed list of common image, model, document, media, data and archive extensions, even if the file is missing. A name ending in `.zip` counts as an archive. Names ending in `.com` or `.app`, dotted note names like `[[2026.12.26]]`, web links, headings and links to Markdown or HTML files don’t count.
+- `modified:today`, `modified:yesterday` and `modified:7d` use the file’s last change in your local time zone. Use `modified:2026-12-26` for one day or `modified:2026-12-01..2026-12-26` for both dates and the days between them. Leave one end open with `modified:2026-12-01..` or `modified:..2026-12-26`.
+
+Each filter must match. Put a minus sign before a filter to exclude matches, as in `-modified:today`. Use double quotes to search for literal text like `"has:task"`. Incomplete or invalid filters count as text.
+
+Search skips files stored only in iCloud. When Neon Ink can only index an excerpt or can’t parse a Markdown file, the file can still match a date. It won’t match either form of a task or attachment filter.
+
 Neon Ink reads inline tags and the YAML `tags` and `aliases` properties at the beginning of Markdown files. Use a single value or a list. Quote YAML values that start with `#`. Properties stay in the source and out of the reading outline. You can use `&` and `*` as punctuation in text and comments. Neon Ink treats malformed or deeply nested headers, headers over 64 KiB and headers that use YAML anchors or alias references as ordinary Markdown. Rebuilding search restores the local index from your files.
 
 The sidebar follows the folders you see in Finder. Add `#travel/iceland` and `#photography` to `Trips/Iceland.md` and either tag search finds the same file. Search for `tag:travel tag:photography` to require both.
 
 **Save a search.** In **Search text** (⌥⌘F), enter a search or choose a library, then click **Save**. Name your collection and choose a reading filter. For example, save `tag:travel -tag:archived "blue hour"` with **Favorites only** to keep your starred travel notes together. To start with just a reading filter, clear the search, choose **All Libraries** and open **Reading Filters**.
+
+Task, attachment and date filters work in smart collections too. Save `tag:travel has:task -has:attachment modified:7d` with **Unread** and **Favorites only** to find starred travel notes you still need to read. The collection updates as you check off tasks, add attachments or change files. Relative dates follow your local calendar, so you don’t need to edit the search each day.
 
 **Unread** includes notes you’ve never opened and notes that changed since you last read them. **Changed Since Last Read** shows only the latter. When you open an unread note, it stays in the list until you move on. Matches update as notes, tags and stars change.
 
@@ -186,16 +200,16 @@ Choose a collection in the sidebar to open it. Right-click its name to edit, ren
 
 Collections stay on this Mac, private from agents. Removing a collection leaves your notes and favorites unchanged.
 
-**Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Filter by unfinished tasks, date and attachments in searches and smart collections.
-
 **Proposed controls.** Let the tag picker edit the YAML list. Show search filters as removable chips.
 
 ## Inbox and review
 
-Your **Inbox** (`⇧⌘I`) is dedicated to agent submissions for Markdown and HTML files. When an agent saves a new or revised document through Neon Ink with `preview` set to `false`, it appears in your **Inbox** automatically. An agent that writes directly to a shared library can also call `request_review` for that revision. Previews and your own edits stay out of your **Inbox**.
+Your **Inbox** (`⇧⌘I`) is dedicated to agent submissions for Markdown and HTML files. Agents request review when they need your attention. To receive a request for each changed save through Neon Ink, choose **Read & Write** and turn on **Send every agent edit to Inbox** in the library’s agent access settings. An agent that writes directly to a shared library can also call `request_review` for that revision. Previews and your own edits stay out of your **Inbox**.
 
-- **Track pending submissions.** Neon Ink keeps one pending entry per document in your **Inbox**. Follow-up review requests can add an optional title, note, agent label or session reference without creating duplicate items. If you edit a pending submission yourself, the entry stays in your **Inbox** labeled **Modified since submission**.
-- **Follow all edits in Recently Changed.** Open **Recently Changed** in the sidebar to browse edits from any source across your libraries, sorted by modification time.
+- **Track pending submissions.** Neon Ink keeps one pending entry per document in your **Inbox**. Follow-up review requests can add an optional title, note, agent label or session reference without creating duplicate items. If you or an agent edit a pending submission without requesting review again, the entry stays in your **Inbox** labeled **Modified since submission**.
+- **Find past requests.** The **Inbox** stays in the sidebar while requests are pending or the pane is open. Press ⇧⌘I or choose **Inbox** in the menu bar anytime, then choose **Reviewed**.
+- **Follow edits in Changes.** Press ⇧⌘R to see the latest file changes and recorded agent edits, newest first. Expand a session to see its files and how many times each changed. Agents supply their own names and session details. Neon Ink leaves other file changes unlabeled. Choose a library or turn on **Changed since I read it** to narrow the list.
+- **Check a file’s earlier version.** Changes offers **Compare with Last Read Version** when Neon Ink still has that version. An entry labeled **Changed since this edit** opens the file as it is now. **Unavailable** means the file is no longer at that location, for example after a move.
 - **Inspect changes since your last read.** Press ⇧⌘D or choose **Compare with Last Read Version**. In Unified or Split, use ⌥⌘[ and ⌥⌘] to move between changes, or choose a heading from the list. **Show in Reader** opens that passage. Choose the info button to check which lines changed.
 - **Compare with a pinned version.** Opening the **Review** inspector (`⌥⌘R`), opening a pending **Inbox** submission or leaving a comment pins that version as your review baseline separately from last-read tracking so later revisions stay comparable. Choose **Compare with Review Version** to inspect changes since then. Matching revisions are labeled inline, independently of approval. When two different revisions compare equal, open another available comparison from that result. To change the pinned version, open the comparison menu and choose **Use Current Version (…) for Future Comparisons**.
 - **Keep review decisions separate.** Opening a submission leaves it in your **Inbox**. **Mark Reviewed** removes that request from the queue and offers **Undo**. You can then open the next named request. Resolving a comment closes a thread. **Approve** signs off on the exact saved revision. Only you can click **Approve** or **Revoke** in Neon Ink. Approval is bound to the exact revision (content hash and generation), so any later edit requires fresh approval while resolved threads stay resolved.
@@ -287,6 +301,7 @@ Neon Ink reads binary and ASCII STL files up to 64 MiB and two million triangles
 Neon Ink opens editable Markdown in **Live** by default. Inbox reviews, links to headings, search passages and recovery of unsaved changes start in **Read**. HTML previews remain read-only.
 
 - **Write in Live Preview.** Move the caret into a paragraph to reveal its Markdown. Command-click a link to follow it. Click a task box or press `⌥⌘Return` on its line to toggle it. Move the caret inside the brackets to edit the marker directly.
+- **Link notes and add tags.** In Live or Source, type `[[` to find a note in this library. Check the folder path when names match. Type `[[Trips/Iceland#` for headings in that note or `[[#` for headings in your current text. Type `#` and start a tag to see tags used elsewhere in this note or indexed in other notes in this library, such as `#travel/iceland`. Click a suggestion or use ↑ and ↓, then Return or Tab. Escape closes the list. Files opened on their own suggest only their own headings.
 - **Edit tables and media.** Click a cell to edit the whole pipe table, including the alignment row. Move outside the block to see the grid again. Incomplete tables stay editable as text. Click a local image or Mermaid diagram to edit its source. Choose **Read** to select text in a rendered table. [See examples and performance results](../experiments/live-preview/README.md).
 - **Add images and STL models.** In Live or Source, paste a screenshot or drag files from Finder to the insertion point. You can also copy files in Finder and press `⌘V`. Put an image on its own line to see it in Live. Follow an STL link to open the [3D viewer](#stl-models). If an app copies both text and a picture of the text, Neon Ink pastes the text.
 - **Switch views without losing your place.** The menu in the toolbar shows whether you’re in Read, Live or Source. In **Read**, choose **Live** or press `⌥⌘E` to start editing. Switch between **Live** and **Source** with `⌥⌘U`. Both share the same selection, undo history and formatting toolbar. Use `⌘B` for bold, `⌘I` for italic, `⌘E` for inline code, `⇧⌘K` for a link, `⌥⌘1` to `⌥⌘6` for headings and `⌥⌘0` for a plain paragraph. Return to the saved paragraph with `⌘Return`.
@@ -294,7 +309,6 @@ Neon Ink opens editable Markdown in **Live** by default. Inbox reviews, links to
 - **Preserve untouched bytes.** Atomic, revision-checked saves keep UTF-8 BOMs, line endings (LF, CRLF, CR or mixed), trailing newlines and untouched lines byte-for-byte. Opening and closing a document without edits leaves its bytes unchanged.
 - **Recover unsaved edits.** If a save fails, Neon Ink keeps a private recovery copy outside your library folders. Choose **Review Changes** in the reader, then **Restore Changes…** or **Discard Changes…** in the editor. Restoring your changes leaves the file untouched until you edit it or choose **Save**.
 - **Reconcile conflicting edits.** If the file changes while you’re editing, choose **Compare with Saved File** or **Later**. Choosing **Later** keeps your edits and reading status. **Diff** opens at the first change. Choose **Use Saved Change** on individual changes, undo a merge, or switch to **Edit Text**. Review the result and check the confirmation before **Save Changes to File**. Another change to the saved file requires a fresh review. **Discard Changes and Use Saved File…** requires separate confirmation.
-- **Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Get suggestions for notes and headings as you type `[[` and tags as you type `#`.
 - **Future ideas.** Typewriter mode, slash commands, automatic list continuation, editing cells directly in the rendered grid, frontmatter editing, local revision history and HTML or PDF export.
 
 ### Where attachments go

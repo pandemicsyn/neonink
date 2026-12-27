@@ -49,6 +49,8 @@ extension AppStore {
     var nextInboxTarget: ReviewInboxRowItem? { inbox.nextInboxTarget }
     public var reviewInboxCounts: ReviewInboxPresentationCounts { inbox.counts }
 
+    var showsInboxRow: Bool { isReviewInboxSelected || inbox.sidebarCounts.needsReview > 0 }
+
     func recordInboxDecision(_ result: ReviewActionResult) { inbox.recordInboxDecision(result) }
     func inboxDecisionAnnouncement(for entry: ReviewInboxRowItem) -> String? { inbox.inboxDecisionAnnouncement(for: entry) }
 

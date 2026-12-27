@@ -8,11 +8,11 @@ final class CollectionTests: XCTestCase {
     private let base = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent(UUID().uuidString)
     private var persistence: PersistenceStore { PersistenceStore(fileURL: base.appendingPathComponent("Profile/state.json")) }
 
-    private func library(_ name: String = "Trips", count: Int = 1) throws -> LibraryRecord {
+    private func library(_ name: String = "Trips", count: Int = 1, task: Bool = false) throws -> LibraryRecord {
         let url = base.appendingPathComponent(name)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         for number in 0..<count {
-            try Data("# Blue hour\n#travel/iceland".utf8).write(to: url.appendingPathComponent("\(number).md"))
+            try Data(("# Blue hour\n#travel/iceland" + (task ? "\n\n- [ ] Pack" : "")).utf8).write(to: url.appendingPathComponent("\(number).md"))
         }
         return LibraryRecord(displayName: name, rootPath: url.path, rootIdentity: LibraryRootIdentity.capture(at: url))
     }
@@ -28,6 +28,77 @@ final class CollectionTests: XCTestCase {
         }
         await store.lastSearchSyncTask?.value
         await store.collectionResults.task?.value
+    }
+
+    func testOpenCollectionFollowsTaskAttachmentAndDateOnlyChanges() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let lib = try library()
+        try persistence.save(AppStateSnapshot(libraries: [lib]))
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let file = lib.rootURL.appendingPathComponent("0.md")
+        let day = try Date("2026-12-26T12:00:00Z", strategy: .iso8601)
+        func update(_ text: String?, date: Date, count: Int) async throws {
+            if let text { try Data(text.utf8).write(to: file) }
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+            try await scan(lib, in: store)
+            XCTAssertEqual(store.visibleDocuments.count, count)
+        }
+        let raw = "  has:task\tHAS:attachment  modified:2026-12-25..2026-12-27  "
+        var draft = SaveCollectionButton(query: raw, scope: .library(lib.id), draft: .constant(nil)).search
+        draft.name = "Pack"
+        try store.saveCollection(draft)
+        XCTAssertEqual(Array(try XCTUnwrap(persistence.load().savedSearches.first).query.utf8), Array(raw.utf8))
+        store.selectSidebar(.collection(draft.id))
+        let task = "- [ ] Pack"
+        let withMap = task + "\n\n![[map.png]]"
+        try await update(task, date: day, count: 0)
+        try await update(withMap, date: day, count: 1)
+        try await update("- [x] Pack\n\n![[map.png]]", date: day, count: 0)
+        try await update(withMap, date: day, count: 1)
+        try await update(nil, date: day.addingTimeInterval(-4 * 86400), count: 0)
+        try await update(nil, date: day, count: 1)
+    }
+
+    func testOpenCollectionRequeriesAtMidnightAndZoneChange() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let lib = try library(count: 4)
+        let dates = ["26T00:30", "26T18:00", "20T18:00", "25T18:00"]
+        for (i, date) in dates.enumerated() {
+            let modified = try Date("2026-12-\(date):00Z", strategy: .iso8601)
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: lib.rootURL.appendingPathComponent("\(i).md").path)
+        }
+        try persistence.save(AppStateSnapshot(libraries: [lib]))
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        try await scan(lib, in: store)
+        let before = try Date("2026-12-26T23:59:00Z", strategy: .iso8601)
+        let after = before.addingTimeInterval(120)
+        var calendar = Calendar(identifier: .gregorian)
+        let cases: [(String, [Int], [Int], [Int])] = [
+            ("today", [0, 1], [], [1]),
+            ("yesterday", [3], [0, 1], [0, 3]),
+            ("7d", [0, 1, 2, 3], [0, 1, 3], [0, 1, 2, 3]),
+            ("2026-12-26", [0, 1], [0, 1], [1])
+        ]
+        for (filter, initial, midnight, shifted) in cases {
+            let search = SavedSearch(name: filter, query: "modified:" + filter)
+            try store.saveCollection(search)
+            store.selectSidebar(.collection(search.id))
+            calendar.timeZone = .gmt
+            store.checkCollectionDay(now: before, calendar: calendar)
+            store.refreshCollection(reset: true, time: SearchTime(now: before, calendar: calendar, timeZone: .gmt))
+            func assertRows(_ expected: [Int]) async {
+                await store.collectionResults.task?.value
+                XCTAssertEqual(Set(store.visibleDocuments.map(\.relativePath)), Set(expected.map { "\($0).md" }), filter)
+            }
+            await assertRows(initial)
+            store.checkCollectionDay(now: after, calendar: calendar)
+            await assertRows(midnight)
+            calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: -7200))
+            store.checkCollectionDay(now: after, calendar: calendar)
+            await assertRows(shifted)
+        }
     }
 
     func testSelectionCompatibilityAndAccessibility() throws {
@@ -53,14 +124,14 @@ final class CollectionTests: XCTestCase {
 
     func testUncappedIntersectionReadingAndScope() async throws {
         defer { try? FileManager.default.removeItem(at: base) }
-        let lib = try library(count: 160)
-        let other = try library("More")
+        let lib = try library(count: 160, task: true)
+        let other = try library("More", task: true)
         try persistence.save(AppStateSnapshot(libraries: [lib, other]))
         let store = AppStore(persistence: persistence, autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         try await scan(lib, in: store)
         try await scan(other, in: store)
-        var search = SavedSearch(name: "Trips", query: "tag:travel -tag:archived \"blue hour\"", scope: .library(lib.id))
+        var search = SavedSearch(name: "Trips", query: "has:task tag:travel -tag:archived \"blue hour\"", scope: .library(lib.id))
         try store.saveCollection(search)
         store.selectSidebar(.collection(search.id))
         await store.collectionResults.task?.value

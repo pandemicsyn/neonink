@@ -75,6 +75,7 @@ final class TagRenameTests: XCTestCase {
     func testQueries() throws {
         for (input, expected, conflicts) in [
             ("  TAG:#Travel/日本\t-tag:travel  has:task", "  TAG:#trips/日本\t-tag:trips  has:task", Set<String>()),
+            ("tag:travel has:task -has:attachment modified:7d film", "tag:trips has:task -has:attachment modified:7d film", []),
             ("\"text tag:travel\" tag:travel", "\"text tag:travel\" tag:trips", []),
             ("tag:trips tag:travel  -tag:travel", "tag:trips   -tag:trips", ["trips"]),
             ("tag:travel -tag:TRIPS", "tag:trips -tag:TRIPS", ["trips"]),

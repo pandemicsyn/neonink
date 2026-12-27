@@ -14,13 +14,14 @@ extension ReadingFilter.Status {
 }
 
 struct SaveCollectionButton: View {
-    let store: AppStore
     let query: String
     let scope: FullTextSearchScope
-    @State private var draft: SavedSearch?
+    @Binding var draft: SavedSearch?
+
+    var search: SavedSearch { SavedSearch(name: "", query: query, scope: scope) }
 
     var body: some View {
-        let search = SavedSearch(name: "", query: query, scope: scope)
+        let search = self.search
         Group {
             if search.hasFilters {
                 Button("Save", systemImage: "folder.badge.plus") { draft = search }
@@ -43,7 +44,6 @@ struct SaveCollectionButton: View {
             }
         }
         .fixedSize()
-        .sheet(item: $draft) { CollectionEditor(store: store, draft: $0) }
     }
 }
 
@@ -172,7 +172,8 @@ struct CollectionEditor: View {
             Form {
                 TextField("Name", text: $draft.name).focused($naming)
                 if !renameOnly {
-                    TextField("Search", text: $draft.query, prompt: Text("Words or tags")).autocorrectionDisabled()
+                    TextField("Search", text: $draft.query, prompt: Text("Words, tags or filters"))
+                        .autocorrectionDisabled()
                     Picker("Library", selection: $draft.scope) {
                         Text("All Libraries").tag(FullTextSearchScope.allLibraries)
                         if let id = draft.scope.libraryID, store.library(for: id) == nil {

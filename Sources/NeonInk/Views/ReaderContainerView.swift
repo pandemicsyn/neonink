@@ -971,6 +971,7 @@ struct ReaderContainerView: View {
                 onOpenLink: { store.handleLinkTap(rawHref: $0) },
                 controller: store.sourceEditor
             )
+            .environment(\.completionSource, store.completionSource(for: store.currentDocumentID))
             .task(id: citationID) {
                 if let citationID { await store.insertPendingCitation(id: citationID) }
             }
@@ -1112,7 +1113,10 @@ struct ReaderContainerView: View {
                     selectableReaderBody(loaded: loaded, isSourceMode: true)
                 }
             case .richMarkdown:
-                if store.openingMode == nil {
+                if loaded.onlyHiddenComments, store.openingMode == nil {
+                    ContentUnavailableView("This note only contains comments", systemImage: "text.bubble",
+                                           description: Text("Switch to Live or Source to see and edit them."))
+                } else if store.openingMode == nil {
                     selectableReaderBody(loaded: loaded, isSourceMode: false)
                 } else {
                     colors.readerBackground.swiftUIColor

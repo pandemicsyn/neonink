@@ -144,6 +144,81 @@ final class CollectionShortcutTests: XCTestCase {
         XCTAssertNil(store.collectionRequest)
     }
 
+    private struct SearchPane: View {
+        let store: AppStore
+        let dismiss: () -> Void
+
+        var body: some View {
+            FullTextSearchView(
+                query: Binding(get: { store.searchQuery }, set: store.updateSearchQuery),
+                scope: .constant(.allLibraries), libraries: store.searchLibraryOptions,
+                state: store.searchState, colors: store.activeColors, onOpenResult: { _ in }, onDismiss: dismiss
+            ).environment(store)
+        }
+    }
+
+    func testEscapeInTheSaveSheetLeavesTheSearchAlone() async throws {
+        _ = NSApplication.shared
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try makeStore()
+        defer { store.shutdownMonitoring() }
+        // The search bar only offers Save once there's a library to search.
+        store.libraries = [LibraryRecord(displayName: "Notes", rootPath: root.path)]
+        var dismissals = 0
+        let host = NSHostingView(rootView: SearchPane(store: store) { dismissals += 1 })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 600), styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        let query = "tag:travel has:task film"
+        store.replaceSearchQuery(query, scope: .allLibraries)
+        try await settle { store.searchQuery == query && (window.firstResponder as? NSTextView)?.string == query }
+
+        func views<T: NSView>(_ type: T.Type, in view: NSView?) -> [T] {
+            guard let view else { return [] }
+            return (view as? T).map { [$0] } ?? view.subviews.flatMap { views(type, in: $0) }
+        }
+        func send(_ code: UInt16, _ text: String, to window: NSWindow) throws {
+            window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: code
+            )))
+        }
+        for typed in [nil, "has:", "modified:", ""] {
+            // SwiftUI draws Save itself, in the row below the field. The result
+            // count can appear after it, so look from the trailing edge.
+            let field = try XCTUnwrap(views(NSTextField.self, in: host).first { $0.isEditable })
+            let row = field.convert(field.bounds, to: nil).minY - 37
+            for inset in [38, 60, 82, 104, 38, 60, 82, 104] as [CGFloat] where window.attachedSheet == nil {
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                        with: type, location: NSPoint(x: host.bounds.maxX - inset, y: row), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
+                    )))
+                }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            try await settle { window.attachedSheet?.firstResponder is NSTextView }
+            let sheet = try XCTUnwrap(window.attachedSheet)
+            if let typed {
+                let field = try XCTUnwrap(views(NSTextField.self, in: sheet.contentView).first { $0.isEditable && $0.stringValue == query })
+                XCTAssertTrue(sheet.makeFirstResponder(field))
+                try await settle { (sheet.firstResponder as? NSTextView)?.string == query }
+                let editor = try XCTUnwrap(sheet.firstResponder as? NSTextView)
+                editor.insertText(typed, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+                try await settle { editor.string == typed }
+            }
+            try send(53, "\u{1b}", to: sheet)
+            try await settle { window.attachedSheet == nil }
+            XCTAssertEqual(store.searchQuery, query, typed ?? "Name")
+            XCTAssertEqual(dismissals, 0)
+        }
+        XCTAssertEqual(store.savedSearches.count, 2)
+    }
+
     func testTextKeepsCommandDeleteWhileACollectionHasFocus() throws {
         _ = NSApplication.shared
         defer { try? FileManager.default.removeItem(at: root) }

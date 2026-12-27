@@ -457,6 +457,8 @@ final class WorkspaceNavigationTests: XCTestCase {
                                          snippet: snippet, highlights: [.init(location: highlight.location, length: highlight.length)])
         XCTAssertEqual(SearchPassage.match(result, in: text, from: 15), text.range(of: "green light", options: .backwards))
         XCTAssertNil(SearchPassage.match(result, in: "different", from: 100))
+        let broken = text.replacingOccurrences(of: "green light", with: "green\u{2028}light") as NSString
+        XCTAssertEqual(SearchPassage.match(result, in: broken, from: 15), text.range(of: "green light", options: .backwards))
     }
 
     func testFocusRestoresParagraphAndPinnedInspectorSurvivesLaunch() throws {
@@ -488,6 +490,25 @@ final class WorkspaceNavigationTests: XCTestCase {
         resumed.hideInspector()
         resumed.saveImmediately()
         XCTAssertNil(resumed.persistence.load().pinnedInspector)
+    }
+
+    func testInboxSidebarWaitsForRestoredRequestsAndKeepsSelection() throws {
+        let store = try makeStore()
+        let id = file("Aurora.md").id
+        store.middlePane = .recentlyChanged
+        store.inbox.awaitingInitialScan.insert(id.libraryID)
+        store.reviewInboxEntries = [.init(documentID: id, title: "Aurora", libraryName: field.displayName,
+                                          target: .init(revision: "r", revisionGeneration: 1, submittedGeneration: 1),
+                                          readState: .unread, reviewState: .needsReview, isReviewRequested: true)]
+        XCTAssertFalse(store.showsInboxRow)
+        store.inbox.awaitingInitialScan.remove(id.libraryID)
+        XCTAssertTrue(store.showsInboxRow)
+        XCTAssertEqual(store.middlePane, .recentlyChanged)
+        store.reviewInboxEntries = []
+        XCTAssertFalse(store.showsInboxRow)
+        XCTAssertEqual(store.middlePane, .recentlyChanged)
+        store.selectReviewInbox()
+        XCTAssertTrue(store.showsInboxRow)
     }
 
     func testInboxAnnouncementUsesTheCurrentReturnTargetAfterFocusMoves() throws {

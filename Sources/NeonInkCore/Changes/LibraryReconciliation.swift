@@ -18,6 +18,8 @@ public struct LibraryReconciliation: Equatable, Sendable {
     public let renamed: [DocumentID: DocumentID]
     /// Search must refresh these paths even when no content change was observed.
     public internal(set) var availabilityChanged: Set<DocumentID> = []
+    /// Refresh search dates without treating a touch as an edit for review.
+    var modificationDateChanged: Set<DocumentID> = []
 
     public init(
         libraryID: UUID,
@@ -138,6 +140,7 @@ public enum LibraryReconciler {
         var result = LibraryReconciliation(
             libraryID: current.libraryID, added: local.added.filter { !revealed.contains($0) }, modified: modified, removed: removed, renamed: local.renamed.merging(pendingRenames) { old, _ in old }
         )
+        result.modificationDateChanged = local.modificationDateChanged
         result.availabilityChanged = priorCloud.symmetricDifference(nowCloud).union(revealed)
         return result
     }
@@ -247,6 +250,7 @@ public enum LibraryReconciler {
         }
 
         // 2. Classify surviving paths in `commonKeys` and collect revisions still in use.
+        var dateChanges = Set<DocumentID>()
         var vacatedReusedAdded: [DocumentID] = []
         for id in commonKeys {
             guard let prev = previous[id], let cur = current[id] else { continue }
@@ -262,6 +266,8 @@ public enum LibraryReconciler {
             }
             if prev.revision != cur.revision {
                 modifiedSet.insert(id)
+            } else if prev.modifiedAt != cur.modifiedAt {
+                dateChanges.insert(id)
             }
         }
 
@@ -305,12 +311,14 @@ public enum LibraryReconciler {
         var finalAdded = Array(remainingAppeared)
         finalAdded.append(contentsOf: vacatedReusedAdded)
 
-        return LibraryReconciliation(
+        var result = LibraryReconciliation(
             libraryID: libraryID,
             added: finalAdded,
             modified: Array(modifiedSet),
             removed: Array(remainingDisappeared),
             renamed: renamed
         )
+        result.modificationDateChanged = dateChanges
+        return result
     }
 }
