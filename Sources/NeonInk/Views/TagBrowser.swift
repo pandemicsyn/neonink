@@ -153,6 +153,11 @@ struct TagBrowser: View {
 
     @State private var renaming: RenameRequest?
     private struct RenameRequest: Identifiable { let id: String }
+    private struct DocumentsIdentity: Hashable {
+        let tag: String
+        let libraries: [UUID]
+    }
+
     @State private var retry = 0
     @State private var lastFocus: Focus = .tags
 
@@ -162,6 +167,20 @@ struct TagBrowser: View {
         guard let first = model.matches.first else { return }
         if model.document == nil { model.document = first }
         focus = .documents
+    }
+
+    /// Option isn't a menu shortcut on the Mac, so the focused control sees
+    /// the key before the Rename button does. Leave every other Return alone.
+    private func renameKey(_ press: KeyPress) -> KeyPress.Result {
+        guard press.modifiers.intersection(Self.modifiers) == .option, let name = model.selected else { return .ignored }
+        renaming = RenameRequest(id: name)
+        return .handled
+    }
+
+    private static let modifiers: EventModifiers = [.command, .control, .option, .shift]
+
+    private func restoreFocus() {
+        focus = lastFocus == .documents && model.document == nil ? .tags : lastFocus
     }
 
     var body: some View {
@@ -199,15 +218,14 @@ struct TagBrowser: View {
                             .focused($focus, equals: .filter)
                             .onSubmit { focusMatches() }
                             .onKeyPress(.downArrow) { focus = .tags; return .handled }
+                            .onKeyPress(keys: [.return], action: renameKey)
                             .padding(12)
                         tagList
                     }.frame(width: 266).background(colors.sidebarBackground.swiftUIColor)
                     Divider()
                     documents
                 }
-                .onAppear {
-                    focus = lastFocus == .documents && model.document == nil ? .tags : lastFocus
-                }
+                .onAppear(perform: restoreFocus)
             } else {
                 ReaderAurora(accent: colors.accent.swiftUIColor, label: store.isRebuildingSearchIndex ? "Rebuilding search…" : "Finding tags…")
             }
@@ -219,7 +237,7 @@ struct TagBrowser: View {
                     } else if let note = Self.countFooterNote(
                         failed: model.failed,
                         loaded: key.map { !$0.libraries.isEmpty && model.loaded?.sameScope(as: $0) == true } ?? false,
-                        hasTags: !model.tree.names.isEmpty
+                        selected: model.selected, tree: model.tree
                     ) {
                         Text(note)
                     }
@@ -237,7 +255,7 @@ struct TagBrowser: View {
         .task(id: Request(key: key, retry: retry)) {
             await model.load(key, store: store)
         }
-        .sheet(item: $renaming) { request in
+        .sheet(item: $renaming, onDismiss: restoreFocus) { request in
             TagRenameSheet(store: store, tag: request.id, scope: model.scope)
         }
         .onChange(of: focus) { if let focus { lastFocus = focus } }
@@ -260,7 +278,7 @@ struct TagBrowser: View {
                 model.navigate(press.key)
                 if let name = model.selected {
                     proxy.scrollTo(name)
-                    let count = SidebarView.documentCountLabel(model.matches.count)
+                    let count = Self.noteCountLabel(model.matches.count)
                     let state = model.needle.isEmpty && model.tree.children[name] != nil
                         ? (model.expanded.contains(name) ? ", expanded" : ", collapsed") : ""
                     AccessibilityNotification.Announcement("\(name), \(count)\(state)").post()
@@ -268,10 +286,7 @@ struct TagBrowser: View {
                 return .handled
             }
             .onKeyPress(keys: [.return]) { press in
-                if press.modifiers.contains(.option), let name = model.selected {
-                    renaming = RenameRequest(id: name)
-                    return .handled
-                }
+                guard press.modifiers.isDisjoint(with: Self.modifiers) else { return renameKey(press) }
                 focusMatches()
                 return .handled
             }
@@ -306,7 +321,7 @@ struct TagBrowser: View {
                 }.frame(height: 30).contentShape(Rectangle())
             }.accessibilityLabel(name)
                 .accessibilityAction(named: "Rename Tag") { renaming = RenameRequest(id: name) }
-                .accessibilityValue(SidebarView.documentCountLabel(model.tree.documents[name]?.count ?? 0))
+                .accessibilityValue(Self.noteCountLabel(model.tree.documents[name]?.count ?? 0))
                 .accessibilityAddTraits(selected ? .isSelected : [])
         }
         .buttonStyle(.plain)
@@ -322,13 +337,23 @@ struct TagBrowser: View {
         .contextMenu {
             Button("Rename Tag…") { renaming = RenameRequest(id: name) }
         }
-        .help("#\(name) · Rename Tag (⌥Return)")
+        .help("#\(name)")
     }
 
     @ViewBuilder private var documents: some View {
         if let tag = model.selected {
             VStack(alignment: .leading, spacing: 0) {
-                Text("#" + tag).font(.title3.bold()).lineLimit(1).truncationMode(.middle).help(tag).padding()
+                HStack(spacing: 10) {
+                    Text("#" + tag).font(.title3.bold()).truncationMode(.middle).help("#" + tag)
+                    Text(Self.noteCountLabel(model.matches.count))
+                        .font(.callout).foregroundStyle(colors.mutedText.swiftUIColor).fixedSize()
+                    Spacer(minLength: 0)
+                    Button("Rename…", systemImage: "pencil") { renaming = RenameRequest(id: tag) }
+                        .keyboardShortcut(.return, modifiers: .option)
+                        .fixedSize()
+                        .help("Rename #\(tag) (⌥Return)")
+                        .accessibilityLabel("Rename #\(tag)")
+                }.lineLimit(1).padding(.horizontal).padding(.vertical, 12)
                 Divider()
                 List(model.matches, selection: $model.document) { id in
                     let location = store.libraryLabel(for: id.libraryID) + " › " + id.relativePath
@@ -336,9 +361,12 @@ struct TagBrowser: View {
                         Image(systemName: "doc.text").foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(id.fileName).fontWeight(.medium)
-                            Text(store.displayLocation(id)).foregroundStyle(colors.mutedText.swiftUIColor).font(.callout)
-                        }.lineLimit(1).truncationMode(.middle)
-                        Spacer()
+                            // Keep the library in view because the same name can appear in several.
+                            let paths = store.documentLocations.breadcrumbs(id, library: store.libraryLabel(for: id.libraryID))
+                            ViewThatFits(in: .horizontal) {
+                                ForEach(paths.prefix(2), id: \.self) { Text($0) }
+                            }.foregroundStyle(colors.mutedText.swiftUIColor).font(.callout)
+                        }.lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(.vertical, 5).contentShape(Rectangle()).help(location)
                     .tag(id)
@@ -346,10 +374,15 @@ struct TagBrowser: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(location)
                     .accessibilityAction { model.open(id, store: store) }
-                }.listStyle(.inset)
-                    .scrollContentBackground(.hidden)
-                    .background(colors.listBackground.swiftUIColor)
-                    .focused($focus, equals: .documents)
+                }
+                // Turning one tag's rows into another's makes AppKit warn about a
+                // reentrant table update. Start a new list, scrolled to the top.
+                .id(DocumentsIdentity(tag: tag, libraries: model.loaded?.libraries.map(\.id) ?? []))
+                .listStyle(.inset)
+                .scrollContentBackground(.hidden)
+                .background(colors.listBackground.swiftUIColor)
+                .focused($focus, equals: .documents)
+                .onKeyPress(keys: [.return], action: renameKey)
             }
         } else if store.indexingProgress(for: nil) != nil, model.tree.names.isEmpty {
             ReaderAurora(accent: colors.accent.swiftUIColor, label: "Finding tags…")
@@ -374,11 +407,13 @@ struct TagBrowser: View {
         }
     }
 
+    static func noteCountLabel(_ count: Int) -> String { count == 1 ? "1 note" : "\(count) notes" }
     static let emptyLibraryDescription = "Type #travel in a note. Your tag will appear here."
-    static let nestedCountExplanation = "The count for #travel includes notes tagged #travel/iceland."
 
-    static func countFooterNote(failed: Bool, loaded: Bool, hasTags: Bool) -> String? {
-        guard !failed, loaded, hasTags else { return nil }
-        return nestedCountExplanation
+    /// Explain a parent's count. Name its child only when that's the whole story.
+    static func countFooterNote(failed: Bool, loaded: Bool, selected: String?, tree: TagTree) -> String? {
+        guard !failed, loaded, let selected, let children = tree.children[selected], let child = children.first else { return nil }
+        let nested = children.count == 1 && tree.children[child] == nil ? "#" + child : "nested tags"
+        return "Includes \(nested). Each note counts once."
     }
 }

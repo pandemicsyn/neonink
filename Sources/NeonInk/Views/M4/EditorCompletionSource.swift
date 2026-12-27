@@ -14,13 +14,15 @@ struct EditorCompletionSource: Sendable, Equatable {
     let search: SearchIndexCoordinator?
     let revision: UInt64
     let metadataRevision: Int
+    var libraryLabel = ""
+    var locations = DocumentLocations()
 
     static let buffer = Self(library: nil, path: "", items: [], search: nil, revision: 0, metadataRevision: 0)
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.library?.id == rhs.library?.id && lhs.library?.exclusions == rhs.library?.exclusions &&
             lhs.library?.rootPath == rhs.library?.rootPath && lhs.library?.rootIdentity == rhs.library?.rootIdentity &&
-            lhs.path == rhs.path && lhs.search === rhs.search &&
+            lhs.path == rhs.path && lhs.libraryLabel == rhs.libraryLabel && lhs.search === rhs.search &&
             lhs.revision == rhs.revision && lhs.metadataRevision == rhs.metadataRevision
     }
 }
@@ -30,7 +32,8 @@ extension AppStore {
         guard let id, let library = library(for: id.libraryID), !offlineLibraryIDs.contains(id.libraryID),
               !SearchExclusions.isExcluded(relativePath: id.relativePath, in: library) else { return .buffer }
         return .init(library: library, path: id.relativePath, items: documentsByLibrary[id.libraryID] ?? [],
-                     search: searchCoordinator, revision: documentCatalogRevision, metadataRevision: tagInventoryRevision)
+                     search: searchCoordinator, revision: documentCatalogRevision, metadataRevision: tagInventoryRevision,
+                     libraryLabel: libraryLabel(for: id.libraryID), locations: documentLocations)
     }
 }
 

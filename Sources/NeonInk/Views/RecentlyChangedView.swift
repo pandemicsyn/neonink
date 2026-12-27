@@ -539,7 +539,7 @@ private struct RecentlyChangedRow: View {
                     if let name = item.agentName, item.session == nil { Text(name).font(.callout).lineLimit(1) }
                     if item.editCount > 1 { Text("\(item.editCount) edits").font(.callout) }
                     if let status { Text(status).font(.callout) }
-                    Text(location).font(.callout).lineLimit(1)
+                    Text(location).font(.callout).lineLimit(1).truncationMode(.middle)
                         .foregroundStyle(isOpenInReader ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
                 }
                 Spacer(minLength: 0)
