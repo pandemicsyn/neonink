@@ -126,7 +126,19 @@ public struct LoadedDocument: Sendable {
     public let outline: [OutlineHeading]
     public let fallbackReason: DocumentFallbackReason?
     package fileprivate(set) var dialect = MarkdownDialect()
+    package fileprivate(set) var onlyHiddenComments = false
     public let parseDiagnostics: [String]
+
+    /// Search indexes the unmodified note. Resolve a changed heading only
+    /// when the title identifies a unique heading in this reader.
+    package func readerSlug(indexed slug: String, title: String?) -> String {
+        guard let title, !outline.contains(where: { $0.slug == slug && $0.title == title }),
+              MarkdownPrefilter.hasBreak(title) || (dialect.hidesComments && MarkdownPrefilter.hasComment(title)) else { return slug }
+        let visible = dialect.projection(of: title).text
+            .replacingOccurrences(of: #"(?i)<br(?: ?/)?>"#, with: " ", options: .regularExpression)
+        let matches = outline.filter { WhitespaceNormalizer.inline($0.title) == WhitespaceNormalizer.inline(visible) }
+        return matches.count == 1 ? matches[0].slug : slug
+    }
 
     public var canRenderRichMarkdown: Bool {
         format == .markdown && parsedDocument != nil && fallbackReason == nil
@@ -276,6 +288,7 @@ public enum DocumentLoader {
     }
 
     private static func parse(_ source: DocumentSource, in library: LibraryRecord, maxRenderBytes: Int, allowAssets: Bool, dialect: MarkdownDialect = .init()) -> LoadedDocument {
+        var onlyHiddenComments = false
         func loaded(
             document: DocumentNode? = nil,
             fallback: DocumentFallbackReason? = nil,
@@ -295,6 +308,7 @@ public enum DocumentLoader {
                 parseDiagnostics: diagnostics
             )
             result.dialect = dialect
+            result.onlyHiddenComments = onlyHiddenComments
             return result
         }
 
@@ -302,10 +316,14 @@ public enum DocumentLoader {
             return loaded(fallback: source.fallbackReason)
         }
 
-        let reading = MarkdownReading(MarkdownMetadata.body(from: source.sourceText), dialect: dialect)
-        let body = reading.body
+        let original = MarkdownMetadata.body(from: source.sourceText)
+        let projection = dialect.projection(of: original)
+        onlyHiddenComments = projection.text.utf8.count < original.utf8.count && projection.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let body = ReadingBreaks.separateBlocks(projection.text)
         var parser = MarkdownSource.parser(maxBytes: maxRenderBytes)
-        if let plugin = reading.plugin { parser.plugins.append(plugin) }
+        if MarkdownPrefilter.hasBreak(body) || (dialect.hidesComments && body.utf8.contains(where: { $0 == 10 || $0 == 13 })) {
+            parser.plugins.append(ReadingBreaks(body, dialect: dialect))
+        }
         let hasTags = MarkdownPrefilter.hasTagCandidate(body)
         if hasTags || MarkdownPrefilter.hasWikiMarker(body) { parser.plugins.append(WikiPlugin(body, includeTags: hasTags)) }
         // Both inline and reference Markdown images start with ![.
@@ -320,7 +338,6 @@ public enum DocumentLoader {
         if MarkdownPrefilter.mayHaveNoteLink(body), body.range(of: "neonink://open?", options: .caseInsensitive) != nil {
             parser.plugins.append(ReaderNoteLinks(source: body))
         }
-        if let marker = reading.marker { parser.plugins.append(RemoveCommentMarkers(marker: marker)) }
         let outcome = parser.parseOutcome(body)
 
         switch outcome {
@@ -363,7 +380,7 @@ public enum DocumentLoader {
 
         func walk(_ node: MarkdownNode) {
             if let header = node as? HeaderNode {
-                let title = flattenPlainText(header).replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = flattenPlainText(header).replacingOccurrences(of: "\u{2028}", with: " ").replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
                 let displayTitle = title.isEmpty ? "Untitled Heading" : title
                 let uniqueSlug = slugs.next(for: displayTitle)
 

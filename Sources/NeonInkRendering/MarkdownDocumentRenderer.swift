@@ -1107,7 +1107,7 @@ public enum MarkdownDocumentRenderer {
         in outline: [OutlineHeading],
         cursor: inout Int
     ) -> OutlineHeading {
-        let rawTitle = DocumentLoader.flattenPlainText(header).replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTitle = DocumentLoader.flattenPlainText(header).replacingOccurrences(of: "\u{2028}", with: " ").replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         let displayTitle = rawTitle.isEmpty ? "Untitled Heading" : rawTitle
 
         if cursor < outline.count {

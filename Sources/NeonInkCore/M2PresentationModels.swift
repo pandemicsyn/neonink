@@ -268,6 +268,7 @@ public enum FullTextSearchPresentation {
 /// Keep their labels together so adjacent links coalesced by TextKit can be split.
 public struct BacklinkOccurrence: Hashable, Sendable {
     let reference: IndexedLinkReference
+    package var indexedHeading: String? { reference.heading }
     public let revision: String
     public let href: String
     public let index: Int
