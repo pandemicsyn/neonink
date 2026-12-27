@@ -14,9 +14,6 @@ import Observation
 
     var target: Target?
     var revision = 0
-    fileprivate(set) var renders = 0
-    /// Counts navigation requests, without the revisions a finished render adds.
-    var navigation: Int { revision &- renders }
 }
 
 @MainActor @Observable final class ReaderFindStore {
@@ -53,7 +50,6 @@ import Observation
     func advanceScrollRevision(preservingFind: Bool) {
         let prior = scroll.revision
         scroll.revision &+= 1
-        scroll.renders &+= 1
         guard preservingFind else { return }
         if task != nil, requestedRevision == prior { requestedRevision = scroll.revision }
         if targetRevision == prior, case .range = scroll.target { targetRevision = scroll.revision }

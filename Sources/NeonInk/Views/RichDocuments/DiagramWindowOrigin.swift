@@ -47,6 +47,7 @@ final class DiagramWindows {
 extension AppStore {
     func showDiagramInDocument(_ origin: DiagramWindowOrigin) async {
         guard library(for: origin.document.libraryID) != nil else { return }
+        sourceEditor.cancelReaderJump()
         if currentDocumentID != origin.document || sourceEditor.isEditing {
             openDocument(origin.document, userInitiated: false)
             await loadTask?.value

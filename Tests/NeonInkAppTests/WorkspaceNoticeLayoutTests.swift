@@ -157,7 +157,7 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         }
     }
 
-    func testAReaderJumpYieldsOnlyToANewerNavigation() async throws {
+    func testAReaderJumpReplacesTheWaitingRequest() async throws {
         try await withWorkspace("# One\n\nText.\n\n## Two\n\nMore.\n", width: 920) { store, _ in
             store.sourceEditor.returnToReader()
             let read = await self.waitUntil(timeout: 10) { !store.sourceEditor.isEditing && store.renderedDocument != nil }
@@ -165,22 +165,11 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
             let rendered = try XCTUnwrap(store.renderedDocument)
             let id = try XCTUnwrap(store.currentDocumentID)
             let back = NavigationEntry(documentID: id, anchor: nil, mode: .read, revision: store.currentDocumentRevision, selection: NSRange(location: 0, length: 3))
-            store.pendingScrollTarget = .headingSlug("two")
-            let shown = store.find.scroll.navigation
-
-            // Choosing the same heading again is still a newer request.
-            store.pendingScrollTarget = .headingSlug("two")
-            store.scrollRequestRevision += 1
-            store.passageSelection.returningSelection = back
-            store.readerDidJump(to: 6, lineY: 24, in: rendered, navigation: shown)
-            XCTAssertEqual(store.pendingScrollTarget, .headingSlug("two"))
-            XCTAssertNotNil(store.passageSelection.returningSelection)
-
             // A finished render advances the revision and can move the target.
-            let current = store.find.scroll.navigation
+            store.passageSelection.returningSelection = back
             store.pendingScrollTarget = .characterOffset(0)
             store.find.advanceScrollRevision(preservingFind: false)
-            store.readerDidJump(to: 6, lineY: 24, in: rendered, navigation: current)
+            store.readerDidJump(to: 6, lineY: 24, in: rendered)
             guard case .anchor(let anchor) = store.pendingScrollTarget else { return XCTFail("The jump wasn't kept") }
             XCTAssertEqual(anchor.characterOffset, 6)
             XCTAssertNil(store.passageSelection.returningSelection)

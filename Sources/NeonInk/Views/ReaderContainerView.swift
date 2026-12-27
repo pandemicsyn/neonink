@@ -954,7 +954,6 @@ struct ReaderContainerView: View {
         isSourceMode: Bool
     ) -> some View {
         let freshRenderedDocument = isSourceMode ? nil : store.currentRenderedDocument(for: loaded)
-        let navigation = store.find.scroll.navigation
         return SelectableReaderView(
             documentID: loaded.id,
             documentURL: loaded.fileURL,
@@ -996,7 +995,7 @@ struct ReaderContainerView: View {
             onJump: { offset, lineY in
                 guard let freshRenderedDocument, store.loadedDocument?.id == loaded.id,
                       store.loadedDocument?.contentRevision == loaded.contentRevision else { return }
-                store.readerDidJump(to: offset, lineY: lineY, in: freshRenderedDocument, navigation: navigation)
+                store.readerDidJump(to: offset, lineY: lineY, in: freshRenderedDocument)
             },
             onLinkTap: { rawHref in
                 store.handleLinkTap(rawHref: rawHref)
