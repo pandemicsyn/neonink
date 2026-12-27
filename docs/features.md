@@ -167,13 +167,13 @@ Use ↑ and ↓ to select a tag, → to expand it and ← to collapse it. Press 
 
 Select a tag and choose **Rename…** above the matches, or press Option-Return. Choose one library, enter the new name and click **Preview Changes**. Renaming `#travel` to `#trips` also changes `#travel/japan` to `#trips/japan`. If the new tag already exists, **Merge Tags** combines them. There’s no automatic undo, and Neon Ink can’t separate merged tags for you.
 
-In an Obsidian vault, renaming also changes tags inside `%% comments %%`. The preview marks notes with changes that **Read** hides. Select one to check the hidden text before you continue.
+Select a note in the preview to see the text before and after each edit. Step through the edits with `⌥⌘[` and `⌥⌘]`, or choose **Compare Full Note** to see them in context. In an Obsidian vault, the preview flags edits inside `%% comments %%` so you can check text that **Read** hides.
 
-Select a note to compare the first change. Check the skipped items for notes that need attention. Neon Ink leaves excluded folders, cloud-only files, unsaved changes and tags it can’t safely edit alone. If a note changes before saving starts, preview again. If a save fails partway through, check the results and choose **Preview Remaining** to retry just the unfinished notes. Updating a note clears its approval.
+Check which folders were excluded and which notes Neon Ink skipped. Cloud-only files, unsaved changes and tags Neon Ink can’t safely edit stay untouched. If a note changes before saving starts, preview again. Updating a note clears its approval.
 
-Expand a collection in the preview to compare its filters. Check for combinations that can’t match any notes. Collections for the chosen library follow the new tag. Skipped notes that still use the old tag may drop out. **All Libraries** filters stay the same unless this is your only library and nothing was skipped. Collections for other libraries stay untouched. If the new tag would be too long or have too many levels for a filter, that collection stays the same and the preview tells you.
+Compare the collection filters in the preview. Check which will change, which will stay the same and whether any filters would cancel each other out. Collections for the chosen library follow the new tag. Skipped notes that still use the old tag may drop out. **All Libraries** filters stay the same unless this is your only library and nothing was skipped. Collections for other libraries stay untouched. If the new tag would be too long or have too many levels for a filter, that collection stays the same and the preview tells you.
 
-Neon Ink saves notes first. If a save fails partway through, the filters stay unchanged. Choose **Preview Remaining** to finish the rename. If a collection changed or couldn’t be saved, your notes keep their changes. Choose **Preview Collections** to try just the filters again.
+Neon Ink saves notes first. Check the results for each collection. If a note can’t be saved, the filters stay unchanged. Choose **Preview Remaining** to finish the rename. If a collection changed or couldn’t be saved, your notes keep their changes. Choose **Preview Collections** to try just the filters again.
 
 Open **Search text** (`⌥⌘F`) and choose one library or all connected libraries. Try `tag:travel -tag:archived "blue hour"` to find travel notes and skip archived ones. Use `is:untagged` for documents without tags. A parent like `tag:travel` includes `#Travel/Iceland` and counts each document once.
 
