@@ -489,6 +489,8 @@ extension EditorCompletionTests {
     /// same note, so check where that lands too.
     func testHeadingSuggestionsOpenTheVisibleHeading() async throws {
         let source = """
+        🪐 Départ
+
         ## Line 1<br>Line 2
 
         ## Plan %% draft %%
@@ -566,7 +568,22 @@ extension EditorCompletionTests {
                 store.followHeading(row.target)
                 XCTAssertEqual(store.sourceEditor.selection.nsRange.location, (source as NSString).range(of: line).location, row.target)
             }
+            store.banners.dismissBanner()
+            for (line, heading) in zip(lines, outline) {
+                store.jumpToHeading(heading)
+                XCTAssertEqual(store.sourceEditor.selection.nsRange.location, (source as NSString).range(of: line).location, heading.title)
+                XCTAssertNil(store.banners.statusBanner, heading.title)
+            }
         }
+    }
+
+    func testReaderHeadingsStartAtTheirSourceLine() {
+        let source = "🪐\r\n%% 🦊 %%## Plan %% draft %%\r\n%%\r\n## Secret\r\n%%\r\n## Next<br>step\r\n"
+        let headings = SourceHeadingExtractor.readerHeadings(in: source, dialect: MarkdownDialect(hidesComments: true))
+        XCTAssertEqual(headings.map(\.title), ["Plan", "Next step"])
+        XCTAssertEqual(headings.map(\.utf16Range.location), ["%% 🦊", "## Next"].map { (source as NSString).range(of: $0).location })
+        let plain = SourceHeadingExtractor.readerHeadings(in: source, dialect: MarkdownDialect())
+        XCTAssertEqual(plain.map(\.title), ["Secret", "Next step"])
     }
 
     func testLocalSuggestionsSkipHeadingsNumberedDifferentlyInTheEditor() async throws {

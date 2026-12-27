@@ -26,8 +26,8 @@ package struct MarkdownDialect: Equatable, Sendable {
 }
 
 package extension SourceHeadingExtractor {
-    /// Headings with the titles and numbering used in Read, at their original
-    /// positions in the editor.
+    /// Headings with the titles and numbering used in Read. Each range starts
+    /// at the heading's line in `source`, including any comment before it.
     static func readerHeadings(in source: String, dialect: MarkdownDialect) -> [AnchorHeadingEntry] {
         let projection = dialect.projection(of: source)
         func visible(_ title: String) -> String {
@@ -35,7 +35,9 @@ package extension SourceHeadingExtractor {
             return title.replacingOccurrences(of: #"(?i)<br(?: ?/)?>"#, with: " ", options: .regularExpression)
         }
         return extractMarkdownHeadings(from: projection.text).map { entry in
-            let start = projection.originalUTF16Offset(forVisible: entry.utf16Range.location)
+            let start = (source as NSString).lineRange(
+                for: NSRange(location: projection.originalUTF16Offset(forVisible: entry.utf16Range.location), length: 0)
+            ).location
             let end = projection.originalUTF16Offset(forVisible: max(entry.utf16Range.location, NSMaxRange(entry.utf16Range) - 1)) + 1
             return AnchorHeadingEntry(index: entry.index, level: entry.level, title: visible(entry.title), headingPath: entry.headingPath.map(visible),
                                       utf16Range: NSRange(location: start, length: end - start), pathOccurrenceIndex: entry.pathOccurrenceIndex)
