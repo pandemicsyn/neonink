@@ -26,7 +26,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func makeFixture(prefix: String = "MCPMetaAutoEnqueue") throws -> WorkspaceFixture {
+    private func makeFixture(prefix: String = "MCPMetaAutoEnqueue", automaticReview: Bool? = true) throws -> WorkspaceFixture {
         let rootDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
         let readWriteRoot = rootDir.appendingPathComponent("ReadWriteLib", isDirectory: true)
@@ -55,7 +55,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         )
 
         let accessStore = MCPAccessStore(stateURL: stateURL)
-        try accessStore.setAccessLevel(.readWrite, for: rwLibrary.id)
+        try accessStore.setAccessLevel(.readWrite, for: rwLibrary.id, automaticReview: automaticReview)
         try accessStore.setAccessLevel(.readOnly, for: roLibrary.id)
 
         let reviewQueue = MCPReviewQueue(stateURL: stateURL)
@@ -72,6 +72,151 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             reviewQueue: reviewQueue,
             handler: handler
         )
+    }
+
+    func testQuietSaveIgnoresUnavailableQueueAndPreservesLegacyPendingRequest() async throws {
+        let fixture = try makeFixture(automaticReview: nil)
+        defer { fixture.cleanup() }
+        let id = fixture.readWriteLibrary.id
+        let path = "report.html"
+        let blocker = fixture.reviewQueue.queueDirectoryURL
+        try Data("unavailable".utf8).write(to: blocker)
+        let saved = try await fixture.handler.createDocument(.init(libraryID: id, path: path, content: "First", preview: false))
+        XCTAssertEqual(saved.reviewQueued, false)
+        XCTAssertNil(saved.reviewWarning)
+        XCTAssertTrue(saved.applied)
+        try FileManager.default.removeItem(at: blocker)
+
+        _ = try await fixture.handler.requestReview(.init(libraryID: id, path: path, expectedRevision: saved.resultingRevision))
+        let request = try XCTUnwrap(fixture.reviewQueue.pendingRequests().first)
+        let url = fixture.reviewQueue.pendingDirectoryURL.appendingPathComponent("\(request.id).json")
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        for key in ["attempt_id", "file_generation", "is_automatic"] { legacy.removeValue(forKey: key) }
+        let bytes = try JSONSerialization.data(withJSONObject: legacy)
+        try bytes.write(to: url)
+        let edited = try await fixture.handler.replaceReport(.init(libraryID: id, path: path, expectedRevision: saved.resultingRevision, content: "Second", preview: false))
+        XCTAssertEqual(edited.reviewQueued, false)
+        XCTAssertNil(edited.reviewWarning)
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+        XCTAssertEqual(try MCPReviewQueue(stateURL: fixture.stateURL).pendingRequests().map(\.revision), [saved.resultingRevision])
+    }
+
+    func testActivityFailureDoesNotAffectEitherSaveOutcome() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let activity = AgentEditStore(stateURL: fixture.stateURL)
+        try FileManager.default.createDirectory(at: activity.fileURL, withIntermediateDirectories: true)
+        for automatic in [false, true] {
+            let id = fixture.readWriteLibrary.id
+            try fixture.accessStore.setAccessLevel(.readWrite, for: id, automaticReview: automatic)
+            let response = try await fixture.handler.createDocument(.init(libraryID: id, path: "\(automatic).md", content: "Saved", preview: false))
+            XCTAssertEqual(response.reviewQueued, automatic)
+            XCTAssertTrue(response.applied)
+            XCTAssertNil(response.reviewWarning)
+            XCTAssertEqual(try String(contentsOf: fixture.readWriteRoot.appendingPathComponent(response.path), encoding: .utf8), "Saved")
+        }
+        XCTAssertEqual(try fixture.reviewQueue.pendingRequests().map(\.path), ["true.md"])
+    }
+
+    func testActivityRetainsLastThousandAndNotifiesAfterCommit() async throws {
+        let fixture = try makeFixture(automaticReview: nil)
+        defer { fixture.cleanup() }
+        let id = fixture.readWriteLibrary.id
+        let activity = AgentEditStore(stateURL: fixture.stateURL)
+        let seeded = (0..<1000).map { index in
+            AgentEdit(id: UUID(), libraryID: id, path: "\(index).md", operation: .create, previousRevision: nil,
+                      resultingRevision: sha256("Saved"), timestamp: Date(), metadata: nil)
+        }
+        try JSONEncoder().encode(seeded).write(to: activity.fileURL)
+        let notified = expectation(description: "Saved activity is readable")
+        let observer = NotificationCenter.default.addObserver(forName: AgentEditStore.didChange, object: nil, queue: nil) { notice in
+            guard notice.object as? URL == activity.fileURL else { return }
+            XCTAssertEqual(try? activity.records().last?.path, "Plans/Latest.md")
+            notified.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        try FileManager.default.createDirectory(at: fixture.readWriteRoot.appendingPathComponent("Plans"), withIntermediateDirectories: true)
+        let path = try isCaseSensitiveVolume(for: fixture.readWriteLibrary) ? "Plans/Latest.md" : "plans/Latest.md"
+        _ = try await fixture.handler.createDocument(.init(libraryID: id, path: path, content: "Saved", preview: false))
+        await fulfillment(of: [notified], timeout: 2)
+        let retained = try activity.records()
+        XCTAssertEqual(retained.count, 1000)
+        XCTAssertEqual(retained.first?.id, seeded[1].id)
+        XCTAssertEqual(retained.last?.path, "Plans/Latest.md")
+    }
+
+    func testDelayedWriterCannotRecordAfterFolderReplacementOrRemoval() throws {
+        // Older registrations have no saved folder identity.
+        for savesIdentity in [true, false] {
+            let fixture = try makeFixture(automaticReview: nil)
+            defer { fixture.cleanup() }
+            let edits = AgentEditStore(stateURL: fixture.stateURL)
+            func register(_ libraries: [LibraryRecord]) throws {
+                try PersistenceStore(fileURL: fixture.stateURL).save(AppStateSnapshot(
+                    libraries: libraries, selectedSidebar: .library(fixture.readWriteLibrary.id), currentDocument: nil,
+                    appearance: .default, libraryBaselines: [:]
+                ))
+            }
+            func write(_ path: String) throws -> (LibraryRecord, DocumentWriteResult) {
+                let library = try fixture.accessStore.authorizeWrite(libraryID: fixture.readWriteLibrary.id)
+                let result = try MCPWriteService.apply(
+                    library: library, path: path, expectedRevision: nil, content: "Saved", sectionID: nil, preview: false,
+                    stateURL: fixture.stateURL, limits: .default, beforeAtomicRename: {},
+                    resolveSection: MCPReadService.sectionRange, reauthorize: { library }
+                )
+                return (library, result)
+            }
+            func registration() -> LibraryRecord {
+                var library = fixture.readWriteLibrary
+                library.rootIdentity = savesIdentity ? LibraryRootIdentity.capture(at: fixture.readWriteRoot) : nil
+                return library
+            }
+
+            try register([registration()])
+            let (oldFolder, first) = try write("old.md")
+            try edits.append(first, in: oldFolder, metadata: nil)
+            XCTAssertEqual(try edits.records().map(\.path), ["old.md"])
+            let (_, delayed) = try write("delayed.md")
+
+            // The delayed write is saved in the old folder. Its record arrives after the reset.
+            try FileManager.default.moveItem(at: fixture.readWriteRoot, to: fixture.rootDir.appendingPathComponent("Old"))
+            try FileManager.default.createDirectory(at: fixture.readWriteRoot, withIntermediateDirectories: true)
+            try register([registration()])
+            try edits.removeLibrary(fixture.readWriteLibrary.id)
+            try edits.append(delayed, in: oldFolder, metadata: nil)
+            XCTAssertTrue(try edits.records().isEmpty, "saved identity: \(savesIdentity)")
+
+            try fixture.accessStore.setAccessLevel(.readWrite, for: fixture.readWriteLibrary.id)
+            let (newFolder, current) = try write("new.md")
+            try edits.append(current, in: newFolder, metadata: nil)
+            XCTAssertEqual(try edits.records().map(\.path), ["new.md"])
+
+            try register([])
+            try edits.removeLibrary(fixture.readWriteLibrary.id)
+            try edits.append(current, in: newFolder, metadata: nil)
+            XCTAssertTrue(try edits.records().isEmpty)
+        }
+    }
+
+    func testConcurrentActivityWritersRecoverFromCorruptSnapshot() async throws {
+        let fixture = try makeFixture(automaticReview: nil)
+        defer { fixture.cleanup() }
+        let activity = AgentEditStore(stateURL: fixture.stateURL)
+        try Data("broken".utf8).write(to: activity.fileURL)
+        XCTAssertTrue(try activity.records().isEmpty)
+        let handler = fixture.handler
+        let id = fixture.readWriteLibrary.id
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for i in 0..<20 {
+                group.addTask {
+                    _ = try await handler.createDocument(.init(libraryID: id, path: "\(i).md", content: "Saved", preview: false))
+                }
+            }
+            try await group.waitForAll()
+        }
+        let records = try activity.records()
+        XCTAssertEqual(records.count, 20)
+        XCTAssertEqual(Set(records.map(\.path)), Set((0..<20).map { "\($0).md" }))
     }
 
     // MARK: - Committed Writes Automatically Enqueue
@@ -267,6 +412,10 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertTrue(queuedPairs.contains("Reports/Benchmark.html@\(htmlRev1)"))
         XCTAssertTrue(queuedPairs.contains("Reports/Benchmark.html@\(htmlRev2)"))
         XCTAssertEqual(allPending.count, 5)
+        let activity = try AgentEditStore(stateURL: fixture.stateURL).records()
+        XCTAssertEqual(activity.count, 5)
+        XCTAssertEqual(Set(activity.map { "\($0.path)@\($0.resultingRevision)" }), queuedPairs)
+        XCTAssertEqual(activity.first?.metadata, pendingAfterCreate.first?.metadata)
 
         let htmlV2Pending = try XCTUnwrap(allPending.first { $0.revision == htmlRev2 })
         XCTAssertTrue(htmlV2Pending.isAutomatic)
@@ -432,6 +581,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         }
 
         XCTAssertTrue(try fixture.reviewQueue.pendingRequests().isEmpty)
+        XCTAssertTrue(try AgentEditStore(stateURL: fixture.stateURL).records().isEmpty)
     }
 
     // MARK: - Duplicate Automatic Followed by Explicit Enrichment
@@ -617,68 +767,91 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         enum Change: CaseIterable { case exclude, revoke, replaceRoot }
         enum Operation: CaseIterable { case preview, unchanged, stale, alreadyExists, saved, queueFailed }
 
-        for change in Change.allCases {
-            for operation in Operation.allCases {
-                let fixture = try makeFixture()
-                defer { fixture.cleanup() }
-                let id = fixture.readWriteLibrary.id
-                let path = "report.html"
-                let saved = operation == .saved || operation == .queueFailed
-                let blocker = fixture.reviewQueue.queueDirectoryURL
-                if operation == .queueFailed {
-                    try FileManager.default.createDirectory(at: blocker.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try Data("blocker".utf8).write(to: blocker)
-                }
-                let original = "Private report"
-                let revision = DocumentRevisionHasher.sha256Hex(data: Data(original.utf8))
-                let root = fixture.readWriteRoot
-                let moved = fixture.rootDir.appendingPathComponent("old")
-                try Data(original.utf8).write(to: root.appendingPathComponent(path))
-                var handler = fixture.handler
-                handler.beforeWriteDisclosureForTesting = { [store = fixture.accessStore] in
-                    switch change {
-                    case .exclude:
-                        let persistence = PersistenceStore(fileURL: store.stateURL)
-                        var state = persistence.load()
-                        let index = try XCTUnwrap(state.libraries.firstIndex { $0.id == id })
-                        state.libraries[index].exclusions = [path]
-                        try persistence.save(state)
-                    case .revoke:
-                        try store.setAccessLevel(.off, for: id)
-                    case .replaceRoot:
-                        try FileManager.default.moveItem(at: root, to: moved)
-                        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
-                        try store.setAccessLevel(.readWrite, for: id)
+        for automatic in [false, true] {
+            for change in Change.allCases {
+                for operation in Operation.allCases {
+                    let fixture = try makeFixture(automaticReview: automatic)
+                    defer { fixture.cleanup() }
+                    let id = fixture.readWriteLibrary.id
+                    let path = "report.html"
+                    let saved = operation == .saved || operation == .queueFailed
+                    let blocker = fixture.reviewQueue.queueDirectoryURL
+                    if operation == .queueFailed {
+                        try FileManager.default.createDirectory(at: blocker.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try Data("blocker".utf8).write(to: blocker)
                     }
-                }
-                do {
-                    if operation == .alreadyExists {
-                        _ = try await handler.createDocument(.init(libraryID: id, path: path, content: "New", preview: false))
-                    } else {
-                        _ = try await handler.replaceReport(.init(
-                            libraryID: id, path: path,
-                            expectedRevision: operation == .stale ? String(repeating: "0", count: 64) : revision,
-                            content: operation == .unchanged ? original : "New", preview: operation == .preview
-                        ))
+                    let original = "Private report"
+                    let revision = DocumentRevisionHasher.sha256Hex(data: Data(original.utf8))
+                    let root = fixture.readWriteRoot
+                    let moved = fixture.rootDir.appendingPathComponent("old")
+                    try Data(original.utf8).write(to: root.appendingPathComponent(path))
+                    var handler = fixture.handler
+                    handler.beforeWriteDisclosureForTesting = { [store = fixture.accessStore] in
+                        switch change {
+                        case .exclude:
+                            let persistence = PersistenceStore(fileURL: store.stateURL)
+                            var state = persistence.load()
+                            let index = try XCTUnwrap(state.libraries.firstIndex { $0.id == id })
+                            state.libraries[index].exclusions = [path]
+                            try persistence.save(state)
+                        case .revoke:
+                            try store.setAccessLevel(.off, for: id)
+                        case .replaceRoot:
+                            try FileManager.default.moveItem(at: root, to: moved)
+                            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+                            try store.setAccessLevel(.readWrite, for: id)
+                        }
                     }
-                    XCTFail("Disclosed \(operation) after \(change)")
-                } catch let error as MCPToolExecutionError {
-                    XCTAssertEqual(error.code, .accessDenied)
-                    XCTAssertNil(error.currentRevision)
-                    XCTAssertFalse(error.message.contains(revision))
-                    XCTAssertFalse(error.message.contains(path))
-                    XCTAssertEqual(error.message.contains("were saved"), saved)
+                    do {
+                        if operation == .alreadyExists {
+                            _ = try await handler.createDocument(.init(libraryID: id, path: path, content: "New", preview: false))
+                        } else {
+                            _ = try await handler.replaceReport(.init(
+                                libraryID: id, path: path,
+                                expectedRevision: operation == .stale ? String(repeating: "0", count: 64) : revision,
+                                content: operation == .unchanged ? original : "New", preview: operation == .preview
+                            ))
+                        }
+                        XCTFail("Disclosed \(operation) after \(change)")
+                    } catch let error as MCPToolExecutionError {
+                        XCTAssertEqual(error.code, .accessDenied)
+                        XCTAssertNil(error.currentRevision)
+                        XCTAssertFalse(error.message.contains(revision))
+                        XCTAssertFalse(error.message.contains(path))
+                        XCTAssertEqual(error.message.contains("were saved"), saved)
+                    }
+                    let originalRoot = change == .replaceRoot ? moved : root
+                    XCTAssertEqual(try Data(contentsOf: originalRoot.appendingPathComponent(path)),
+                                   Data((saved ? "New" : original).utf8))
+                    if operation == .queueFailed { try FileManager.default.removeItem(at: blocker) }
+                    XCTAssertEqual(try fixture.reviewQueue.pendingRequests().count, automatic && operation == .saved ? 1 : 0)
+                    XCTAssertEqual(try AgentEditStore(stateURL: fixture.stateURL).records().count, saved ? 1 : 0)
                 }
-                let originalRoot = change == .replaceRoot ? moved : root
-                XCTAssertEqual(try Data(contentsOf: originalRoot.appendingPathComponent(path)),
-                               Data((saved ? "New" : original).utf8))
-                if operation == .queueFailed { try FileManager.default.removeItem(at: blocker) }
-                XCTAssertEqual(try fixture.reviewQueue.pendingRequests().count, operation == .saved ? 1 : 0)
             }
         }
     }
 
     // MARK: - Post-Commit Enqueue Failure Recovery Without False Write Failure
+
+    func testAutomaticPreferenceIsReloadedAfterCommit() async throws {
+        let fixture = try makeFixture(automaticReview: nil)
+        defer { fixture.cleanup() }
+        let id = fixture.readWriteLibrary.id
+        for enable in [true, false] {
+            var handler = fixture.handler
+            handler.beforeAutoReviewSubmitForTesting = { [store = fixture.accessStore] in
+                do {
+                    try store.setAccessLevel(.readWrite, for: id, automaticReview: enable)
+                } catch {
+                    XCTFail("Could not change preference: \(error)")
+                }
+            }
+            let response = try await handler.createDocument(.init(libraryID: id, path: "\(enable).md", content: "Saved", preview: false))
+            XCTAssertEqual(response.reviewQueued, enable)
+            XCTAssertNil(response.reviewWarning)
+        }
+        XCTAssertEqual(try fixture.reviewQueue.pendingRequests().map(\.path), ["true.md"])
+    }
 
     func testWriteGrantDowngradeAfterCommitDeniesResponseAndSkipsReview() async throws {
         let fixture = try makeFixture()

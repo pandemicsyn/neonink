@@ -418,7 +418,20 @@ enum PinnedDocumentWriteTransaction {
         }
 
         let commitFileName = isCreate ? target.fileName : prepared.onDiskFileName
-        let resultPath = isCreate ? target.relativePath : prepared.canonicalRelativePath
+        let resultPath: String
+        if isCreate {
+            // Existing parent components may have been addressed with different casing.
+            guard let parent = DocumentPathUtilities.realPathForFD(verifiedParentDir.fd),
+                  let canonical = DocumentPathUtilities.relativePath(
+                      fromRootRealPath: commitRoot.realPath, toFileRealPath: (parent as NSString).appendingPathComponent(commitFileName),
+                      isCaseSensitive: !commitCaseInsensitive
+                  ), DocumentWritePathGuard.pathsMatch(canonical, target.relativePath, isCaseSensitive: !commitCaseInsensitive) else {
+                throw DocumentWriteError.ioFailure(operation: "path_confinement", errno: ESTALE)
+            }
+            resultPath = canonical
+        } else {
+            resultPath = prepared.canonicalRelativePath
+        }
 
         let committedViaLink = try commitStagedFile(
             libraryID: library.id,

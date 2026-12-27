@@ -224,6 +224,7 @@ public final class AppStore {
     @ObservationIgnored var lastSharedCatalog: [MCPSharedLibrarySummary] = []
 
     public var mcpAccessLevelsByLibrary: [UUID: MCPAccessLevel] = [:]
+    var automaticReviewLibraryIDs: Set<UUID> = []
     public var mcpGrantStatusesByLibrary: [UUID: MCPGrantStatus] = [:]
     public var mcpAccessStoreError: MCPAccessError?
     public var mcpAccessStoreErrorMessage: String?

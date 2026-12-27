@@ -204,7 +204,7 @@ struct ReaderRestingView: View {
                 Button("View Reviewed") { store.reviewInboxFilter = .reviewed }
             } else {
                 Text("Your Inbox is empty").font(.title2).accessibilityAddTraits(.isHeader)
-                Text("Your agents’ files and review requests appear here. Your own edits stay out of the Inbox.")
+                Text("Review requests from your agents appear here. Your own edits stay out of the Inbox.")
             }
         case .noChanges:
             Text("No new changes").font(.title2).accessibilityAddTraits(.isHeader)

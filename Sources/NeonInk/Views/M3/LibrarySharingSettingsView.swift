@@ -28,7 +28,7 @@ public enum LibrarySharingViewLogic {
     }
 
     public static func canSave(
-        selectedLevel: MCPAccessLevel,
+        selectedLevel: MCPAccessLevel, automaticReviewChanged: Bool = false,
         grantStatus: MCPGrantStatus,
         isOffline: Bool,
         storeErrorMessage: String?
@@ -42,7 +42,7 @@ public enum LibrarySharingViewLogic {
         if grantStatus.isBlocked {
             return true
         }
-        return selectedLevel != grantStatus.effectiveLevel
+        return selectedLevel != grantStatus.effectiveLevel || (selectedLevel == .readWrite && automaticReviewChanged)
     }
 }
 
@@ -51,6 +51,7 @@ struct LibrarySharingSettingsView: View {
     let initialLibrary: LibraryRecord
     let onCancel: () -> Void
 
+    @State private var automaticReview: Bool
     @State private var selectedLevel: MCPAccessLevel
     @State private var preview: LibraryAccessPreview?
     @State private var verificationFailed = false
@@ -64,6 +65,7 @@ struct LibrarySharingSettingsView: View {
         self.store = store
         initialLibrary = library
         self.onCancel = onCancel
+        _automaticReview = State(initialValue: store.automaticReviewLibraryIDs.contains(library.id))
         _selectedLevel = State(initialValue: LibrarySharingViewLogic.syncedSelectedLevel(
             grantStatus: store.mcpGrantStatus(for: library.id),
             isOffline: store.offlineLibraryIDs.contains(library.id),
@@ -100,10 +102,13 @@ struct LibrarySharingSettingsView: View {
         return preview
     }
 
+    private var savedAutomaticReview: Bool { store.automaticReviewLibraryIDs.contains(library.id) }
+    private var automaticReviewChanged: Bool { automaticReview != savedAutomaticReview }
+
     private var canSave: Bool {
         guard selectedLevel == .off || verified != nil else { return false }
         return LibrarySharingViewLogic.canSave(
-            selectedLevel: selectedLevel, grantStatus: status, isOffline: isOffline,
+            selectedLevel: selectedLevel, automaticReviewChanged: automaticReviewChanged, grantStatus: status, isOffline: isOffline,
             storeErrorMessage: store.mcpAccessStoreErrorMessage
         )
     }
@@ -135,6 +140,10 @@ struct LibrarySharingSettingsView: View {
                     }
                     .pickerStyle(.radioGroup).labelsHidden()
                     .disabled(store.mcpAccessStoreError != nil)
+                    if selectedLevel == .readWrite {
+                        Toggle("Send every agent edit to Inbox", isOn: $automaticReview)
+                            .disabled(request.unavailable)
+                    }
                     Divider()
                     VStack(alignment: .leading, spacing: 5) {
                         Label("Always private", systemImage: "lock").font(.headline)
@@ -152,7 +161,11 @@ struct LibrarySharingSettingsView: View {
         }
         .frame(minWidth: 580, idealWidth: 646, minHeight: 502, idealHeight: 570)
         .task(id: request) { await verify(request) }
-        .onChange(of: current) { _, value in selectedLevel = value }
+        .onChange(of: current) { _, value in
+            selectedLevel = value
+            automaticReview = savedAutomaticReview
+        }
+        .onChange(of: savedAutomaticReview) { _, value in automaticReview = value }
         .onChange(of: store.mcpAccessStoreError) { _, _ in selectedLevel = .off }
         .onChange(of: isOffline) { _, offline in if offline { selectedLevel = .off } }
         .sheet(item: $editingExclusions, onDismiss: {
@@ -246,6 +259,9 @@ struct LibrarySharingSettingsView: View {
             VStack(alignment: .leading, spacing: 3) {
                 if status.isBlocked && selectedLevel == .off {
                     Text("Remove saved \(status.configuredLevel.displayName) access")
+                } else if selectedLevel == .readWrite && current == selectedLevel && automaticReviewChanged {
+                    Text(automaticReview ? "Send every agent edit to Inbox" : "Send only review requests to Inbox")
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text(current == selectedLevel ? "No change · \(current.displayName)" : "\(current.displayName) → \(selectedLevel.displayName)")
                 }
@@ -258,7 +274,7 @@ struct LibrarySharingSettingsView: View {
             Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
             Button(selectedLevel == .off ? "Turn Off Access" : "Save \(selectedLevel.displayName)") {
                 guard canSave else { return }
-                if store.setMCPAccessLevel(selectedLevel, for: library.id, preview: verified) {
+                if store.setMCPAccessLevel(selectedLevel, for: library.id, preview: verified, automaticReview: automaticReview) {
                     onCancel()
                 } else {
                     invalidatePreview()
