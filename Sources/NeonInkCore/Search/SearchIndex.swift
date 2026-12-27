@@ -482,6 +482,25 @@ public actor SearchIndex {
         return found
     }
 
+    /// Whether any note in a connected library is still at one of the given revisions.
+    /// One actor call. A large set reads each library's revisions once.
+    func stillHolds(_ revisions: [DocumentID: Set<String>], in libraries: [LibraryRecord]) throws -> Bool {
+        try Task.checkCancellation()
+        let connected = Set(libraries.map(\.id))
+        let current = revisions.filter { connected.contains($0.key.libraryID) }
+        if current.count <= 32 {
+            return try current.contains { note, old in
+                try indexedRevision(libraryID: note.libraryID, relativePath: note.relativePath).map(old.contains) ?? false
+            }
+        }
+        for (library, notes) in Dictionary(grouping: current, by: \.key.libraryID) {
+            try Task.checkCancellation()
+            let indexed = try indexedRevisions(for: library)
+            if notes.contains(where: { note, old in indexed[note.relativePath].map(old.contains) ?? false }) { return true }
+        }
+        return false
+    }
+
     public func indexedRevisions(for libraryID: UUID) throws -> [String: String] {
         try indexedDocuments(for: libraryID).mapValues(\.revision)
     }

@@ -837,6 +837,7 @@ public final class AppStore {
         monitoringReadyTask?.cancel()
         monitoringReadyTask = nil
         collectionResults.cancel()
+        collectionResults.endRewrite()
         searchSession.cancelPendingQueries()
         for task in humanSaveRescanTasks.values {
             task.cancel()
@@ -1214,7 +1215,7 @@ public final class AppStore {
         return sourceEditor.resumeMode
     }
 
-    func commitSavedSearches(_ next: [SavedSearch]) throws {
+    func commitSavedSearches(_ next: [SavedSearch], renamingTags replaced: [DocumentID: RewrittenNote]? = nil) throws {
         let previous = activeCollection
         let removing = previous.map { search in !next.contains { $0.id == search.id } } ?? false
         try persistStateSnapshot(libraries: libraries, selectedSidebar: removing ? .allLibraries : selectedSidebar, currentDocument: currentDocumentID,
@@ -1224,7 +1225,12 @@ public final class AppStore {
         else if let previous, let current = activeCollection,
                 previous.scope != current.scope || previous.reading != current.reading ||
                 !previous.query.utf8.elementsEqual(current.query.utf8) {
-            refreshCollection(reset: true)
+            // A tag rename asks for the same notes by another name. Keep the open
+            // row and the list until the index has read the rewritten notes.
+            if let replaced {
+                collectionResults.awaitRewrite(replaced, scan: lastMonitoringTask) { [weak self] in self?.refreshCollection() }
+            }
+            refreshCollection(reset: replaced == nil)
         }
     }
 

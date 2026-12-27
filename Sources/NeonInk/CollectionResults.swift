@@ -11,6 +11,12 @@ final class CollectionResults {
     private(set) var phase = Phase.loading
     private(set) var matches = Set<DocumentID>()
     var retained: DocumentID?
+    /// Notes tag renames wrote for this list, with the revisions they replaced.
+    /// The index can't answer for the new tag until it has read past them.
+    @ObservationIgnored private(set) var rewritten: [DocumentID: Set<String>] = [:]
+    @ObservationIgnored private var rewriteDeadline: Task<Void, Never>?
+    /// Time for a finished scan to reach the index.
+    @ObservationIgnored var rewriteGrace = Duration.seconds(10)
     @ObservationIgnored private(set) var task: Task<Void, Never>?
     @ObservationIgnored private(set) var token = 0
     @ObservationIgnored private var day: Date?
@@ -69,28 +75,62 @@ final class CollectionResults {
         task = nil
     }
 
+    /// Undoing the rename or a failed sync can leave an old revision current, so
+    /// the wait always ends soon after the rename's own scan.
+    func awaitRewrite(_ notes: [DocumentID: RewrittenNote], scan: Task<Void, Never>?, expired: @escaping @MainActor () -> Void) {
+        guard !notes.isEmpty else { return }
+        // The index may still be behind an earlier rename too. Renaming back
+        // makes an earlier revision current again, so don't wait for that one.
+        for (id, note) in notes {
+            let old = rewritten[id, default: []].union(note.replaced).subtracting([note.written])
+            rewritten[id] = old.isEmpty ? nil : old
+        }
+        rewriteDeadline?.cancel()
+        rewriteDeadline = Task { [weak self, rewriteGrace] in
+            await scan?.value
+            try? await Task.sleep(for: rewriteGrace)
+            guard !Task.isCancelled, let self else { return }
+            endRewrite()
+            expired()
+        }
+    }
+
+    func endRewrite() {
+        rewriteDeadline?.cancel()
+        rewriteDeadline = nil
+        rewritten = [:]
+    }
+
+    /// `fetch` gets the revisions the index must have passed and returns nil
+    /// while it still holds one of them.
     func refresh(reset: Bool, search: SavedSearch?, rebuilding: Bool,
-                 fetch: @escaping @MainActor () async throws -> Set<DocumentID>) {
+                 fetch: @escaping @MainActor ([DocumentID: Set<String>]) async throws -> Set<DocumentID>?) {
         cancel()
         if reset || rebuilding {
             matches = []
             phase = .loading
         }
+        // Without a finished list there are no rows to keep.
+        if phase != .ready { endRewrite() }
         if reset { retained = nil; cache = nil }
         guard let search else { return }
         guard search.needsIndex else { phase = .ready; return }
         guard !rebuilding else { return }
         let request = token
+        let awaiting = rewritten
         task = Task { [weak self] in
             if !reset { try? await Task.sleep(for: .milliseconds(180)) }
             guard !Task.isCancelled else { return }
             do {
-                let ids = try await fetch()
-                guard let self, request == token, !Task.isCancelled else { return }
+                let ids = try await fetch(awaiting)
+                // No answer yet. Keep these rows until the next index sync asks again.
+                guard let self, let ids, request == token, !Task.isCancelled else { return }
+                endRewrite()
                 matches = ids
                 phase = .ready
             } catch {
                 guard let self, request == token, !Task.isCancelled else { return }
+                endRewrite()
                 phase = .failed
                 matches = []
             }
@@ -148,9 +188,9 @@ extension AppStore {
         let search = middlePane == .documents ? activeCollection : nil
         guard search != nil || collectionResults.task != nil || reset else { return }
         let connected = search?.connected(libraries, offline: offlineLibraryIDs) ?? []
-        collectionResults.refresh(reset: reset, search: search, rebuilding: isRebuildingSearchIndex) { [searchCoordinator] in
+        collectionResults.refresh(reset: reset, search: search, rebuilding: isRebuildingSearchIndex) { [searchCoordinator] replaced in
             guard let search, !connected.isEmpty else { return [] }
-            return try await searchCoordinator.collectionMatches(search.query, in: connected, time: time ?? .live)
+            return try await searchCoordinator.collectionMatches(search.query, in: connected, replacing: replaced, time: time ?? .live)
         }
     }
 }

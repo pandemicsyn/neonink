@@ -2,7 +2,8 @@ import AppKit
 import NeonInkCore
 
 extension AppStore {
-    package func updateSavedSearchQueries(_ changes: [SavedSearchQueryChange]) throws {
+    /// `replacing` holds the notes a tag rename saved, with their earlier revisions.
+    package func updateSavedSearchQueries(_ changes: [SavedSearchQueryChange], replacing: [DocumentID: RewrittenNote] = [:]) throws {
         guard !changes.isEmpty else { return }
         var next = savedSearches
         var seen = Set<UUID>()
@@ -18,7 +19,7 @@ extension AppStore {
         }
         guard conflicts.isEmpty else { throw SavedSearchError.conflicts(conflicts) }
         guard next.allSatisfy(\.hasFilters) else { throw SavedSearchError.invalid }
-        try commitSavedSearches(next)
+        try commitSavedSearches(next, renamingTags: replacing)
     }
 
     func saveCollection(_ draft: SavedSearch, replacing original: SavedSearch? = nil) throws {

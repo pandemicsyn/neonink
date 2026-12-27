@@ -268,22 +268,22 @@ final class CollectionTests: XCTestCase {
         let id = DocumentID(libraryID: UUID(), relativePath: "1.md")
         var resume: CheckedContinuation<Set<DocumentID>, Never>?
         let old: Task<Void, Never>? = await withCheckedContinuation { started in
-            results.refresh(reset: true, search: search, rebuilding: false) {
+            results.refresh(reset: true, search: search, rebuilding: false) { _ in
                 await withCheckedContinuation {
                     resume = $0
                     started.resume(returning: results.task)
                 }
             }
         }
-        results.refresh(reset: true, search: search, rebuilding: false) { [id] }
+        results.refresh(reset: true, search: search, rebuilding: false) { _ in [id] }
         await results.task?.value
         resume?.resume(returning: [])
         await old?.value
         XCTAssertEqual(results.matches, [id])
-        results.refresh(reset: false, search: search, rebuilding: true) { [id] }
+        results.refresh(reset: false, search: search, rebuilding: true) { _ in [id] }
         XCTAssertEqual(results.phase, .loading)
         XCTAssertTrue(results.matches.isEmpty)
-        results.refresh(reset: true, search: search, rebuilding: false) { throw CocoaError(.fileReadUnknown) }
+        results.refresh(reset: true, search: search, rebuilding: false) { _ in throw CocoaError(.fileReadUnknown) }
         await results.task?.value
         XCTAssertEqual(results.phase, .failed)
 

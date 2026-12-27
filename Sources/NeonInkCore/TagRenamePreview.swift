@@ -1,6 +1,17 @@
 import Darwin
 import Foundation
 
+/// One note a rename saved, with the versions it had before.
+package struct RewrittenNote: Equatable, Sendable {
+    package let replaced: Set<String>
+    package let written: String
+
+    package init(replaced: Set<String>, written: String) {
+        self.replaced = replaced
+        self.written = written
+    }
+}
+
 package struct TagRenamePreview: Sendable {
     package struct Row: Identifiable, Sendable, Equatable {
         package let id: String
@@ -26,19 +37,31 @@ package struct TagRenamePreview: Sendable {
         let paths: Set<String>
         let merge: Bool
         let incompleteCoverage: Bool
+        let rewritten: [DocumentID: RewrittenNote]
     }
 
     package func retry(_ result: LinkImpact.MoveResult) -> Retry {
-        Retry(paths: Set(result.remaining).union(unfinished), merge: merge, incompleteCoverage: incompleteCoverage)
+        Retry(paths: Set(result.remaining).union(unfinished), merge: merge, incompleteCoverage: incompleteCoverage,
+              rewritten: rewritten(result))
     }
 
     private let retryScope: Retry?
     private var revisions = [String: String]()
+    private var written = [String: String]()
 
     /// The preview read this exact version, and applying it checks again. Notes
     /// to update don't count. Undoing back to that version restores the old tag.
     package func checked(_ path: String, revision: String) -> Bool {
         revisions[path] == revision && !rows.contains { $0.id == path }
+    }
+
+    /// The notes this rename saved, including in earlier tries.
+    package func rewritten(_ result: LinkImpact.MoveResult) -> [DocumentID: RewrittenNote] {
+        let remaining = Set(result.remaining)
+        return rows.filter { !remaining.contains($0.id) }.reduce(into: retryScope?.rewritten ?? [:]) {
+            let id = DocumentID(libraryID: library.id, relativePath: $1.id)
+            $0[id] = RewrittenNote(replaced: ($0[id]?.replaced ?? []).union([$1.revision]), written: written[$1.id] ?? "")
+        }
     }
 
     package init(library: LibraryRecord, rename: TagRename, stateURL: URL, blocked: Set<String> = [], retry: Retry? = nil,
@@ -97,6 +120,7 @@ package struct TagRenamePreview: Sendable {
                         skipped[path] = "Read-only file or folder"
                         continue
                     }
+                    written[path] = DocumentRevisionHasher.sha256Hex(data: change.data)
                     try drafts.requireNoDraft(item.id)
                     rows.append(Row(id: path, count: change.count, before: change.before, after: change.after, hidden: change.hidden, revision: file.revision, inode: file.inode))
                 } catch is EditorDraftStore.RepairDraft {
