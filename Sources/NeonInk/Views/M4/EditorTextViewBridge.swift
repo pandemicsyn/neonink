@@ -27,6 +27,368 @@ public struct EditorCommandRequest: Equatable, Sendable {
 /// (which would force AppKit to fall back to TextKit 1).
 @MainActor
 public final class MarkdownSourceTextView: NSTextView {
+    var foldColors: ThemePaletteColors? { cachedPreview?.theme.colors }
+    var folding: LiveFolding?
+    var foldFilter: LiveFoldFilter?
+
+    override public func layout() {
+        super.layout()
+        folding?.schedule()
+    }
+
+    private(set) var reopenedBody: NSRange?
+
+    func invalidateReopenedBodyAfterEdit(_ range: Range<Int>) {
+        let span = NSRange(range)
+        if let queued = reopenedBody {
+            reopenedBody = NSUnionRange(queued, span)
+            return
+        }
+        reopenedBody = span
+        // Composition and detached Undo can bypass didChangeText. Let the
+        // storage transaction finish before asking for layout in that case.
+        DispatchQueue.main.async { [weak self] in self?.refreshReopenedBody() }
+    }
+
+    private func refreshReopenedBody() {
+        guard let span = reopenedBody else { return }
+        reopenedBody = nil
+        guard let content = textContentStorage, let length = textStorage?.length else { return }
+        let lower = min(max(0, span.location), length)
+        let upper = min(max(lower, NSMaxRange(span)), length)
+        guard lower < upper,
+              let start = content.location(content.documentRange.location, offsetBy: lower),
+              let end = content.location(content.documentRange.location, offsetBy: upper),
+              let range = NSTextRange(location: start, end: end) else { return }
+        textLayoutManager?.invalidateLayout(for: range)
+        needsDisplay = true
+    }
+
+    override public func didChangeText() {
+        refreshReopenedBody()
+        super.didChangeText()
+    }
+
+    private var movingDown = false
+
+    override public func moveDown(_ sender: Any?) {
+        movingDown = true
+        defer { movingDown = false }
+        super.moveDown(sender)
+    }
+
+    override public func moveRight(_ sender: Any?) {
+        let selection = selectedRange()
+        if selection.length == 0, let span = foldFilter?.hidden.first(where: { $0.lowerBound == selection.location + 1 }) {
+            if span.upperBound < textStorage?.length ?? 0 {
+                let next = NSRange(location: span.upperBound, length: 0)
+                setSelectedRange(next)
+                scrollRangeToVisible(next)
+            }
+            return
+        }
+        super.moveRight(sender)
+    }
+
+    override public func moveLeft(_ sender: Any?) {
+        let selection = selectedRange()
+        if selection.length == 0, let span = foldFilter?.hidden.first(where: { $0.upperBound == selection.location }) {
+            let previous = NSRange(location: max(0, span.lowerBound - 1), length: 0)
+            setSelectedRange(previous)
+            scrollRangeToVisible(previous)
+            return
+        }
+        super.moveLeft(sender)
+    }
+
+    /// Inspect every range before AppKit can start a sequence of edits.
+    /// Revealing one selection must not short-circuit the others.
+    func revealSelectedFolds(backward: Bool? = nil) -> Bool {
+        guard let foldFilter else { return false }
+        var revealed = false
+        for value in selectedRanges {
+            var range = value.rangeValue
+            if range.length == 0 {
+                guard let backward else { continue }
+                if backward {
+                    guard range.location > 0 else { continue }
+                    range = NSRange(location: range.location - 1, length: 1)
+                }
+            }
+            if foldFilter.reveal(range, editing: backward != nil) { revealed = true }
+        }
+        return revealed
+    }
+
+    override public func deleteBackward(_ sender: Any?) {
+        if !revealSelectedFolds(backward: true) { super.deleteBackward(sender) }
+    }
+
+    override public func deleteForward(_ sender: Any?) {
+        if !revealSelectedFolds(backward: false) { super.deleteForward(sender) }
+    }
+
+    override public func deleteWordBackward(_ sender: Any?) {
+        if !revealSelectedFolds(backward: true) { super.deleteWordBackward(sender) }
+    }
+
+    override public func deleteWordForward(_ sender: Any?) {
+        if !revealSelectedFolds(backward: false) { super.deleteWordForward(sender) }
+    }
+
+    override public func deleteToBeginningOfLine(_ sender: Any?) {
+        if !revealSelectedFolds(backward: true) { super.deleteToBeginningOfLine(sender) }
+    }
+
+    override public func deleteToEndOfLine(_ sender: Any?) {
+        if !revealSelectedFolds(backward: false) { super.deleteToEndOfLine(sender) }
+    }
+
+    override public func deleteToBeginningOfParagraph(_ sender: Any?) {
+        if !revealSelectedFolds(backward: true) { super.deleteToBeginningOfParagraph(sender) }
+    }
+
+    override public func deleteToEndOfParagraph(_ sender: Any?) {
+        if !revealSelectedFolds(backward: false) { super.deleteToEndOfParagraph(sender) }
+    }
+
+    override public func cut(_ sender: Any?) {
+        if !revealSelectedFolds() { super.cut(sender) }
+    }
+
+    override public func readSelection(from board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard !revealSelectedFolds() else { return false }
+        return super.readSelection(from: board, type: type)
+    }
+
+    override public func writeSelection(to board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        if type == .string, let projection, let text = textStorage?.mutableString {
+            let ranges = selectedRanges.map(\.rangeValue)
+            if ranges.contains(where: { range in projection.hidden.contains { NSIntersectionRange(NSRange($0), range).length > 0 } }) {
+                return board.setString(ranges.map { text.substring(with: $0) }.joined(separator: "\n"), forType: type)
+            }
+        }
+        return super.writeSelection(to: board, type: type)
+    }
+
+    override public func accessibilityChildren() -> [Any]? {
+        guard let folding, !folding.buttons.isEmpty else { return super.accessibilityChildren() }
+        let inherited = (super.accessibilityChildren() ?? []).filter { !($0 is FoldButton) }
+        return inherited + folding.buttons.values.sorted { $0.frame.minY < $1.frame.minY }
+    }
+
+    override public func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        if let foldFilter {
+            for value in ranges {
+                let range = value.rangeValue
+                if range.length == 0, range.location > 0, range.location == textStorage?.length,
+                   foldFilter.hidden.last?.upperBound == range.location {
+                    // AppKit sends Down on the last visible line to EOF,
+                    // which is inside the final skipped paragraph.
+                    if movingDown, let last = foldFilter.hidden.last {
+                        let edge = NSRange(location: max(0, last.lowerBound - 1), length: 0)
+                        super.setSelectedRanges([NSValue(range: edge)], affinity: affinity, stillSelecting: stillSelecting)
+                        return
+                    }
+                    foldFilter.reveal(NSRange(location: range.location - 1, length: 1))
+                } else {
+                    foldFilter.reveal(NSRange(location: range.location, length: 0))
+                }
+                if range.length > 0 { foldFilter.reveal(NSRange(location: NSMaxRange(range), length: 0)) }
+            }
+        }
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+    }
+
+    override public func scrollRangeToVisible(_ range: NSRange) {
+        foldFilter?.reveal(range)
+        // Unfolding can leave TextKit without any layout. AppKit would then
+        // shrink the view while scrolling and leave the target out of reach.
+        if let layout = textLayoutManager, layout.usageBoundsForTextContainer.height == 0 {
+            layout.textViewportLayoutController.layoutViewport()
+        }
+        // Reopened text has only an estimated height until it is laid out.
+        // Scrolling lays it out, which can move the target out of view.
+        var top = lineTop(at: range.location)
+        for _ in 0..<3 {
+            super.scrollRangeToVisible(range)
+            let settled = lineTop(at: range.location)
+            guard let previous = top, let settled, abs(settled - previous) > 1 else { break }
+            top = settled
+        }
+    }
+
+    private func lineTop(at offset: Int) -> CGFloat? {
+        // The end of the note has no fragment of its own. Use the last line.
+        guard let layout = textLayoutManager, let content = textContentStorage, let length = textStorage?.length, length > 0,
+              let location = content.location(content.documentRange.location, offsetBy: min(offset, length - 1)) else { return nil }
+        return layout.textLayoutFragment(for: location)?.layoutFragmentFrame.minY
+    }
+
+    private func blocksUserEdit(_ range: NSRange) -> Bool {
+        guard foldFilter?.reveal(range, editing: true) == true, range.length > 0 else { return false }
+        return undoManager?.isUndoing != true && undoManager?.isRedoing != true
+    }
+
+    override public func shouldChangeText(inRanges ranges: [NSValue], replacementStrings strings: [String]?) -> Bool {
+        if foldFilter != nil {
+            var blocked = false
+            // A drag can name the insertion point before its deletion. Check
+            // destructive ranges before an insertion can reveal that fold.
+            for value in ranges where value.rangeValue.length > 0 && blocksUserEdit(value.rangeValue) { blocked = true }
+            for value in ranges where value.rangeValue.length == 0 { _ = blocksUserEdit(value.rangeValue) }
+            if blocked { return false }
+        }
+        return super.shouldChangeText(inRanges: ranges, replacementStrings: strings)
+    }
+
+    override public func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        if blocksUserEdit(affectedCharRange) { return false }
+        return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
+    }
+
+    private var projection: LiveFoldMap? {
+        guard let map = foldFilter?.map, !map.hidden.isEmpty else { return nil }
+        return map
+    }
+
+    override public func accessibilityValue() -> String? {
+        guard let map = projection, let storage = textStorage else { return super.accessibilityValue() }
+        return map.text(storage, NSRange(location: 0, length: map.visible(storage.length)))?.string
+    }
+
+    override public func setAccessibilityValue(_ value: Any?) {
+        if projection == nil { super.setAccessibilityValue(value) }
+    }
+
+    override public func setAccessibilitySelectedText(_ text: String?) {
+        if projection == nil { super.setAccessibilitySelectedText(text) }
+    }
+
+    override public func accessibilityNumberOfCharacters() -> Int {
+        guard let map = projection else { return super.accessibilityNumberOfCharacters() }
+        return map.visible(textStorage?.length ?? 0)
+    }
+
+    override public func accessibilityString(for range: NSRange) -> String? {
+        guard let map = projection, let storage = textStorage else { return super.accessibilityString(for: range) }
+        return map.text(storage, range)?.string
+    }
+
+    override public func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
+        guard let map = projection, let storage = textStorage else { return super.accessibilityAttributedString(for: range) }
+        return map.text(storage, range)
+    }
+
+    override public func accessibilityRTF(for range: NSRange) -> Data? {
+        guard projection != nil else { return super.accessibilityRTF(for: range) }
+        guard let text = accessibilityAttributedString(for: range) else { return nil }
+        return text.rtf(from: NSRange(location: 0, length: text.length), documentAttributes: [:])
+    }
+
+    override public func accessibilityInsertionPointLineNumber() -> Int {
+        guard projection != nil else { return super.accessibilityInsertionPointLineNumber() }
+        return accessibilityLine(for: accessibilitySelectedTextRange().location)
+    }
+
+    override public func accessibilityLine(for index: Int) -> Int {
+        guard projection != nil else { return super.accessibilityLine(for: index) }
+        guard let s = accessibilityValue() as NSString?, index >= 0, index <= s.length else { return NSNotFound }
+        var line = 0, start = 0
+        while start < index {
+            start = NSMaxRange(s.lineRange(for: NSRange(location: start, length: 0)))
+            if start <= index, start < s.length || (CharacterSet.newlines as NSCharacterSet).characterIsMember(s.character(at: start - 1)) { line += 1 }
+        }
+        return line
+    }
+
+    override public func accessibilityRange(forLine line: Int) -> NSRange {
+        guard projection != nil else { return super.accessibilityRange(forLine: line) }
+        let missing = NSRange(location: NSNotFound, length: 0)
+        guard let s = accessibilityValue() as NSString?, line >= 0 else { return missing }
+        var p = 0
+        for _ in 0..<line {
+            guard p < s.length else { return missing }
+            p = NSMaxRange(s.lineRange(for: NSRange(location: p, length: 0)))
+            if p == s.length && !(CharacterSet.newlines as NSCharacterSet).characterIsMember(s.character(at: p - 1)) { return missing }
+        }
+        return s.lineRange(for: NSRange(location: p, length: 0))
+    }
+
+    override public func accessibilityFrame(for range: NSRange) -> NSRect {
+        guard let map = projection else { return super.accessibilityFrame(for: range) }
+        guard let r = map.full(range, length: textStorage?.length ?? 0) else { return .zero }
+        return super.accessibilityFrame(for: r)
+    }
+
+    override public func accessibilityRange(for point: NSPoint) -> NSRange {
+        let r = super.accessibilityRange(for: point)
+        return projection?.visible(r) ?? r
+    }
+
+    override public func accessibilityRange(for index: Int) -> NSRange {
+        guard projection != nil else { return super.accessibilityRange(for: index) }
+        guard let s = accessibilityValue() as NSString?, index >= 0, index < s.length else { return NSRange(location: NSNotFound, length: 0) }
+        return s.rangeOfComposedCharacterSequence(at: index)
+    }
+
+    override public func accessibilityStyleRange(for index: Int) -> NSRange {
+        guard let map = projection else { return super.accessibilityStyleRange(for: index) }
+        var range = NSRange(location: NSNotFound, length: 0)
+        guard let storage = textStorage, index >= 0, index < map.visible(storage.length) else { return range }
+        _ = storage.attributes(at: map.full(index), effectiveRange: &range)
+        return map.visible(range)
+    }
+
+    override public func accessibilitySelectedText() -> String? {
+        guard projection != nil else { return super.accessibilitySelectedText() }
+        return accessibilityString(for: accessibilitySelectedTextRange())
+    }
+
+    override public func accessibilitySelectedTextRange() -> NSRange {
+        guard let map = projection else { return super.accessibilitySelectedTextRange() }
+        return map.visible(selectedRange())
+    }
+
+    override public func accessibilitySelectedTextRanges() -> [NSValue]? {
+        guard let map = projection else { return super.accessibilitySelectedTextRanges() }
+        return selectedRanges.map { NSValue(range: map.visible($0.rangeValue)) }
+    }
+
+    override public func setAccessibilitySelectedTextRange(_ range: NSRange) {
+        guard let map = projection else { return super.setAccessibilitySelectedTextRange(range) }
+        if let full = map.full(range, length: textStorage?.length ?? 0) { setSelectedRange(full) }
+    }
+
+    override public func setAccessibilitySelectedTextRanges(_ ranges: [NSValue]?) {
+        guard let map = projection else { return super.setAccessibilitySelectedTextRanges(ranges) }
+        guard let ranges, !ranges.isEmpty else { return }
+        let full = ranges.compactMap { map.full($0.rangeValue, length: textStorage?.length ?? 0) }
+        if full.count == ranges.count { selectedRanges = full.map { NSValue(range: $0) } }
+    }
+
+    override public func accessibilityVisibleCharacterRange() -> NSRange {
+        guard let map = projection, let layout = textLayoutManager, let content = textContentStorage else {
+            return super.accessibilityVisibleCharacterRange()
+        }
+        let rect = visibleRect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y)
+        let start = layout.textLayoutFragment(for: NSPoint(x: 0, y: max(0, rect.minY)))?.rangeInElement.location
+        var visible = NSRange(location: NSNotFound, length: 0)
+        layout.enumerateTextLayoutFragments(from: start, options: []) { fragment in
+            let frame = fragment.layoutFragmentFrame
+            if frame.minY >= rect.maxY { return false }
+            if frame.maxY > rect.minY {
+                let range = fragment.rangeInElement
+                let lower = content.offset(from: content.documentRange.location, to: range.location)
+                let upper = content.offset(from: content.documentRange.location, to: range.endLocation)
+                let span = NSRange(lower..<upper)
+                visible = visible.location == NSNotFound ? span : NSUnionRange(visible, span)
+            }
+            return true
+        }
+        return visible.location == NSNotFound ? NSRange(location: 0, length: 0) : map.visible(visible)
+    }
+
     /// Dedicated fallback undo manager when not attached to a window or delegate.
     public var fallbackUndoManager: UndoManager?
 
@@ -108,6 +470,10 @@ public final class MarkdownSourceTextView: NSTextView {
     func setPresentation(_ document: LivePreviewDocument?, theme: ResolvedThemeSnapshot) {
         completion?.close()
         let position = MarkdownViewport.capture(in: self)
+        if document == nil || cachedPreview?.document.fileURL != document?.fileURL {
+            folding?.detach()
+            folding = nil
+        }
         livePreview?.detach()
         if let document {
             if cachedPreview?.document != document || cachedPreview?.theme != theme {
@@ -119,12 +485,14 @@ public final class MarkdownSourceTextView: NSTextView {
         }
         applyThemeSnapshot(theme)
         livePreview?.attach(to: self)
+        if let foldFilter, !foldFilter.hidden.isEmpty { textContentStorage?.delegate = foldFilter }
         setAccessibilityHelp(document == nil ? Self.sourceAccessibilityHelp : Self.livePreviewAccessibilityHelp)
         position?.restore(in: self)
     }
 
     var researchCovered = false {
         didSet {
+            if oldValue, !researchCovered { folding?.resumeSync() }
             if researchCovered, window?.firstResponder === self { window?.makeFirstResponder(nil) }
         }
     }
@@ -270,6 +638,9 @@ public final class MarkdownSourceTextView: NSTextView {
             position?.offset = EditorSourceChange(from: string, to: normalized).offset(offset)
         }
         defer { position?.restore(in: self) }
+        reopenedBody = nil
+        folding?.resetForReplacement()
+        defer { folding?.finishReplacement() }
         let attributed = NSAttributedString(string: normalized, attributes: editorTypingAttributes)
 
         if let storage = textStorage {
@@ -320,6 +691,9 @@ public final class MarkdownSourceTextView: NSTextView {
         }
 
         let (diffRange, replacement) = EditorSourceChange.minimalUTF16Replacement(from: current, to: normalized)
+        // The session already accepted this replacement. Reveal before the
+        // user-edit preflight so view and session cannot diverge.
+        foldFilter?.reveal(diffRange, editing: true)
         let resultingRange = selection.clamped(to: normalized).nsRange
         let edit = EditorTextEdit(
             replacementRange: diffRange,
@@ -372,6 +746,7 @@ public final class MarkdownSourceTextView: NSTextView {
         guard isEditable else { return false }
 
         let safeRange = EditorSelection.safeRange(edit.replacementRange, in: string as NSString)
+        if blocksUserEdit(safeRange) { return false }
         let normalizedReplacement = EditorSourceNormalizer.normalizeToLF(edit.replacementText)
 
         breakUndoCoalescing()
@@ -1332,6 +1707,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             if let textView {
                 let reveal = textView.window?.firstResponder === textView || textView.enclosingScrollView?.isFindBarVisible == true
                 textView.livePreview?.selectionDidChange(focused: reveal)
+                textView.folding?.resumeSync()
             }
             guard !isApplyingProgrammaticUpdate, !isPublishingNativeEdit,
                   !editorUndoManager.isUndoing,

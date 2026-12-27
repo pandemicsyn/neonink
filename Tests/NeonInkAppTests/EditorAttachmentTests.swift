@@ -41,6 +41,26 @@ final class EditorAttachmentTests: XCTestCase {
         XCTAssertTrue(EditorAttachmentController.accepts(image))
     }
 
+    func testLiveFoldDropRevealsLastParagraph() async throws {
+        let view = MarkdownSourceTextView.makeTextKit2Editor()
+        view.string = "# A\nlast"
+        let filter = LiveFoldFilter(view)
+        view.foldFilter = filter
+        filter.install([.init(range: 4..<8)])
+        let board = board([item(file: "A.png")])
+        defer { board.releaseGlobally() }
+        let markdown = "![A](A.png)"
+        view.attachments = EditorAttachmentController(message: { text, warning in
+            if warning { XCTFail(text) }
+        }) {
+            .init(copy: { _ in AttachmentResult(markdown: markdown, copies: []) }, current: { true })
+        }
+        view.attachments?.receive(board, in: view, at: 8)
+        try await wait { view.string.contains("A.png") }
+        XCTAssertTrue(filter.hidden.isEmpty)
+        XCTAssertEqual(view.accessibilityValue(), "# A\nlast" + markdown)
+    }
+
     func testTypingDuringDropMovesAnchorAndBatchUndoesOnce() async throws {
         let view = MarkdownSourceTextView.makeTextKit2Editor()
         let undo = UndoManager()
@@ -283,7 +303,8 @@ extension EditorAttachmentTests {
         let folder = URL(fileURLWithPath: "/private/tmp/neonink-drop")
         let preview = LivePreviewDocument(fileURL: folder.appendingPathComponent("Note.md"), libraryRoot: folder)
         for live in [false, true] {
-            for (line, image) in [(0, false), (2, true), (60, false)] {
+            for (line, image, folded) in [(0, false, false), (2, true, false), (60, false, false), (60, false, true)] {
+                if folded && !live { continue }
                 var value = text
                 let host = NSHostingView(rootView: EditorTextViewBridge(
                     text: Binding(get: { value }, set: { value = $0 }), selection: .constant(.init()),
@@ -299,12 +320,31 @@ extension EditorAttachmentTests {
                 view.attachments = EditorAttachmentController(message: { text, warning in if warning { XCTFail(text) } }) {
                     .init(copy: { _ in AttachmentResult(markdown: "![A](A.png)", copies: []) }, current: { true })
                 }
+                if line == 60 {
+                    view.enclosingScrollView?.autohidesScrollers = false
+                    if folded {
+                        let lower = (text as NSString).range(of: "Line 4 for").location
+                        let upper = (text as NSString).range(of: "Line 10 for").location
+                        view.foldFilter = LiveFoldFilter(view)
+                        view.foldFilter?.install([.init(range: lower..<upper)])
+                    }
+                    host.layoutSubtreeIfNeeded()
+                }
                 let offset = (text as NSString).range(of: "Line \(line) for").location + 9
                 view.scrollRangeToVisible(NSRange(location: offset, length: 1))
                 host.layoutSubtreeIfNeeded()
                 view.setSelectedRange(NSRange(location: 0, length: 0))
                 let character = window.convertFromScreen(view.firstRect(forCharacterRange: NSRange(location: offset, length: 1), actualRange: nil))
                 let point = NSPoint(x: character.minX + 1, y: character.midY)
+                XCTAssertEqual(view.characterIndexForInsertion(at: view.convert(point, from: nil)), offset)
+                if line == 60 {
+                    let anchor = try XCTUnwrap(MarkdownViewport.capture(in: view))
+                    XCTAssertGreaterThan(anchor.offset, 0)
+                    view.scroll(.zero)
+                    anchor.restore(in: view)
+                    XCTAssertEqual(MarkdownViewport.capture(in: view)?.offset, anchor.offset)
+                    XCTAssertEqual(view.characterIndexForInsertion(at: view.convert(point, from: nil)), offset)
+                }
                 let pasteboard = board([image ? item(image: true) : item(file: "A.png")])
                 defer { pasteboard.releaseGlobally() }
                 let drag = AttachmentDrag(pasteboard)

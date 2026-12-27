@@ -258,6 +258,7 @@ public final class AppStore {
         }
     }
 
+    @ObservationIgnored lazy var folds = MarkdownFoldState(store: self)
     private let pipeline = DocumentPipeline()
     public var currentDocumentRevision: String? {
         get { pipeline.revision }
@@ -643,8 +644,21 @@ public final class AppStore {
             hadExistingState: self.didLoadAuthoritativeStateOnLaunch
         )
         self.whatsNewUpgradeState = upgradeState
-        pipeline.documentChanged = { [weak self] in self?.find.clearMatches() }
-        pipeline.rendering.documentChanged = { [weak self] in self?.linkFeedback.clear() }
+        pipeline.documentChanged = { [weak self] in
+            guard let self else { return }
+            find.clearMatches()
+            let waiting = loadedDocument.map { $0.canRenderRichMarkdown && pipeline.rendering.current(for: $0) == nil } ?? false
+            folds.refresh(loadedDocument, editor: sourceEditor.isEditing ? sourceEditor.session : nil, waitForRender: waiting)
+        }
+        pipeline.rendering.documentChanged = { [weak self] in
+            guard let self else { return }
+            linkFeedback.clear()
+        }
+        pipeline.rendering.didFinish = { [weak self] rendered in
+            guard let self, let loadedDocument, loadedDocument.id == rendered.id,
+                  loadedDocument.contentRevision == rendered.contentRevision, loadedDocument.dialect == rendered.dialect else { return }
+            folds.readerReady(loadedDocument)
+        }
         themes.systemColorScheme = Self.detectSystemAppearance()
         themes.saveImmediately = { [weak self] in self?.saveImmediately() }
         themes.reRenderPreservingAnchor = { [weak self] in self?.reRenderPreservingAnchor() }
@@ -1171,12 +1185,14 @@ public final class AppStore {
         let libraryID = snapshot.libraryID
         let carryover = LibraryRenameAnchorCarryover.carryOver(
             readingPositions: libraries[libIndex].readingPositions,
+            documentFolds: libraries[libIndex].documentFolds,
             lastDocumentPath: libraries[libIndex].lastDocumentPath,
             renamed: renamed,
             libraryID: libraryID
         )
         if carryover.changed {
             libraries[libIndex].readingPositions = carryover.readingPositions
+            libraries[libIndex].documentFolds = carryover.documentFolds
             libraries[libIndex].lastDocumentPath = carryover.lastDocumentPath
         }
 
@@ -1763,6 +1779,7 @@ public final class AppStore {
         let previousRootIdentity = libraries[index].rootIdentity
         let previousLastDocumentPath = libraries[index].lastDocumentPath
         let previousReadingPositions = libraries[index].readingPositions
+        let previousDocumentFolds = libraries[index].documentFolds
         let previousBaseline = libraryBaselines[id]
         libraries[index].rootPath = canonical.path
         libraries[index].bookmarkData = bookmark
@@ -1771,6 +1788,7 @@ public final class AppStore {
             libraries[index].pendingReviewReset = .queueAndInbox
             libraries[index].lastDocumentPath = nil
             libraries[index].readingPositions = [:]
+            libraries[index].documentFolds = nil
             libraryBaselines[id] = nil
         }
         do {
@@ -1782,6 +1800,7 @@ public final class AppStore {
             libraries[index].rootIdentity = previousRootIdentity
             libraries[index].lastDocumentPath = previousLastDocumentPath
             libraries[index].readingPositions = previousReadingPositions
+            libraries[index].documentFolds = previousDocumentFolds
             libraryBaselines[id] = previousBaseline
             refreshMCPAccessState()
             let suffix: String
@@ -2894,12 +2913,14 @@ public final class AppStore {
         if presentationMode == .richMarkdown, let rendered = renderedDocument {
             var anchor = rendered.makeReadingAnchor(atCharacterOffset: characterOffset, scrollFraction: scrollFraction)
             if let view = passageSelection.linkView, let layout = view.layoutManager,
-               let revision = loadedDocument?.contentRevision, characterOffset < layout.textStorage?.length ?? 0,
-               characterOffset >= 0 {
-                let glyph = layout.glyphIndexForCharacter(at: characterOffset)
-                let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-                anchor.viewport = .init(revision: revision, length: rendered.attributedString.length,
-                                        lineY: line.minY + view.textContainerOrigin.y - view.visibleRect.minY)
+               let revision = loadedDocument?.contentRevision, characterOffset >= 0 {
+                let displayed = (view as? NeonInkTextView)?.reader?.projection.displayed(characterOffset) ?? characterOffset
+                if displayed < (layout.textStorage?.length ?? 0) {
+                    let glyph = layout.glyphIndexForCharacter(at: displayed)
+                    let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                    anchor.viewport = .init(revision: revision, length: rendered.attributedString.length,
+                                            lineY: line.minY + view.textContainerOrigin.y - view.visibleRect.minY)
+                }
             }
             currentLiveAnchor = anchor
             activeHeadingID = rendered.activeHeading(atCharacterOffset: characterOffset)?.id
@@ -2913,6 +2934,20 @@ public final class AppStore {
             currentLiveAnchor = ReadingAnchor(characterOffset: characterOffset, scrollFraction: scrollFraction)
             persistCurrentAnchor(for: docID)
         }
+    }
+
+    func closedFolds(for document: DocumentID) -> Set<MarkdownFoldID> {
+        library(for: document.libraryID)?.documentFolds?[document.relativePath] ?? []
+    }
+
+    func saveClosedFolds(_ ids: Set<MarkdownFoldID>, for document: DocumentID) {
+        guard let index = libraries.firstIndex(where: { $0.id == document.libraryID }) else { return }
+        var folds = libraries[index].documentFolds ?? DocumentFolds()
+        let previous = folds[document.relativePath]
+        folds[document.relativePath] = ids
+        guard folds[document.relativePath] != previous else { return }
+        libraries[index].documentFolds = folds
+        scheduleSave()
     }
 
     private func persistCurrentAnchor(for docID: DocumentID) {

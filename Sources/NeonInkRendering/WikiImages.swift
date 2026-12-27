@@ -211,7 +211,7 @@ extension MarkdownDocumentRenderer {
     }
 
     /// Returns whether the text refers to files whose contents or availability shaped the result.
-    static func embedImages(in text: NSMutableAttributedString, using images: WikiImages, markers: [String: LocalImage], width: CGFloat) async -> Bool {
+    static func embedImages(in text: NSMutableAttributedString, using images: WikiImages, markers: [String: LocalImage], width: CGFloat, offsets: inout [Int]) async -> Bool {
         var links: [(NSRange, String)] = []
         text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
             guard let url = value as? URL else { return }
@@ -227,6 +227,15 @@ extension MarkdownDocumentRenderer {
             }
         }
         for (range, marker) in links.reversed() {
+            let before = text.length
+            defer {
+                if text.length != before {
+                    for index in offsets.indices.reversed() {
+                        if offsets[index] < NSMaxRange(range) { break }
+                        offsets[index] += text.length - before
+                    }
+                }
+            }
             let original = markers[marker]
             let href = original?.href ?? marker
             guard !Task.isCancelled else { return true }

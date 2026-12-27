@@ -198,6 +198,7 @@ final class EditorAttachmentController {
 
 extension MarkdownSourceTextView {
     func paste(from board: NSPasteboard, plain: Bool = false) {
+        if revealSelectedFolds() { return }
         guard isEditable else { return NSSound.beep() }
         if !plain, let attachments, EditorAttachmentController.accepts(board) {
             attachments.receive(board, in: self)

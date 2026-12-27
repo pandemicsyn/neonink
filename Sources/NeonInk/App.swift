@@ -768,6 +768,13 @@ struct NeonInkCommands: Commands {
         }
 
         CommandGroup(after: .toolbar) {
+            let folds = FoldMenu(store: store, front: coordinator.files.key)
+            Button("Fold or Unfold Section") { folds.perform(.current) }
+                .keyboardShortcut("f", modifiers: [.command, .option, .control])
+                .disabled(!folds.current)
+            Button("Fold All") { folds.perform(.all) }.disabled(!folds.all)
+            Button("Unfold All") { folds.perform(.none) }.disabled(!folds.unfold)
+            Divider()
             Button(store.isDistractionFree ? "Exit Focus" : "Enter Focus") {
                 openMainReaderWindow()
                 store.isDistractionFree.toggle()

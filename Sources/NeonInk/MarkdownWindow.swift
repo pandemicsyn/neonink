@@ -11,11 +11,28 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
     let session: MarkdownEditorSession
     let store: AppStore
     weak var owner: MarkdownWindows?
-    var document: LoadedDocument
+    let folds = MarkdownFoldState()
+    var document: LoadedDocument {
+        didSet {
+            readerFind.clearMatches()
+            readerFind.searchableText = { nil }
+            folds.refresh(document, editor: session)
+        }
+    }
+
     var hasPrivateDraft = false
     var notice: String?
-    var destination: AppStore.ScrollTarget?
-    var revision = 0
+    let readerFind = ReaderFindStore()
+    var destination: AppStore.ScrollTarget? {
+        get { readerFind.scroll.target }
+        set { readerFind.scroll.target = newValue }
+    }
+
+    var revision: Int {
+        get { readerFind.scroll.revision }
+        set { readerFind.scroll.revision = newValue }
+    }
+
     var busy = false
     private var window: NSWindow?
 
@@ -25,6 +42,12 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         self.store = store
         self.owner = owner
         session = MarkdownEditorSession(stateURL: store.persistence.fileURL, draftStore: store.looseDrafts, scope: target.scope, file: target.id)
+        super.init()
+        session.onBufferChange = { [weak self] change in
+            guard let self else { return }
+            self.folds.refresh(self.document, editor: self.session, typing: change == .edit)
+        }
+        folds.refresh(document, waitForRender: document.canRenderRichMarkdown)
         if store.sourceEditor.session.savesAutomatically { session.startAutosaving() }
     }
 
@@ -125,6 +148,16 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
     }
 
     func find(_ action: NSTextFinder.Action = .showFindInterface) {
+        if !session.isOpen, document.canRenderRichMarkdown {
+            switch action {
+            case .nextMatch: readerFind.next()
+            case .previousMatch: readerFind.previous()
+            default:
+                readerFind.isPresented = true
+                readerFind.recompute()
+            }
+            return
+        }
         func textView(in view: NSView) -> NSTextView? {
             if let text = view as? NSTextView { return text }
             for child in view.subviews {
@@ -221,7 +254,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         do {
             try await reload()
             hasPrivateDraft = session.hasRecoverableDraft
-            _ = await session.close()
+            if await session.close() { folds.refresh(document) }
         } catch { notice = error.localizedDescription }
     }
 
@@ -297,13 +330,17 @@ struct MarkdownFileView: View {
                 if let reason = document.fallbackReason {
                     Text(reason.bannerMessage(for: .markdown, isTruncatedExcerpt: document.isTruncatedExcerpt)).padding()
                 }
+                if file.readerFind.isPresented {
+                    ReaderFindBar(find: file.readerFind, colors: theme.colors, readerContainerWidth: width)
+                }
                 SelectableReaderView(
                     documentID: document.id, documentURL: document.fileURL,
                     renderedDocument: binding?.contentRevision == key.revision ? rendered : nil,
                     renderedDocumentBinding: binding, sourceText: document.sourceText,
                     sourceRevision: document.contentRevision, documentFormat: .markdown,
                     isSourceMode: document.forcesSourceFallback, themeSnapshot: theme,
-                    findMatches: [], activeFindMatchIndex: 0, findRevision: 0,
+                    foldState: file.folds,
+                    findMatches: file.readerFind.matches, activeFindMatchIndex: file.readerFind.currentIndex, findRevision: file.readerFind.revision,
                     scrollTarget: file.destination, scrollRequestRevision: file.revision,
                     passageSelectionController: nil, mermaidSnapshotService: nil,
                     onContentWidthChange: { if abs(width - $0) > 8 { width = $0 } },
@@ -316,6 +353,11 @@ struct MarkdownFileView: View {
                     }.value
                     guard !Task.isCancelled else { return }
                     rendered = result
+                    let text = result.attributedString.string
+                    let changed = file.readerFind.searchableText() != text
+                    file.readerFind.searchableText = { text }
+                    if changed, file.readerFind.isPresented { file.readerFind.recompute() }
+                    file.folds.readerReady(document)
                     binding = AppStore.RenderedDocumentBinding(documentID: document.id, contentRevision: key.revision, attributedStringID: ObjectIdentifier(result.attributedString))
                 }
             }

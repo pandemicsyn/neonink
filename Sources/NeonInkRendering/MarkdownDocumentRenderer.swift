@@ -140,6 +140,7 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
     public let codeBlockRanges: [NSRange]
     public let blockquoteRanges: [NSRange]
     public let mermaidDiagrams: [RenderedMermaidDiagram]
+    package fileprivate(set) var foldRanges: [RenderedFold] = []
     /// An embedded file can change while the Markdown stays the same.
     public let hasEmbeddedFiles: Bool
 
@@ -376,6 +377,13 @@ public enum MarkdownDocumentRenderer {
         snapshot: ResolvedThemeSnapshot,
         contentWidth: CGFloat, images: WikiImages? = nil
     ) async -> RenderedMarkdownDocument {
+        await render(document: document, outline: outline, snapshot: snapshot, contentWidth: contentWidth, images: images, recordFolds: true)
+    }
+
+    static func render(
+        document: DocumentNode, outline: [OutlineHeading], snapshot: ResolvedThemeSnapshot,
+        contentWidth: CGFloat, images: WikiImages? = nil, recordFolds: Bool
+    ) async -> RenderedMarkdownDocument {
         if Task.isCancelled {
             return .empty
         }
@@ -394,7 +402,9 @@ public enum MarkdownDocumentRenderer {
         var markers = [String: LocalImage]()
         var hasEmbeddedFiles = false
         let prepared = prepareAttachments(document, context: images?.context, markers: &markers)
-        let rootLayout = await solver.solve(node: prepared, constrainedToWidth: effectiveWidth)
+        var provenance = FoldMarkers()
+        let marked = recordFolds ? provenance.prepare(prepared) : prepared
+        let rootLayout = await solver.solve(node: marked, constrainedToWidth: effectiveWidth)
 
         if Task.isCancelled {
             return .empty
@@ -427,8 +437,11 @@ public enum MarkdownDocumentRenderer {
                 continue
             }
 
-            let node = childLayout.node
+            let markedBlock = provenance.blocks[childLayout.node.id]
+            let node = markedBlock?.original ?? childLayout.node
             let blockAttr = NSMutableAttributedString(attributedString: rawAttributed)
+            var offsets = markedBlock.map { provenance.strip($0.events, from: blockAttr) } ?? []
+            guard blockAttr.length > 0 else { continue }
             let isFirstBlock = fullText.length == 0
             let isTable = node is TableNode
 
@@ -520,7 +533,7 @@ public enum MarkdownDocumentRenderer {
                 }
             }
 
-            if let images, await embedImages(in: blockAttr, using: images, markers: markers, width: contentWidth - 2 * proseInset) {
+            if let images, await embedImages(in: blockAttr, using: images, markers: markers, width: contentWidth - 2 * proseInset, offsets: &offsets) {
                 hasEmbeddedFiles = true
             }
 
@@ -541,13 +554,14 @@ public enum MarkdownDocumentRenderer {
             } else if !(node is HeaderNode) {
                 // Record any nested headings (e.g., inside blockquotes or details) so outline navigation remains complete.
                 let nestedHeaders = collectNestedHeaders(in: node)
-                for nestedHeader in nestedHeaders {
+                let labels = provenance.record(markedBlock?.events ?? [], offsets: offsets, at: blockStart, in: fullText.mutableString)
+                for (index, nestedHeader) in nestedHeaders.enumerated() {
                     let nestedOutline = matchOutlineHeading(
                         for: nestedHeader,
                         in: outline,
                         cursor: &outlineCursor
                     )
-                    let nestedRange = locateNestedHeadingRange(
+                    let nestedRange = labels.count == nestedHeaders.count ? labels[index] : locateNestedHeadingRange(
                         title: nestedOutline.title,
                         in: blockAttr,
                         blockStart: blockStart
@@ -596,7 +610,7 @@ public enum MarkdownDocumentRenderer {
         }
 
         let immutableAttributedString = NSAttributedString(attributedString: fullText)
-        return RenderedMarkdownDocument(
+        var result = RenderedMarkdownDocument(
             attributedString: immutableAttributedString,
             blocks: blocks,
             headings: headings,
@@ -605,6 +619,8 @@ public enum MarkdownDocumentRenderer {
             mermaidDiagrams: mermaidDiagrams,
             hasEmbeddedFiles: hasEmbeddedFiles || !markers.isEmpty
         )
+        if recordFolds { result.foldRanges = provenance.finish(blocks, in: fullText.mutableString) }
+        return result
     }
 
     public static func sourceAttributes(

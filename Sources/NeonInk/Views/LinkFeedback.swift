@@ -199,8 +199,9 @@ extension AppStore {
             point = linkFeedback.editorPoint
         } else {
             view = passageSelection.linkView
-            if let view, let window = view.window, passageSelection.linkIndex < (view.textStorage?.length ?? 0) {
-                let rect = view.firstRect(forCharacterRange: NSRange(location: passageSelection.linkIndex, length: 1), actualRange: nil)
+            let index = (view as? NeonInkTextView)?.reader?.projection.displayed(passageSelection.linkIndex) ?? passageSelection.linkIndex
+            if let view, let window = view.window, index < (view.textStorage?.length ?? 0) {
+                let rect = view.firstRect(forCharacterRange: NSRange(location: index, length: 1), actualRange: nil)
                 let local = view.convert(window.convertFromScreen(rect), from: nil)
                 point = NSPoint(x: local.midX, y: local.midY)
             } else { point = nil }

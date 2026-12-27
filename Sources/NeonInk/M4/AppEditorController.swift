@@ -58,7 +58,17 @@ public final class AppEditorController {
     // MARK: - Observable State
 
     /// Whether the Markdown source editor is actively presented for the current document.
-    public private(set) var isEditing: Bool = false
+    public private(set) var isEditing: Bool = false {
+        didSet {
+            guard oldValue != isEditing, let store, let document = store.loadedDocument else { return }
+            if isEditing, document.id == session.documentID {
+                store.folds.refresh(document, editor: session)
+            } else if !isEditing, store.folds.isUsingEditor {
+                // Closing the session may finish later or fail to flush its draft.
+                store.folds.refresh(document)
+            }
+        }
+    }
 
     /// An open is in flight and the reader is still showing in its place.
     var isOpening: Bool { openingDocumentID != nil }
@@ -877,6 +887,11 @@ public final class AppEditorController {
     // MARK: - Private Session Callbacks & Pane Actions
 
     private func configureSessionCallbacks() {
+        session.onBufferChange = { [weak self] change in
+            guard let self, isEditing, let store, let document = store.loadedDocument,
+                  session.documentID == document.id else { return }
+            store.folds.refresh(document, editor: session, typing: change == .edit)
+        }
         session.onSaveCompleted = { [weak self] completion in
             self?.handleSaveCompleted(completion)
         }

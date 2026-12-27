@@ -84,7 +84,12 @@ extension AppStore {
         sourceEditor.readingPosition.flush()
         let mode = sourceEditor.mode
         let view: NSTextView? = mode == .read ? passageSelection.linkView : sourceEditor.readingPosition.view
-        let selection = mode == .read ? view?.selectedRange() : sourceEditor.selection.nsRange
+        let selection: NSRange?
+        if mode == .read, let reader = (view as? NeonInkTextView)?.reader, let view {
+            selection = reader.projection.selection(view.selectedRange())
+        } else {
+            selection = mode == .read ? view?.selectedRange() : sourceEditor.selection.nsRange
+        }
         return NavigationEntry(documentID: id, anchor: currentLiveAnchor, mode: mode,
                                revision: currentDocumentRevision, selection: selection, viewport: view?.visibleRect,
                                editorViewport: sourceEditor.readingPosition.view.flatMap { MarkdownViewport.capture(in: $0) },

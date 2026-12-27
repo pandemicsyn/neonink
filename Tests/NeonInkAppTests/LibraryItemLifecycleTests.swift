@@ -66,6 +66,8 @@ final class LibraryItemLifecycleTests: XCTestCase {
         let scanner = LibrarySnapshotScanner()
         let initial = try await scanner.scanSnapshot(for: library).get()
         await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
+        let closed = await Set(try MarkdownFolds.parse("# A\nbody").regions.map(\.id))
+        store.saveClosedFolds(closed, for: old)
         store.toggleFavorite(old)
         store.documentsCursor = old
         let draft = EditorDraft(documentID: old, baseRawData: data, editedText: "Trail map")
@@ -111,6 +113,9 @@ final class LibraryItemLifecycleTests: XCTestCase {
         XCTAssertEqual(store.documentsCursor, moved)
         XCTAssertTrue(store.isFavorite(moved))
         XCTAssertFalse(store.isFavorite(copied))
+        XCTAssertEqual(store.closedFolds(for: moved), closed)
+        XCTAssertTrue(store.closedFolds(for: old).isEmpty)
+        XCTAssertTrue(store.closedFolds(for: copied).isEmpty)
         XCTAssertEqual(store.library(for: library.id)?.readingPositions[moved.relativePath], position)
         XCTAssertNil(store.library(for: library.id)?.readingPositions[copied.relativePath])
         let drafts = await store.editorDraftStore.listDrafts(forLibraryID: library.id)
