@@ -2173,6 +2173,22 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertTrue(editor.draftAndDiskDiverged)
     }
 
+    private func assertAttachmentRefused(_ store: AppStore, file: StaticString = #filePath, line: UInt = #line) {
+        let editor = store.sourceEditor
+        let undo = EditorUndoController()
+        undo.lastDocumentID = editor.paneState?.documentID
+        undo.lastUndoResetRevision = editor.session.undoResetRevision
+        let view = MarkdownSourceTextView.makeTextKit2Editor()
+        view.attachments = .editor(editor, undo: undo)
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.setData(Data([1]), forType: .png)
+        XCTAssertFalse(editor.canInsertAttachment, file: file, line: line)
+        view.paste(from: board)
+        XCTAssertEqual(store.statusBanner?.message, "Check that the note is open for editing and try again.", file: file, line: line)
+    }
+
     func testExternalEditConflictRequiresExplicitReviewAndSupportsBothChoices() async throws {
         let workspace = try makeTempDirectory(prefix: "EditorConflict")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -2202,6 +2218,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         let conflicted = await waitUntil {
             editor.paneState?.saveState == .conflict && editor.paneState?.conflict != nil
         }
+        assertAttachmentRefused(store)
         XCTAssertTrue(conflicted)
         XCTAssertTrue(editor.isEditing)
         XCTAssertEqual(editor.paneState?.conflict?.diskText, "# Plan\n\nAgent revision on disk.\n")
@@ -2273,6 +2290,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         store.currentDocumentID = newID
         editor.libraryDidChange(library.id)
 
+        assertAttachmentRefused(store)
         let renamed = await waitUntil { editor.paneState?.relativePath == "docs/renamed.md" }
         XCTAssertTrue(renamed)
         XCTAssertTrue(editor.isEditing)

@@ -658,7 +658,7 @@ enum DocumentWritePathGuard {
         )
     }
 
-    private static func readLocalBytes(fd: Int32, size: off_t, maxBytes: Int) throws -> Data {
+    static func readLocalBytes(fd: Int32, size: off_t, maxBytes: Int) throws -> Data {
         let initialCapacity = max(0, min(Int(size), maxBytes))
         var result = Data()
         result.reserveCapacity(initialCapacity)
