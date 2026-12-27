@@ -1,6 +1,6 @@
 import AppKit
+import NeonInkDesktop
 import NeonInkLinks
-import NeonInkMCP
 
 @MainActor
 func openNote(_ arguments: [String]) async throws {
@@ -143,9 +143,11 @@ if CommandLine.arguments.count == 2 {
             exit(ProcessInfo.processInfo.environment["NEONINK_DESKTOP_QA_STATE"] == nil ? 1 : 0)
     #endif
     case "desktop-stdio":
+        signal(SIGPIPE, SIG_IGN)
         await DesktopBridge().run()
         exit(0)
     case "desktop-pair", "desktop-forget":
+        signal(SIGPIPE, SIG_IGN)
         do {
             let secret = CommandLine.arguments[1] == "desktop-pair" ? try stdinText(limit: 512) : nil
             try DesktopEndpoint.updateHelper(secret.map { Data($0.utf8) })

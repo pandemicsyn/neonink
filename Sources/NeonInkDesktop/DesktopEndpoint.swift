@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import NeonInkCore
 
 /// Public rendezvous information. A stale listener can never collect the
 /// Keychain secret or a bearer usable after a restart, even on the same port.
@@ -23,6 +22,12 @@ public struct DesktopEndpoint: Codable, Sendable {
         state.deletingLastPathComponent().appendingPathComponent("desktop-endpoint.json")
     }
 
+    /// Keep the helper independent of the persistence engine. A parity test
+    /// checks this against the app’s default PersistenceStore.
+    package static var defaultState: URL {
+        URL.applicationSupportDirectory.appendingPathComponent("NeonInk/state.json")
+    }
+
     private static func helperStore() throws -> KeychainMCPTokenStore {
         #if DEBUG
             if let file = ProcessInfo.processInfo.environment["NEONINK_DESKTOP_QA_STATE"] {
@@ -30,7 +35,7 @@ public struct DesktopEndpoint: Codable, Sendable {
                 return KeychainMCPTokenStore(stateURL: URL(fileURLWithPath: file), service: "app.neonink.test.desktop-helper", backend: SecurityKeychainBackend())
             }
         #endif
-        return KeychainMCPTokenStore(stateURL: PersistenceStore().fileURL, purpose: .desktopHelper)
+        return KeychainMCPTokenStore(stateURL: defaultState, purpose: .desktopHelper)
     }
 
     public static func connection() throws -> (Int, String) {

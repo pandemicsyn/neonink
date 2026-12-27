@@ -247,7 +247,8 @@ def stage_app(stage, version, commit, identity, binary_dir):
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     options = ["--options", "runtime", "--timestamp"] if identity != "-" else []
     helpers = framework / "Versions/Current"
-    for target in (cli, helpers / "Autoupdate", helpers / "Updater.app", framework, app):
+    run("codesign", "--force", "--sign", identity, *options, "--identifier", "app.neonink.NeonInk.helper", cli)
+    for target in (helpers / "Autoupdate", helpers / "Updater.app", framework, app):
         run("codesign", "--force", "--sign", identity, *options, target)
     run("codesign", "--verify", "--strict", "--deep", app)
     (stage / "Applications").symlink_to("/Applications")

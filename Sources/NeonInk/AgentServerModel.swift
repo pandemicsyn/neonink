@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkCore
+import struct NeonInkDesktop.DesktopEndpoint
 import NeonInkMCP
 import Observation
 import ServiceManagement
@@ -36,6 +37,8 @@ final class AgentServerModel {
     private let endpointFile: URL
     private var publishedDesktopEndpoint = false
     private(set) var desktopPaired: Bool
+    private(set) var desktopCleanupNeeded: Bool
+    private var revocationPending: Bool
     private let makeService: Factory
     private var service: (any AgentEndpoint)?
     private var stopping: Task<Void, Never>?
@@ -91,7 +94,10 @@ final class AgentServerModel {
         self.preferencesKey = key
         self.tokens = tokens ?? KeychainMCPTokenStore(stateURL: file)
         self.desktop = desktop ?? .live(state: file)
-        self.desktopPaired = preferences?["desktopPaired"] as? Bool ?? false
+        let cleanup = preferences?["desktopCleanupNeeded"] as? Bool ?? false
+        self.desktopCleanupNeeded = cleanup
+        self.desktopPaired = !cleanup && preferences?["desktopPaired"] as? Bool == true
+        self.revocationPending = preferences?["revocationPending"] as? Bool ?? false
         self.endpointFile = DesktopEndpoint.location(state: file)
         self.makeService = makeService
         self.enabled = preferences?["enabled"] as? Bool ?? false
@@ -104,7 +110,10 @@ final class AgentServerModel {
     }
 
     private func savePreferences() {
-        defaults.set(["enabled": enabled, "port": port, "hasToken": hasToken, "desktopPaired": desktopPaired], forKey: preferencesKey)
+        defaults.set([
+            "enabled": enabled, "port": port, "hasToken": hasToken, "desktopPaired": desktopPaired,
+            "desktopCleanupNeeded": desktopCleanupNeeded, "revocationPending": revocationPending
+        ], forKey: preferencesKey)
     }
 
     private enum TokenAction { case load, createIfMissing, rotate, revoke, pair, disconnect }
@@ -112,7 +121,9 @@ final class AgentServerModel {
     func startIfEnabled() async {
         guard !didStart else { return }
         didStart = true
-        if enabled { await transition {} }
+        if revocationPending { await revokeToken() }
+        else if desktopCleanupNeeded { await disconnectDesktop() }
+        else if enabled { await transition {} }
     }
 
     func setEnabled(_ value: Bool) async {
@@ -141,6 +152,7 @@ final class AgentServerModel {
 
     func revokeToken() async {
         await transition(.revoke) {
+            revocationPending = true
             enabled = false
             isPaused = false
         }
@@ -156,6 +168,7 @@ final class AgentServerModel {
 
     private func forgetDesktop() async {
         desktopPaired = false
+        desktopCleanupNeeded = true
         savePreferences()
         // Disable verification even when one Keychain is locked. Attempt both removals.
         let removed = await Task.detached { [desktop] in
@@ -163,8 +176,10 @@ final class AgentServerModel {
             let helper = (try? desktop.updateHelper(nil)) != nil
             return server && helper
         }.value
+        desktopCleanupNeeded = !removed
+        savePreferences()
         if !removed {
-            errorMessage = "Claude Desktop access is off. Unlock Keychain and reconnect to replace any remaining credentials."
+            errorMessage = "Claude Desktop access is off. Unlock Keychain and retry removing the credentials."
         }
     }
 
@@ -192,9 +207,20 @@ final class AgentServerModel {
         }
         guard !terminating else { return }
         errorMessage = nil
+        if desktopCleanupNeeded && action == .pair {
+            await forgetDesktop()
+            guard !desktopCleanupNeeded, !terminating else { return }
+        }
+        if revocationPending && action != .revoke && action != .disconnect {
+            errorMessage = "The server is off. Unlock Keychain and choose Revoke again before starting it."
+            return
+        }
         var openExtension: (@MainActor @Sendable () async throws -> Void)?
         if action == .pair {
-            guard allowStart || isRunning else { return }
+            guard allowStart || isRunning else {
+                errorMessage = "The server stopped. Connect again to confirm starting it."
+                return
+            }
             do {
                 openExtension = try await desktop.prepare()
             } catch {
@@ -211,13 +237,14 @@ final class AgentServerModel {
         if action == .rotate || action == .revoke { clearTokenCopy() }
         guard !terminating else { return }
 
-        if desktopPaired && (action == .revoke || action == .disconnect) {
+        if (desktopPaired || desktopCleanupNeeded) && (action == .revoke || action == .disconnect) {
             await forgetDesktop()
         }
         let token: String?
         do {
             if action == .revoke {
                 try await Task.detached { [tokens] in try tokens.remove() }.value
+                revocationPending = false
                 hasToken = false
                 savePreferences()
                 return
@@ -231,7 +258,10 @@ final class AgentServerModel {
             hasToken = token != nil
             savePreferences()
         } catch {
-            errorMessage = "Couldn’t access the server token in Keychain. The server is stopped. Check Keychain access and try again."
+            let failure = revocationPending
+                ? "The server is off. Unlock Keychain and choose Revoke again to remove the server token."
+                : "Couldn’t access the server token in Keychain. The server is stopped. Check Keychain access and try again."
+            errorMessage = [errorMessage, failure].compactMap { $0 }.joined(separator: " ")
             return
         }
 

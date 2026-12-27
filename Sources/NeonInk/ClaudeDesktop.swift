@@ -1,7 +1,7 @@
 import AppKit
 import ImageIO
 import NeonInkCore
-import NeonInkMCP
+import NeonInkDesktop
 import Security
 
 struct DesktopAvailability {
@@ -32,10 +32,11 @@ struct DesktopAvailability {
 
     var block: Block? {
         guard defaultProfile else { return .profile }
-        let path = app.standardizedFileURL.path
-        guard path.hasPrefix("/Applications/") || path.hasPrefix(userApplications.standardizedFileURL.path + "/"),
-              !path.hasPrefix("/Volumes/"), !app.pathComponents.contains("AppTranslocation"),
-              !app.pathComponents.contains(".build"), !path.contains("${") else { return .location }
+        let resolved = app.resolvingSymlinksInPath().standardizedFileURL
+        let path = resolved.path
+        guard path.hasPrefix("/Applications/") || path.hasPrefix(userApplications.resolvingSymlinksInPath().standardizedFileURL.path + "/"),
+              !path.hasPrefix("/Volumes/"), !resolved.pathComponents.contains("AppTranslocation"),
+              !resolved.pathComponents.contains(".build"), !path.contains("${") else { return .location }
         guard !testBuild else { return .testBuild }
         guard signed else { return .unsigned }
         guard hasHelper else { return .missingHelper }
@@ -78,7 +79,7 @@ struct ClaudeDesktop: Sendable {
                 defaultProfile: state.standardizedFileURL == PersistenceStore().fileURL.standardizedFileURL,
                 testBuild: testBuild, signed: team != nil,
                 hasHelper: FileManager.default.isExecutableFile(atPath: helper.path),
-                verifiedHelper: team.map { verifiedHelper(helper, team: $0) } ?? false, hasClaude: installed
+                verifiedHelper: team.flatMap { helperRequirement(team: $0) }.map { verifiedHelper(helper, requirement: $0) } ?? false, hasClaude: installed
             ).block
         }.value
     }
@@ -87,8 +88,9 @@ struct ClaudeDesktop: Sendable {
         let app = Bundle.main.bundleURL
         let helper = app.appendingPathComponent("Contents/Helpers/neonink")
         return Self(tokens: KeychainMCPTokenStore(stateURL: state, purpose: .desktopServer), updateHelper: { secret in
-            guard let team = signingTeam(), verifiedHelper(helper, team: team) else { throw DesktopAvailability.Block.invalidHelper }
-            try runHelper(helper, secret: secret)
+            guard let team = signingTeam(), let requirement = helperRequirement(team: team),
+                  verifiedHelper(helper, requirement: requirement) else { throw DesktopAvailability.Block.invalidHelper }
+            try runHelper(helper, secret: secret, requirement: requirement)
         }, prepare: {
             if let block = await availability(state: state) { throw block }
             guard let claude = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.anthropic.claudefordesktop") else {
@@ -141,16 +143,44 @@ struct ClaudeDesktop: Sendable {
         return team
     }
 
-    private static func verifiedHelper(_ helper: URL, team: String) -> Bool {
-        var code: SecStaticCode?
+    static let helperIdentifier = "app.neonink.NeonInk.helper"
+    private static let strict = SecCSFlags(rawValue: kSecCSStrictValidate)
+
+    private static func helperRequirement(team: String) -> SecRequirement? {
         var requirement: SecRequirement?
-        guard SecStaticCodeCreateWithPath(helper as CFURL, [], &code) == errSecSuccess, let code,
-              SecRequirementCreateWithString("anchor apple generic and certificate leaf[subject.OU] = \"\(team)\"" as CFString, [], &requirement) == errSecSuccess,
-              let requirement else { return false }
-        return SecStaticCodeCheckValidity(code, [], requirement) == errSecSuccess
+        let expression = "anchor apple generic and identifier \"\(helperIdentifier)\" and certificate leaf[subject.OU] = \"\(team)\""
+        guard SecRequirementCreateWithString(expression as CFString, [], &requirement) == errSecSuccess else { return nil }
+        return requirement
     }
 
-    static func runHelper(_ helper: URL, secret: String?, environment: [String: String] = [:]) throws {
+    private static func verifiedHelper(_ helper: URL, requirement: SecRequirement) -> Bool {
+        var code: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(helper as CFURL, [], &code) == errSecSuccess, let code else { return false }
+        return SecStaticCodeCheckValidity(code, strict, requirement) == errSecSuccess
+    }
+
+    /// Bind the dynamic check to the kernel's process incarnation, including
+    /// the PID version. Never fall back to validating the path or PID alone.
+    static func verifiedChild(_ process: Process, requirement: SecRequirement) -> Bool {
+        var port = mach_port_name_t()
+        guard task_name_for_pid(mach_task_self_, process.processIdentifier, &port) == KERN_SUCCESS else { return false }
+        defer { mach_port_deallocate(mach_task_self_, port) }
+        var token = audit_token_t()
+        var count = mach_msg_type_number_t(MemoryLayout<audit_token_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &token) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(port, task_flavor_t(TASK_AUDIT_TOKEN), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS, process.isRunning else { return false }
+        let attributes = [kSecGuestAttributeAudit: withUnsafeBytes(of: token) { Data($0) }]
+        var child: SecCode?
+        guard SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, [], &child) == errSecSuccess,
+              let child else { return false }
+        return SecCodeCheckValidity(child, strict, requirement) == errSecSuccess && process.isRunning
+    }
+
+    static func runHelper(_ helper: URL, secret: String?, requirement: SecRequirement, environment: [String: String] = [:]) throws {
         let process = Process()
         process.executableURL = helper
         process.arguments = [secret == nil ? "desktop-forget" : "desktop-pair"]
@@ -160,8 +190,23 @@ struct ClaudeDesktop: Sendable {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
-        if let secret { try input.fileHandleForWriting.write(contentsOf: Data(secret.utf8)) }
-        try input.fileHandleForWriting.close()
+        try completePairing(process, writer: input.fileHandleForWriting, secret: secret, requirement: requirement)
+    }
+
+    static func completePairing(_ process: Process, writer: FileHandle, secret: String?, requirement: SecRequirement) throws {
+        do {
+            guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else { throw SetupError.keychain }
+            if let secret {
+                guard verifiedChild(process, requirement: requirement) else { throw DesktopAvailability.Block.invalidHelper }
+                try writer.write(contentsOf: Data(secret.utf8))
+            }
+            try writer.close()
+        } catch {
+            try? writer.close()
+            if process.isRunning { process.terminate() }
+            process.waitUntilExit()
+            throw error
+        }
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw SetupError.keychain }
     }

@@ -574,7 +574,11 @@ struct AgentSettingsView: View {
             VStack(alignment: .leading, spacing: 8) {
                 if agentServer.desktopPaired {
                     Text("Claude Desktop").font(.headline)
-                    Text(serving ? "Paired. Finish installing in Claude, then ask it to run list_libraries. Check the results against the permissions above." : "Paired. Access is off until the server resumes.")
+                    if serving {
+                        Text("Paired. Finish installing in Claude, then ask it to run list_libraries. Check the results against the permissions above.")
+                    } else {
+                        Text(agentServer.isPaused ? "Paired. Access is off until you resume the server." : "Paired. Access is off until you start the server.")
+                    }
                     Text("If you moved Neon Ink, reconnect. If Claude blocks installation, check with your administrator or disconnect here.")
                         .foregroundStyle(.secondary)
                     HStack {
@@ -584,6 +588,10 @@ struct AgentSettingsView: View {
                 } else {
                     Button("Connect Claude Desktop…") { confirmDesktop = true }
                         .disabled(checkingDesktop || desktopBlock != nil)
+                }
+                if agentServer.desktopCleanupNeeded {
+                    Text("Claude Desktop access is off. Unlock Keychain to remove the remaining credentials.")
+                    Button("Retry Removal") { Task { await agentServer.disconnectDesktop() } }
                 }
                 if let desktopBlock {
                     Text(desktopBlock.localizedDescription).foregroundStyle(.secondary)
@@ -606,8 +614,9 @@ struct AgentSettingsView: View {
     private var desktopConfirmation: some View {
         let shared = store.libraries.filter { store.mcpGrantStatus(for: $0.id).effectiveLevel != .off }
         let start = !serving
+        let action = agentServer.desktopPaired ? "Reconnect" : "Connect"
         return VStack(alignment: .leading, spacing: 14) {
-            Text("Connect Claude Desktop?").font(.headline)
+            Text("\(action) Claude Desktop?").font(.headline)
             Text("All connected agents use the same library permissions. Claude will ask you to install the Neon Ink extension.")
             if let error = store.mcpAccessStoreErrorMessage {
                 Text(error).foregroundStyle(.orange)
@@ -627,7 +636,7 @@ struct AgentSettingsView: View {
             HStack {
                 Spacer()
                 Button("Cancel") { confirmDesktop = false }.keyboardShortcut(.cancelAction)
-                Button(start ? "Start Server and Connect" : "Connect") {
+                Button(start ? "Start Server and \(action)" : action) {
                     confirmDesktop = false
                     Task { await agentServer.connectDesktop(startServer: start) }
                 }

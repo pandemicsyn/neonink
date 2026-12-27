@@ -644,7 +644,7 @@ class BuildAppPackagingTests(unittest.TestCase):
             self.assertEqual((licenses / f"{package}-NOTICE").read_text(), f"{package} notices")
 
         signs = [cmd for cmd in self.commands if cmd[:2] == ("codesign", "--force")]
-        self.assertEqual(signs[0][:-1], signs[-1][:-1])
+        self.assertEqual(signs[0][:-1], (*signs[-1][:-1], "--identifier", "app.neonink.NeonInk.helper"))
         self.assertEqual(signs[0][-1], cli)
         self.assertEqual(signs[-1][-1], app)
         self.assertIn("runtime", signs[-1])
@@ -659,6 +659,7 @@ class BuildAppPackagingTests(unittest.TestCase):
         self.assertNotIn("NeonInkSentryDSN", info)
         self.assertNotIn("NeonInkSentryEnvironment", info)
         signs = [cmd for cmd in self.commands if cmd[:2] == ("codesign", "--force")]
+        self.assertEqual(signs[0][-3:-1], ("--identifier", "app.neonink.NeonInk.helper"))
         self.assertEqual(signs[-1], ("codesign", "--force", "--sign", "-", self.stage / "Neon Ink.app"))
 
     def test_build_app_adhoc_embeds_local_sentry_environment_when_dsn_set(self):

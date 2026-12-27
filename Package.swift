@@ -28,7 +28,8 @@ let package = Package(
     targets: [
         .target(name: "NeonInkDocuments"),
         .target(name: "NeonInkLinks", dependencies: ["NeonInkDocuments"]),
-        .executableTarget(name: "NeonInkCLI", dependencies: ["NeonInkLinks", "NeonInkMCP"]),
+        .target(name: "NeonInkDesktop", dependencies: ["NeonInkDocuments"]),
+        .executableTarget(name: "NeonInkCLI", dependencies: ["NeonInkLinks", "NeonInkDesktop"]),
         .target(
             name: "NeonInkCore",
             dependencies: [
@@ -50,6 +51,7 @@ let package = Package(
         .target(
             name: "NeonInkMCP",
             dependencies: [
+                "NeonInkDesktop",
                 "NeonInkCore",
                 "NeonInkKit",
                 "NeonInkLinks",
@@ -67,6 +69,7 @@ let package = Package(
         .executableTarget(
             name: "NeonInk",
             dependencies: [
+                "NeonInkDesktop",
                 "NeonInkLinks",
                 "NeonInkCore",
                 "NeonInkKit",
@@ -81,6 +84,7 @@ let package = Package(
         .testTarget(
             name: "NeonInkTests",
             dependencies: [
+                "NeonInkDesktop",
                 "NeonInkLinks",
                 .product(name: "MCP", package: "swift-sdk"),
                 "NeonInkCore",
@@ -92,6 +96,7 @@ let package = Package(
         .testTarget(
             name: "NeonInkAppTests",
             dependencies: [
+                "NeonInkDesktop",
                 .product(name: "MCP", package: "swift-sdk"),
                 "NeonInkLinks",
                 "NeonInk",

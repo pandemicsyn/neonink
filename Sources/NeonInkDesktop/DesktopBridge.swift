@@ -1,6 +1,4 @@
 import Foundation
-import MCP
-import NeonInkCore
 
 private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_: URLSession, task _: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse,
@@ -12,18 +10,31 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 /// One stdio connection. Keep framing, writes and request bookkeeping serialized
 /// while allowing independent HTTP exchanges to complete in any order.
 public actor DesktopBridge {
+    private enum ID: Hashable {
+        // JSON-RPC string IDs compare exactly, without Unicode normalization.
+        case string(Data)
+        case number(Int)
+    }
+
     private typealias Object = [String: Any]
     private let connection: @Sendable () throws -> (Int, String)
-    private let output: @Sendable (Data) -> Void
+    private let output: @Sendable (Data) throws -> Void
     private let send: @Sendable (URLRequest) async throws -> (Data, Int)
     private var pending: [ID: Task<Void, Never>] = [:]
     private var line = Data()
     private var dropping = false
-    private let limit = MCPInputLimits.default.maxMessageBytes
-    private static let version = MCPServerConfiguration.protocolVersion
+    private var ended = false
+    private var completion: CheckedContinuation<Void, Never>?
+    private let lookup = DispatchQueue(label: "app.neonink.desktop.connection")
+    private let limit = 4 * 1024 * 1024
+    static let version = "2026-07-28"
+    static let handshakes = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+    /// A 2 MiB tool payload may appear in both text and structured content,
+    /// with JSON escaping in each. Bound the decoded bytes even without a length.
+    static let responseLimit = 32 * 1024 * 1024
 
     public init(connection: @escaping @Sendable () throws -> (Int, String) = { try DesktopEndpoint.connection() },
-                output: @escaping @Sendable (Data) -> Void = { try? FileHandle.standardOutput.write(contentsOf: $0) },
+                output: @escaping @Sendable (Data) throws -> Void = { try FileHandle.standardOutput.write(contentsOf: $0) },
                 send: @escaping @Sendable (URLRequest) async throws -> (Data, Int) = DesktopBridge.post) {
         self.connection = connection
         self.output = output
@@ -35,26 +46,53 @@ public actor DesktopBridge {
         config.connectionProxyDictionary = [:]
         config.urlCredentialStorage = nil
         config.urlCache = nil
+        // Research may include several 30-second provider operations.
+        config.timeoutIntervalForRequest = 180
+        config.timeoutIntervalForResource = 300
         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (body, response) = try await session.data(for: request)
+        let (bytes, response) = try await session.bytes(for: request)
+        guard response.expectedContentLength <= responseLimit else { throw URLError(.dataLengthExceedsMaximum) }
+        let body = try await boundedBody(bytes, limit: responseLimit)
         return (body, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 
-    public func run() async {
-        while true {
-            let chunk = await withCheckedContinuation { continuation in
-                DispatchQueue.global().async {
-                    continuation.resume(returning: FileHandle.standardInput.availableData)
-                }
-            }
-            if chunk.isEmpty { break }
-            receive(chunk)
+    static func boundedBody(_ bytes: some AsyncSequence<UInt8, any Error>, limit: Int) async throws -> Data {
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
+            data.append(byte)
         }
-        finish()
+        return data
+    }
+
+    public func run() async {
+        guard !ended, completion == nil else { return }
+        await withCheckedContinuation {
+            completion = $0
+            readNext()
+        }
+    }
+
+    /// Only one read at a time. A broken stdout can end run() even while the
+    /// peer keeps its stdin pipe open and a blocking read is outstanding.
+    private func readNext() {
+        DispatchQueue.global().async { [weak self] in
+            let chunk = FileHandle.standardInput.availableData
+            Task { await self?.consume(chunk) }
+        }
+    }
+
+    private func consume(_ chunk: Data) {
+        guard !chunk.isEmpty else { return finish() }
+        receive(chunk)
+        if !ended { readNext() }
     }
 
     public func finish() {
+        ended = true
+        completion?.resume()
+        completion = nil
         for task in pending.values { task.cancel() }
         pending.removeAll()
         line.removeAll()
@@ -62,7 +100,7 @@ public actor DesktopBridge {
 
     public func receive(_ data: Data) {
         var rest = data[...]
-        while !rest.isEmpty {
+        while !ended, !rest.isEmpty {
             let end = rest.firstIndex(of: 10) ?? rest.endIndex
             if !dropping {
                 if line.count + rest.distance(from: rest.startIndex, to: end) > limit {
@@ -84,7 +122,7 @@ public actor DesktopBridge {
     private func emit(_ message: Object) {
         guard var data = try? JSONSerialization.data(withJSONObject: message) else { return }
         data.append(10)
-        output(data)
+        do { try output(data) } catch { finish() }
     }
 
     private func fail(_ id: Any?, _ code: Int, _ message: String) {
@@ -92,7 +130,7 @@ public actor DesktopBridge {
     }
 
     private func identifier(_ value: Any?) -> ID? {
-        if let string = value as? String { return .string(string) }
+        if let string = value as? String { return .string(Data(string.utf8)) }
         if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), let int = number as? Int {
             return .number(int)
         }
@@ -100,8 +138,7 @@ public actor DesktopBridge {
     }
 
     private func handle(_ data: Data) {
-        guard (try? MCPJSONCodec.validateDepth(in: data, maxDepth: MCPHTTPRouter.maxJSONDepth)) != nil,
-              let json = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
+        guard let json = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
         else { return fail(nil, -32700, "Invalid JSON.") }
         guard let rpc = json as? Object, rpc["jsonrpc"] as? String == "2.0", let method = rpc["method"] as? String
         else { return fail(nil, -32600, "Invalid request.") }
@@ -125,7 +162,7 @@ public actor DesktopBridge {
         case "initialize":
             guard let requested = params["protocolVersion"] as? String else { return fail(raw, -32602, "Missing protocol version.") }
             let result: Object = [
-                "protocolVersion": Version.handshake.contains(requested) ? requested : Version.latestHandshake,
+                "protocolVersion": Self.handshakes.contains(requested) ? requested : Self.handshakes[0],
                 "serverInfo": ["name": "Neon Ink", "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1"],
                 "capabilities": capabilities
             ]
@@ -162,16 +199,21 @@ public actor DesktopBridge {
         let raw: Any
         switch id {
         case .number(let number): raw = number
-        case .string(let string): raw = string
+        case .string(let string): raw = String(decoding: string, as: UTF8.self)
         }
         let unavailable = "Open Neon Ink and resume access in Settings → Agents. If needed, reconnect Claude Desktop."
         let reconnect = "Reconnect Claude Desktop in Neon Ink → Settings → Agents."
         let unknown = "The connection was interrupted. Check whether the change was saved before trying again."
         guard !Task.isCancelled else { return }
-        guard let (port, token) = try? connection(), (1024...65535).contains(port),
+        let credentials: (Int, String)? = await withCheckedContinuation { continuation in
+            lookup.async { [connection] in continuation.resume(returning: try? connection()) }
+        }
+        guard !Task.isCancelled else { return }
+        guard let (port, token) = credentials, (1024...65535).contains(port),
               KeychainMCPTokenStore.isValidHeaderSafeToken(token) else { return fail(raw, -32000, unavailable) }
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/mcp")!)
         request.httpMethod = "POST"
+        request.timeoutInterval = 180
         request.httpBody = body
         request.allHTTPHeaderFields = [
             "Content-Type": "application/json", "Accept": "application/json, text/event-stream",

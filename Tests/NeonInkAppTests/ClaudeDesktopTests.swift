@@ -1,5 +1,6 @@
 import AppKit
 @testable import NeonInk
+import Security
 import XCTest
 
 final class ClaudeDesktopTests: XCTestCase {
@@ -32,7 +33,6 @@ final class ClaudeDesktopTests: XCTestCase {
     @MainActor
     func testBinaryArchiveContainsOnlyIconAndManifest() throws {
         let helper = URL(fileURLWithPath: "/Applications/Neon Ink.app/Contents/Helpers/neonink")
-        let secret = LoopbackMCPClient.makeBearerToken()
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let icon = try XCTUnwrap(ClaudeDesktop.pngIcon(root.appendingPathComponent("Sources/NeonInk/AppIcons/Neon.icns")))
         XCTAssertTrue(icon.starts(with: [137, 80, 78, 71]))
@@ -54,7 +54,6 @@ final class ClaudeDesktopTests: XCTestCase {
             let data = output.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
             XCTAssertEqual(process.terminationStatus, 0)
-            XCTAssertFalse(data.contains(Data(secret.utf8)))
             return data
         }
         let entries = try String(decoding: unzip(["-Z1"]), as: UTF8.self).split(separator: "\n")
@@ -64,12 +63,17 @@ final class ClaudeDesktopTests: XCTestCase {
         typealias Object = [String: Any]
         let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? Object)
         XCTAssertEqual(Set(manifest.keys), ["manifest_version", "name", "display_name", "version", "description", "author", "compatibility", "icon", "tools_generated", "server"])
+        XCTAssertEqual(manifest["name"] as? String, "neonink")
+        XCTAssertEqual(manifest["display_name"] as? String, "Neon Ink")
+        XCTAssertEqual(manifest["author"] as? [String: String], ["name": "Neon Ink", "url": "https://neonink.app/"])
+        XCTAssertEqual(manifest["description"] as? String, "Read and revise notes in libraries you share in Neon Ink.")
         XCTAssertEqual(manifest["manifest_version"] as? String, "0.3")
         XCTAssertEqual(manifest["version"] as? String, "1.2.3")
         XCTAssertEqual(manifest["icon"] as? String, "icon.png")
         XCTAssertEqual(manifest["tools_generated"] as? Bool, true)
         XCTAssertEqual(manifest["compatibility"] as? [String: [String]], ["platforms": ["darwin"]])
         let server = try XCTUnwrap(manifest["server"] as? Object)
+        XCTAssertEqual(Set(server.keys), ["type", "entry_point", "mcp_config"])
         XCTAssertEqual(server["type"] as? String, "binary")
         XCTAssertEqual(server["entry_point"] as? String, helper.path)
         let launch = try XCTUnwrap(server["mcp_config"] as? Object)
@@ -79,5 +83,69 @@ final class ClaudeDesktopTests: XCTestCase {
         for forbidden in ["Bearer", "TOKEN", "token", "Keychain", "Authorization", "127.0.0.1", "npx"] {
             XCTAssertFalse(data.contains(Data(forbidden.utf8)))
         }
+    }
+
+    func testSymlinkInsideInstalledDirectoryCannotPointAtBuildFolder() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let applications = root.appendingPathComponent("Applications")
+        let target = root.appendingPathComponent("build/Neon Ink.app")
+        let link = applications.appendingPathComponent("Neon Ink.app")
+        try files.createDirectory(at: applications, withIntermediateDirectories: true)
+        try files.createDirectory(at: target, withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: link, withDestinationURL: target)
+        let status = DesktopAvailability(app: link, userApplications: applications, defaultProfile: true, testBuild: false, signed: true, hasHelper: true, verifiedHelper: true, hasClaude: true)
+        XCTAssertEqual(status.block, .location)
+    }
+
+    private func requirement(_ expression: String) throws -> SecRequirement {
+        var result: SecRequirement?
+        XCTAssertEqual(SecRequirementCreateWithString(expression as CFString, [], &result), errSecSuccess)
+        return try XCTUnwrap(result)
+    }
+
+    func testClosedPairingPipeClosesWriterAndReapsChild() throws {
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/cat")
+        let stdin = Pipe()
+        child.standardInput = stdin
+        child.standardOutput = FileHandle.nullDevice
+        try child.run()
+        defer { if child.isRunning { child.terminate() } }
+        let pipe = Pipe()
+        try pipe.fileHandleForReading.close()
+        let writerFD = pipe.fileHandleForWriting.fileDescriptor
+        let apple = try requirement("anchor apple")
+        XCTAssertTrue(ClaudeDesktop.verifiedChild(child, requirement: apple))
+        XCTAssertFalse(ClaudeDesktop.verifiedChild(child, requirement: try requirement("identifier \"app.neonink.NeonInk.helper\"")))
+        XCTAssertThrowsError(try ClaudeDesktop.completePairing(child, writer: pipe.fileHandleForWriting, secret: "test", requirement: apple)) {
+            XCTAssertFalse($0 is DesktopAvailability.Block)
+        }
+        XCTAssertFalse(child.isRunning)
+        let descriptorState = fcntl(writerFD, F_GETFD)
+        let descriptorError = errno
+        XCTAssertEqual(descriptorState, -1)
+        XCTAssertEqual(descriptorError, EBADF)
+    }
+
+    func testClosedStdoutExitsWithoutWaitingForStdin() throws {
+        let helper = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("NeonInkCLI")
+        let child = Process()
+        child.executableURL = helper
+        child.arguments = ["desktop-stdio"]
+        let input = Pipe(), output = Pipe()
+        child.standardInput = input
+        child.standardOutput = output
+        let done = expectation(description: "Closed stdout ends the bridge")
+        child.terminationHandler = { _ in done.fulfill() }
+        try child.run()
+        defer { if child.isRunning { child.terminate() } }
+        try output.fileHandleForReading.close()
+        try input.fileHandleForWriting.write(contentsOf: Data("{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1}\n".utf8))
+        wait(for: [done], timeout: 5)
+        guard !child.isRunning else { return }
+        XCTAssertEqual(child.terminationReason, .exit)
+        XCTAssertEqual(child.terminationStatus, 0)
     }
 }

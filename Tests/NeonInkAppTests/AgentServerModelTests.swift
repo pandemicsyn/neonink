@@ -1,13 +1,15 @@
 import Foundation
 @testable import NeonInk
 import NeonInkCore
+import NeonInkDesktop
 import NeonInkMCP
+import Security
 import Synchronization
 import XCTest
 
 @MainActor
 final class AgentServerModelTests: XCTestCase {
-    private final class MemoryTokens: MCPTokenStore {
+    private final class MemoryTokens: NeonInkMCP.MCPTokenStore {
         let token = Mutex<String?>(nil)
         let locked = Mutex(false)
         let reads = Mutex(0)
@@ -25,6 +27,7 @@ final class AgentServerModelTests: XCTestCase {
         }
 
         func remove() throws {
+            if locked.withLock({ $0 }) { throw CocoaError(.fileWriteNoPermission) }
             token.withLock { $0 = nil }
         }
     }
@@ -424,6 +427,7 @@ final class AgentServerModelTests: XCTestCase {
             await model.setPort(try unusedPort(store))
             await model.connectDesktop(startServer: false)
             XCTAssertFalse(model.enabled)
+            XCTAssertTrue(model.errorMessage?.contains("stopped") == true)
             await model.connectDesktop(startServer: true)
             XCTAssertNotNil(model.errorMessage)
             XCTAssertTrue(model.isRunning)
@@ -456,13 +460,21 @@ final class AgentServerModelTests: XCTestCase {
             try files.copyItem(at: binary, to: helper)
             let sign = Process()
             sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-            sign.arguments = ["--force", "--options", "runtime", "--timestamp=none", "--sign", identity, helper.path]
+            sign.arguments = ["--force", "--identifier", ClaudeDesktop.helperIdentifier, "--options", "runtime", "--timestamp=none", "--sign", identity, helper.path]
             try sign.run()
             sign.waitUntilExit()
             guard sign.terminationStatus == 0 else { return XCTFail("Couldn’t sign the test helper.") }
             try await desktopJourney(signedHelper: helper)
         }
     #endif
+
+    private nonisolated static func runQAHelper(_ helper: URL, secret: String?, environment: [String: String]) throws {
+        var requirement: SecRequirement?
+        let expression = "identifier \"\(ClaudeDesktop.helperIdentifier)\""
+        guard SecRequirementCreateWithString(expression as CFString, [], &requirement) == errSecSuccess,
+              let requirement else { throw ClaudeDesktop.SetupError.keychain }
+        try ClaudeDesktop.runHelper(helper, secret: secret, requirement: requirement, environment: environment)
+    }
 
     private func desktopJourney(signedHelper: URL?) async throws {
         let (store, defaults, general) = try fixture()
@@ -519,7 +531,7 @@ final class AgentServerModelTests: XCTestCase {
             if let signedHelper {
                 try? input.fileHandleForWriting.close()
                 if process.isRunning { process.terminate() }
-                XCTAssertNoThrow(try ClaudeDesktop.runHelper(signedHelper, secret: nil, environment: environment))
+                XCTAssertNoThrow(try Self.runQAHelper(signedHelper, secret: nil, environment: environment))
             }
         }
         let watchdog = Task {
@@ -528,7 +540,7 @@ final class AgentServerModelTests: XCTestCase {
         }
         defer { watchdog.cancel() }
         let desktop = ClaudeDesktop(tokens: server, updateHelper: { secret in
-            if let signedHelper { try ClaudeDesktop.runHelper(signedHelper, secret: secret, environment: environment) }
+            if let signedHelper { try Self.runQAHelper(signedHelper, secret: secret, environment: environment) }
             helper.token.withLock { $0 = secret }
         }, prepare: { {} })
         var model = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop)
@@ -625,8 +637,14 @@ final class AgentServerModelTests: XCTestCase {
         await model.startIfEnabled()
         let restarted = try await rpc("tools/list")
         XCTAssertTrue(restarted.contains("list_libraries"))
+        let (_, oldBearer) = try DesktopEndpoint.connection(state: state, tokens: helper)
+        let survivingClient = LoopbackMCPClient(port: model.port, token: try XCTUnwrap(general.load()))
+        defer { survivingClient.invalidate() }
         await model.disconnectDesktop()
         XCTAssertTrue(model.isRunning)
+        _ = try await survivingClient.discover()
+        let refused = try await survivingClient.postRaw(method: "server/discover", authorization: "Bearer \(oldBearer)")
+        XCTAssertEqual(refused.statusCode, 401)
         XCTAssertNil(try server.load())
         XCTAssertNil(try helper.load())
         let disconnected = try await rpc("tools/list")
@@ -642,5 +660,79 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertTrue(revoked.contains("reconnect"))
         await model.shutdown()
         await bridge.finish()
+    }
+
+    func testFailedDisconnectPersistsAndRetriesAcrossLaunchAndPairing() async throws {
+        let (store, defaults, general) = try fixture()
+        let server = MemoryTokens(), helper = MemoryTokens()
+        let desktop = ClaudeDesktop(tokens: server, updateHelper: { secret in
+            if secret == nil { try helper.remove() }
+            else { helper.token.withLock { $0 = secret } }
+        }, prepare: { {} })
+        var model = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop)
+        store.agentServer = model
+        await model.setPort(try unusedPort(store))
+        await model.connectDesktop(startServer: true)
+        let old = try XCTUnwrap(server.load())
+        helper.locked.withLock { $0 = true }
+        await model.disconnectDesktop()
+        XCTAssertTrue(model.desktopCleanupNeeded)
+        XCTAssertFalse(model.desktopPaired)
+        XCTAssertNil(try server.load())
+        XCTAssertTrue(model.isRunning)
+        await model.shutdown()
+        model = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop)
+        store.agentServer = model
+        XCTAssertTrue(model.desktopCleanupNeeded)
+        await model.startIfEnabled()
+        XCTAssertTrue(model.desktopCleanupNeeded)
+        XCTAssertFalse(model.desktopPaired)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: DesktopEndpoint.location(state: store.persistence.fileURL).path))
+        await model.connectDesktop(startServer: false)
+        XCTAssertFalse(model.desktopPaired)
+        helper.locked.withLock { $0 = false }
+        await model.disconnectDesktop()
+        XCTAssertFalse(model.desktopCleanupNeeded)
+        XCTAssertNil(try helper.load())
+        await model.connectDesktop(startServer: false)
+        XCTAssertNotEqual(try server.load(), old)
+        server.locked.withLock { $0 = true }
+        await model.disconnectDesktop()
+        XCTAssertTrue(model.desktopCleanupNeeded)
+        server.locked.withLock { $0 = false }
+        await model.connectDesktop(startServer: false)
+        XCTAssertTrue(model.desktopPaired)
+        XCTAssertFalse(model.desktopCleanupNeeded)
+    }
+
+    func testFailedRevokeShowsBothErrorsAndKeepsAccessOffUntilRetry() async throws {
+        let (store, defaults, general) = try fixture()
+        let server = MemoryTokens(), helper = MemoryTokens()
+        let desktop = ClaudeDesktop(tokens: server, updateHelper: { secret in
+            helper.token.withLock { $0 = secret }
+        }, prepare: { {} })
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop)
+        store.agentServer = model
+        await model.setPort(try unusedPort(store))
+        await model.connectDesktop(startServer: true)
+        general.locked.withLock { $0 = true }
+        server.locked.withLock { $0 = true }
+        await model.revokeToken()
+        XCTAssertFalse(model.enabled)
+        XCTAssertFalse(model.isRunning)
+        XCTAssertFalse(model.desktopPaired)
+        XCTAssertTrue(model.desktopCleanupNeeded)
+        XCTAssertTrue(model.errorMessage?.contains("Claude Desktop") == true)
+        XCTAssertTrue(model.errorMessage?.contains("server token") == true)
+        XCTAssertNil(try helper.load())
+        general.locked.withLock { $0 = false }
+        server.locked.withLock { $0 = false }
+        await model.setEnabled(true)
+        XCTAssertFalse(model.isRunning)
+        await model.revokeToken()
+        XCTAssertFalse(model.desktopCleanupNeeded)
+        XCTAssertFalse(model.isRunning)
+        XCTAssertNil(try general.load())
+        XCTAssertNil(try server.load())
     }
 }

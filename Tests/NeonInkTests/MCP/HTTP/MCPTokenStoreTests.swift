@@ -1,5 +1,5 @@
 import Foundation
-@testable import NeonInkMCP
+@testable import NeonInkDesktop
 import os
 import Security
 import XCTest
