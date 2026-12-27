@@ -10,6 +10,9 @@ struct AgentSettingsView: View {
     @State private var portDraft: String
     @State private var selectedClient: MCPClientConfiguration = .codex
 
+    @State private var desktopBlock: DesktopAvailability.Block?
+    @State private var checkingDesktop = true
+    @State private var confirmDesktop = false
     @State private var showConnection = false
     @State private var installFeedback: String?
     @State private var showAdvanced = false
@@ -77,6 +80,7 @@ struct AgentSettingsView: View {
                     }
 
                     libraryPermissionsSection
+                    desktopSection
                     Divider()
                     DisclosureGroup(isExpanded: $showConnection) {
                         clientSetupSection.padding(.top, 8)
@@ -151,7 +155,7 @@ struct AgentSettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(
-                "Connected agents will lose access until you update NEON_INK_MCP_TOKEN with the new token."
+                "Update other clients with the new token. The Claude Desktop extension stays paired."
             )
         }
         .alert("Revoke Access Token?", isPresented: $isRevokeConfirmationPresented) {
@@ -165,7 +169,7 @@ struct AgentSettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(
-                "This deletes the token from Keychain and turns off MCP Server. Connected agents will immediately lose access."
+                "This deletes the token, disconnects the Claude Desktop extension and turns off the server for all agents."
             )
         }
         .alert("Reset sharing settings?", isPresented: $confirmResetSharing) {
@@ -281,7 +285,12 @@ struct AgentSettingsView: View {
 
             Spacer(minLength: 8)
 
-            if agentServer.enabled && !agentServer.isPaused && !agentServer.isRunning {
+            if agentServer.revocationPending {
+                Button("Revoke Again") { Task { await agentServer.revokeToken() } }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    .disabled(agentServer.isBusy)
+            } else if agentServer.enabled && !agentServer.isPaused && !agentServer.isRunning {
                 Button("Retry") {
                     Task {
                         await agentServer.setEnabled(true)
@@ -564,6 +573,84 @@ struct AgentSettingsView: View {
     }
 
     // MARK: - Client Setup
+
+    private var desktopSection: some View {
+        settingsCard {
+            VStack(alignment: .leading, spacing: 8) {
+                if agentServer.desktopPaired {
+                    Text("Claude Desktop").font(.headline)
+                    if serving {
+                        Text("Paired. Finish installing in Claude, then ask it to run list_libraries. Check the results against the permissions above.")
+                    } else {
+                        Text(agentServer.isPaused ? "Paired. Access is off until you resume the server." : "Paired. Access is off until you start the server.")
+                    }
+                    Text("If Claude asks you to reconnect, install the extension again. If Claude blocks installation, check with your administrator or disconnect here.")
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Button("Reconnect…") { confirmDesktop = true }.disabled(checkingDesktop || desktopBlock != nil)
+                        Button("Disconnect", role: .destructive) { Task { await agentServer.disconnectDesktop() } }
+                    }
+                } else {
+                    Button("Connect Claude Desktop…") { confirmDesktop = true }
+                        .disabled(checkingDesktop || desktopBlock != nil)
+                }
+                if agentServer.desktopCleanupNeeded && !agentServer.isBusy {
+                    Text("Claude Desktop access is off. Unlock Keychain to remove the remaining credentials.")
+                    Button("Retry Removal") { Task { await agentServer.disconnectDesktop() } }
+                }
+                if let desktopBlock {
+                    Text(desktopBlock.localizedDescription).foregroundStyle(.secondary)
+                } else if checkingDesktop {
+                    Text("Checking Claude Desktop…").foregroundStyle(.secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .disabled(agentServer.isBusy)
+            .task(id: scenePhase) {
+                let block = await ClaudeDesktop.availability(state: store.persistence.fileURL)
+                guard !Task.isCancelled else { return }
+                desktopBlock = block
+                checkingDesktop = false
+            }
+            .sheet(isPresented: $confirmDesktop) { desktopConfirmation }
+        }
+    }
+
+    private var desktopConfirmation: some View {
+        let shared = store.libraries.filter { store.mcpGrantStatus(for: $0.id).effectiveLevel != .off }
+        let start = !serving
+        let action = agentServer.desktopPaired ? "Reconnect" : "Connect"
+        return VStack(alignment: .leading, spacing: 14) {
+            Text("\(action) Claude Desktop?").font(.headline)
+            Text("All connected agents use the same library permissions. Claude will ask you to install the Neon Ink extension.")
+            if let error = store.mcpAccessStoreErrorMessage {
+                Text(error).foregroundStyle(.orange)
+            } else if shared.isEmpty {
+                Text("Nothing is shared yet. Choose Manage beside a library after connecting.")
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(shared) { library in
+                            Text("\(library.displayName) · \(store.mcpGrantStatus(for: library.id).effectiveLevel.displayName)")
+                            Text(library.rootPath).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 170)
+            }
+            if start { Text("Starting the server restores access for other connected agents too.") }
+            HStack {
+                Spacer()
+                Button("Cancel") { confirmDesktop = false }.keyboardShortcut(.cancelAction)
+                Button(start ? "Start Server and \(action)" : action) {
+                    confirmDesktop = false
+                    Task { await agentServer.connectDesktop(startServer: start) }
+                }
+                .disabled(agentServer.isBusy || store.mcpAccessStoreErrorMessage != nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+    }
 
     private var clientSetupSection: some View {
         let snippet = selectedClient.snippet(port: agentServer.port)

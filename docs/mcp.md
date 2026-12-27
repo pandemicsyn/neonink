@@ -7,20 +7,29 @@ You can close the reader window while an agent updates a plan or submits an HTML
 Choose your agent app in **Settings → Agents** and preview what each library would share before you grant access.
 
 1. Open **Settings → Agents**. Check the number of libraries currently shared. The server switch and each library’s permission are independent. Pausing the server stops live access and keeps your saved choices.
-2. Turn on the server. Neon Ink creates a token in Keychain when needed. Under **Connect an agent app**, choose your client and follow its setup instructions. **Copy Example** contains a placeholder or variable name. Use **Copy Token** separately and keep the token out of documents, shell history and version control.
+2. For [Claude Desktop](#claude-desktop), choose **Connect Claude Desktop…** and follow the steps below. For other clients, turn on the server. Neon Ink creates a token in Keychain when needed. Under **Connect an agent app**, choose your client and follow its setup instructions. **Copy Example** contains a placeholder or variable name. Use **Copy Token** separately and keep the token out of documents, shell history and version control.
 3. Choose **Manage…** beside a library, or open **Agent Access…** from its sidebar menu. Inspect **Preview files and comments**. This local check shows example paths and counts shared threads without granting access. **Exclusions…** lets you edit the rules and then returns you to the same choice. Saving exclusions affects any existing permission immediately.
 4. Choose **Read Only** to consult local documents or **Read & Write** to also allow edits, replies and review requests. With **Read & Write**, turn on **Send every agent edit to Inbox** if you want a review request for every changed save through Neon Ink. Check the proposed change, then save. Only you can resolve threads or approve revisions.
 5. Ask the client to run `list_libraries` and check each library’s name and access level. With no permissions saved, the list should be empty.
 
 Under **Advanced**, check the server URL and port, launch behavior and activity. Neon Ink serves [MCP 2026-07-28 over Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) on `http://127.0.0.1:7483/mcp` by default. If the port is busy, choose another from 1024 to 65535. Choose **Copy URL** or copy the updated example. Configure the endpoint with an `Authorization: Bearer <token>` header.
 
-The server and every library start **Off**. Turning on the server alone shares nothing. All callers with the token have the same grants. These controls apply to operations through Neon Ink. Other tools with filesystem access can still read or edit files directly.
+The server and every library start **Off**. Turning on the server alone shares nothing. All connected agents use the same library permissions. These controls apply to operations through Neon Ink. Other tools with filesystem access can still read or edit files directly.
 
 ### Claude Desktop
 
-Claude Desktop starts local servers as programs, so it reaches Neon Ink through the [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) bridge. Install Node.js, then choose **Claude Desktop** in **Connect an agent app** and copy the snippet into `~/Library/Application Support/Claude/claude_desktop_config.json`. Replace the placeholder with the value from **Copy Token** and restart Claude Desktop.
+1. Install Claude Desktop and open your signed copy of Neon Ink from Applications. In **Settings → Agents**, choose **Connect Claude Desktop…**.
+2. Check the libraries and permissions. You can connect with nothing shared. If access is off or paused, choose **Start Server and Connect** to resume access for all agents. No library permissions change.
+3. Review the extension in Claude and confirm installation. **Paired** means Neon Ink has prepared access. Only Claude can confirm installation. If your organization [restricts local extensions](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop), ask your administrator and choose **Disconnect** in Neon Ink while you wait.
+4. Ask Claude to run `list_libraries` using Neon Ink. Compare the result with **Settings → Agents**. Choose **Manage…** beside a library to share it. Research permissions and spending limits still apply.
 
-The snippet pins `mcp-remote@0.19.0` and passes `--protocol auto`, which lets the bridge speak MCP 2026-07-28 to Neon Ink. Without that flag, the bridge sends an older handshake and never connects. Claude Desktop does not read your shell environment, so the token is stored in that config file. Keep the file private and use **Replace…** if it is exposed. If Claude Desktop cannot find `npx`, replace `npx` with its full path from `which npx`.
+Keep Neon Ink running. After a pause or quit, resume the server or reopen Neon Ink. Check whether an interrupted edit was saved before trying again. The extension follows port changes automatically. If Claude asks you to reconnect, choose **Reconnect…** in Neon Ink to install the extension again.
+
+Claude keeps the helper that came with the extension, so updating Neon Ink leaves it unchanged. If Claude stops connecting after an update, choose **Reconnect…** to install the current one.
+
+**Disconnect** removes the extension’s access. You can also remove the extension in Claude. **Replace Token** changes the token for other clients and leaves the extension paired. **Revoke & Turn Off** disconnects everyone. If you previously set up a manual bridge, retire that configuration and replace its token. Disconnecting the extension alone leaves clients using that token connected.
+
+The extension contains Neon Ink’s signed helper, an icon and a manifest. It holds no credentials or notes. Neon Ink and the helper keep their separate copies of the pairing secret in Keychain on this Mac. Any process running as you that can launch the paired helper can use the same shared libraries. Your regular `neonink` commands use separate credentials. Content Claude reads through the helper can be sent to Claude’s service.
 
 The **Code** tab in Claude Desktop uses the **Claude Code** snippet instead and connects without a bridge.
 

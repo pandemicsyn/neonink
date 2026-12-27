@@ -40,7 +40,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
         case .appearance: "General Dock app icon themes light dark system colors palette import export landscape background empty reader motion speed light animated still plain aurora"
         case .privacy: "Sentry share diagnostics crashes errors render timings JavaScript HTML files reports previews scripts"
         case .research: "Exa key web search Collect credits spending budget monthly limit libraries"
-        case .agents: "MCP server URL token replace port connect app access permissions libraries sharing exclusions reset"
+        case .agents: "Claude Desktop extension MCP server URL token replace port connect app access permissions libraries sharing exclusions reset"
         }
     }
 
@@ -242,7 +242,6 @@ enum AgentServicePresentation {
         switch client {
         case .codex: "Add the example to your Codex configuration. Set NEON_INK_MCP_TOKEN in the environment that starts Codex."
         case .claudeCode: "Add the example to your Claude Code MCP configuration. Set NEON_INK_MCP_TOKEN before starting Claude Code."
-        case .claudeDesktop: "\(client.setupNote ?? "") Keep the configuration file private. It stores your token."
         case .cursor: "Add the example to your Cursor MCP configuration. Start Cursor with NEON_INK_MCP_TOKEN set."
         case .generic: "Enter the server URL in your app. Store NEON_INK_MCP_TOKEN in its secret settings and send it in the Authorization header as a Bearer token."
         }

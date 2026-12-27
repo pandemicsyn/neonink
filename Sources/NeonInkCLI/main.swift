@@ -1,4 +1,5 @@
 import AppKit
+import NeonInkDesktop
 import NeonInkLinks
 
 @MainActor
@@ -135,6 +136,29 @@ func run(_ words: [String]) async throws -> Object {
             result["protocol_version"] = Client.version
         }
         return result
+    }
+}
+
+if CommandLine.arguments.count == 2 {
+    switch CommandLine.arguments[1] {
+    #if DEBUG
+        case "desktop-qa-check":
+            // Tell the test which storage this helper will use before it sends a secret.
+            guard ProcessInfo.processInfo.environment["NEONINK_DESKTOP_QA_STATE"] != nil else { exit(1) }
+            exit(DesktopEndpoint.usesQAKeychain ? 2 : 3)
+    #endif
+    case "desktop-stdio":
+        signal(SIGPIPE, SIG_IGN)
+        await DesktopBridge().run()
+        exit(0)
+    case "desktop-pair", "desktop-forget":
+        signal(SIGPIPE, SIG_IGN)
+        do {
+            let secret = CommandLine.arguments[1] == "desktop-pair" ? try stdinText(limit: 512) : nil
+            try DesktopEndpoint.updateHelper(secret.map { Data($0.utf8) })
+            exit(0)
+        } catch { exit(1) }
+    default: break
     }
 }
 
