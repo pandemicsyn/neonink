@@ -469,7 +469,7 @@ enum PinnedDocumentWriteTransaction {
         let diff: DocumentWriteDiff
     }
 
-    private struct StagedTempFile {
+    struct StagedTempFile {
         let name: String
         let identity: FilesystemIdentity
     }
@@ -649,7 +649,7 @@ enum PinnedDocumentWriteTransaction {
         }
     }
 
-    private static func stageTempFile(
+    static func stageTempFile(
         parentFD: Int32,
         bytes: Data,
         isCreate: Bool,

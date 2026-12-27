@@ -134,7 +134,7 @@ public enum LibraryCreation: Sendable {
         return (parent.identity, names)
     }
 
-    private static func verify(_ original: LibraryRecord, _ current: LibraryRecord, _ fd: Int32) throws {
+    static func verify(_ original: LibraryRecord, _ current: LibraryRecord, _ fd: Int32) throws {
         guard original.id == current.id, original.rootPath == current.rootPath,
               original.exclusions == current.exclusions, current.rootIdentity != nil,
               (try? current.rootURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isPackageKey])).map({

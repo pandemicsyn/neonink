@@ -415,21 +415,40 @@ public final class MarkdownSourceTextView: NSTextView {
         return true
     }
 
-    // MARK: - Plain LF-Normalized Paste
+    // MARK: - Paste and Drop
+
+    var attachments: EditorAttachmentController?
 
     override public func paste(_ sender: Any?) {
-        guard isEditable else {
-            NSSound.beep()
-            return
-        }
-        guard let rawString = NSPasteboard.general.string(forType: .string) else {
-            return
-        }
-        _ = insertPlainLFText(rawString, actionName: "Paste")
+        paste(from: .general)
     }
 
     override public func pasteAsPlainText(_ sender: Any?) {
-        paste(sender)
+        paste(from: .general, plain: true)
+    }
+
+    override public var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        super.readablePasteboardTypes + EditorAttachmentController.types
+    }
+
+    override public var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        super.acceptableDragTypes + EditorAttachmentController.types
+    }
+
+    override public func dragOperation(for dragInfo: NSDraggingInfo, type: NSPasteboard.PasteboardType) -> NSDragOperation {
+        let standard = super.dragOperation(for: dragInfo, type: type) // Native insertion indicator.
+        guard EditorAttachmentController.accepts(dragInfo.draggingPasteboard) else { return standard }
+        return isEditable && attachments != nil && dragInfo.draggingSourceOperationMask.contains(.copy) ? .copy : []
+    }
+
+    override public func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let board = sender.draggingPasteboard
+        guard EditorAttachmentController.accepts(board) else { return super.performDragOperation(sender) }
+        defer { cleanUpAfterDragOperation() }
+        guard isEditable, let attachments else { return false }
+        let offset = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
+        attachments.receive(board, in: self, at: offset)
+        return true
     }
 
     // MARK: - Keyboard Shortcuts
