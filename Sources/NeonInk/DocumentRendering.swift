@@ -45,6 +45,7 @@ final class DocumentRendering {
     @ObservationIgnored private var renderedDialect = MarkdownDialect()
     @ObservationIgnored private var renderedLayout: Layout?
     @ObservationIgnored private var images: WikiImages?
+    @ObservationIgnored var didFinish: ((LoadedDocument) -> Void)?
     @ObservationIgnored var documentChanged: (() -> Void)?
 
     func current(for loaded: LoadedDocument) -> RenderedMarkdownDocument? {
@@ -102,6 +103,11 @@ final class DocumentRendering {
             }
         }
         task = Task { [weak self, images] in
+            // A rejected reload can leave the cancelled render's document
+            // in place. Release deferred work unless another render took over.
+            defer {
+                if let self, !self.isRendering { self.didFinish?(loaded) }
+            }
             let work = Task.detached(priority: .userInitiated) {
                 await MarkdownDocumentRenderer.render(
                     document: ast, outline: loaded.outline, snapshot: layout.theme,

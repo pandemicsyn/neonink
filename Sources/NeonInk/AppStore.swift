@@ -642,15 +642,17 @@ public final class AppStore {
         pipeline.documentChanged = { [weak self] in
             guard let self else { return }
             find.clearMatches()
-            let waiting = loadedDocument.map { pipeline.rendering.current(for: $0) == nil } ?? false
+            let waiting = loadedDocument.map { $0.canRenderRichMarkdown && pipeline.rendering.current(for: $0) == nil } ?? false
             folds.refresh(loadedDocument, editor: sourceEditor.session, waitForRender: waiting)
         }
         pipeline.rendering.documentChanged = { [weak self] in
             guard let self else { return }
             linkFeedback.clear()
-            if let loadedDocument, pipeline.rendering.current(for: loadedDocument) != nil {
-                folds.readerReady(loadedDocument)
-            }
+        }
+        pipeline.rendering.didFinish = { [weak self] rendered in
+            guard let self, let loadedDocument, loadedDocument.id == rendered.id,
+                  loadedDocument.contentRevision == rendered.contentRevision, loadedDocument.dialect == rendered.dialect else { return }
+            folds.readerReady(loadedDocument)
         }
         themes.systemColorScheme = Self.detectSystemAppearance()
         themes.saveImmediately = { [weak self] in self?.saveImmediately() }

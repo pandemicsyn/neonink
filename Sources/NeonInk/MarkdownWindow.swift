@@ -34,7 +34,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
             guard let self else { return }
             self.folds.refresh(self.document, editor: self.session)
         }
-        folds.refresh(document, waitForRender: true)
+        folds.refresh(document, waitForRender: document.canRenderRichMarkdown)
         if store.sourceEditor.session.savesAutomatically { session.startAutosaving() }
     }
 
