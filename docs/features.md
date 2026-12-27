@@ -181,13 +181,13 @@ Search for `#travel` to see text matches. Choose **Search tag travel** (Control-
 
 Type `tag:` or `-tag:` and use the arrow keys and Return to insert a tag. Continue typing to add another filter. For example, complete `tag:travel`, press Space and add `-tag:archived`. Counts cover the chosen scope before other filters apply. Press Control-Return while suggestions are open to search for the operator as text.
 
-Type `has:` or `modified:` to see more filters. Use the arrow keys and Return to choose one. Try `tag:travel has:task -has:attachment modified:7d film` to find travel notes about film with unfinished tasks and no local attachments, last changed today or in the previous six days.
+Type `has:` or `modified:` to see what each filter finds. Use the arrow keys and Return to choose one, then keep typing. For a range, select **Choose Dates…**. Set a start, an end or both, then click **Add Dates**. Try `tag:travel has:task -has:attachment modified:7d film` to find travel notes about film with unfinished tasks and no links to local files, last changed today or in the previous six days.
 
 - `has:task` finds unchecked Markdown list items like `- [ ] Pack film`, including numbered and nested tasks. Use `-has:task` for documents without unfinished tasks. HTML files have no Markdown tasks.
 - `has:attachment` finds local links and images like `[Guide](guide.pdf)`, `![Map](images/map.png)` and `![[Part.stl]]`. HTML links and images count too. Neon Ink recognizes a fixed list of common image, model, document, media, data and archive extensions, even if the file is missing. A name ending in `.zip` counts as an archive. Names ending in `.com` or `.app`, dotted note names like `[[2026.12.26]]`, web links, headings and links to Markdown or HTML files don’t count.
 - `modified:today`, `modified:yesterday` and `modified:7d` use the file’s last change in your local time zone. Use `modified:2026-12-26` for one day or `modified:2026-12-01..2026-12-26` for both dates and the days between them. Leave one end open with `modified:2026-12-01..` or `modified:..2026-12-26`.
 
-Each filter must match. Put a minus sign before a filter to exclude matches, as in `-modified:today`. Use double quotes to search for literal text like `"has:task"`. Incomplete or invalid filters count as text.
+Each filter must match. Put a minus sign before a filter to exclude matches, as in `-modified:today`. Use double quotes to search for literal text like `"has:task"`. If a filter is unfinished, complete it or choose to find it as text before saving the search.
 
 Search skips files stored only in iCloud. When Neon Ink can only index an excerpt or can’t parse a Markdown file, the file can still match a date. It won’t match either form of a task or attachment filter.
 
@@ -195,13 +195,13 @@ Neon Ink reads inline tags and the YAML `tags` and `aliases` properties at the b
 
 The sidebar follows the folders you see in Finder. Add `#travel/iceland` and `#photography` to `Trips/Iceland.md` and either tag search finds the same file. Search for `tag:travel tag:photography` to require both.
 
-**Save a search.** In **Search text** (⌥⌘F), enter a search or choose a library, then click **Save**. Name your collection and choose a reading filter. For example, save `tag:travel -tag:archived "blue hour"` with **Favorites only** to keep your starred travel notes together. To start with just a reading filter, clear the search, choose **All Libraries** and open **Reading Filters**.
+**Save a search.** In **Search text** (⌥⌘F), enter a search or choose a library, then click **Save Collection…**. Name your collection and press Return to save. You can also add a reading filter before saving. For example, save `tag:travel -tag:archived "blue hour"` with **Favorites only** to keep your starred travel notes together. To start with just a reading filter, clear the search, choose **All Libraries** and open **Reading Filters**.
 
 Task, attachment and date filters work in smart collections too. Save `tag:travel has:task -has:attachment modified:7d` with **Unread** and **Favorites only** to find starred travel notes you still need to read. The collection updates as you check off tasks, add attachments or change files. Relative dates follow your local calendar, so you don’t need to edit the search each day.
 
 **Unread** includes notes you’ve never opened and notes that changed since you last read them. **Changed Since Last Read** shows only the latter. When you open an unread note, it stays in the list until you move on. Matches update as notes, tags and stars change.
 
-Choose a collection in the sidebar to open it. Right-click its name to edit, rename or remove it. You can also focus it and press ⌘Return to edit, ⌥Return to rename or ⌘Delete to remove. If its library is offline, reconnect the library. If you removed the library, edit the collection to choose another one.
+Select a collection in the sidebar to see its scope and filters. Choose **Edit Filters…** to change what it includes. When you finish the last task, the open note stays in reach even after it leaves the list. Right-click the collection to edit, rename or remove it. You can also focus it and press ⌘Return to edit, ⌥Return to rename or ⌘Delete to remove. If its library is offline, reconnect the library. If you removed the library, edit the collection to choose another one.
 
 Collections stay on this Mac, private from agents. Removing a collection leaves your notes and favorites unchanged.
 
