@@ -175,6 +175,9 @@ public struct LibrarySnapshot: Equatable, Sendable {
     var inventoryGeneration: Generation? { scan?.inventoryGeneration }
     var identityCounts: [FilesystemIdentity: Int]? { scan?.identityCounts }
 
+    /// Only the candidate files were visited since the last discovery.
+    var hasInheritedInventory: Bool { scan?.predecessor != nil }
+
     mutating func finishScan(_ verified: LibrarySnapshotScanner.VerifiedScan) {
         scan = verified
     }

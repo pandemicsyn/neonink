@@ -557,11 +557,13 @@ public actor SearchIndex {
         }
     }
 
-    func indexedDocuments(for libraryID: UUID, paths: [String]? = nil) throws -> [String: IndexedDocument] {
+    func indexedDocuments(for libraryID: UUID, paths: [String]? = nil,
+                          including include: @escaping (String) -> Bool = { _ in true }) throws -> [String: IndexedDocument] {
         var revisions: [String: IndexedDocument] = [:]
         let sql = "SELECT path, revision, excerpt_source_revision, modified FROM documents WHERE library = ?"
         func collect(_ statement: OpaquePointer) {
             let path = SearchDatabase.text(statement, 0)
+            guard include(path) else { return }
             let source = SearchDatabase.text(statement, 2)
             revisions[path] = IndexedDocument(
                 revision: SearchDatabase.text(statement, 1),
@@ -679,27 +681,26 @@ public actor SearchIndex {
         guard !changedTargetPaths.isEmpty else { return }
 
         let sortedTargets = changedTargetPaths.sorted()
-        let chunkSize = 500
+        let chunkSize = 499
         var affectedSources: [Int64: String] = [:]
 
         var startIndex = 0
         while startIndex < sortedTargets.count {
+            if Task.isCancelled { throw LibraryScanError.cancelled }
             let endIndex = min(startIndex + chunkSize, sortedTargets.count)
             let chunk = Array(sortedTargets[startIndex..<endIndex])
             let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
-            let bindings: [SQLiteBinding] = [.text(library.id.uuidString)]
-                + chunk.map(SQLiteBinding.text)
-                + chunk.map(SQLiteBinding.text)
+            let bindings = chunk.map(SQLiteBinding.text) + chunk.map(SQLiteBinding.text) + [.text(library.id.uuidString)]
 
             try database.run(
                 """
-                SELECT DISTINCT d.id, d.path
-                FROM documents d
+                SELECT d.id, d.path
+                FROM (
+                    SELECT source FROM link_candidates WHERE candidate_target IN (\(placeholders))
+                    UNION
+                    SELECT source FROM links WHERE target IN (\(placeholders))
+                ) affected JOIN documents d ON d.id = affected.source
                 WHERE d.library = ?
-                  AND (
-                      d.id IN (SELECT source FROM link_candidates WHERE candidate_target IN (\(placeholders)))
-                      OR d.id IN (SELECT source FROM links WHERE target IN (\(placeholders)))
-                  )
                 """,
                 bindings: bindings
             ) { statement in
@@ -714,6 +715,7 @@ public actor SearchIndex {
         }
 
         for rowID in affectedSources.keys.sorted() {
+            if Task.isCancelled { throw LibraryScanError.cancelled }
             guard let sourcePath = affectedSources[rowID] else { continue }
             var rawHrefs: [String] = []
             try database.run(

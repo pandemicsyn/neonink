@@ -495,15 +495,12 @@ public actor SearchIndexCoordinator {
 
     private struct PendingLibraryWork {
         var library: LibraryRecord
-        /// A nil set means a full sync. Once needed, later edits cannot narrow that work.
-        var replacements: Set<String>?
+        /// A nil delta means a full sync. Once needed, later edits cannot narrow that work.
+        var delta: SearchIndexDelta?
         var snapshot: LibrarySnapshot?
         var expectedRoot: FilesystemIdentity?
-
-        mutating func requireDiscovery() {
-            replacements = nil
-            snapshot = nil
-        }
+        /// A caller has already returned, so the next worker cannot cancel this work.
+        var includesQueuedRequest: Bool
     }
 
     private struct PendingRebuildRequest {
@@ -536,6 +533,11 @@ public actor SearchIndexCoordinator {
     private var onRebuildDidScanDisk: (@Sendable () async -> Void)?
     /// Test/diagnostics hook invoked right after refreshing post-drain summary counts (while `isRebuilding` is still true).
     private var onRebuildDidRefreshSummary: (@Sendable () async -> Void)?
+    private var beforeRetry: (@Sendable () async -> Void)?
+
+    func beforeRetryForTesting(_ hook: @escaping @Sendable () async -> Void) {
+        beforeRetry = hook
+    }
 
     public init(
         databaseURL: URL,
@@ -604,8 +606,8 @@ public actor SearchIndexCoordinator {
     }
 
     /// Enqueues an incremental or full sync for `library`.
-    /// Keep the union of dirty paths. Only same-path edits and date changes preserve membership.
-    /// Moves, additions, removals and availability changes need the full set of link targets.
+    /// Keep the union of dirty paths and the latest scan for verifying individual files.
+    /// A queued scan alone cannot authorize deleting rows from a newer inventory.
     public func enqueueSync(
         for library: LibraryRecord,
         reconciliation: LibraryReconciliation?,
@@ -615,36 +617,33 @@ public actor SearchIndexCoordinator {
         guard !removedLibraryIDs.contains(library.id) else { return }
 
         let retry = failedLibrarySyncs.contains(library.id)
-        var replacements: Set<String>?
+        var delta: SearchIndexDelta?
         if !forceFullSync, !retry, let reconciliation, reconciliation.libraryID == library.id,
-           reconciliation.added.isEmpty, reconciliation.removed.isEmpty,
-           reconciliation.renamed.isEmpty, reconciliation.availabilityChanged.isEmpty {
-            let dirty = Set(reconciliation.modified).union(reconciliation.modificationDateChanged)
-            guard !dirty.isEmpty else { return }
-            if dirty.allSatisfy({ $0.libraryID == library.id }) {
-                replacements = Set(dirty.map(\.relativePath))
-            }
+           snapshot.map({ $0.libraryID == library.id && $0.scannedExclusions == library.exclusions }) ?? true {
+            delta = SearchIndexDelta(reconciliation, snapshot: snapshot)
+            if delta?.paths.isEmpty == true { return }
         }
 
         let queued = isRebuilding || activeLibraryWorkers.contains(library.id)
         let root = snapshot?.libraryID == library.id ? snapshot?.scannedRootIdentity : nil
         if var existing = pendingWorkByLibrary.removeValue(forKey: library.id) {
             let sameRoot = existing.library.rootPath == library.rootPath && existing.library.rootIdentity == library.rootIdentity
-            if let replacements, sameRoot,
-               existing.library.exclusions == library.exclusions,
-               existing.expectedRoot == nil || root == nil || existing.expectedRoot == root {
-                existing.replacements?.formUnion(replacements)
-            } else {
-                existing.requireDiscovery()
+            let sameScope = sameRoot && existing.library.exclusions == library.exclusions &&
+                (existing.expectedRoot == nil || root == nil || existing.expectedRoot == root)
+            if !sameScope || existing.delta?.append(delta) != true {
+                existing.delta = nil
             }
             existing.library = library
-            existing.snapshot = nil
+            // A path-only request can still use the preceding scan's per-file
+            // evidence. Queued work always confirms full membership on disk.
+            existing.snapshot = snapshot ?? (sameScope ? existing.snapshot : nil)
             existing.expectedRoot = root ?? (sameRoot ? existing.expectedRoot : nil)
+            existing.includesQueuedRequest = true
             pendingWorkByLibrary[library.id] = existing
         } else {
             pendingWorkByLibrary[library.id] = PendingLibraryWork(
-                library: library, replacements: replacements,
-                snapshot: queued || retry ? nil : snapshot, expectedRoot: root
+                library: library, delta: delta, snapshot: snapshot, expectedRoot: root,
+                includesQueuedRequest: queued
             )
         }
 
@@ -1134,7 +1133,6 @@ public actor SearchIndexCoordinator {
             return !isRebuilding
         }
 
-        var drainingQueuedWork = allowDuringRebuildDrain
         var claimed: PendingLibraryWork?
         do {
             while shouldContinueDraining(), let work = pendingWorkByLibrary.removeValue(forKey: libraryID) {
@@ -1142,18 +1140,18 @@ public actor SearchIndexCoordinator {
                     pendingWorkByLibrary.removeValue(forKey: libraryID)
                     break
                 }
-                if drainingQueuedWork { claimed = work }
+                if work.includesQueuedRequest { claimed = work }
                 let activeIndex = try openIndex().index
                 if !allowDuringRebuildDrain && requiresRebuildAfterRecovery {
                     throw SearchDatabaseError.recoveryRequired
                 }
 
                 try await activeIndex.syncChanges(
-                    in: work.library, replacing: work.replacements, snapshot: work.snapshot,
+                    in: work.library, delta: work.delta, snapshot: work.snapshot,
+                    verifyMembership: work.includesQueuedRequest || failedLibrarySyncs.contains(libraryID),
                     expectedRoot: work.expectedRoot, batchLimit: incrementalBatchLimit, onProgress: onProgress
                 )
                 claimed = nil
-                drainingQueuedWork = true
                 if removedLibraryIDs.contains(libraryID) {
                     pendingWorkByLibrary.removeValue(forKey: libraryID)
                     try await activeIndex.removeLibrary(libraryID)
@@ -1182,7 +1180,7 @@ public actor SearchIndexCoordinator {
         guard pendingWorkByLibrary[libraryID] != nil else { return }
         // A failed pass invalidates the base of the following patch. Only retry if another
         // request actually arrived. Its worker must not inherit the first caller's cancellation.
-        pendingWorkByLibrary[libraryID]?.requireDiscovery()
+        pendingWorkByLibrary[libraryID]?.delta = nil
         guard !isRebuilding else { return }
         if requiresRebuildAfterRecovery {
             // The recovery gate only permits a complete rebuild from disk.
@@ -1190,6 +1188,7 @@ public actor SearchIndexCoordinator {
             return
         }
         Task {
+            await beforeRetry?()
             guard !isRebuilding else { return }
             try? await drainLibrary(libraryID, allowDuringRebuildDrain: false)
         }

@@ -7,14 +7,20 @@ struct SearchLibraryCoverage: Sendable {
     let root: FilesystemIdentity
     let rootPath: String
     let exclusions: [String]
-    let documentCount: Int
-    var synchronizedAt = Date()
+    /// A discovered file can be absent from SQLite, for example if it isn't UTF-8.
+    let discoveredCount: Int
+    let indexedCount: Int
+    let generation: LibrarySnapshot.Generation?
+    let synchronizedAt = Date()
 
-    init(library: LibraryRecord, root: FilesystemIdentity, documentCount: Int) {
+    init(library: LibraryRecord, root: FilesystemIdentity, discoveredCount: Int, indexedCount: Int,
+         generation: LibrarySnapshot.Generation? = nil) {
         self.root = root
         self.rootPath = library.rootPath
         self.exclusions = library.exclusions
-        self.documentCount = documentCount
+        self.discoveredCount = discoveredCount
+        self.indexedCount = indexedCount
+        self.generation = generation
     }
 
     static func verifiedRoot(of library: LibraryRecord, expecting expected: FilesystemIdentity? = nil) throws -> FilesystemIdentity {
@@ -26,6 +32,20 @@ struct SearchLibraryCoverage: Sendable {
         return current.filesystemIdentity
     }
 
+    func canBatch(_ delta: SearchIndexDelta, snapshot: LibrarySnapshot?, queued: Bool, limit: Int) -> Bool {
+        if delta.changesMembership {
+            guard !queued, let snapshot, snapshot.scanGeneration != nil, snapshot.scanStartedAt >= synchronizedAt else {
+                return false
+            }
+        }
+        if let snapshot {
+            guard snapshot.documents.count == discoveredCount + delta.countChange,
+                  !snapshot.isICloudDrive, snapshot.pendingPaths.isEmpty, snapshot.unlistedFolders.isEmpty else { return false }
+        }
+        let fresh = !queued && snapshot.map { $0.capturedAt >= synchronizedAt } == true
+        return Self.prefersBatch(changes: delta.paths.count, documents: discoveredCount, hasSnapshot: fresh, limit: limit)
+    }
+
     /// A fresh full pass can skip hashing unchanged notes. Without a usable snapshot,
     /// discovery must read them all. In either case, account for the fraction changed.
     static func prefersBatch(changes: Int, documents: Int, hasSnapshot: Bool, limit: Int = .max) -> Bool {
@@ -35,10 +55,63 @@ struct SearchLibraryCoverage: Sendable {
     }
 }
 
-/// No membership changes are allowed in a replacement transaction. If a candidate stopped
-/// being an ordinary, visible local file, roll back and let discovery determine membership.
+/// The paths covered by one transaction. A chain of scanner replacements must start
+/// at the committed inventory and each subsequent patch must continue the chain.
+struct SearchIndexDelta: Sendable {
+    private(set) var paths: Set<String>
+    let additions: Set<String>
+    let removals: Set<String>
+    private let predecessor: LibrarySnapshot.Generation?
+    private var requiresPredecessor: Bool
+    private(set) var generation: LibrarySnapshot.Generation?
+
+    var changesMembership: Bool { !additions.isEmpty || !removals.isEmpty }
+    var countChange: Int { additions.count - removals.count }
+
+    init?(_ changes: LibraryReconciliation, snapshot: LibrarySnapshot?) {
+        guard changes.availabilityChanged.isEmpty else { return nil }
+        let added = Set(changes.added).union(changes.renamed.values)
+        let removed = Set(changes.removed).union(changes.renamed.keys)
+        var dirty = changes.generations?.replacements ?? Set(changes.modified).union(changes.modificationDateChanged)
+        // Swaps, chains and reuse of a vacated name need the complete inventory.
+        guard added.isDisjoint(with: removed), dirty.isDisjoint(with: removed) else { return nil }
+        if let snapshot {
+            guard !snapshot.hasInheritedInventory || changes.isReplacement else { return nil }
+            if let generations = changes.generations, snapshot.scanGeneration !== generations.current { return nil }
+        }
+        predecessor = changes.generations?.previous
+        requiresPredecessor = changes.isReplacement || !added.isEmpty || !removed.isEmpty
+        generation = changes.generations.map { snapshot?.inventoryGeneration ?? $0.current }
+        dirty.formUnion(added)
+        dirty.formUnion(removed)
+        guard dirty.allSatisfy({ $0.libraryID == changes.libraryID }) else { return nil }
+        paths = Set(dirty.map(\.relativePath))
+        additions = Set(added.map(\.relativePath))
+        removals = Set(removed.map(\.relativePath))
+    }
+
+    func follows(_ generation: LibrarySnapshot.Generation?) -> Bool {
+        // A verified existing row can follow an independent disk rebuild. An
+        // inherited inventory or membership change needs its exact predecessor.
+        guard let predecessor else { return !requiresPredecessor }
+        guard let generation else { return !requiresPredecessor }
+        return generation === predecessor
+    }
+
+    mutating func append(_ next: Self?) -> Bool {
+        guard let next, !changesMembership, !next.changesMembership, next.follows(generation) else { return false }
+        paths.formUnion(next.paths)
+        requiresPredecessor = requiresPredecessor || next.requiresPredecessor
+        generation = next.generation
+        return true
+    }
+}
+
+/// Recheck each ordinary local file and any explicitly removed names under the
+/// same pinned root before committing. Uncertain membership requires discovery.
 struct SearchReplacementBatch: Sendable {
     struct NeedsDiscovery: Error {}
+    struct FileChanged: Error {}
 
     private struct Evidence: Equatable, Sendable {
         let file: DocumentFileStat
@@ -65,6 +138,7 @@ struct SearchReplacementBatch: Sendable {
         }
     }
 
+    let delta: SearchIndexDelta
     let items: [DocumentItem]
     let documentCount: Int
     private let root: PinnedFileAccess.PinnedRoot
@@ -84,7 +158,18 @@ struct SearchReplacementBatch: Sendable {
         }
     }
 
-    init(paths: Set<String>, library: LibraryRecord, root: PinnedFileAccess.PinnedRoot,
+    /// Only ENOENT under verified parents proves a deletion. In particular a
+    /// permission error or a newly created replacement must leave the row alone.
+    private static func verifyMissing(_ path: String, root: Int32) throws {
+        try ICloudDrive.withoutMaterializing {
+            var info = stat()
+            guard fstatat(root, path, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) != 0 else { throw NeedsDiscovery() }
+            if errno == EACCES || errno == EPERM || errno == EIO { throw LibraryScanError.unreadable(path) }
+            guard errno == ENOENT else { throw NeedsDiscovery() }
+        }
+    }
+
+    init(delta: SearchIndexDelta, library: LibraryRecord, root: PinnedFileAccess.PinnedRoot,
          coverage: SearchLibraryCoverage, snapshot: LibrarySnapshot?) throws {
         var volume = statfs()
         guard fstatfs(root.fd, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0,
@@ -93,13 +178,9 @@ struct SearchReplacementBatch: Sendable {
         var evidence: [String: Evidence] = [:]
         var folders: [String: CloudFileIdentity] = [:]
         var items: [DocumentItem] = []
-        for path in paths.sorted() {
+        for path in delta.paths.sorted() {
             if Task.isCancelled { throw LibraryScanError.cancelled }
             let id = DocumentID(libraryID: library.id, relativePath: path)
-            if let snapshot {
-                guard let scanned = snapshot.documents[id], scanned.id == id, scanned.item.relativePath == path,
-                      !scanned.isUbiquitous, !scanned.item.isCloudOnly else { throw NeedsDiscovery() }
-            }
             guard let (components, format) = try? PinnedFileAccess.validateDocumentPath(path, exclusions: library.exclusions) else {
                 throw NeedsDiscovery()
             }
@@ -111,8 +192,22 @@ struct SearchReplacementBatch: Sendable {
                 if let snapshot, snapshot.folderIdentities[ancestor] != folder { throw NeedsDiscovery() }
                 folders[ancestor] = folder
             }
+            if delta.removals.contains(path) {
+                guard snapshot?.documents[id] == nil else { throw NeedsDiscovery() }
+                try Self.verifyMissing(path, root: root.fd)
+                continue
+            }
             let current = try Evidence(root: root.fd, path: path)
             guard current.file.identity.systemNumber == coverage.root.systemNumber else { throw NeedsDiscovery() }
+            if let snapshot {
+                guard let scanned = snapshot.documents[id], scanned.id == id, scanned.item.relativePath.utf8.elementsEqual(path.utf8),
+                      !scanned.isUbiquitous, !scanned.item.isCloudOnly else { throw NeedsDiscovery() }
+                // A different inode is an ordinary save only when it didn't come
+                // from another indexed name. A move also invalidates its source.
+                if current.file.identity != scanned.filesystemIdentity {
+                    guard let counts = snapshot.identityCounts, counts[current.file.identity] == nil else { throw NeedsDiscovery() }
+                }
+            }
             evidence[path] = current
             let stem = (id.fileName as NSString).deletingPathExtension
             items.append(DocumentItem(
@@ -121,10 +216,11 @@ struct SearchReplacementBatch: Sendable {
                 fileSize: current.file.fileSize, modifiedAt: current.file.version.modifiedAt
             ))
         }
+        self.delta = delta
         self.items = items
         self.evidence = evidence
         self.folders = folders
-        self.documentCount = coverage.documentCount
+        self.documentCount = coverage.indexedCount + delta.countChange
         self.root = root
         self.library = library
     }
@@ -135,10 +231,10 @@ struct SearchReplacementBatch: Sendable {
             defer { Darwin.close(file.fd) }
             func verify() throws {
                 var info = stat()
-                guard Darwin.fstat(file.fd, &info) == 0, try Evidence(info) == evidence[path],
-                      try PinnedFileAccess.verifyOpenedFileWithinRoot(
-                          fd: file.fd, requestedPath: path, pinnedRoot: root, exclusions: library.exclusions, hooks: .init()
-                      ) == path else { throw NeedsDiscovery() }
+                guard Darwin.fstat(file.fd, &info) == 0, (try? Evidence(info)) == evidence[path] else { throw FileChanged() }
+                guard try PinnedFileAccess.verifyOpenedFileWithinRoot(
+                    fd: file.fd, requestedPath: path, pinnedRoot: root, exclusions: library.exclusions, hooks: .init()
+                ) == path else { throw NeedsDiscovery() }
             }
             try verify()
             let url = library.rootURL.appendingPathComponent(path, isDirectory: false)
@@ -158,15 +254,29 @@ struct SearchReplacementBatch: Sendable {
         }
     }
 
+    func verifyRetry(of previous: Self, snapshot: LibrarySnapshot?) throws {
+        guard folders == previous.folders else { throw NeedsDiscovery() }
+        if snapshot == nil {
+            // Without a scanner identity table a new inode might be a sibling move.
+            for (path, current) in evidence where current.file.identity != previous.evidence[path]?.file.identity {
+                throw NeedsDiscovery()
+            }
+        }
+    }
+
     /// A later worker can overlap an atomic save of a file prepared by an earlier worker.
     func verifyBeforeCommit() throws {
         for (path, expected) in folders {
             if Task.isCancelled { throw LibraryScanError.cancelled }
             guard try Self.visibleFolder(path, root: root.fd, library: library) == expected else { throw NeedsDiscovery() }
         }
+        for path in delta.removals {
+            if Task.isCancelled { throw LibraryScanError.cancelled }
+            try Self.verifyMissing(path, root: root.fd)
+        }
         for (path, expected) in evidence {
             if Task.isCancelled { throw LibraryScanError.cancelled }
-            guard try Evidence(root: root.fd, path: path) == expected else { throw NeedsDiscovery() }
+            guard try Evidence(root: root.fd, path: path) == expected else { throw FileChanged() }
         }
     }
 }

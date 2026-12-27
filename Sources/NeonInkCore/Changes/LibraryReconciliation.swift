@@ -17,19 +17,21 @@ public struct LibraryReconciliation: Equatable, Sendable {
     public let removed: [DocumentID]
     public let renamed: [DocumentID: DocumentID]
     /// Search must refresh these paths even when no content change was observed.
-    public internal(set) var availabilityChanged: Set<DocumentID> = [] { didSet { replacementGeneration = nil } }
+    public internal(set) var availabilityChanged: Set<DocumentID> = [] { didSet { generations = nil } }
     /// Refresh search dates without treating a touch as an edit for review.
-    var modificationDateChanged: Set<DocumentID> = [] { didSet { replacementGeneration = nil } }
-    fileprivate var replacementGeneration: LibrarySnapshot.Generation?
+    var modificationDateChanged: Set<DocumentID> = [] { didSet { generations = nil } }
+    /// Bind the diff to its input and output without retaining either snapshot.
+    /// A silent scan keeps the same published inventory token.
+    fileprivate(set) var generations: (previous: LibrarySnapshot.Generation, current: LibrarySnapshot.Generation, replacements: Set<DocumentID>?)?
 
     /// A missed replacement needs reconciliation against the consumer's own
     /// snapshot. Only verifiedReplacementIDs(from:to:) authorizes a partial update.
-    package var isReplacement: Bool { replacementGeneration != nil }
+    package var isReplacement: Bool { generations?.replacements != nil }
 
     /// A complete set of verified same-path candidates, including touches, identical
     /// rewrites and watcher echoes. Any missed generation requires full reconciliation.
     package func verifiedReplacementIDs(from previous: LibrarySnapshot, to current: LibrarySnapshot) -> Set<DocumentID>? {
-        guard let replacementGeneration, current.scanGeneration === replacementGeneration else { return nil }
+        guard isReplacement, current.scanGeneration === generations?.current else { return nil }
         return current.replacementIDs(from: previous)
     }
 
@@ -111,8 +113,14 @@ public enum LibraryReconciler {
         previous: LibrarySnapshot,
         current: LibrarySnapshot
     ) -> LibraryReconciliation {
+        func bind(_ changes: LibraryReconciliation, replacements: Set<DocumentID>? = nil) -> LibraryReconciliation {
+            guard let input = previous.inventoryGeneration, let output = current.scanGeneration else { return changes }
+            var result = changes
+            result.generations = (input, output, replacements)
+            return result
+        }
         guard let ids = current.replacementIDs(from: previous) else {
-            return reconcile(baseline: previous.baseline, current: current)
+            return bind(reconcile(baseline: previous.baseline, current: current))
         }
         var modified: [DocumentID] = []
         var dateChanges: Set<DocumentID> = []
@@ -128,8 +136,7 @@ public enum LibraryReconciler {
         }
         var result = LibraryReconciliation(libraryID: current.libraryID, modified: modified)
         result.modificationDateChanged = dateChanges
-        result.replacementGeneration = current.scanGeneration
-        return result
+        return bind(result, replacements: ids)
     }
 
     public static func reconcile(

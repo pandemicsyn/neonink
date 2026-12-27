@@ -214,7 +214,7 @@ private struct SearchDocumentPreparation: Sendable {
         }
         guard let source else { return .unavailable }
         guard case .loaded(let loaded) = source else { return .unchanged() }
-        if replacements != nil, loaded.fileSizeBytes != item.fileSize { throw SearchReplacementBatch.NeedsDiscovery() }
+        if replacements != nil, loaded.fileSizeBytes != item.fileSize { throw SearchReplacementBatch.FileChanged() }
 
         let revision: String
         if let revisionProvider {
@@ -249,6 +249,13 @@ public extension SearchIndex {
         return MarkdownRecordExtractor.hasCheckedTask(loaded.source)
     }
 
+    /// APFS may return the other normalization of a path previously stored in SQLite.
+    private static func alternateSpellings(_ path: String) -> [String] {
+        guard !path.utf8.allSatisfy({ $0 < 128 }) else { return [] }
+        return [path.precomposedStringWithCanonicalMapping, path.decomposedStringWithCanonicalMapping]
+            .filter { !$0.utf8.elementsEqual(path.utf8) }
+    }
+
     /// Incrementally updates or deletes a single document inside `library`, converging backlinks
     /// from unchanged referring documents when target membership changes (appears, disappears,
     /// moves, or is excluded/reincluded) without reparsing referring documents.
@@ -269,6 +276,9 @@ public extension SearchIndex {
         func deleteAndRefreshBacklinks(_ targetPath: String) throws -> Bool {
             try performTransaction {
                 try eraseInTransaction(libraryID: library.id, relativePath: targetPath)
+                for spelling in Self.alternateSpellings(targetPath) {
+                    try eraseInTransaction(libraryID: library.id, relativePath: spelling)
+                }
                 if targetPath != relativePath {
                     try eraseInTransaction(libraryID: library.id, relativePath: relativePath)
                 }
@@ -354,6 +364,11 @@ public extension SearchIndex {
         let wasNewlyAdded = (existingRevision == nil)
 
         try performTransaction {
+            if wasNewlyAdded {
+                for spelling in Self.alternateSpellings(canonicalPath) {
+                    try eraseInTransaction(libraryID: library.id, relativePath: spelling)
+                }
+            }
             try replaceInTransaction(extracted)
             if wasNewlyAdded || forceReindex {
                 try refreshBacklinksInTransaction(
@@ -366,65 +381,79 @@ public extension SearchIndex {
         return true
     }
 
-    /// Called once for a coalesced unit of work. A nil path set means membership needs verification.
-    /// Queued work keeps its dirty paths and root identity, but always reads the current files.
+    /// A delayed snapshot can still verify a file against its open descriptor. Only
+    /// a current, complete discovery can supply membership for a full library sync.
     internal func syncChanges(
-        in library: LibraryRecord, replacing paths: Set<String>?, snapshot: LibrarySnapshot?,
+        in library: LibraryRecord, delta: SearchIndexDelta?, snapshot: LibrarySnapshot?, verifyMembership: Bool,
         expectedRoot: FilesystemIdentity?, batchLimit: Int, onProgress: SearchIndexProgress.Handler?
     ) throws {
         if Task.isCancelled { throw LibraryScanError.cancelled }
         let previous = synchronizedLibraries[library.id]
-        // Preserve a verified root even for a queued legacy registration without a snapshot.
         let priorRoot = library.rootIdentity == nil && previous?.rootPath == library.rootPath ? previous?.root : nil
         let root = try SearchLibraryCoverage.verifiedRoot(of: library, expecting: expectedRoot ?? priorRoot)
         var boundLibrary = library
         if boundLibrary.rootIdentity == nil { boundLibrary.rootIdentity = LibraryRootIdentity(filesystemIdentity: root) }
-        let fresh = snapshot.flatMap { scan -> LibrarySnapshot? in
+        let scoped = snapshot.flatMap { scan -> LibrarySnapshot? in
             guard scan.libraryID == library.id, scan.scannedExclusions == library.exclusions,
                   scan.scannedRootIdentity == root,
-                  scan.rootPath == LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL).path,
-                  previous.map({ scan.capturedAt >= $0.synchronizedAt }) ?? true else { return nil }
+                  scan.rootPath == LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL).path else { return nil }
             return scan
         }
-        guard let paths, var coverage = previous, coverage.root == root,
+        let follows = delta?.follows(previous?.generation) ?? true
+        guard let delta, let coverage = previous, follows, coverage.root == root,
               coverage.rootPath == library.rootPath, coverage.exclusions == library.exclusions,
-              SearchLibraryCoverage.prefersBatch(changes: paths.count, documents: coverage.documentCount,
-                                                 hasSnapshot: fresh != nil, limit: batchLimit),
-              snapshot == nil || fresh != nil,
-              fresh.map({ $0.documents.count == coverage.documentCount && !$0.isICloudDrive &&
-                      $0.pendingPaths.isEmpty && $0.unlistedFolders.isEmpty }) ?? true else {
-            _ = try syncLibrary(boundLibrary, snapshot: fresh, onProgress: onProgress)
+              snapshot == nil || scoped != nil,
+              coverage.canBatch(delta, snapshot: scoped, queued: verifyMembership, limit: batchLimit) else {
+            let discover = verifyMembership || !follows || delta?.changesMembership == true
+            _ = try synchronizeLibrary(boundLibrary, snapshot: scoped, verifyMembership: discover, onProgress: onProgress)
             return
         }
 
         do {
-            guard let pinned = try? PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity) else {
-                throw SearchReplacementBatch.NeedsDiscovery()
-            }
-            defer { pinned.close() }
-            guard PinnedRootIdentityGuard.captureIdentity(ofDirectoryFD: pinned.fd)?.filesystemIdentity == root else {
-                throw LibraryScanError.folderUnavailable(library.rootPath)
-            }
-            let batch = try SearchReplacementBatch(
-                paths: paths, library: library, root: pinned, coverage: coverage, snapshot: fresh
+            try syncBatch(delta, library: boundLibrary, coverage: coverage, snapshot: scoped, onProgress: onProgress)
+            synchronizedLibraries[library.id] = SearchLibraryCoverage(
+                library: library, root: root, discoveredCount: coverage.discoveredCount + delta.countChange,
+                indexedCount: coverage.indexedCount + delta.countChange, generation: delta.generation
             )
-            var progress = SearchIndexProgressReporter(onProgress)
-            defer { progress.finish() }
-            try performTransaction {
-                _ = try indexDocuments(
-                    batch.items, in: library, inventory: fresh?.documents,
-                    maxFileBytes: DocumentLoader.defaultMaxRenderBytes, forceReindex: false,
-                    progress: &progress, revisionProvider: nil, replacements: batch
-                )
-                try batch.verifyBeforeCommit()
-                _ = try SearchLibraryCoverage.verifiedRoot(of: library, expecting: root)
-                if Task.isCancelled { throw LibraryScanError.cancelled }
-            }
-            coverage.synchronizedAt = Date()
-            synchronizedLibraries[library.id] = coverage
         } catch is SearchReplacementBatch.NeedsDiscovery {
-            // Something changed since discovery. Never treat the old inventory as authoritative.
-            _ = try syncLibrary(boundLibrary, onProgress: onProgress)
+            // Confirm names on disk, but reuse each revision that still matches the open file.
+            _ = try synchronizeLibrary(boundLibrary, snapshot: scoped, verifyMembership: true, onProgress: onProgress)
+        }
+    }
+
+    private func syncBatch(_ delta: SearchIndexDelta, library: LibraryRecord, coverage: SearchLibraryCoverage,
+                           snapshot: LibrarySnapshot?, onProgress: SearchIndexProgress.Handler?) throws {
+        guard let pinned = try? PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity) else {
+            throw SearchReplacementBatch.NeedsDiscovery()
+        }
+        defer { pinned.close() }
+        guard PinnedRootIdentityGuard.captureIdentity(ofDirectoryFD: pinned.fd)?.filesystemIdentity == coverage.root else {
+            throw LibraryScanError.folderUnavailable(library.rootPath)
+        }
+        var progress = SearchIndexProgressReporter(onProgress)
+        defer { progress.finish() }
+        var firstAttempt: SearchReplacementBatch?
+        while true {
+            let batch = try SearchReplacementBatch(delta: delta, library: library, root: pinned, coverage: coverage, snapshot: snapshot)
+            if let firstAttempt { try batch.verifyRetry(of: firstAttempt, snapshot: snapshot) }
+            do {
+                try performTransaction {
+                    _ = try indexDocuments(
+                        batch.items, in: library, inventory: snapshot?.documents,
+                        maxFileBytes: DocumentLoader.defaultMaxRenderBytes, forceReindex: false,
+                        progress: &progress, revisionProvider: nil, replacements: batch
+                    )
+                    try batch.verifyBeforeCommit()
+                    _ = try SearchLibraryCoverage.verifiedRoot(of: library, expecting: coverage.root)
+                    if Task.isCancelled { throw LibraryScanError.cancelled }
+                }
+                return
+            } catch is SearchReplacementBatch.FileChanged {
+                // Roll back and re-open once. A second race, moved folder or uncertain
+                // membership requires discovery, never a partial batch commit.
+                guard firstAttempt == nil, !delta.changesMembership else { throw SearchReplacementBatch.NeedsDiscovery() }
+                firstAttempt = batch
+            }
         }
     }
 
@@ -442,11 +471,20 @@ public extension SearchIndex {
         onProgress: SearchIndexProgress.Handler? = nil,
         revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
     ) throws -> SearchSyncSummary {
+        try synchronizeLibrary(library, snapshot: snapshot, verifyMembership: false, maxFileBytes: maxFileBytes,
+                               forceReindex: forceReindex, onProgress: onProgress, revisionProvider: revisionProvider)
+    }
+
+    private func synchronizeLibrary(
+        _ library: LibraryRecord, snapshot: LibrarySnapshot?, verifyMembership: Bool,
+        maxFileBytes: Int = DocumentLoader.defaultMaxRenderBytes, forceReindex: Bool = false,
+        onProgress: SearchIndexProgress.Handler?,
+        revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
+    ) throws -> SearchSyncSummary {
         let rootIdentity = try SearchLibraryCoverage.verifiedRoot(of: library)
         var progress = SearchIndexProgressReporter(onProgress)
         defer { progress.finish() }
         let inventory: LibrarySnapshot?
-        let allowedItems: [DocumentItem]
         if let snapshot, !forceReindex, revisionProvider == nil,
            maxFileBytes == DocumentLoader.defaultMaxRenderBytes,
            snapshot.libraryID == library.id, snapshot.scannedExclusions == library.exclusions,
@@ -457,33 +495,55 @@ public extension SearchIndex {
                 throw LibraryScanError.folderUnavailable(library.rootPath)
             }
             inventory = snapshot
-            allowedItems = snapshot.documents.values.map(\.item)
         } else {
             inventory = nil
-            allowedItems = try LibraryFileSystem.scanLibrary(library).get().filter {
-                !$0.isCloudOnly && !SearchExclusions.isExcluded(relativePath: $0.relativePath, in: library)
+        }
+        func commit(_ items: [DocumentItem], generation: LibrarySnapshot.Generation?, verifyOmissions: Bool = false) throws -> SearchSyncSummary {
+            let committed = try performTransaction {
+                let summary = try indexDocuments(
+                    items, in: library, inventory: inventory?.documents,
+                    maxFileBytes: maxFileBytes, forceReindex: forceReindex,
+                    progress: &progress, revisionProvider: revisionProvider, verifyOmissions: verifyOmissions
+                )
+                // Roll back if the library was unmounted or replaced while preparing records.
+                _ = try SearchLibraryCoverage.verifiedRoot(of: library, expecting: rootIdentity)
+                if Task.isCancelled { throw LibraryScanError.cancelled }
+                return summary
+            }
+            if revisionProvider == nil, maxFileBytes == DocumentLoader.defaultMaxRenderBytes {
+                synchronizedLibraries[library.id] = SearchLibraryCoverage(
+                    library: library, root: rootIdentity, discoveredCount: items.count,
+                    indexedCount: committed.totalIndexedInLibrary, generation: generation
+                )
+            } else {
+                synchronizedLibraries[library.id] = nil
+            }
+            return committed
+        }
+
+        let previous = synchronizedLibraries[library.id]
+        if let inventory, !verifyMembership, !inventory.hasInheritedInventory,
+           previous.map({ inventory.scanStartedAt >= $0.synchronizedAt }) ?? true {
+            do {
+                return try commit(inventory.documents.values.map(\.item), generation: inventory.inventoryGeneration,
+                                  verifyOmissions: previous == nil)
+            } catch is SearchReplacementBatch.NeedsDiscovery {
+                // A reopened database or direct write can be newer than the first
+                // snapshot. Confirm any omitted keys on disk before deleting them.
             }
         }
-        let committed = try performTransaction {
-            let summary = try indexDocuments(
-                allowedItems, in: library, inventory: inventory?.documents,
-                maxFileBytes: maxFileBytes, forceReindex: forceReindex,
-                progress: &progress, revisionProvider: revisionProvider
-            )
-            // A folder can be unmounted or replaced while the workers are running.
-            // Roll back the whole snapshot instead of committing a partial library.
-            _ = try SearchLibraryCoverage.verifiedRoot(of: library, expecting: rootIdentity)
-            if Task.isCancelled { throw LibraryScanError.cancelled }
-            return summary
+
+        let items = try LibraryFileSystem.scanLibrary(library).get().filter {
+            !$0.isCloudOnly && !SearchExclusions.isExcluded(relativePath: $0.relativePath, in: library)
         }
-        if revisionProvider == nil, maxFileBytes == DocumentLoader.defaultMaxRenderBytes {
-            synchronizedLibraries[library.id] = SearchLibraryCoverage(
-                library: library, root: rootIdentity, documentCount: committed.totalIndexedInLibrary
-            )
-        } else {
-            synchronizedLibraries[library.id] = nil
+        // A missed generation can rejoin the stream after a complete, matching
+        // disk inventory. Never claim a snapshot that omitted a newer file.
+        let matches = inventory.map { scan in
+            scan.inventoryGeneration != nil && items.count == scan.documents.count && items.allSatisfy { item in
+                scan.documents[item.id]?.item.relativePath.utf8.elementsEqual(item.relativePath.utf8) == true
+            }
         }
-        return committed
+        return try commit(items, generation: matches == true ? inventory?.inventoryGeneration : nil)
     }
 
     private func indexDocuments(
@@ -492,13 +552,27 @@ public extension SearchIndex {
         maxFileBytes: Int, forceReindex: Bool,
         progress: inout SearchIndexProgressReporter,
         revisionProvider: (@Sendable (DocumentItem, Data) -> String)?,
-        replacements: SearchReplacementBatch? = nil
+        replacements: SearchReplacementBatch? = nil, verifyOmissions: Bool = false
     ) throws -> SearchSyncSummary {
         progress.update(libraryID: library.id, completed: 0, total: items.count)
         let paths = Set(items.map(\.relativePath))
-        let existing = try indexedDocuments(for: library.id, paths: replacements == nil ? nil : items.map(\.relativePath))
-        onSyncMetadataRead?(existing.count)
-        if replacements != nil, existing.count != paths.count { throw SearchReplacementBatch.NeedsDiscovery() }
+        var obsoleteSpellings: [String] = []
+        let lookup = replacements.map { Array($0.delta.paths) + $0.delta.additions.flatMap(Self.alternateSpellings) }
+        let existing = try indexedDocuments(for: library.id, paths: lookup) { stored in
+            // Swift folds canonically equivalent Unicode names. SQLite keys are
+            // byte-exact, so erase the old spelling before inserting the new one.
+            if let position = paths.firstIndex(of: stored), !paths[position].utf8.elementsEqual(stored.utf8) {
+                obsoleteSpellings.append(stored)
+                return false
+            }
+            return true
+        }
+        onSyncMetadataRead?(existing.count + obsoleteSpellings.count)
+        if let delta = replacements?.delta {
+            guard obsoleteSpellings.isEmpty, Set(existing.keys) == delta.paths.subtracting(delta.additions) else {
+                throw SearchReplacementBatch.NeedsDiscovery()
+            }
+        }
         let preparation = SearchDocumentPreparation(
             library: library, root: LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL),
             paths: paths, inventory: inventory, existing: existing,
@@ -506,12 +580,13 @@ public extension SearchIndex {
             revisionProvider: revisionProvider, activity: onSyncActivity, replacements: replacements
         )
         var changedMembership = Set(existing.keys).subtracting(paths)
+        if verifyOmissions, !changedMembership.isEmpty { throw SearchReplacementBatch.NeedsDiscovery() }
         var upserted = Set<String>()
         var unavailable = Set<String>()
-        var deleted = changedMembership.count
+        var deleted = changedMembership.count + obsoleteSpellings.count
         var unchanged = 0
 
-        for path in changedMembership.sorted() {
+        for path in changedMembership.sorted() + obsoleteSpellings {
             try eraseInTransaction(libraryID: library.id, relativePath: path)
         }
 
@@ -545,7 +620,7 @@ public extension SearchIndex {
             progress.update(libraryID: library.id, completed: completed, total: items.count)
         }
 
-        if unchanged > 0, !changedMembership.isEmpty {
+        if unchanged > 0 || replacements != nil, !changedMembership.isEmpty {
             try refreshBacklinksInTransaction(
                 in: library, changedTargetPaths: changedMembership, excludingSourcePaths: upserted
             )
@@ -619,7 +694,7 @@ public extension SearchIndex {
                 summaries.append(summary)
                 if revisionProvider == nil, maxFileBytes == DocumentLoader.defaultMaxRenderBytes {
                     coverage[library.id] = SearchLibraryCoverage(
-                        library: library, root: root, documentCount: summary.totalIndexedInLibrary
+                        library: library, root: root, discoveredCount: allowedItems.count, indexedCount: summary.totalIndexedInLibrary
                     )
                 }
             }

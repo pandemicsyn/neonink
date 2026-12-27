@@ -162,11 +162,119 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
             XCTAssertEqual(revisions["0.md"], sha256("Newest 0.md"))
             XCTAssertEqual(revisions["1.md"], sha256("Second"))
             XCTAssertEqual(revisions["2.md"], sha256("Newest 2.md"))
-            // An earlier file was replaced while the second one was open. Discovery repairs that race.
+            // Without an identity inventory we cannot rule out a move from a sibling.
             XCTAssertEqual(rows.withLock { $0 }, cancel ? [2, 40] : [2, 40, 2])
             let pending = await coordinator.hasPendingWork()
             XCTAssertFalse(pending)
         }
+    }
+
+    func testQueuedScannerPatchesRequireAContinuousChainIncludingSilentEchoes() async throws {
+        for skipMiddle in [false, true] {
+            let workspace = try makeAutoCleaningTempDirectory()
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            for n in 0..<40 { try writeUTF8("Initial", to: "\(n).md", in: root, atomic: false) }
+            let scanner = LibrarySnapshotScanner()
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
+            let before = try await scanner.scanSnapshot(for: library).get()
+            _ = try await index.syncLibrary(library, snapshot: before)
+            let rows = Mutex<[Int]>([])
+            let started = expectation(description: "First patch is in flight")
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            let once = Mutex(true)
+            await index.observeSyncMetadataForTesting { count in rows.withLock { $0.append(count) } }
+            await index.observeSyncForTesting { event in
+                guard event == .read("0.md"), once.withLock({ pending in defer { pending = false }; return pending }) else { return }
+                started.fulfill()
+                XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+            }
+            try writeUTF8("Edit 0", to: "0.md", in: root)
+            let first = try await scanner.scanSnapshot(for: library, reusing: .replacement(before, path: "0.md")).get()
+            let worker = Task {
+                try await coordinator.enqueueSync(for: library, reconciliation: LibraryReconciler.reconcile(previous: before, current: first),
+                                                  forceFullSync: false, snapshot: first)
+            }
+            await fulfillment(of: [started], timeout: 10)
+            var previous = first
+            for n in 1...3 {
+                var echo = try await scanner.scanSnapshot(for: library, reusing: .replacement(previous, path: "0.md")).get()
+                let silent = LibraryReconciler.reconcile(previous: previous, current: echo)
+                XCTAssertFalse(echo.prepareForPublication(after: previous, changes: silent))
+                try writeUTF8("Edit \(n)", to: "\(n).md", in: root)
+                let next = try await scanner.scanSnapshot(for: library, reusing: .replacement(echo, path: "\(n).md")).get()
+                let changes = LibraryReconciler.reconcile(previous: echo, current: next)
+                XCTAssertTrue(changes.isReplacement)
+                if n != 2 || !skipMiddle {
+                    try await coordinator.enqueueSync(for: library, reconciliation: changes, forceFullSync: false, snapshot: next)
+                }
+                previous = next
+            }
+            release.signal()
+            try await worker.value
+            XCTAssertEqual(rows.withLock { $0 }, skipMiddle ? [1, 40] : [1, 3])
+            let revisions = try await index.indexedRevisions(for: library.id)
+            for n in 0...3 { XCTAssertEqual(revisions["\(n).md"], sha256("Edit \(n)")) }
+        }
+    }
+
+    func testCancellingANewCallerThatClaimsAPendingRetryCannotLoseTheEarlierEdit() async throws {
+        let workspace = try makeAutoCleaningTempDirectory()
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let ids = (0..<20).map { DocumentID(libraryID: library.id, relativePath: "\($0).md") }
+        for id in ids { try writeUTF8("Initial", to: id.relativePath, in: root, atomic: false) }
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
+        _ = try await index.syncLibrary(library)
+        let release = DispatchSemaphore(value: 0)
+        let retry = AsyncStream<Void>.makeStream()
+        defer { release.signal(); retry.continuation.finish() }
+        let started = expectation(description: "First worker started")
+        let completed = expectation(description: "Queued edit recovered")
+        let once = Mutex(true)
+        await coordinator.setHooks(onLibrarySyncCompleted: { _ in completed.fulfill() })
+        await coordinator.beforeRetryForTesting {
+            for await _ in retry.stream {}
+        }
+        await index.observeSyncForTesting { event in
+            guard event == .read("0.md"), once.withLock({ pending in defer { pending = false }; return pending }) else { return }
+            started.fulfill()
+            XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+        }
+        let enqueue: @Sendable (Int) async throws -> Void = { n in
+            try writeUTF8("Edit \(n)", to: ids[n].relativePath, in: root)
+            let changes = LibraryReconciliation(libraryID: library.id, modified: [ids[n]])
+            try await coordinator.enqueueSync(for: library, reconciliation: changes, forceFullSync: false)
+        }
+        let first = Task { try await enqueue(0) }
+        await fulfillment(of: [started], timeout: 10)
+        try await enqueue(1)
+        first.cancel()
+        release.signal()
+        do {
+            try await first.value
+            XCTFail("Expected the original worker to roll back")
+        } catch LibraryScanError.cancelled {}
+
+        // The retry task has yet to claim the pending work. A third caller takes it,
+        // merges the second request and is itself cancelled before entering SQLite.
+        let third = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await enqueue(2)
+        }
+        do {
+            try await third.value
+            XCTFail("Expected the new caller to cancel")
+        } catch LibraryScanError.cancelled {}
+        retry.continuation.finish()
+        await fulfillment(of: [completed], timeout: 10)
+        let revisions = try await index.indexedRevisions(for: library.id)
+        for n in 0...2 { XCTAssertEqual(revisions[ids[n].relativePath], sha256("Edit \(n)")) }
+        let pending = await coordinator.hasPendingWork()
+        XCTAssertFalse(pending)
     }
 
     func testQueuedWorkRetainsRootIdentityWithoutReusingScannedBytes() async throws {
