@@ -323,14 +323,17 @@ final class AgentUILogicTests: XCTestCase {
         XCTAssertNil(access(.active(.readWrite), paused: true, serving: false).warning)
         XCTAssertNil(access(.active(.readWrite), enabled: false, serving: false).warning)
 
-        for unavailable in [access(.inactiveRootUnavailable(configuredLevel: .readOnly)), access(.active(.readOnly), offline: true)] {
-            XCTAssertEqual(unavailable, .init(
-                summary: "Agent access paused · Folder unavailable", spoken: "Agent access paused, Folder unavailable", warning: "Agents paused"
-            ))
+        let unavailable = "Agent access paused · Folder unavailable"
+        XCTAssertEqual(access(.inactiveRootUnavailable(configuredLevel: .readOnly)).summary, unavailable)
+        XCTAssertEqual(access(.inactiveRootUnavailable(configuredLevel: .readOnly)).warning, "Folder unavailable")
+        // The row already says Offline.
+        for status in [MCPGrantStatus.active(.readOnly), .inactiveRootUnavailable(configuredLevel: .readOnly)] {
+            XCTAssertEqual(access(status, offline: true).summary, unavailable)
+            XCTAssertNil(access(status, offline: true).warning)
         }
         // A different folder stays blocked however the server is doing.
-        for serving in [true, false] {
-            let replaced = access(.invalidatedRootMismatch(configuredLevel: .readWrite), serving: serving)
+        for (serving, offline) in [(true, false), (false, false), (true, true)] {
+            let replaced = access(.invalidatedRootMismatch(configuredLevel: .readWrite), offline: offline, serving: serving)
             XCTAssertEqual(replaced.summary, "Agent access blocked · This isn’t the folder you shared")
             XCTAssertEqual(replaced.warning, "Agents blocked")
         }

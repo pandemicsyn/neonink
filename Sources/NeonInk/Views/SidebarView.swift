@@ -7,6 +7,7 @@ struct SidebarView: View {
     @Bindable var store: AppStore
 
     @State private var hoveredLibrary: UUID?
+    @State private var openMenu: UUID?
     @FocusState private var focus: SidebarRowFocus<UUID>?
 
     static func documentCountLabel(_ count: Int) -> String {
@@ -513,7 +514,8 @@ struct SidebarView: View {
         let access = store.libraryAgentAccess(for: library.id)
         // The outline follows the store, which can keep its target when SwiftUI’s focus clears.
         let target = LibraryTarget(id: DocumentID(libraryID: library.id, relativePath: ""), folder: true)
-        let showsMenu = hoveredLibrary == library.id || store.focusedLibraryItem == target || focus?.id == library.id
+        let showsMenu = hoveredLibrary == library.id || store.focusedLibraryItem == target
+            || focus?.id == library.id || openMenu == library.id
 
         VStack(alignment: .leading, spacing: 2) {
             SidebarSelectableRow(
@@ -559,9 +561,40 @@ struct SidebarView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(library.displayName)
-                                .font(.system(size: 13))
-                                .foregroundStyle(colors.text.swiftUIColor)
+                            HStack(spacing: 6) {
+                                Text(library.displayName)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(colors.text.swiftUIColor)
+                                    .layoutPriority(1)
+
+                                SidebarTrailing {
+                                    if isOffline {
+                                        EmptyView()
+                                    } else if let progress {
+                                        Circle()
+                                            .stroke(colors.mutedText.swiftUIColor.opacity(0.25), lineWidth: 2)
+                                            .overlay {
+                                                Circle()
+                                                    .trim(from: 0, to: progress.fraction)
+                                                    .stroke(colors.accent.swiftUIColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                                    .rotationEffect(.degrees(-90))
+                                            }
+                                            .frame(width: 14, height: 14)
+                                            .padding(.horizontal, 4)
+                                            .help("Updating search · \(progress.countLabel)")
+                                            .accessibilityHidden(true)
+                                    } else if isScanning {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                            .accessibilityLabel("Scanning \(label)")
+                                    } else if pending {
+                                        Text("…").foregroundStyle(colors.mutedText.swiftUIColor).help("Contents not listed yet")
+                                    } else {
+                                        countBadge(docCount, isSelected: isSelected, colors: colors)
+                                    }
+                                }
+                                .opacity(showsMenu ? 0 : 1)
+                            }
                             let context = Self.libraryContext(name: library.displayName, label: label)
                             if context != nil || isOffline {
                                 HStack(spacing: 4) {
@@ -576,35 +609,6 @@ struct SidebarView: View {
                         }
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .layoutPriority(1)
-
-                        SidebarTrailing {
-                            if isOffline {
-                                EmptyView()
-                            } else if let progress {
-                                Circle()
-                                    .stroke(colors.mutedText.swiftUIColor.opacity(0.25), lineWidth: 2)
-                                    .overlay {
-                                        Circle()
-                                            .trim(from: 0, to: progress.fraction)
-                                            .stroke(colors.accent.swiftUIColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                                            .rotationEffect(.degrees(-90))
-                                    }
-                                    .frame(width: 14, height: 14)
-                                    .padding(.horizontal, 4)
-                                    .help("Updating search · \(progress.countLabel)")
-                                    .accessibilityHidden(true)
-                            } else if isScanning {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                    .accessibilityLabel("Scanning \(label)")
-                            } else if pending {
-                                Text("…").foregroundStyle(colors.mutedText.swiftUIColor).help("Contents not listed yet")
-                            } else {
-                                countBadge(docCount, isSelected: isSelected, colors: colors)
-                            }
-                        }
-                        .opacity(showsMenu ? 0 : 1)
                     }
 
                     if store.sidebarOffersRecovery(for: library.id) {
@@ -613,12 +617,13 @@ struct SidebarView: View {
                         }
                         .accessibilityLabel("Reconnect \(label)")
                         .accessibilityHint("Choose the folder in its current location")
-                    } else if !isOffline, let warning = access.warning {
+                    }
+                    if let warning = access.warning {
                         SidebarWarningButton(title: warning, systemImage: "exclamationmark.shield") {
                             store.openSharingSettings(for: library.id)
                         }
                         .help("\(access.summary). Click to review agent access.")
-                        .accessibilityLabel("Review agent access for \(label)")
+                        .accessibilityLabel("\(warning). Review agent access for \(label)")
                     }
                 }
                 .padding(.horizontal, 6)
@@ -634,6 +639,10 @@ struct SidebarView: View {
             .accessibilityHint(label == library.displayName ? "Select to browse documents in \(label)" : "Browse \(library.rootPath)")
             .libraryItem(store, id: DocumentID(libraryID: library.id, relativePath: ""), folder: true, focused: focus == .row(library.id))
             .focused($focus, equals: .row(library.id))
+            .onChange(of: isSelected) { _, selected in
+                // A click on another row can leave focus here without an outline.
+                if !selected, focus == .row(library.id) { focus = nil }
+            }
             .onChange(of: store.itemFeedback.focusRequest, initial: true) { _, request in
                 guard let request, request.root, request.id.libraryID == library.id else { return }
                 focus = .row(library.id)
@@ -647,7 +656,7 @@ struct SidebarView: View {
             }
             .overlay(alignment: .sidebarTrailing) {
                 if showsMenu {
-                    SidebarRowMenu(label: "Manage \(label)", colors: colors) { LibraryActions(store: store, library: library) }
+                    SidebarRowMenu(label: "Manage \(label)", colors: colors, opened: { openMenu = $0 ? library.id : nil }) { LibraryActions(store: store, library: library) }
                         .focused($focus, equals: .menu(library.id))
                 }
             }
@@ -707,6 +716,7 @@ struct SidebarView: View {
 
 private struct FolderTreeNodeView: View {
     @State private var hovered = false
+    @State private var menuOpen = false
     @FocusState private var focus: SidebarRowFocus<String>?
     let node: FolderNode
     let depth: Int
@@ -725,7 +735,7 @@ private struct FolderTreeNodeView: View {
         let leadingIndent = min(CGFloat(depth) * 14, 54)
         let target = LibraryTarget(id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true)
         let destination = SidebarSelection.folder(libraryID: node.libraryID, relativePath: node.relativePath)
-        let showsMenu = hovered || store.focusedLibraryItem == target || focus != nil
+        let showsMenu = hovered || store.focusedLibraryItem == target || focus != nil || menuOpen
 
         VStack(alignment: .leading, spacing: 2) {
             SidebarSelectableRow(
@@ -792,6 +802,10 @@ private struct FolderTreeNodeView: View {
             .accessibilityLabel("Folder \(node.name), \(offline ? "Offline" : pending ? "Contents not listed yet" : SidebarView.documentCountLabel(node.documentCount))")
             .libraryItem(store, id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true, focused: focus == .row(node.id))
             .focused($focus, equals: .row(node.id))
+            .onChange(of: isSelected) { _, selected in
+                // A click on another row can leave focus here without an outline.
+                if !selected, focus == .row(node.id) { focus = nil }
+            }
             .onChange(of: store.itemFeedback.focusRequest, initial: true) { _, request in
                 guard let request, request.folder, request.id.libraryID == node.libraryID,
                       request.id.relativePath == node.relativePath else { return }
@@ -800,12 +814,12 @@ private struct FolderTreeNodeView: View {
                 store.itemFeedback.focusRequest = nil
             }
             .id(DocumentID(libraryID: node.libraryID, relativePath: node.relativePath))
-            .accessibilityHint("Filter document list to \(node.relativePath)")
             .help(node.relativePath)
+            .accessibilityHint("Filter document list to \(node.relativePath)")
             .accessibilityActions { CreationActions(store: store, destination: destination) }
             .overlay(alignment: .sidebarTrailing) {
                 if showsMenu {
-                    SidebarRowMenu(label: "Manage \(node.name)", colors: colors) {
+                    SidebarRowMenu(label: "Manage \(node.name)", colors: colors, opened: { menuOpen = $0 }) {
                         CreationActions(store: store, destination: destination)
                         Divider()
                         LibraryItemActions(store: store, target: target, showsShortcuts: false)
@@ -875,6 +889,8 @@ enum SidebarRowMenuMetrics {
 struct SidebarRowMenu<Actions: View>: View {
     let label: String
     let colors: ThemePaletteColors
+    /// The pointer leaves the row to reach the open menu. Keep the button until a choice is made.
+    let opened: (Bool) -> Void
     @ViewBuilder let actions: () -> Actions
 
     var body: some View {
@@ -887,6 +903,12 @@ struct SidebarRowMenu<Actions: View>: View {
         .fixedSize()
         .frame(width: SidebarRowMenuMetrics.width, height: 22)
         .padding(.trailing, 6)
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in opened(true) }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+            // AppKit sends the chosen action after tracking ends.
+            Task { opened(false) }
+        }
+        .onDisappear { opened(false) }
         .help(label)
         .accessibilityLabel(label)
     }

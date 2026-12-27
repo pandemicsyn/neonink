@@ -311,6 +311,7 @@ enum AgentServicePresentation {
         func access(_ state: String, _ detail: String, warning: String? = nil) -> LibraryAccess {
             LibraryAccess(summary: "\(state) · \(detail)", spoken: "\(state), \(detail)", warning: warning)
         }
+        // This affects every library, so Settings explains it once instead of marking each row.
         guard storeErrorMessage == nil else { return access("Agent access blocked", "Check Settings → Agents") }
         if case .invalidatedRootMismatch = grantStatus {
             return access("Agent access blocked", "This isn’t the folder you shared", warning: "Agents blocked")
@@ -320,7 +321,8 @@ enum AgentServicePresentation {
             return LibraryAccess(summary: "Agent access off in Neon Ink", spoken: "Agent access off")
         }
         if isOffline || grantStatus.isBlocked {
-            return access("Agent access paused", "Folder unavailable", warning: "Agents paused")
+            // An offline library already says so and offers to reconnect.
+            return access("Agent access paused", "Folder unavailable", warning: isOffline ? nil : "Folder unavailable")
         }
         guard !serving else {
             return LibraryAccess(summary: "Agents · \(level.displayName)", spoken: "Shared with agents, \(level.displayName)")
