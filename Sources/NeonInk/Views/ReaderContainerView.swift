@@ -95,6 +95,10 @@ struct ReaderContainerView: View {
                 workspace
             }
         }
+        // The split view also measures this column when very narrow, where a
+        // long notice wraps into a tall strip. Without a minimum of zero, that
+        // height pushes every column out of the window.
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
     }
 
     private func whatsNewContainer(colors: ThemePaletteColors) -> some View {
