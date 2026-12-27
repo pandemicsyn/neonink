@@ -49,6 +49,57 @@ final class WelcomeFlowTests: XCTestCase {
         XCTAssertEqual(launch(try makePersistence()).welcomeFlow.step, .welcome)
     }
 
+    func testNewWorkspaceStartsWithNoGrantsAndLeavesOlderDraftsAndNotesAlone() async throws {
+        let root = try makeTempDirectory(prefix: "BetaSetup").resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appending(path: "Notes")
+        let source = "# Original\n\nA synthetic note. #example"
+        try writeUTF8(source, to: "Original.md", in: folder)
+        try writeUTF8("<p>Read me</p>", to: "Reference.html", in: folder)
+        let files = try directorySnapshot(at: folder)
+        let legacy = root.appending(path: "NeonInk")
+        let old = PersistenceStore(fileURL: legacy.appending(path: "state.json"))
+        let lib = LibraryRecord(displayName: "Earlier notes", rootPath: folder.path,
+                                rootIdentity: LibraryRootIdentity.capture(at: folder))
+        let id = DocumentID(libraryID: lib.id, relativePath: "Original.md")
+        try old.save(AppStateSnapshot(libraries: [lib], currentDocument: id, welcomeCompleted: true))
+        let grant = MCPAccessStore(stateURL: old.fileURL)
+        try grant.setAccessLevel(.readWrite, for: lib.id, matching: lib, automaticReview: true)
+        XCTAssertEqual(try grant.accessLevel(for: lib.id), .readWrite)
+        let drafts = EditorDraftStore(stateURL: old.fileURL)
+        _ = try await drafts.save(EditorDraft(documentID: id, baseRawData: Data(source.utf8), editedText: source + "unsaved", version: 1))
+        var state = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: old.fileURL)) as? [String: Any])
+        state["schemaVersion"] = 2
+        try JSONSerialization.data(withJSONObject: state).write(to: old.fileURL)
+        let before = try directorySnapshot(at: legacy)
+
+        let persistence = PersistenceStore(fileURL: WorkspaceLocation.stateURL(in: root))
+        let store = launch(persistence)
+        defer { store.shutdownMonitoring() }
+        XCTAssertNil(store.workspaceError)
+        XCTAssertEqual(store.welcomeFlow.step, .welcome)
+        XCTAssertTrue(store.libraries.isEmpty)
+        let added = try XCTUnwrap(store.addLibrary(url: folder))
+        await store.lastMonitoringTask?.value
+        try await waitFor { store.documentsByLibrary[added.id]?.count == 2 && !store.isPublishingSnapshot(for: added.id) }
+        await store.lastSearchSyncTask?.value
+        store.saveImmediately()
+        let access = MCPAccessStore(stateURL: persistence.fileURL)
+        XCTAssertEqual(try access.accessLevel(for: lib.id), .off)
+        XCTAssertEqual(try access.accessLevel(for: added.id), .off)
+        let fresh = DocumentID(libraryID: added.id, relativePath: id.relativePath)
+        let recovery = await store.editorDraftStore.loadDraft(for: fresh)
+        XCTAssertNil(recovery)
+        let matches = try await store.searchCoordinator.collectionMatches("tag:example", in: [added])
+        XCTAssertEqual(matches, [fresh])
+        XCTAssertEqual(try directorySnapshot(at: folder), files)
+        let after = try directorySnapshot(at: legacy)
+        XCTAssertGreaterThanOrEqual(before.count, 3)
+        for (path, data) in before {
+            XCTAssertEqual(after[path], data, path)
+        }
+    }
+
     func testPreTourEmptyWorkspaceBypassesSetup() throws {
         let persistence = try makePersistence()
         try persistence.save(AppStateSnapshot())
