@@ -25,6 +25,24 @@ package struct MarkdownDialect: Equatable, Sendable {
     }
 }
 
+package extension SourceHeadingExtractor {
+    /// Headings with the titles and numbering used in Read, at their original
+    /// positions in the editor.
+    static func readerHeadings(in source: String, dialect: MarkdownDialect) -> [AnchorHeadingEntry] {
+        let projection = dialect.projection(of: source)
+        func visible(_ title: String) -> String {
+            guard MarkdownPrefilter.hasBreak(title) else { return title }
+            return title.replacingOccurrences(of: #"(?i)<br(?: ?/)?>"#, with: " ", options: .regularExpression)
+        }
+        return extractMarkdownHeadings(from: projection.text).map { entry in
+            let start = projection.originalUTF16Offset(forVisible: entry.utf16Range.location)
+            let end = projection.originalUTF16Offset(forVisible: max(entry.utf16Range.location, NSMaxRange(entry.utf16Range) - 1)) + 1
+            return AnchorHeadingEntry(index: entry.index, level: entry.level, title: visible(entry.title), headingPath: entry.headingPath.map(visible),
+                                      utf16Range: NSRange(location: start, length: end - start), pathOccurrenceIndex: entry.pathOccurrenceIndex)
+        }
+    }
+}
+
 /// Deletions only. Visible offsets at a join belong to the following visible
 /// character. Original positions inside a deletion collapse to that join.
 /// Map the exclusive end of a nonempty UTF-8 range as

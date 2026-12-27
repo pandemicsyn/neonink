@@ -111,8 +111,8 @@ actor EditorCompletionProvider {
         if path == source.path { return localHeadings(token, text: text) }
         if headings?.path != path {
             let id = DocumentID(libraryID: library.id, relativePath: path)
-            guard let titles = try? await index?.completionHeadings(for: id), !Task.isCancelled else { return [] }
-            headings = (path, CompletionCatalog(headings: titles))
+            guard let document = try? DocumentLoader.load(documentID: id, in: library) else { return [] }
+            headings = (path, CompletionCatalog(document: document))
         }
         var rows = headings?.catalog.suggestions(for: token) ?? []
         for i in rows.indices { rows[i].headingDocument = path }
@@ -124,8 +124,8 @@ actor EditorCompletionProvider {
     private func localHeadings(_ token: MarkdownCompletion, text: String) -> [CompletionRow] {
         let surroundings = (text as NSString).replacingCharacters(in: token.range, with: "")
         if local?.surroundings.utf8.elementsEqual(surroundings.utf8) != true {
-            let titles = SourceHeadingExtractor.extractMarkdownHeadings(from: text).map(\.title)
-            local = (surroundings, CompletionCatalog(headings: titles))
+            let document = DocumentLoader.preview(text, path: source.path, in: source.library)
+            local = (surroundings, CompletionCatalog(document: document, source: text))
         }
         return local?.catalog.suggestions(for: token) ?? []
     }

@@ -267,6 +267,16 @@ public enum DocumentLoader {
         return parse(source, in: library, maxRenderBytes: maxRenderBytes, allowAssets: true, dialect: dialect)
     }
 
+    /// Read an unsaved note as the reader will once it's saved. Files outside
+    /// a library use ordinary Markdown.
+    package static func preview(_ text: String, path: String, in library: LibraryRecord?) -> LoadedDocument {
+        let home = library ?? LibraryRecord(displayName: "", rootPath: "/")
+        let source = DocumentSource.buffer(text, documentID: DocumentID(libraryID: home.id, relativePath: path.isEmpty ? "Note.md" : path),
+                                           fileURL: home.rootURL.appendingPathComponent(path))
+        return parse(source, in: home, maxRenderBytes: defaultMaxRenderBytes, allowAssets: library != nil,
+                     dialect: library.map(ObsidianSettings.dialect) ?? .init())
+    }
+
     /// Open exactly one leaf under the chosen directory, even if a symlink replaces it after selection.
     package static func loadStandalone(documentID: DocumentID, in library: LibraryRecord) throws -> LoadedDocument {
         guard let identity = library.rootIdentity, documentID.libraryID == library.id,

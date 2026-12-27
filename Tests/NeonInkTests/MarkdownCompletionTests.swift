@@ -123,8 +123,9 @@ final class MarkdownCompletionTests: XCTestCase {
 
     func testHeadingFragmentsUseNumberedReaderSlugs() throws {
         let titles = ["Route", "Route", "Route-1", "A # B", "A | B"]
-        let headings = SourceHeadingExtractor.extractMarkdownHeadings(from: titles.map { "## " + $0 }.joined(separator: "\n"))
-        let rows = CompletionCatalog(headings: titles).rows(for: "")
+        let text = titles.map { "## " + $0 }.joined(separator: "\n")
+        let headings = SourceHeadingExtractor.extractMarkdownHeadings(from: text)
+        let rows = CompletionCatalog(document: DocumentLoader.preview(text, path: "", in: nil), source: text).rows(for: "")
         XCTAssertEqual(rows.count, titles.count)
         for (i, row) in rows.enumerated() {
             let raw = "[[#\(row.target)]]"

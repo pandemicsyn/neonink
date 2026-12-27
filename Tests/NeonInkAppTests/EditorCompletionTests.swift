@@ -172,7 +172,9 @@ extension EditorCompletionTests {
                                     format: .markdown, fileSize: 20, modifiedAt: nil, isCloudOnly: tag == "placeholder")
             if id.libraryID == library.id { items.append(item) }
             let target = LibraryRecord(id: id.libraryID, displayName: "Fixture", rootPath: root.path)
-            try await index.upsert(.make(item: item, library: target, revision: "1", source: "## Tokyo\n\n#\(tag)"))
+            let text = "## Tokyo\n\n#\(tag)"
+            if id.libraryID == library.id { try writeUTF8(text, to: path, in: root) }
+            try await index.upsert(.make(item: item, library: target, revision: "1", source: text))
         }
         host()
         defer { cleanup() }
@@ -460,6 +462,7 @@ extension EditorCompletionTests {
             EditorCompletionController.configure(view, source: source, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
         }
         for path in ["B/Note.md", "C/Note.md"] {
+            try writeUTF8("# Same", to: path, in: root)
             try await index.upsert(SearchRecord(libraryID: library.id, relativePath: path, revision: "1", title: path,
                                                 headings: ["Same"], body: "", outboundLinks: []))
         }
@@ -478,5 +481,99 @@ extension EditorCompletionTests {
         await completion.request?.value
         XCTAssertNil(completion.panel)
         XCTAssertEqual(view.string, "[[Note#")
+    }
+}
+
+extension EditorCompletionTests {
+    /// Follow every suggestion in Read. A link can also move the caret in the
+    /// same note, so check where that lands too.
+    func testHeadingSuggestionsOpenTheVisibleHeading() async throws {
+        let source = """
+        ## Line 1<br>Line 2
+
+        ## Plan %% draft %%
+
+        %%
+        ## Secret
+
+        ## Route
+        %%
+
+        ## Route
+
+        First
+
+        ## Route
+
+        Second
+
+        ## Fee %% was 5 %% list
+
+        ## Copy<BR/>that
+
+        ## Copy that
+        """
+        for vault in [true, false] {
+            let workspace = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: workspace) }
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            if vault { try writeUTF8("{}", to: ".obsidian/app.json", in: root) }
+            let target = DocumentID(libraryID: library.id, relativePath: "Target.md")
+            try writeUTF8(source, to: "Target.md", in: root)
+            try writeUTF8("Start", to: "Source.md", in: root)
+            let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Profile"), libraries: [library])
+            defer { store.shutdownMonitoring() }
+            let item = DocumentItem(id: target, title: "Target", fileName: "Target.md", relativePath: "Target.md", directoryPath: "",
+                                    format: .markdown, fileSize: 1, modifiedAt: nil)
+            func rows(_ input: String, path: String) async throws -> [CompletionRow] {
+                let provider = EditorCompletionProvider(.init(library: library, path: path, items: [item], search: nil, revision: 1, metadataRevision: 1))
+                var found = [CompletionRow]()
+                // The popup shows six at a time, so look for each heading by name.
+                for query in ["Line", "Plan", "Secret", "Route", "Fee", "Copy"] {
+                    let text = input + query
+                    let token = try XCTUnwrap(MarkdownCompletion.token(in: text as NSString, caret: text.utf16.count))
+                    found += await provider.results(token, text: text)
+                }
+                return found
+            }
+            let other = try await rows("[[Target#", path: "Source.md")
+            let local = try await rows(source + "\n\n[[#", path: "Target.md")
+            XCTAssertEqual(local.map(\.target), other.map(\.target))
+            XCTAssertEqual(other.map(\.target), vault
+                ? ["Line 1 Line 2", "Plan", "Route", "route-1", "Fee list", "Copy that", "copy-that-1"]
+                : ["Line 1 Line 2", "Plan %% draft %%", "Secret", "Route", "route-1", "route-2", "Fee %% was 5 %% list", "Copy that", "copy-that-1"])
+
+            store.openDocument(target)
+            await flushDocumentWork(store)
+            let outline = try XCTUnwrap(store.loadedDocument?.outline)
+            XCTAssertEqual(outline.count, other.count)
+            for (heading, row) in zip(outline, other) {
+                store.openDocument(DocumentID(libraryID: library.id, relativePath: "Source.md"))
+                await flushDocumentWork(store)
+                store.openLinkedDocument(target, fragment: row.target)
+                await flushDocumentWork(store)
+                XCTAssertEqual(store.renderedDocument?.heading(forSlug: row.target)?.outline.index, heading.index, row.target)
+                XCTAssertNil(store.banners.statusBanner, row.target)
+            }
+
+            store.sourceEditor.beginEditing()
+            for _ in 0..<200 where !store.sourceEditor.isEditing { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(store.sourceEditor.isEditing)
+            let lines = vault ? ["## Line", "## Plan", "## Route\n\nFirst", "## Route\n\nSecond", "## Fee", "## Copy<", "## Copy that"]
+                : ["## Line", "## Plan", "## Secret", "## Route\n%%", "## Route\n\nFirst", "## Route\n\nSecond", "## Fee", "## Copy<", "## Copy that"]
+            for (line, row) in zip(lines, local) {
+                store.followHeading(row.target)
+                XCTAssertEqual(store.sourceEditor.selection.nsRange.location, (source as NSString).range(of: line).location, row.target)
+            }
+        }
+    }
+
+    func testLocalSuggestionsSkipHeadingsNumberedDifferentlyInTheEditor() async throws {
+        let text = "Plan\n====\n\n## Plan\n\n## Finish\n\n[[#"
+        let provider = EditorCompletionProvider(.buffer)
+        let token = try XCTUnwrap(MarkdownCompletion.token(in: text as NSString, caret: text.utf16.count))
+        let rows = await provider.results(token, text: text)
+        XCTAssertEqual(rows.map(\.target), ["Finish"])
     }
 }
