@@ -602,7 +602,7 @@ struct AgentSettingsView: View {
             Text("Waiting for a request with the shared token…")
             switch problem {
             case .token:
-                Text("A request had a missing or invalid token. Copy the current token, update the variable and restart the client.")
+                Text("A request had a missing or invalid token. Copy the current token. Update the variable and restart the client, or run neonink auth login again if you saved it there.")
             case .version:
                 Text("A client with the right token uses an older MCP version. Copy the example again and replace the old entry. For other apps, choose Generic stdio.")
             case nil: EmptyView()

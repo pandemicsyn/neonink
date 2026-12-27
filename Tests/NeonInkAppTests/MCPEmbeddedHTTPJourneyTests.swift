@@ -484,8 +484,10 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 process.terminate()
             }
             defer {
-                watchdog.cancel()
+                try? input.fileHandleForWriting.close()
                 process.terminate()
+                process.waitUntilExit()
+                watchdog.cancel()
             }
             func send(_ text: String) throws { try input.fileHandleForWriting.write(contentsOf: Data((text + "\n").utf8)) }
             try send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"qa","version":"1"}}}"#)
