@@ -445,7 +445,7 @@ struct AgentSettingsView: View {
     private var tokenControls: some View {
         DisclosureGroup("Replace or revoke access") {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Replacing the token disconnects everyone using it. The Claude Desktop extension stays paired.")
+                Text("Replacing the token disconnects everyone using it. The Claude Desktop extension stays paired. Library access and Exa spending stay the same.")
                 Button("Replace Token…") { isRotateConfirmationPresented = true }
                 Text("Revoking access deletes the token, disconnects Claude Desktop and turns off the server for everyone.")
                 Button("Revoke & Turn Off…", role: .destructive) { isRevokeConfirmationPresented = true }
@@ -501,7 +501,7 @@ struct AgentSettingsView: View {
     }
 
     private var desktopConfirmation: some View {
-        let shared = store.libraries.filter { store.mcpGrantStatus(for: $0.id).effectiveLevel != .off }
+        let shared = store.agentReachableLibraries
         let start = !serving
         let action = agentServer.desktopPaired ? "Reconnect" : "Connect"
         return VStack(alignment: .leading, spacing: 14) {
@@ -510,16 +510,21 @@ struct AgentSettingsView: View {
             if let error = store.mcpAccessStoreErrorMessage {
                 Text(error).foregroundStyle(.orange)
             } else if shared.isEmpty {
-                Text("Nothing is shared yet. Choose Manage beside a library after connecting.")
+                Text("Nothing is shared now. Choose Manage beside a library after connecting.")
+                if store.disconnectedSpendingCount > 0 { spendingNotice }
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(shared) { library in
                             Text("\(library.displayName) · \(store.mcpGrantStatus(for: library.id).effectiveLevel.displayName)")
+                            if store.allowsAgentSpending(in: library.id) {
+                                Text("Exa spending on").font(.callout)
+                            }
                             Text(library.rootPath).font(.caption).foregroundStyle(.secondary)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(maxHeight: 170)
+                spendingNotice
             }
             if start { Text("Starting the server restores access for other connected agents too.") }
             HStack {
@@ -534,6 +539,10 @@ struct AgentSettingsView: View {
         }
         .padding(20)
         .frame(width: 380)
+    }
+
+    private var spendingNotice: some View {
+        Text(store.agentSpendingNotice).fixedSize(horizontal: false, vertical: true)
     }
 
     private var clientSetupSection: some View {
@@ -552,6 +561,7 @@ struct AgentSettingsView: View {
                 tokenCopyFeedback = nil
                 agentServer.beginSetupCheck()
             }
+            spendingNotice
 
             if let requirement = agentServer.setupRequirement {
                 Text(requirement)
@@ -634,7 +644,7 @@ struct AgentSettingsView: View {
                     .buttonStyle(.bordered)
                 }
 
-                Text("All clients share these permissions. Turning a library off removes access for everyone. New libraries start private. Agent spending is separate in Research.")
+                Text("Every connected agent shares these permissions, including Claude Desktop. Turning a library off removes access for everyone. New libraries start private. Exa spending is a separate choice in Research.")
                     .foregroundStyle(.secondary)
                 if let errorMessage = store.mcpAccessStoreErrorMessage {
                     HStack(alignment: .top, spacing: 8) {
@@ -721,6 +731,9 @@ struct AgentSettingsView: View {
                 if store.libraries.contains(where: { $0.id != library.id && $0.displayName == library.displayName }) {
                     Text(library.rootPath)
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                if store.allowsAgentSpending(in: library.id) {
+                    Text("Exa spending on").font(.caption).foregroundStyle(.secondary)
                 }
             }
             .help(library.rootPath)

@@ -12,6 +12,39 @@ extension AppStore {
         researchService.eligible(for: id, search: true) && !offlineLibraryIDs.contains(id)
     }
 
+    /// The saved choice survives an offline folder, but doesn't apply to a replacement at the same path.
+    func allowsAgentSpending(in id: UUID) -> Bool {
+        switch mcpGrantStatus(for: id) {
+        case .active, .inactiveRootUnavailable:
+            researchService.enabled(for: id) && researchService.agentsEnabled(for: id, sharingID: mcpSharingIDsByLibrary[id])
+        case .off, .invalidatedRootMismatch:
+            false
+        }
+    }
+
+    var agentReachableLibraries: [LibraryRecord] {
+        libraries.filter { mcpGrantStatus(for: $0.id).effectiveLevel != .off && !offlineLibraryIDs.contains($0.id) }
+    }
+
+    /// The original folder can come back in place. Reconnect Folder explicitly revokes access.
+    var disconnectedSpendingCount: Int {
+        libraries.count { library in
+            allowsAgentSpending(in: library.id)
+                && (offlineLibraryIDs.contains(library.id) || mcpGrantStatus(for: library.id).isBlocked)
+        }
+    }
+
+    var agentSpendingNotice: String {
+        let spending = agentReachableLibraries.filter { allowsAgentSpending(in: $0.id) }
+        return AgentServicePresentation.spendingNotice(
+            libraryNames: spending.map(\.displayName),
+            disconnected: disconnectedSpendingCount,
+            settingsUnreadable: researchService.storageFailed,
+            limitReached: spending.contains { !researchService.eligible(for: $0.id, search: true) },
+            serving: agentServer.enabled && agentServer.isRunning && !agentServer.isPaused
+        )
+    }
+
     func makeResearchService() -> ExaResearchService {
         let file = persistence.fileURL
         return ExaResearchService(stateURL: file, keys: ExaKeychain(file: file), registeredRoot: { [weak self] id in

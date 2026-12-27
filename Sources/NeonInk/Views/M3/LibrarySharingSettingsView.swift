@@ -14,6 +14,12 @@ public enum LibrarySharingViewLogic {
         return grantStatus.effectiveLevel
     }
 
+    static func reach(spending: Bool) -> String {
+        let access = "This includes Claude Desktop and any app with the shared token. Replacing the token doesn’t change library access."
+        guard spending else { return access }
+        return access + " Agents can also spend your Exa credits here, even with Read Only access. Change this in Settings → Research."
+    }
+
     public static func folderUnavailable(
         grantStatus: MCPGrantStatus,
         isOffline: Bool
@@ -144,6 +150,12 @@ struct LibrarySharingSettingsView: View {
                         Toggle("Send every agent edit to Inbox", isOn: $automaticReview)
                             .disabled(request.unavailable)
                     }
+                    if selectedLevel != .off {
+                        Text(LibrarySharingViewLogic.reach(
+                            spending: store.allowsAgentSpending(in: library.id)
+                        ))
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                     Divider()
                     VStack(alignment: .leading, spacing: 5) {
                         Label("Always private", systemImage: "lock").font(.headline)
@@ -190,8 +202,8 @@ struct LibrarySharingSettingsView: View {
     private func description(for level: MCPAccessLevel) -> String {
         switch level {
         case .off: "Agents cannot see this library through Neon Ink."
-        case .readOnly: "Any app with the token can search and read included files, shared comments and their quotes."
-        case .readWrite: "Any app with the token can also create and edit files, reply to shared comments and request review."
+        case .readOnly: "Every connected agent can search and read included files, shared comments and their quotes."
+        case .readWrite: "Every connected agent can also create and edit files, reply to shared comments and request review."
         }
     }
 

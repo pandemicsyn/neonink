@@ -112,6 +112,8 @@ public struct MCPAccessDiagnostics: Equatable, Sendable {
     public let statusByLibraryID: [UUID: MCPGrantStatus]
     public let automaticReviewLibraryIDs: Set<UUID>
     public let error: MCPAccessError?
+    /// Identifies each saved grant, so a choice tied to an earlier grant can't carry over.
+    package var sharingIDs: [UUID: UUID] = [:]
 
     public init(statusByLibraryID: [UUID: MCPGrantStatus], error: MCPAccessError?, automaticReviewLibraryIDs: Set<UUID> = []) {
         self.automaticReviewLibraryIDs = automaticReviewLibraryIDs

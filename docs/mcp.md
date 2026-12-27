@@ -120,7 +120,7 @@ Open your **Inbox** with the [keyboard shortcut](accessibility.md#reader-shortcu
 
 ## What agents can access
 
-Each library starts **Off**. While the server is running, every client with the current bearer token gets the same library grants. Pausing the server, turning it off or quitting Neon Ink stops new connections.
+Each library starts **Off**. While the server is running, every connected client gets the same library grants. That includes the paired Claude Desktop extension and any client with the current bearer token. Replacing the token doesn’t change library grants. Pausing the server, turning it off or quitting Neon Ink stops new connections.
 
 | Library setting | What an agent can do through Neon Ink |
 | --- | --- |
@@ -219,7 +219,9 @@ Metadata uses the same 2 MiB input limit as a document read. A title can take up
 
 To let an agent search the web with `research_web`, grant **Read Only** or **Read & Write**, then open **Settings → Research**. [Saving an Exa key](features.md#use-exa-for-previews) turns on Exa by default for current and future libraries. Agent spending starts off in each library. Find the shared library, make sure **Use Exa** is on and turn on **Let agents spend my Exa credits**.
 
-Every client with the token shares this permission. Agents can include note text in searches without asking each time. To stop paid searches while keeping library access, turn off the spending switch.
+Every connected client shares this permission, including the paired Claude Desktop extension and clients with **Read Only** access. Replacing the token doesn’t turn it off. Sharing a library or connecting a client doesn’t turn it on. **Settings → Agents** marks libraries with **Exa spending on**, and you see the same notice before you connect Claude Desktop or another app. Agents can include note text in searches without asking each time. To stop paid searches while keeping library access, turn off the spending switch.
+
+If a drive goes offline, agents lose access until the same folder returns at the same location. Choosing **Reconnect Folder…** turns off agent access and spending for that library, even if you pick the original folder. Share it again and turn on spending separately if you still want both.
 
 Pass the shared `library_id`, a `query` of up to 512 UTF-8 bytes and an `objective` of up to 4,096 UTF-8 bytes. For example, ask “Which PostgreSQL commands can run outside a transaction?” Use the objective to specify which sources to prioritize or exclude and which facts to check. Exa receives both fields unchanged. Neon Ink adds no document text, paths or annotations. Keep private material out of both fields. Each call can cost credits. Avoid automatic retries. If you get `service_unavailable`, check the agent spending permission, Exa settings and budget. Revoking access cannot recall a query already sent.
 
