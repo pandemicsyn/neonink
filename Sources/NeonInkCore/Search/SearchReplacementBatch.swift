@@ -54,7 +54,9 @@ struct SearchLibraryCoverage: Sendable {
     static func prefersBatch(changes: Int, documents: Int, hasSnapshot: Bool, limit: Int = .max) -> Bool {
         guard changes > 0, changes <= documents else { return false }
         if limit != .max { return changes <= limit }
-        return changes <= documents / (hasSnapshot ? 10 : 4)
+        // In Release trials at 120, 1k and 10k notes, a fresh full pass
+        // won by 25% changed. A disk-only batch still won at 50%.
+        return changes <= documents / (hasSnapshot ? 10 : 2)
     }
 }
 

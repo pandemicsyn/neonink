@@ -46,6 +46,10 @@ struct SearchReplacementBatchTests {
                 #expect(SearchLibraryCoverage.prefersBatch(changes: count, documents: size, hasSnapshot: false))
             }
         }
+        for (snapshot, limit) in [(true, 100), (false, 500)] {
+            #expect(SearchLibraryCoverage.prefersBatch(changes: limit, documents: 1_000, hasSnapshot: snapshot))
+            #expect(!SearchLibraryCoverage.prefersBatch(changes: limit + 1, documents: 1_000, hasSnapshot: snapshot))
+        }
         #expect(!SearchLibraryCoverage.prefersBatch(changes: 21, documents: 120, hasSnapshot: true))
         #expect(SearchLibraryCoverage.prefersBatch(changes: 21, documents: 120, hasSnapshot: false))
         #expect(SearchLibraryCoverage.prefersBatch(changes: 21, documents: 120, hasSnapshot: true, limit: 128))
