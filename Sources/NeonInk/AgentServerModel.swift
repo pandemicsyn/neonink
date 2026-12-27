@@ -58,6 +58,8 @@ final class AgentServerModel {
     private(set) var launchAtLoginMessage: String?
     private(set) var changingLoginItem = false
     var isStopping: Bool { stopping != nil }
+    /// Agents can reach shared libraries only while this is true.
+    var isServing: Bool { enabled && isRunning && !isPaused }
     private(set) var errorMessage: String?
     private(set) var activeSubscriptions = 0
     private(set) var activity: [AgentActivity] = []
@@ -72,6 +74,15 @@ final class AgentServerModel {
     }
 
     private(set) var setupCheck = SetupCheck.idle
+    /// Kept beside the result so reopening Settings can't show it under another app's steps.
+    var setupClient = MCPClientConfiguration.codex {
+        didSet {
+            guard setupClient != oldValue else { return }
+            // A new check can't start while the server is busy, but the old result still has to go.
+            setupCheck = .idle
+            beginSetupCheck()
+        }
+    }
 
     var setupRequirement: String? {
         if isBusy { return "Updating the server…" }

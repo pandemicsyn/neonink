@@ -15,6 +15,7 @@ enum MarkdownWorkspaceMode: String, Hashable {
 @Observable
 public final class AppEditorController {
     var newNoteFocus: DocumentID?
+    let attachmentReceipts = AttachmentReceipts()
 
     // MARK: - Removal Safety
 

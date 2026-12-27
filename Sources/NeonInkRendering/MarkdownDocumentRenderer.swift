@@ -4,6 +4,12 @@ import MarkdownKit
 import NeonInkCore
 import NeonInkLinks
 
+package extension NSAttributedString.Key {
+    /// Marks the bar that starts a paragraph in a quote. The reader extends it
+    /// beside every line. Folding and printing keep the attribute with its text.
+    static let readerQuoteMarker = Self("NeonInkReaderQuoteMarker")
+}
+
 public struct RenderedBlock: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
         case heading(level: Int, slug: String, title: String, headingPath: [String])
@@ -972,8 +978,9 @@ public enum MarkdownDocumentRenderer {
                 guard found.location != NSNotFound else { break }
                 if found.location == 0 || nsString.character(at: found.location - 1) == 0x0A {
                     attr.addAttribute(.foregroundColor, value: barColor, range: found)
+                    attr.addAttribute(.readerQuoteMarker, value: true, range: found)
                     // MarkdownKit indents every line alike, but only the first
-                    // has a bar. Align breaks and wrapped lines with its text.
+                    // has a bar character. Align breaks and wrapped lines with its text.
                     let paragraph = nsString.paragraphRange(for: found)
                     if let current = attr.attribute(.paragraphStyle, at: found.location, effectiveRange: nil) as? NSParagraphStyle,
                        let style = current.mutableCopy() as? NSMutableParagraphStyle {

@@ -91,9 +91,19 @@ struct DocumentLocations {
     }
 
     func location(_ id: DocumentID, library: String? = nil) -> String {
-        if let unique = distinct[id], let library { return "\(unique) · \(library)" }
+        // Beside its library, a file at the root doesn't need "Library root" too.
+        if let library, id.directoryPath.isEmpty { return library }
         let parent = distinct[id] ?? id.directoryPath.unicodeScalars.split(separator: "/").last.map(String.init)
         return [library, parent].compactMap { $0 }.joined(separator: " › ")
+    }
+
+    /// Show the first one that fits. The whole path comes first, then shorter
+    /// paths that still tell files with the same name apart.
+    func breadcrumbs(_ id: DocumentID, library: String) -> [String] {
+        let folders = id.directoryPath.unicodeScalars.split(separator: "/").map(String.init)
+        var paths = [([library] + folders).joined(separator: " › "), location(id, library: library)]
+        if !folders.isEmpty, let unique = distinct[id] { paths.append(unique) }
+        return paths.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
 
     func subtitle(_ id: DocumentID, library: String? = nil) -> String {

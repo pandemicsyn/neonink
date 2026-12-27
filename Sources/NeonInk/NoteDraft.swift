@@ -85,6 +85,7 @@ final class NoteDraft: Identifiable {
     weak var editor: MarkdownSourceTextView?
     var authorization: LibraryCreationPermit?
     var scrollOrigin: NSPoint?
+    let attachmentReceipts = AttachmentReceipts()
 
     init(_ buffer: NoteBuffer) {
         id = buffer.id

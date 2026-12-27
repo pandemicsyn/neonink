@@ -31,10 +31,13 @@ struct LivePreviewMarkup {
     private let italic: NSFont
     private let checkbox: NSFont
     private let headingFonts: [NSFont]
+    /// The note's library path. Without it, nothing can open a model link.
+    private let document: String?
     private let bulletWidth: CGFloat
 
-    init(theme: ResolvedThemeSnapshot) {
+    init(theme: ResolvedThemeSnapshot, document: String? = nil) {
         self.theme = theme
+        self.document = document
         parsed.countLimit = 512
         parsed.totalCostLimit = 4 * 1024 * 1024
         let size = theme.typography.fontSize
@@ -178,6 +181,17 @@ struct LivePreviewMarkup {
         return nil
     }
 
+    /// Includes both edges, so the link is found as soon as it has been inserted.
+    /// Two links that touch share an edge, so both can match.
+    func modelLinks(in line: String, at offset: Int, context: LivePreviewLists.Context? = nil) -> [LivePreviewModelLink] {
+        guard let document else { return [] }
+        return tokens(in: line, context: context).compactMap { token in
+            guard case .link(let href) = token.kind, (token.span.location...NSMaxRange(token.span)).contains(offset),
+                  let name = LivePreviewModelLink.name(of: href, from: document) else { return nil }
+            return LivePreviewModelLink(href: href, name: name, range: token.span)
+        }
+    }
+
     static func isIndentedCode(_ line: String) -> Bool {
         line.hasPrefix("    ") || line.prefix(4).drop(while: { $0 == " " }).first == "\t"
     }
@@ -318,6 +332,15 @@ struct LivePreviewMarkup {
             display.addAttributes(attributes, range: body)
             delimiter(NSRange(location: whole.location, length: body.location - whole.location))
             delimiter(NSRange(location: NSMaxRange(body), length: NSMaxRange(whole) - NSMaxRange(body)))
+            if !reveal, let document, body.location > whole.location, case .link(let href) = match.kind,
+               LivePreviewModelLink.name(of: href, from: document) != nil {
+                let bracket = NSRange(location: whole.location, length: 1)
+                let font = display.attribute(.font, at: body.location, effectiveRange: nil) as? NSFont ?? bold
+                let color = theme.useExtendedPalette ? colors.link.nsColor : colors.accent.nsColor
+                display.replaceCharacters(in: bracket, with: "\u{fffc}")
+                display.addAttribute(.attachment, value: ModelLinkIcon(font: font, color: color), range: bracket)
+                display.addAttribute(.toolTip, value: ModelLinkIcon.help, range: NSUnionRange(bracket, body))
+            }
         }
         return NSTextParagraph(attributedString: display)
     }

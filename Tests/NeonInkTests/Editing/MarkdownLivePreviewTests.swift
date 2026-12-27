@@ -8,6 +8,30 @@ import XCTest
 final class MarkdownLivePreviewTests: XCTestCase {
     private let theme = AppearancePreferences.default.snapshot(for: .light)
 
+    func testNestedModelLinkAndIndentedExampleUseTheSameContextAsLiveMarkup() throws {
+        let root = FileManager.default.temporaryDirectory
+        let library = LibraryRecord(displayName: "Trip", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "Trips/Iceland.md")
+        let wiki = WikiLibrary(library: library, source: id)
+        let document = LivePreviewDocument(fileURL: root.appendingPathComponent(id.relativePath), libraryRoot: root, wiki: wiki)
+        let text = "- Camera\n    - 🌌 [Model](lens.stl)\n\nOutside the list.\n\n    - [Example](sample.stl)\n"
+        let source = text as NSString
+        let view = NSTextView(usingTextLayoutManager: true)
+        view.string = text
+        let preview = MarkdownLivePreview(document: document, theme: theme)
+        preview.attach(to: view)
+        defer { preview.detach() }
+
+        view.setSelectedRange(NSRange(location: source.range(of: "Model").location, length: 0))
+        let model = try XCTUnwrap(preview.selectedModel)
+        XCTAssertEqual(model.href, "lens.stl")
+        XCTAssertEqual(model.range, source.range(of: "[Model](lens.stl)"))
+
+        view.setSelectedRange(NSRange(location: source.range(of: "Example").location, length: 0))
+        XCTAssertNil(preview.selectedModel)
+        XCTAssertEqual(view.string, text)
+    }
+
     func testMarkupKeepsOffsetsAcrossHiddenUnicodeDestinationsAndUsesReaderTypography() throws {
         let line = "## 🌌 **night** · [路线](地图/🗺.md) · `code` · ~~cloudy~~\n"
         let attributes = MarkdownLivePreview.bodyAttributes(for: theme)

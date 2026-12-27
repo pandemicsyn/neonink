@@ -16,33 +16,46 @@ package struct TagRenamePreview: Sendable {
     package struct Row: Identifiable, Sendable, Equatable {
         package let id: String
         package let count: Int
-        package let before: String
-        package let after: String
-        package let hidden: TagRename.Hidden
+        package let hiddenCount: Int
+        /// The first changes when a note has too many to keep.
+        package let edits: [TagRename.LinePair]
         fileprivate let revision: String
         fileprivate let inode: UInt64
+    }
+
+    /// Left out by the library's own rules, so nobody needs to act on it.
+    package struct Exclusion: Identifiable, Sendable, Equatable {
+        package let id: String
+        package let isFolder: Bool
     }
 
     package let library: LibraryRecord
     package let rename: TagRename
     package private(set) var rows = [Row]()
+    /// Notes and folders that couldn't be checked or edited, with the reason.
     package private(set) var skipped = [String: String]()
+    package private(set) var excluded = [Exclusion]()
     package private(set) var merge = false
     package private(set) var collections = [TagCollectionChange]()
+    /// Something was left out, including excluded folders.
     package private(set) var incompleteCoverage = false
+    /// Notes a collection could list were left out. Excluded folders never appear there.
+    package private(set) var uncheckedNotes = false
     package private(set) var unfinished = Set<String>()
     /// A retry can omit open edits from skipped, but must still leave them alone.
     package let blocked: Set<String>
+    package var leftAlone: Set<String> { blocked.union(skipped.keys).union(excluded.map(\.id)) }
     package struct Retry: Sendable {
         let paths: Set<String>
         let merge: Bool
         let incompleteCoverage: Bool
+        let uncheckedNotes: Bool
         let rewritten: [DocumentID: RewrittenNote]
     }
 
     package func retry(_ result: LinkImpact.MoveResult) -> Retry {
         Retry(paths: Set(result.remaining).union(unfinished), merge: merge, incompleteCoverage: incompleteCoverage,
-              rewritten: rewritten(result))
+              uncheckedNotes: uncheckedNotes, rewritten: rewritten(result))
     }
 
     private let retryScope: Retry?
@@ -78,10 +91,11 @@ package struct TagRenamePreview: Sendable {
             guard library.rootIdentity != nil, ICloudDrive.current.metadata(at: library.rootURL).isLocal else { throw ItemOperationError.unavailable }
             let drafts = EditorDraftStore(stateURL: stateURL)
             var skipped = [String: String]()
-            let listing = LibraryFileSystem.scanLibrary(library) { url, path, info, excluded in
+            var excluded = [Exclusion]()
+            let listing = LibraryFileSystem.scanLibrary(library) { url, path, info, isExcluded in
                 guard info.isDirectory == true || DocumentFormat.from(fileExtension: (path as NSString).pathExtension) == .markdown else { return false }
-                if excluded {
-                    skipped[path] = "Excluded from this library"
+                if isExcluded {
+                    excluded.append(Exclusion(id: path, isFolder: info.isDirectory == true))
                     return false
                 }
                 let status = ICloudDrive.current.metadata(at: url)
@@ -108,7 +122,7 @@ package struct TagRenamePreview: Sendable {
                     let metadata = MarkdownMetadata.extract(from: file.text)
                     if retry == nil, target != rename.old, metadata.tagPaths.contains(target) { merge = true }
                     if let retry, !retry.paths.contains(path) {
-                        if metadata.tags.contains(where: { rename.replacement($0) != nil }) { incompleteCoverage = true }
+                        if metadata.tags.contains(where: { rename.replacement($0) != nil }) { uncheckedNotes = true }
                         continue
                     }
                     if blocked.contains(path) {
@@ -122,7 +136,7 @@ package struct TagRenamePreview: Sendable {
                     }
                     written[path] = DocumentRevisionHasher.sha256Hex(data: change.data)
                     try drafts.requireNoDraft(item.id)
-                    rows.append(Row(id: path, count: change.count, before: change.before, after: change.after, hidden: change.hidden, revision: file.revision, inode: file.inode))
+                    rows.append(Row(id: path, count: change.count, hiddenCount: change.hiddenCount, edits: change.edits, revision: file.revision, inode: file.inode))
                 } catch is EditorDraftStore.RepairDraft {
                     skipped[path] = "Unsaved changes"
                 } catch is TagRename.Unsafe {
@@ -138,14 +152,23 @@ package struct TagRenamePreview: Sendable {
             for path in beta { skipped[path] = "Unsaved changes" }
             rows.removeAll { beta.contains($0.id) }
             self.skipped = skipped
-            incompleteCoverage = incompleteCoverage || retry?.incompleteCoverage == true || !skipped.isEmpty || !blocked.isEmpty
+            self.excluded = excluded.sorted { $0.id < $1.id }
+            uncheckedNotes = uncheckedNotes || retry?.uncheckedNotes == true || !skipped.isEmpty || !blocked.isEmpty
             if let retry {
                 unfinished = retry.paths.subtracting(rows.map(\.id)).filter { skipped[$0] != nil || revisions[$0] == nil }
                 for path in unfinished where skipped[path] == nil { self.skipped[path] = "No longer available" }
-                if !unfinished.isEmpty { incompleteCoverage = true }
+                if !unfinished.isEmpty { uncheckedNotes = true }
+            }
+            incompleteCoverage = uncheckedNotes || retry?.incompleteCoverage == true || !excluded.isEmpty
+            let gap: String? = if !onlyLibrary {
+                "Other libraries may still use #\(rename.old)."
+            } else if uncheckedNotes {
+                "Notes that weren’t checked may still use #\(rename.old)."
+            } else {
+                incompleteCoverage ? "Excluded items may still use #\(rename.old)." : nil
             }
             collections = searches.compactMap {
-                TagCollectionChange($0, rename: rename, library: library.id, coversAll: onlyLibrary && !incompleteCoverage)
+                TagCollectionChange($0, rename: rename, library: library.id, allLibrariesGap: gap)
             }
             rows.sort { $0.id < $1.id }
         }
@@ -168,6 +191,18 @@ package struct TagRenamePreview: Sendable {
         return (text, document.revision, info.st_ino, writable)
     }
 
+    /// Read a listed note again to show all of it. It must still be the version in this preview.
+    package func fullNote(_ path: String) throws -> (before: String, after: String) {
+        guard let row = rows.first(where: { $0.id == path }) else { throw Stale(path: path) }
+        return try ICloudDrive.withoutMaterializing {
+            let root = try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
+            defer { root.close() }
+            guard let file = try? Self.read(path, library: library, root: root), file.revision == row.revision,
+                  let change = try? rename.rewrite(file.text, metadata: .extract(from: file.text)) else { throw Stale(path: path) }
+            return (file.text, String(decoding: change.data, as: UTF8.self))
+        }
+    }
+
     package struct Stale: LocalizedError {
         let path: String?
         var reason: String?
@@ -181,7 +216,7 @@ package struct TagRenamePreview: Sendable {
     package func apply(stateURL: URL, openNote: String?, beforeWrite: (String) throws -> Void = { _ in }) throws -> LinkImpact.MoveResult {
         try ICloudDrive.withoutMaterializing {
             let fresh = try Self(library: library, rename: rename, stateURL: stateURL, blocked: blocked, retry: retryScope)
-            guard revisions == fresh.revisions, rows == fresh.rows, skipped == fresh.skipped else {
+            guard revisions == fresh.revisions, rows == fresh.rows, skipped == fresh.skipped, excluded == fresh.excluded else {
                 let path = Set(revisions.keys).union(fresh.revisions.keys).sorted().first { revisions[$0] != fresh.revisions[$0] }
                 throw Stale(path: path ?? rows.first { !fresh.rows.contains($0) }?.id)
             }

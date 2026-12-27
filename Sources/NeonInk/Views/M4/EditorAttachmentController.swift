@@ -8,6 +8,16 @@ final class EditorAttachmentController {
     struct Request: Sendable {
         let copy: @Sendable ([AttachmentInput]) async throws -> AttachmentResult
         let current: @MainActor () -> Bool
+        /// The library and note at the time of the drop, and where to report copies.
+        var context: WikiLibrary?
+        var receipts: AttachmentReceipts?
+
+        @MainActor func record(_ result: AttachmentResult, of total: Int, linked: Bool) -> AttachmentReceipt? {
+            guard let context, !result.copies.isEmpty else { return nil }
+            let receipt = AttachmentReceipt(context: context, copies: result.copies, reused: total - result.copies.count, linked: linked)
+            receipts?.record(receipt)
+            return receipt
+        }
     }
 
     private static let images: [NSPasteboard.PasteboardType] = [.png, .tiff, .init(UTType.jpeg.identifier), .init(UTType.heic.identifier)]
@@ -33,13 +43,13 @@ final class EditorAttachmentController {
             let generation = controller.session.sessionGeneration
             let context = WikiLibrary(library: library, source: id)
             let writer = AttachmentWriter(context: context, stateURL: store.persistence.fileURL)
-            return Request(copy: { try writer.insert($0) }) { [weak controller, weak store, weak undo] in
+            return Request(copy: { try writer.insert($0) }, current: { [weak controller, weak store, weak undo] in
                 guard let controller, let store, let undo, let current = store.library(for: id.libraryID) else { return false }
                 return controller.canInsertAttachment && controller.session.sessionGeneration == generation
                     && store.currentDocumentID == id && controller.session.documentID == id
                     && controller.session.undoResetRevision == revision && undo.lastUndoResetRevision == revision
                     && undo.lastDocumentID == controller.paneState?.documentID && context == WikiLibrary(library: current, source: id)
-            }
+            }, context: context, receipts: controller.attachmentReceipts)
         }
     }
 
@@ -50,12 +60,12 @@ final class EditorAttachmentController {
             let path = location.directory.isEmpty ? "Draft.md" : location.directory + "/Draft.md"
             let context = WikiLibrary(library: location.library, source: DocumentID(libraryID: location.library.id, relativePath: path))
             let writer = AttachmentWriter(context: context, stateURL: store.persistence.fileURL, draftParent: parent.filesystemIdentity)
-            return Request(copy: { try writer.insert($0) }) { [weak draft, weak store] in
+            return Request(copy: { try writer.insert($0) }, current: { [weak draft, weak store] in
                 guard let draft, let store else { return false }
                 return store.noteDrafts.active === draft && !draft.saving && !draft.buffer.requiresChoice
                     && draft.buffer.location == location && draft.buffer.parent == parent
                     && store.creationLibraries.contains(where: location.matches)
-            }
+            }, context: context, receipts: draft.attachmentReceipts)
         }
     }
 
@@ -124,11 +134,21 @@ final class EditorAttachmentController {
                           resultingSelection: NSRange(location: range.location + result.markdown.utf16.count, length: 0),
                           actionName: "Add Attachments"
                       )) else {
+                    _ = request.record(result, of: inputs.count, linked: false)
                     return warn(Self.interrupted(result.copies))
                 }
                 let success = inputs.count == 1 ? "Added an attachment." : "Added \(inputs.count) attachments."
                 if progressShown { message(success, false) }
-                announce(success)
+                // A message left open for another note isn't on screen here.
+                let showing = request.receipts?.isExpanded == true && request.receipts?.receipt(for: request.context?.source) != nil
+                if !result.copies.isEmpty, request.receipts != nil, !showing { view.insertionAwaitingResize = view.selectedRange() }
+                if let receipt = request.record(result, of: inputs.count, linked: true) {
+                    announce("\(receipt.title). \(receipt.detail)")
+                } else if result.copies.isEmpty {
+                    announce(success + (inputs.count == 1 ? " It was already in this library." : " They were already in this library."))
+                } else {
+                    announce(success)
+                }
             } catch {
                 progress.cancel()
                 if case DocumentWriteError.excludedPath = error {

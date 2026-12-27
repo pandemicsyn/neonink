@@ -7,12 +7,31 @@ final class NeonInkLayoutManager: NSLayoutManager {
     var codeBlockRanges: [NSRange] = []
     var codeBackgroundColor: NSColor = .quaternaryLabelColor
     var codeBorderColor: NSColor = .separatorColor
+    /// Sorted and never overlapping, in displayed coordinates.
+    var findRanges: [NSRange] = []
+    private var backgroundOrigin = NSPoint.zero
+
+    /// Selections and passage highlights also pass through here with their own colors.
+    override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int, forCharacterRange charRange: NSRange, color: NSColor) {
+        guard isFindMatch(at: charRange.location),
+              let match = temporaryAttribute(.backgroundColor, atCharacterIndex: charRange.location, effectiveRange: nil) as? NSColor,
+              match == color else {
+            super.fillBackgroundRectArray(rectArray, count: rectCount, forCharacterRange: charRange, color: color)
+            return
+        }
+        color.setFill()
+        for rect in matchRects(for: charRange) {
+            rect.offsetBy(dx: backgroundOrigin.x, dy: backgroundOrigin.y).fill(using: .sourceOver)
+        }
+    }
 
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        backgroundOrigin = origin
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
 
         guard let textContainer = textContainers.first else { return }
         let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        drawQuoteRules(in: visibleCharRange, at: origin)
 
         if !codeBlockRanges.isEmpty {
             for charRange in codeBlockRanges {
@@ -78,13 +97,14 @@ final class NeonInkTextView: NSTextView {
     }
 
     override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        if isReadingMarkdown, type == .string, let textStorage {
-            let selection = (textStorage.string as NSString).substring(with: selectedRange())
-            if selection.contains("\u{2028}") {
-                return pasteboard.setString(selection.replacingOccurrences(of: "\u{2028}", with: "\n"), forType: type)
-            }
+        // Copy asks for plain text by its older name, the only one NSTextView writes.
+        let plain = NSPasteboard.PasteboardType("NSStringPboardType")
+        guard isReadingMarkdown, type == .string || type == plain else {
+            return super.writeSelection(to: pasteboard, type: type)
         }
-        return super.writeSelection(to: pasteboard, type: type)
+        let written = super.writeSelection(to: pasteboard, type: plain)
+        guard written, let text = pasteboard.string(forType: plain), text.contains("\u{2028}") else { return written }
+        return pasteboard.setString(text.replacingOccurrences(of: "\u{2028}", with: "\n"), forType: plain)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -95,6 +115,11 @@ final class NeonInkTextView: NSTextView {
             passageActions?.appendSelectionActions(to: menu)
         }
         return menu
+    }
+
+    /// Name the tag and the library its search will cover.
+    static func tagDestination(_ tag: String, in library: String?) -> String {
+        "Find #\(tag)" + (library.map { " in \($0)" } ?? "")
     }
 
     private var focusedTag: (href: String, name: String)? {
@@ -255,7 +280,7 @@ final class NeonInkTextView: NSTextView {
         let overlayActions = accessibleOverlayActions?() ?? []
         var combined = base + overlayActions
         if let tag = focusedTag {
-            combined.append(NSAccessibilityCustomAction(name: "Search tag " + tag.name) { [weak self] in
+            combined.append(NSAccessibilityCustomAction(name: Self.tagDestination(tag.name, in: reader?.parent.tagLibrary)) { [weak self] in
                 guard let self, self.focusedTag?.href == tag.href, let onLinkTap = self.onLinkTap else { return false }
                 onLinkTap(tag.href)
                 return true
@@ -285,6 +310,8 @@ struct SelectableReaderView: NSViewRepresentable {
     let passageSelectionController: PassageSelectionController?
     let mermaidSnapshotService: MermaidSnapshotService?
     let diagramViewer: ((DiagramWindowOrigin) -> MermaidDiagramZoomWindowController)?
+    /// The library a tag searches. Leave it out where tags don't lead anywhere.
+    let tagLibrary: String?
     let onContentWidthChange: (CGFloat) -> Void
     let onReadingPositionChange: (Int, Double) -> Void
     let onLinkTap: (String) -> Void
@@ -309,6 +336,7 @@ struct SelectableReaderView: NSViewRepresentable {
         passageSelectionController: PassageSelectionController? = nil,
         mermaidSnapshotService: MermaidSnapshotService? = nil,
         diagramViewer: ((DiagramWindowOrigin) -> MermaidDiagramZoomWindowController)? = nil,
+        tagLibrary: String? = nil,
         onContentWidthChange: @escaping (CGFloat) -> Void,
         onReadingPositionChange: @escaping (Int, Double) -> Void,
         onLinkTap: @escaping (String) -> Void
@@ -332,6 +360,7 @@ struct SelectableReaderView: NSViewRepresentable {
         self.passageSelectionController = passageSelectionController
         self.mermaidSnapshotService = mermaidSnapshotService
         self.diagramViewer = diagramViewer
+        self.tagLibrary = tagLibrary
         self.onContentWidthChange = onContentWidthChange
         self.onReadingPositionChange = onReadingPositionChange
         self.onLinkTap = onLinkTap
@@ -1021,6 +1050,15 @@ struct SelectableReaderView: NSViewRepresentable {
 
         // MARK: - NSTextViewDelegate
 
+        /// AppKit proposes the raw address. Describe a tag's search instead and
+        /// leave ordinary links alone.
+        func textView(_ textView: NSTextView, willDisplayToolTip tooltip: String, forCharacterAt characterIndex: Int) -> String? {
+            guard let storage = textView.textStorage, characterIndex < storage.length else { return tooltip }
+            let link = storage.attribute(.link, at: characterIndex, effectiveRange: nil)
+            guard let href = (link as? URL)?.absoluteString ?? link as? String, let tag = TagLink.decode(href) else { return tooltip }
+            return parent.tagLibrary.map { NeonInkTextView.tagDestination(tag, in: $0) }
+        }
+
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !isApplyingTextStorageUpdate,
                   hasLoadedDocumentContent,
@@ -1171,6 +1209,7 @@ struct SelectableReaderView: NSViewRepresentable {
 
         func reapplyTemporaryHighlights() {
             guard let layoutManager, let storage = layoutManager.textStorage else { return }
+            layoutManager.findRanges = currentFindMatches
             let fullRange = NSRange(location: 0, length: storage.length)
             if let previous = backlinkForegroundRange {
                 let remaining = NSIntersectionRange(previous, fullRange)

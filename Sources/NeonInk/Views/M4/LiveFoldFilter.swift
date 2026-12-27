@@ -186,6 +186,8 @@ final class LiveFoldFilter: NSObject, @MainActor NSTextContentStorageDelegate {
         for span in hidden where !previous.contains(span) { refreshParagraph(at: span.upperBound) }
         if hidden.isEmpty { reserveSpace(at: nil) }
         view.needsDisplay = true
+        // Text can move under a pointer that stays still.
+        view.modelHint?.refresh()
     }
 
     private func detach() {
