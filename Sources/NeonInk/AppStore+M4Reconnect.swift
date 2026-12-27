@@ -248,10 +248,13 @@ extension AppStore {
                 } catch {
                     libraries[liveIndex].rootIdentity = previous.rootIdentity
                     libraries[liveIndex].pendingReviewReset = previous.pendingReviewReset
-                    showBanner(
-                        "Could not open the replacement folder for “\(previous.displayName)” because library state could not be saved: \(error.localizedDescription)",
-                        kind: .warning
+                    // The monitor already holds the replacement's files, so Refresh would see no change.
+                    // Stopping it makes the next Refresh start over and come back here.
+                    await markLibraryOfflineForMissingRoot(
+                        libraryID: libraryID,
+                        message: "Couldn’t open the new folder for “\(previous.displayName)” because Neon Ink couldn’t save your library settings: \(error.localizedDescription) Choose Refresh to try again."
                     )
+                    if monitoringGeneration == generation { await changeMonitor.stopMonitoring(libraryID: libraryID) }
                     return .blocked
                 }
                 clearStaleStateAfterCleanRootReplacement(for: libraryID, restartMonitor: restartMonitorOnCleanReplacement)
