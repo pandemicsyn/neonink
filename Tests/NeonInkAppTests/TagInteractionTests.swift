@@ -65,7 +65,7 @@ final class TagInteractionTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(TagInput("tag:unknown")).unfinished)
     }
 
-    func testInventoryScopeAndCompletionChoices() {
+    func testInventoryScopeAndCompletionChoices() throws {
         var library = LibraryRecord(displayName: "Notes", rootPath: "/tmp/Notes")
         let key = TagInventoryKey(libraries: [library], revision: 1)
         library.lastDocumentPath = "Daybreak.md"
@@ -76,6 +76,16 @@ final class TagInteractionTests: XCTestCase {
         XCTAssertFalse(key.sameScope(as: TagInventoryKey(libraries: [library], revision: 2)))
 
         XCTAssertNil(TagInput("tag:tra film"))
+        // Every filter that holds Save Collection offers a way to finish it.
+        let nested = "-tag:#Travel/ film"
+        let branch = try XCTUnwrap(TagInput(nested))
+        XCTAssertEqual(branch.token, DocumentSearchQuery.unfinishedFilter(in: nested))
+        XCTAssertEqual(branch.prefix, "travel/")
+        XCTAssertEqual(branch.replacing(in: nested, with: "travel/iceland").0, "-tag:travel/iceland film")
+        for invalid in ["tag:/ film", "tag:travel// film"] {
+            XCTAssertNil(TagInput(invalid), invalid)
+            XCTAssertNil(DocumentSearchQuery.unfinishedFilter(in: invalid), invalid)
+        }
         XCTAssertEqual(TagInput("tag:tra film", anyToken: true)?.prefix, "tra")
         let inventory = ["film", "travel", "travel/iceland"].map { TagSuggestion(name: $0, count: 2) }
         XCTAssertEqual(TagInput("#Travel")?.options(inventory), [inventory[1]])

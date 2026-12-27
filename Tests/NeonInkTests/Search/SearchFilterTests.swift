@@ -122,7 +122,7 @@ struct SearchFilterTests {
             #expect(DocumentSearchQuery.unfinishedFilter(in: "film \"\(token)\" tag:sky") == nil)
             #expect(DocumentSearchQuery.unfinishedFilter(in: "\"blue \(token) hour\"") == nil)
         }
-        for token in ["has:task", "-has:attachment", "has:foo", "modified:7d", "modified:2026-12-01..", "modified:soon", "tag:travel", "film"] {
+        for token in ["has:task", "-has:attachment", "has:foo", "modified:7d", "modified:2026-12-01..", "modified:soon", "tag:travel", "tag:/", "tag:travel//", "film"] {
             #expect(!DocumentSearchQuery.isUnfinishedFilter(token), "\(token)")
         }
     }

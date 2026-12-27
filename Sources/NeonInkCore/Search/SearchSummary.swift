@@ -76,7 +76,12 @@ package extension DocumentSearchQuery {
         }
         guard value.hasPrefix("tag:") else { return false }
         let tag = value.dropFirst(4)
-        return tag.isEmpty || tag == "#" || tag.hasSuffix("/")
+        return tag.isEmpty || tag == "#" || isTagBranch(tag)
+    }
+
+    /// `travel/` asks for a nested tag. `/` and `travel//` can't start one.
+    static func isTagBranch(_ value: some StringProtocol) -> Bool {
+        value.hasSuffix("/") && MarkdownMetadata.validTag(String(value.dropLast())) != nil
     }
 
     static func unfinishedFilter(in query: String) -> String? {

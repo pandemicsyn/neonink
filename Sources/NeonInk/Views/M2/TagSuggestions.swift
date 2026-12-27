@@ -69,7 +69,7 @@ struct TagInput: Equatable {
             let value = String(word.dropFirst(hash ? 1 : negative ? 5 : 4))
             let partial = !hash && (value.isEmpty || value == "#")
             if !anyToken && !hash && !(position >= word.startIndex && position <= word.endIndex) {
-                if partial && fallback == nil { fallback = word }
+                if partial || DocumentSearchQuery.isTagBranch(value), fallback == nil { fallback = word }
                 continue
             }
             let branch = !hash && value.hasSuffix("/")
@@ -85,7 +85,7 @@ struct TagInput: Equatable {
         let filtering = operation(word)
         range = word.startIndex..<word.endIndex
         token = String(word)
-        prefix = filtering?.value ?? ""
+        prefix = filtering?.value ?? MarkdownMetadata.key(String(word.drop { $0 != ":" }.dropFirst().drop { $0 == "#" }))
         isHash = false
         filter = filtering?.name
     }
@@ -97,7 +97,8 @@ struct TagInput: Equatable {
     func replacing(in query: String, with name: String?) -> (String, String.Index) {
         let replacement = name.map { filter != nil ? $0 : (token.hasPrefix("-") ? "-tag:" : "tag:") + $0 } ?? "\"\(token)\""
         let before = String(query[..<range.lowerBound]) + replacement
-        return (before + query[range.upperBound...], before.endIndex)
+        let updated = before + query[range.upperBound...]
+        return (updated, updated.utf8.index(updated.startIndex, offsetBy: before.utf8.count))
     }
 
     func options(_ inventory: [TagSuggestion]) -> [TagSuggestion] {
