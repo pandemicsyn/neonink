@@ -198,7 +198,7 @@ public struct LibrarySnapshot: Equatable, Sendable {
             documents == other.documents && folders == other.folders &&
             cloudDocuments == other.cloudDocuments && isICloudDrive == other.isICloudDrive &&
             unavailableDocuments == other.unavailableDocuments && unlistedFolders == other.unlistedFolders &&
-            folderIdentities == other.folderIdentities && folderMoves == other.folderMoves && pendingPaths == other.pendingPaths
+            folderIdentities == other.folderIdentities && pendingPaths == other.pendingPaths
     }
 
     /// Keep the last published generation across silent scans while giving each
@@ -216,6 +216,10 @@ public struct LibrarySnapshot: Equatable, Sendable {
         return false
     }
 
+    /// Ordering for in-process delivery only. Standalone scans and persisted baselines have no session.
+    public internal(set) var monitorVersion: LibraryChangeVersion?
+    /// The subscriber may know more about an unavailable folder than the monitor did.
+    var hasSubscriberCloudHistory = false
     /// Identity of the directory pinned during discovery. Synthetic snapshots may omit it.
     public let scannedRootIdentity: FilesystemIdentity?
     /// Visible directory paths, including those without supported documents.
@@ -235,7 +239,6 @@ public struct LibrarySnapshot: Equatable, Sendable {
     /// Paths whose children could not be enumerated. The empty path means the library root.
     package internal(set) var unlistedFolders: Set<String> = [] { didSet { scan = nil } }
     var folderIdentities: [String: CloudFileIdentity] = [:] { didSet { scan = nil } }
-    var folderMoves: [DocumentID: DocumentID] = [:] { didSet { scan = nil } }
     var pendingPaths: [String: LibraryBaseline.PendingEntry] = [:] { didSet { scan = nil } }
 
     package func isAwaitingContent(_ id: DocumentID) -> Bool {
@@ -266,9 +269,6 @@ public struct LibrarySnapshot: Equatable, Sendable {
                     guard documents[id] == nil, pendingPaths[destination] == nil else { continue }
                     guard !LibraryFileSystem.isPathExcluded(relativePath: destination, exclusions: scannedExclusions ?? []) else { continue }
                     pendingPaths[destination] = LibraryBaseline.PendingEntry()
-                    if path != destination {
-                        folderMoves[DocumentID(libraryID: libraryID, relativePath: path)] = DocumentID(libraryID: libraryID, relativePath: destination)
-                    }
                 }
             }
         }
@@ -292,9 +292,16 @@ public struct LibrarySnapshot: Equatable, Sendable {
     }
 
     func pendingRenames(from prior: LibraryBaseline) -> [DocumentID: DocumentID] {
-        var renames = folderMoves
-        for (old, new) in listedFolderMoves(from: prior) where !unlistedFolders.contains(new) {
-            for path in prior.pendingPaths.keys {
+        // Re-derive moves from this particular predecessor. A stored move into an
+        // unlisted folder could name the wrong source after a delivery gap.
+        var renames: [DocumentID: DocumentID] = [:]
+        for (old, new) in listedFolderMoves(from: prior) {
+            var paths = Set(prior.pendingPaths.keys)
+            if unlistedFolders.contains(new) {
+                // The subscriber may have missed the offload as well as the move.
+                paths.formUnion(prior.documents.keys.map(\.relativePath))
+            }
+            for path in paths {
                 guard let suffix = LibraryFileSystem.pathSuffix(path, afterFolderPrefix: old + "/") else { continue }
                 let target = DocumentID(libraryID: libraryID, relativePath: new + "/" + suffix)
                 guard prior.documents[target] == nil, prior.pendingPaths[target.relativePath] == nil,
@@ -420,6 +427,17 @@ public struct LibraryBaseline: Equatable, Codable, Sendable {
         pendingPaths = availability.pendingPaths
         unlistedFolders = availability.unlistedFolders
         unlistedIdentities = availability.unlistedIdentities
+    }
+
+    /// A live predecessor can identify a folder that moved and became unavailable
+    /// between deliveries. Keep this additional evidence out of saved baselines.
+    init(reconciling previous: LibrarySnapshot, with current: LibrarySnapshot) {
+        self.init(snapshot: previous)
+        guard !current.unlistedFolders.isEmpty else { return }
+        let deferred = Set(current.unlistedFolders.compactMap { current.folderIdentities[$0] })
+        for (path, identity) in previous.folderIdentities where deferred.contains(identity) {
+            unlistedIdentities[path] = identity
+        }
     }
 
     private enum CodingKeys: String, CodingKey {

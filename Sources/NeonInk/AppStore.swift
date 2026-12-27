@@ -900,8 +900,8 @@ public final class AppStore {
             return monitoringReadyTask
         }
         let monitor = changeMonitor
-        let streamTask = Task<AsyncStream<LibraryChangeEvent>, Never> {
-            await monitor.events()
+        let streamTask = Task<AsyncStream<LibraryChangeUpdate>, Never> {
+            await monitor.updates()
         }
         let generation = monitoringGeneration
         let readyTask = Task<Void, Never> { [weak self] in
@@ -927,33 +927,34 @@ public final class AppStore {
         return readyTask
     }
 
-    private func handleLibraryChangeEvent(_ event: LibraryChangeEvent) async {
-        switch event {
-        case .baseline(let snapshot):
+    private func handleLibraryChangeEvent(_ update: LibraryChangeUpdate) async {
+        let event = update.change
+        if case .stopped(let id) = event {
+            if await !changeMonitor.isMonitoring(libraryID: id) { scanningLibraryIDs.remove(id) }
+            return
+        }
+        guard let targetLibrary = library(for: update.libraryID), update.matches(targetLibrary) else { return }
+        if let snapshot = event.snapshot {
             await applySuccessfulSnapshot(
                 snapshot,
-                reconciliation: nil,
-                isInitialBaseline: true
+                reconciliation: event.reconciliation,
+                isInitialBaseline: event.reconciliation == nil,
+                monitorUpdate: update
             )
-
-        case .coldStart(let snapshot, let reconciliation):
-            // The SQLite cache may have been deleted while the durable baseline survived.
-            pendingFullSearchResyncLibraryIDs.insert(snapshot.libraryID)
-            await applySuccessfulSnapshot(
-                snapshot,
-                reconciliation: reconciliation,
-                isInitialBaseline: false
-            )
-
-        case .updated(let snapshot, let reconciliation):
-            await applySuccessfulSnapshot(
-                snapshot,
-                reconciliation: reconciliation,
-                isInitialBaseline: false
-            )
-
-        case .unavailable(let libraryID, let error):
-            guard let targetLibrary = library(for: libraryID) else { return }
+        } else if case .unavailable(let libraryID, let error) = event {
+            guard await changeMonitor.unavailableError(for: libraryID) == error, update.isCurrentSession else { return }
+            switch error {
+            case .folderUnavailable, .notADirectory:
+                // A mismatched directory never reaches snapshot publication. Apply the
+                // same root guard here before resetting state or authorizing a fresh scan.
+                await revisionOpenTask?.value
+                guard update.isCurrentSession, let live = library(for: libraryID), update.matches(live),
+                      case .allowed(didReplaceRoot: false) = await applyRootGuardAsync(
+                          for: libraryID, context: .automaticSnapshot, showMissingBanner: false
+                      ), update.isCurrentSession else { return }
+            case .unreadable, .cancelled:
+                break
+            }
             scanningLibraryIDs.remove(libraryID)
             offlineLibraryIDs.insert(libraryID)
             libraryStateDidChange(libraryID)
@@ -985,9 +986,6 @@ public final class AppStore {
                 refreshBacklinksForCurrentDocument()
             }
             refreshMCPAccessState()
-
-        case .stopped(let libraryID):
-            scanningLibraryIDs.remove(libraryID)
         }
     }
 
@@ -1029,13 +1027,15 @@ public final class AppStore {
     func applySuccessfulSnapshot(
         _ snapshot: LibrarySnapshot,
         reconciliation: LibraryReconciliation?,
-        isInitialBaseline: Bool
+        isInitialBaseline: Bool,
+        monitorUpdate: LibraryChangeUpdate? = nil
     ) async {
         let generation = monitoringGeneration
         let libraryID = snapshot.libraryID
         var remainingMoves: [DocumentID: DocumentID]?
         await snapshots.apply(
             snapshot, reconciliation: reconciliation, isInitialBaseline: isInitialBaseline, includeReview: reviewInboxStore != nil,
+            monitorUpdate: monitorUpdate, savedBaseline: { self.libraryBaselines[libraryID] },
             registration: { [self] in
                 guard monitoringGeneration == generation, let library = library(for: libraryID) else { return nil }
                 return .init(library: library, offline: offlineLibraryIDs.contains(libraryID),
@@ -1045,6 +1045,8 @@ public final class AppStore {
                 await revisionOpenTask?.value
                 // A folder move must register the open note's receipt before an early FSEvent is applied.
                 if let pendingMove, pendingMove.libraryID == libraryID { _ = await pendingMove.task.result }
+            },
+            resolvedSnapshot: { snapshot in
                 if recoveringMoves.contains(libraryID), let receipt = workspaceMoves[libraryID], let baseline = libraryBaselines[libraryID] {
                     remainingMoves = await receipt.remainingMoves(from: baseline, to: snapshot)
                 }
@@ -1056,6 +1058,12 @@ public final class AppStore {
             awaitReset: { await cleanReplacementResetTasks[libraryID]?.value },
             catalog: { .init(items: documentsByLibrary[libraryID], tree: folderTreesByLibrary[libraryID]) },
             publish: { publication in
+                let snapshot = publication.snapshot
+                // A rejected delivery must not change the index's refresh scope.
+                if let monitorUpdate {
+                    if case .coldStart = monitorUpdate.change { pendingFullSearchResyncLibraryIDs.insert(libraryID) }
+                    if monitorUpdate.isRecovery { pendingFullSearchResyncLibraryIDs.insert(libraryID) }
+                }
                 let prior = needsFullCheckpoint.insert(libraryID).inserted ? libraryBaselines[libraryID] : nil
                 let moves = publication.cleanReplacement ? [:] : remainingMoves ?? publication.reconciliation?.renamed ?? [:]
                 recoveringMoves.remove(libraryID)
@@ -1077,6 +1085,7 @@ public final class AppStore {
                 return (naming: namingOpenNote, renamedTo: activeDocumentRenamedTo, prior: prior)
             },
             reconcile: { publication, reader, currentRoot in
+                let snapshot = publication.snapshot
                 var reviewSucceeded = false
                 await publication.synchronize(
                     currentRoot: currentRoot,
@@ -1950,8 +1959,11 @@ public final class AppStore {
             await self.cleanReplacementResetTasks[id]?.value
             guard let currentLib = currentRegistration() else { return }
             let result: Result<LibraryScanOutcome, LibraryScanError>
-            if didReplaceRoot {
-                result = await self.changeMonitor.startMonitoring(currentLib, baseline: nil)
+            if didReplaceRoot || previousRootIdentity == nil {
+                // An explicitly approved legacy reconnect can establish a new binding.
+                // The retired watcher may still know an identity the record lacked.
+                let baseline = didReplaceRoot ? nil : self.libraryBaselines[id] ?? savedBaseline
+                result = await self.changeMonitor.startMonitoring(currentLib, baseline: baseline)
             } else {
                 result = await self.changeMonitor.reconnectLibrary(
                     currentLib,

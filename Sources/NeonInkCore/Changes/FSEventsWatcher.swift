@@ -80,6 +80,10 @@
                     | kFSEventStreamEventFlagMount
                     | kFSEventStreamEventFlagUnmount
             )
+            let rootMoveMask = UInt32(
+                kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed
+                    | kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount
+            )
 
             for event in events {
                 let flags = event.flags
@@ -95,13 +99,16 @@
                     continue
                 }
 
+                // Coalescing may attach a loss flag to a move or unmount.
+                // A rescan alone cannot restore a watch on the retired directory.
                 if (flags & fullScanMask) != 0 {
                     needsFullRescan = true
-                    continue
+                    if (flags & rootMoveMask) == 0 { continue }
                 }
 
                 let eventPath = normalizeComparisonPath(event.path)
                 if eventPath == cleanRoot {
+                    if (flags & rootMoveMask) != 0 { rootChanged = true }
                     needsFullRescan = true
                     continue
                 }
@@ -239,7 +246,8 @@
         box.deliver(batch)
     }
 
-    /// Safe, leak-free recursive macOS FSEvents watcher running strictly on a background serial DispatchQueue.
+    /// FSEvents delivers callbacks on a serial queue. The lock gives one caller
+    /// ownership of stream teardown and the callback box synchronizes its handler.
     package final class FSEventsWatcher: LibraryObservation, @unchecked Sendable {
         private let lock = NSLock()
         private var stream: FSEventStreamRef?
@@ -278,6 +286,7 @@
                 kFSEventStreamCreateFlagUseCFTypes
                     | kFSEventStreamCreateFlagFileEvents
                     | kFSEventStreamCreateFlagNoDefer
+                    | kFSEventStreamCreateFlagWatchRoot
             )
             let realRootPath = FSEventsEventClassifier.realPath(of: rootPath)
             let pathsToWatch = [realRootPath] as CFArray

@@ -138,14 +138,14 @@ public struct LibrarySnapshotScanner: Sendable {
     }
 
     func scanSnapshot(
-        for library: LibraryRecord, reusing cache: RevisionCache?
+        for library: LibraryRecord, reusing cache: RevisionCache?, requiringRoot: LibraryRootIdentity? = nil
     ) async -> Result<LibrarySnapshot, LibraryScanError> {
         guard !Task.isCancelled else { return .failure(.cancelled) }
         let drive = ICloudDrive.current
         let worker = Task.detached(priority: .utility) {
             ICloudDrive.$current.withValue(drive) {
                 (try? ICloudDrive.withoutMaterializing {
-                    performBlockingScan(library: library, cache: cache)
+                    performBlockingScan(library: library, cache: cache, requiringRoot: requiringRoot)
                 }) ?? .failure(.unreadable(library.rootPath))
             }
         }
@@ -157,7 +157,7 @@ public struct LibrarySnapshotScanner: Sendable {
     }
 
     private func performBlockingScan(
-        library: LibraryRecord, cache: RevisionCache?
+        library: LibraryRecord, cache: RevisionCache?, requiringRoot: LibraryRootIdentity?
     ) -> Result<LibrarySnapshot, LibraryScanError> {
         guard !Task.isCancelled else { return .failure(.cancelled) }
         let scanStartedAt = Date()
@@ -178,6 +178,13 @@ public struct LibrarySnapshotScanner: Sendable {
         }
         let rootFD = pinnedRoot.fd
         defer { _ = Darwin.close(rootFD) }
+
+        // A monitor must never discover or hash an unrelated replacement, even
+        // if a root swap raced the path check before open. Standalone discovery
+        // can still inspect a proposed folder for the app's reconnect guard.
+        guard PinnedRootIdentityGuard.matchesBoundRootIdentity(requiringRoot, pinnedRootFD: rootFD) else {
+            return .failure(.folderUnavailable(library.rootPath))
+        }
 
         let discoveryCache: RevisionCache?
         switch cache {

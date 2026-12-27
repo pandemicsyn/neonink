@@ -29,8 +29,11 @@ final class LibrarySnapshotCoordinator {
         reconciliation: LibraryReconciliation?,
         isInitialBaseline: Bool,
         includeReview: Bool,
+        monitorUpdate: LibraryChangeUpdate? = nil,
+        savedBaseline: () -> LibraryBaseline? = { nil },
         registration: @escaping @MainActor () -> Registration?,
         awaitPrerequisites: @MainActor () async -> Void,
+        resolvedSnapshot: @MainActor (LibrarySnapshot) async -> Void = { _ in },
         authorize: @MainActor () async -> M4RootGuardOutcome,
         awaitReset: @MainActor () async -> Void,
         catalog: () -> Catalog,
@@ -44,6 +47,7 @@ final class LibrarySnapshotCoordinator {
             guard registration() != nil else { return }
             await awaitPrerequisites()
             guard !Task.isCancelled, let current = registration(), current.library.rootPath == registered.rootPath,
+                  monitorUpdate?.matches(current.library) != false,
                   snapshot.scannedRootIdentity != nil || current.library.rootIdentity == registered.rootIdentity else { return }
 
             let root = LibraryFileSystem.canonicalDirectoryURL(for: URL(fileURLWithPath: snapshot.rootPath, isDirectory: true))
@@ -65,6 +69,22 @@ final class LibrarySnapshotCoordinator {
                 return live
             }
             guard ready() != nil else { return }
+            // Resolve the delta inside the per-library turn. An earlier publication
+            // can have been rejected, delayed by a move, or already applied.
+            var snapshot = snapshot
+            var reconciliation = reconciliation
+            var isInitialBaseline = isInitialBaseline
+            if let monitorUpdate {
+                let previous = latest[id]
+                guard let event = await monitorUpdate.event(after: previous, baseline: previous == nil ? savedBaseline() : nil),
+                      let resolved = event.snapshot,
+                      monitorUpdate.isCurrentSession, ready() != nil else { return }
+                snapshot = resolved
+                reconciliation = event.reconciliation
+                isInitialBaseline = reconciliation == nil
+            }
+            await resolvedSnapshot(snapshot)
+            guard ready() != nil else { return }
             let previous = catalog()
             let projection = await LibrarySnapshotProjection.prepare(
                 snapshot, reconciliation: reconciliation, includeReview: includeReview,
@@ -75,6 +95,7 @@ final class LibrarySnapshotCoordinator {
             let url = bound.library.rootURL
             let disk = await Task.detached(priority: .userInitiated) { LibraryRootIdentity.capture(at: url) }.value
             guard let live = ready(), let disk, identity.matches(disk),
+                  monitorUpdate?.matches(live.library) != false,
                   snapshot.scannedRootIdentity == nil || snapshot.scannedRootIdentity == disk.filesystemIdentity,
                   root.path == LibraryFileSystem.canonicalDirectoryURL(for: live.library.rootURL).path else { return }
 

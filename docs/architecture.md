@@ -38,6 +38,10 @@ Give new stores the values or callbacks they need. Keep the workspace reference 
 
 ## Library scans and backlinks
 
+`LibraryChangeMonitor` watches the library root as well as its contents. Moving the folder or a parent retires the old watcher. The monitor verifies the registered directory identity before scanning and again when it attaches a watcher. If a drive disappears or a scan encounters an unreadable subtree, the monitor retains the last complete inventory and retries with fresh hashes. A different directory at the old path goes through the app’s replacement checks.
+
+Each library has a monitoring session and numbered updates. Each subscriber has a bounded queue and keeps the latest snapshot or status for each library that overflowed. A pending wake lets the subscriber catch up even if the folder never changes again. When the last published snapshot differs from the expected predecessor, the subscriber recomputes changes from its own inventory. This keeps a delayed rename from moving a draft or annotation that belongs to a newer file.
+
 `LibrarySnapshotCoordinator` validates the library root before publishing a scan and checks that the registration is still current between asynchronous updates. It rechecks the selected document after refreshing review state so a late result cannot update a different note. `LibrarySnapshotQueue` processes scans in arrival order within each library. Other libraries can proceed independently. After a scan, `SnapshotReaderUpdate` decides whether the reader needs a reload. A deferred read receipt can mark only the exact revision the reader displayed. Seeing the previously rejected revision can trigger one rescan.
 
 On launch, Neon Ink walks each connected library to find additions, removals and renames. It reuses a saved SHA-256 revision when the file identity, size, precise modification time and nonzero macOS write generation all match. The write generation catches edits that preserve both size and timestamp. New files, older baselines without this information and volumes without a reliable counter require hashing. A manual rescan also hashes every file.
