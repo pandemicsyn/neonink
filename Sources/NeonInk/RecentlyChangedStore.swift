@@ -7,8 +7,8 @@ import Observation
         var snapshots: [UUID: LibrarySnapshot] = [:]
 
         func agentRows(_ records: [AgentEdit]) -> [RecentlyChangedRowItem] {
-            let names = Dictionary(uniqueKeysWithValues: libraries.filter { !offlineLibraryIDs.contains($0.id) }.map { ($0.id, $0.displayName) })
-            return RecentlyChangedPresentation.agentRows(records, names: names, snapshots: snapshots)
+            let names = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
+            return RecentlyChangedPresentation.agentRows(records, names: names, snapshots: snapshots, offline: offlineLibraryIDs)
         }
 
         var libraries: [LibraryRecord] = []
@@ -75,6 +75,15 @@ import Observation
             self.dataVersion &+= 1
             self.needsRebuild = true
             self.refresh(coalesceIfBusy: true)
+        }
+    }
+
+    /// Expands the session that holds a file’s current version so its row is on screen.
+    func reveal(_ id: DocumentID) {
+        for row in visibleItems {
+            if let session = row.session, row.files.contains(where: { $0.available && $0.documentID == id }) {
+                expanded.insert(session)
+            }
         }
     }
 

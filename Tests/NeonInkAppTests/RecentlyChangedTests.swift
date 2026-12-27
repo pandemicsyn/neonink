@@ -152,6 +152,193 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertFalse(store.canOpenChange(try XCTUnwrap(group.files.first { $0.documentID.libraryID == libraries[1].id })))
     }
 
+    // MARK: - Telling sessions apart
+
+    private func sessionRows(
+        _ edits: [(library: LibraryRecord, path: String, session: String, title: String?, operation: AgentEdit.Operation)],
+        libraries: [LibraryRecord], snapshots: [UUID: LibrarySnapshot] = [:], offline: Set<UUID> = []
+    ) -> RecentlyChangedSnapshot {
+        // One agent and one minute for every edit, oldest first.
+        let start = Date(timeIntervalSince1970: 1_760_000_000)
+        let records = edits.enumerated().map { index, edit in
+            AgentEdit(id: UUID(), libraryID: edit.library.id, path: edit.path, operation: edit.operation, previousRevision: nil,
+                      resultingRevision: "revision", timestamp: start.addingTimeInterval(Double(index)),
+                      metadata: .init(title: edit.title, agent: "Codex", session: .init(provider: "example", id: edit.session)))
+        }
+        return RecentlyChangedPresentation.buildSnapshot(from: [], agentRows: RecentlyChangedPresentation.agentRows(
+            records, names: Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) }), snapshots: snapshots, offline: offline
+        ))
+    }
+
+    func testSessionsWithTheSameAgentMinuteAndCountNameTheirWorkAndLibrary() throws {
+        let proofs = LibraryRecord(displayName: "Proofs", rootPath: "/tmp/Proofs")
+        let sheets = LibraryRecord(displayName: "Contact Sheets", rootPath: "/tmp/Contact Sheets")
+        let trip = LibraryRecord(displayName: "Trip", rootPath: "/tmp/Trip")
+        let name: (RecentlyChangedRowItem) -> String = { $0.libraryName }
+
+        let titled = sessionRows([
+            (proofs, "Print 1.md", "a", "Check print proofs", .update),
+            (sheets, "Roll 1.md", "b", "Label the contact sheets", .update)
+        ], libraries: [proofs, sheets]).allItems
+        XCTAssertEqual(titled.map { $0.sessionTitle(library: name) }, ["Label the contact sheets", "Check print proofs"])
+        XCTAssertEqual(titled.map { $0.sessionDetail(library: name) }, ["Codex · Contact Sheets · 1\u{a0}file", "Codex · Proofs · 1\u{a0}file"])
+        XCTAssertEqual(titled.first?.summary(library: name), "Label the contact sheets, Codex · Contact Sheets · 1\u{a0}file")
+
+        // Without a title, say what happened and in which folder.
+        let untitled = sessionRows([
+            (proofs, "Prints/A/1.md", "a", nil, .create), (proofs, "Prints/B/2.md", "a", nil, .create),
+            (sheets, "Rolls/1.md", "b", nil, .update), (sheets, "Rolls/2.md", "b", nil, .update),
+            (trip, "a.md", "c", nil, .create), (trip, "Drafts/b.md", "c", nil, .update),
+            (trip, "Drafts/c.md", "d", nil, .update)
+        ], libraries: [proofs, sheets, trip]).allItems
+        XCTAssertEqual(untitled.map { $0.sessionTitle(library: name) },
+                       ["Updated c.md in Drafts", "Changed files in Trip", "Updated files in Rolls", "Created files in Prints"])
+
+        // An earlier title still names the work, and a file created then edited was created.
+        let refined = try XCTUnwrap(sessionRows([
+            (proofs, "Prints/1.md", "a", "First pass", .create), (proofs, "Prints/1.md", "a", nil, .update)
+        ], libraries: [proofs]).allItems.first)
+        XCTAssertEqual(refined.sessionTitle(library: name), "First pass")
+        XCTAssertEqual(refined.files.first?.operation, .create)
+        XCTAssertEqual(refined.files.first?.editCount, 2)
+
+        // Several libraries stay named, and one library’s list describes only its own files.
+        let several = sessionRows([
+            (proofs, "1.md", "a", "Proof work", .update), (sheets, "2.md", "a", nil, .update), (trip, "3.md", "a", nil, .update)
+        ], libraries: [proofs, sheets, trip])
+        let shared = try XCTUnwrap(several.allItems.first)
+        XCTAssertEqual(shared.sessionDetail(library: name), "Codex · Trip and 2 more libraries · 3\u{a0}files")
+        XCTAssertEqual(shared.sessionLibraries(library: name), ["Trip", "Contact Sheets", "Proofs"])
+        let scoped = try XCTUnwrap(several.itemsByLibraryID[sheets.id]?.first)
+        XCTAssertEqual(scoped.sessionTitle(library: name), "Updated 2.md in Contact Sheets")
+        XCTAssertEqual(scoped.sessionDetail(library: name), "Codex · Contact Sheets · 1\u{a0}file")
+    }
+
+    func testUnavailableFilesSayOnlyWhatIsKnown() async throws {
+        let root = try makeTempDirectory(prefix: "ChangesAvailability")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let connected = LibraryRecord(displayName: "Proofs", rootPath: root.path)
+        let other = LibraryRecord(displayName: "Studio", rootPath: "/tmp/Studio")
+        _ = try writeUTF8("# Print\n", to: "Moved/Print 1.md", in: root, modifiedAt: Date())
+        var snapshot = try await scanSnapshot(for: connected)
+        snapshot.pendingPaths["Cloud.md"] = .init()
+        func availability(_ library: LibraryRecord, _ path: String, offline: Set<UUID> = []) -> ChangeAvailability? {
+            sessionRows([(library, path, "a", nil, .update)], libraries: [connected, other],
+                        snapshots: [connected.id: snapshot], offline: offline).allItems.first?.files.first?.availability
+        }
+        XCTAssertEqual(availability(connected, "Moved/Print 1.md"), .superseded)
+        XCTAssertEqual(availability(connected, "Print 1.md"), .missing, "A file with the same name elsewhere is not the same file")
+        XCTAssertEqual(availability(other, "Print 1.md"), .checking, "An unscanned library may still have the file")
+        XCTAssertEqual(availability(other, "Print 1.md", offline: [other.id]), .offline)
+        XCTAssertEqual(availability(connected, "Cloud.md"), .unread, "A file waiting for its contents hasn’t moved")
+        snapshot.unlistedFolders = ["Private"]
+        XCTAssertEqual(availability(connected, "Private/Rolls/1.md"), .unread, "A folder that can’t be listed may still have the file")
+        XCTAssertEqual(availability(connected, "Private Notes/1.md"), .missing)
+        snapshot.unlistedFolders = [""]
+        XCTAssertEqual(availability(connected, "Print 1.md"), .unread)
+        XCTAssertEqual(ChangeAvailability.missing.status, "Unavailable at this path")
+        XCTAssertEqual(ChangeAvailability.offline.status, "Library offline")
+        XCTAssertNil(ChangeAvailability.current.status)
+    }
+
+    func testSessionStaysReadableWhileOneLibraryIsOfflineThenOpensAgain() async throws {
+        let root = try makeTempDirectory(prefix: "ChangesOffline")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let libraries = try ["Proofs", "Studio"].map { name in
+            let folder = root.appendingPathComponent(name, isDirectory: true)
+            _ = try writeUTF8("# \(name)\n", to: "note.md", in: folder, modifiedAt: Date())
+            return LibraryRecord(displayName: name, rootPath: folder.path)
+        }
+        let (store, _, _) = try makeStore(appSupportDir: root.appendingPathComponent("State"), libraries: libraries)
+        defer { store.shutdownMonitoring() }
+        var edits: [AgentEdit] = []
+        for library in libraries {
+            let snapshot = try await scanSnapshot(for: library)
+            await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+            let document = try XCTUnwrap(snapshot.documents[DocumentID(libraryID: library.id, relativePath: "note.md")])
+            edits.append(AgentEdit(id: UUID(), libraryID: library.id, path: "note.md", operation: .update, previousRevision: nil,
+                                   resultingRevision: document.revision, timestamp: Date(),
+                                   metadata: .init(title: "Check prints", agent: "Codex", session: .init(provider: "example", id: "a"))))
+        }
+        store.recentChanges.readHistory = { [edits] _ in edits }
+        store.selectRecentlyChanged()
+        func files() -> [RecentlyChangedRowItem] { store.recentFeed.first { !$0.files.isEmpty }?.files ?? [] }
+        let loaded = await waitUntil { files().count == 2 && files().allSatisfy(\.available) }
+        XCTAssertTrue(loaded)
+
+        let studio = libraries[1].id
+        store.offlineLibraryIDs.insert(studio)
+        store.invalidateRecentlyChangedItems(purgeStaleCache: true)
+        let offline = await waitUntil { files().first { $0.documentID.libraryID == studio }?.availability == .offline }
+        XCTAssertTrue(offline)
+        XCTAssertEqual(files().count, 2)
+        XCTAssertEqual(files().filter(\.available).map(\.documentID.libraryID), [libraries[0].id])
+        let unreachable = try XCTUnwrap(files().first { $0.documentID.libraryID == studio })
+        XCTAssertFalse(store.canOpenChange(unreachable))
+        XCTAssertFalse(store.canCompareChange(unreachable))
+        store.recentChanges.scope = .library(studio)
+        XCTAssertTrue(store.recentFeed.isEmpty)
+        store.recentChanges.scope = .allLibraries
+
+        // With nothing connected, reconnecting comes before old history.
+        XCTAssertEqual(RecentlyChangedPresentation.emptyState(
+            libraries: libraries.map { .init(library: $0, isOffline: true) }, scope: .allLibraries,
+            visibleItems: store.recentFeed, scanningLibraryIDs: []
+        ), .allLibrariesOffline)
+
+        let returned = try await scanSnapshot(for: libraries[1])
+        await store.applySuccessfulSnapshot(returned, reconciliation: nil, isInitialBaseline: false)
+        let restored = await waitUntil { files().count == 2 && files().allSatisfy(\.available) }
+        XCTAssertTrue(restored)
+    }
+
+    func testOpeningASupersededEditSelectsTheNewerVersionInsideItsSession() async throws {
+        let root = try makeTempDirectory(prefix: "ChangesNewer")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Rolls", isDirectory: true)
+        _ = try writeUTF8("# Roll\n", to: "Roll 100.md", in: folder, modifiedAt: Date())
+        let library = LibraryRecord(displayName: "Rolls", rootPath: folder.path)
+        let (store, _, _) = try makeStore(appSupportDir: root.appendingPathComponent("State"), libraries: [library])
+        defer { store.shutdownMonitoring() }
+        let snapshot = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        let id = DocumentID(libraryID: library.id, relativePath: "Roll 100.md")
+        let revision = try XCTUnwrap(snapshot.documents[id]?.revision)
+        let edits = [("older", "earlier"), ("newer", revision)].enumerated().map { index, edit in
+            AgentEdit(id: UUID(), libraryID: library.id, path: id.relativePath, operation: .update, previousRevision: nil,
+                      resultingRevision: edit.1, timestamp: Date().addingTimeInterval(Double(index)),
+                      metadata: .init(agent: "Codex", session: .init(provider: "example", id: edit.0)))
+        }
+        store.recentChanges.readHistory = { _ in edits }
+        store.selectRecentlyChanged()
+        let loaded = await waitUntil { store.recentFeed.count == 2 }
+        XCTAssertTrue(loaded)
+        let older = try XCTUnwrap(store.recentFeed.compactMap { $0.files.first }.first(where: \.superseded))
+        XCTAssertFalse(store.canCompareChange(older))
+        store.openRecentlyChangedItem(older)
+        XCTAssertEqual(store.recentFeed.count, 3, "Only the newer version’s session expands")
+        let selected = try XCTUnwrap(store.recentCursor.rows.indices.contains(store.recentCursor.index)
+            ? store.recentCursor.rows[store.recentCursor.index] : nil)
+        XCTAssertEqual(selected.editID, edits[1].id)
+        XCTAssertTrue(selected.available)
+        await store.loadTask?.value
+        XCTAssertEqual(store.currentDocumentID, id)
+
+        // After a direct save the newer version is the file’s own row, with no agent’s name on it.
+        _ = try writeUTF8("# Edited by hand\n", to: "Roll 100.md", in: folder, modifiedAt: Date().addingTimeInterval(5))
+        let edited = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(edited, reconciliation: nil, isInitialBaseline: false)
+        let direct = await waitUntil { store.recentFeed.contains { $0.files.isEmpty && $0.editID == nil } }
+        XCTAssertTrue(direct)
+        XCTAssertFalse(store.canCompareChange(selected), "A row built before the save never compares the newer version")
+        store.recentCursor.index = 0
+        store.openRecentlyChangedItem(try XCTUnwrap(store.recentFeed.first { $0.files.isEmpty && $0.editID == edits[1].id }))
+        let current = store.recentCursor.rows[store.recentCursor.index]
+        XCTAssertEqual(current.documentID, id)
+        XCTAssertNil(current.editID)
+        XCTAssertNil(current.agentName)
+    }
+
     func testDirectSaveRestoringAgentBytesKeepsItsOwnRow() async throws {
         let root = try makeTempDirectory(prefix: "ChangesRestored")
         defer { try? FileManager.default.removeItem(at: root) }

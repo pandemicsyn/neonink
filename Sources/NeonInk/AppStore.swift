@@ -1509,6 +1509,15 @@ public final class AppStore {
             return
         }
         guard canOpenChange(item) else { return }
+        if item.superseded {
+            // Move to the newer version’s own row. The older edit keeps its place in the session.
+            recentChanges.reveal(item.documentID)
+            let rows = recentFeed
+            if let index = rows.firstIndex(where: { $0.files.isEmpty && $0.available && $0.documentID == item.documentID }) {
+                recentCursor.rows = rows
+                recentCursor.index = index
+            }
+        }
         startDocumentOpen(DocumentOpenRequest(id: item.documentID, keepMiddlePane: true))
     }
 
@@ -1520,15 +1529,27 @@ public final class AppStore {
     }
 
     func canCompareChange(_ item: RecentlyChangedRowItem) -> Bool {
-        guard item.available, canOpenChange(item) else { return false }
-        if currentDocumentID == item.documentID, canCompareCurrentDocumentChanges { return true }
-        guard let revision = inbox.comparableRevisions[item.documentID] else { return false }
-        return revision == latestSnapshotsByLibrary[item.documentID.libraryID]?.documents[item.documentID]?.revision
+        guard item.available, canOpenChange(item), let current = comparisonTarget(item) else { return false }
+        return readerComparisonMatches(item) || inbox.comparableRevisions[item.documentID] == current
+    }
+
+    /// The file’s scanned version, if the row still lists it. Rows can rebuild after a newer scan lands.
+    private func comparisonTarget(_ item: RecentlyChangedRowItem) -> String? {
+        let current = latestSnapshotsByLibrary[item.documentID.libraryID]?.documents[item.documentID]?.revision
+        return item.revision == nil || item.revision == current ? current : nil
+    }
+
+    /// The reader can still show an earlier version while a newer one waits to load. Offer its
+    /// comparison only when it ends at the version this row lists.
+    func readerComparisonMatches(_ item: RecentlyChangedRowItem) -> Bool {
+        guard currentDocumentID == item.documentID, canCompareCurrentDocumentChanges, let comparison = currentDocumentComparison,
+              comparison.documentID == item.documentID, let current = comparisonTarget(item) else { return false }
+        return comparison.currentRevision == current
     }
 
     func compareChange(_ item: RecentlyChangedRowItem) {
         guard canCompareChange(item) else { return }
-        if currentDocumentID == item.documentID, canCompareCurrentDocumentChanges {
+        if readerComparisonMatches(item) {
             isDocumentChangesPresented = true
         } else {
             startDocumentOpen(DocumentOpenRequest(id: item.documentID, keepMiddlePane: true, compareLastRead: true))

@@ -192,6 +192,13 @@ public struct LibrarySnapshot: Equatable, Sendable {
         id.libraryID == libraryID && pendingPaths[id.relativePath] != nil
     }
 
+    /// Whether the scan couldn’t list a folder that would hold this file, so its absence proves nothing.
+    package func isInsideUnlistedFolder(_ id: DocumentID) -> Bool {
+        id.libraryID == libraryID && unlistedFolders.contains {
+            $0.isEmpty || LibraryFileSystem.pathSuffix(id.relativePath, afterFolderPrefix: $0 + "/") != nil
+        }
+    }
+
     mutating func rememberCloudHistory(from prior: LibraryBaseline) {
         guard prior.libraryID == libraryID else { return }
         // Descendants of an offloaded directory are unknown, not deleted. Do not display stale names.
