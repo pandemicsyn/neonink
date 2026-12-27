@@ -252,4 +252,14 @@ final class MarkdownFoldsTests: XCTestCase {
         folds["big"] = []
         XCTAssertTrue(folds["big"].isEmpty)
     }
+
+    func testBreakInsertionDoesNotMoveOriginalRanges() async throws {
+        let source = "---\r\ntitle: É\r\n---\r\n<br>\r\n# 🌊\r\ntext\r\n<br>\r\n# Next\r\nfin"
+        let folds = try await MarkdownFolds.parse(source)
+        XCTAssertEqual(folds.regions.map { slice(source, $0.label) }, ["# 🌊\r\n", "# Next\r\n"])
+        XCTAssertEqual(folds.regions.map { slice(source, $0.body) }, ["text\r\n<br>\r\n", "fin"])
+        let note = "# First\nbody\n# %%hidden%%\nmore\n# Last\nend"
+        let projected = try await MarkdownFolds.parse(note, dialect: .init(hidesComments: true))
+        XCTAssertEqual(projected.regions.map { slice(note, $0.body) }, ["body\n# %%hidden%%\nmore\n", "end"])
+    }
 }

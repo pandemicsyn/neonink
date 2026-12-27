@@ -12,7 +12,7 @@ struct ReadingBreaks: ASTPlugin {
 
     /// A standalone <br> starts an HTML block through the next blank line.
     /// End just those blocks so prose following the break is still Markdown.
-    static func separateBlocks(_ source: String) -> String {
+    static func separateBlocks(_ source: String, insertedAfter: (Int) -> Void = { _ in }) -> String {
         guard MarkdownPrefilter.hasBreak(source) else { return source }
         var starts = IndexSet(), firstLines = IndexSet()
         func visit(_ node: any Markup, depth: Int) {
@@ -37,6 +37,7 @@ struct ReadingBreaks: ASTPlugin {
                 // Preserve quote depth. List markers become continuation
                 // indentation so the inserted line never starts another item.
                 let prefix = line[..<tag].map { $0 == ">" || $0 == "\t" ? $0 : " " }
+                insertedAfter(index)
                 return String(line) + "\n" + String(prefix)
             }
             inBreak = false

@@ -8,15 +8,18 @@ import Observation
 @MainActor @Observable
 final class MarkdownFoldState {
     private(set) var documentID: DocumentID?
-    private(set) var modelRevision = 0
     private(set) var model: MarkdownFolds?
     private(set) var closed: Set<MarkdownFoldID> = []
     @ObservationIgnored private(set) var isUsingEditor = false
 
-    // A partial draft can temporarily hide entire sections from the parser.
-    // Only a disk parse or an explicit action may change the saved choices.
+    /// A partial draft can temporarily hide entire sections from the parser.
+    /// Only a disk parse or an explicit action may change the saved choices.
     @ObservationIgnored private(set) var wanted: Set<MarkdownFoldID> = []
+    // The observed model publishes completion. Its generation also guards
+    // both success and failure when a newer source supersedes a parse.
+    @ObservationIgnored private(set) var modelRevision = 0
     @ObservationIgnored private var deferredRevision: String?
+    @ObservationIgnored weak var mountedReader: SelectableReaderView.Coordinator?
     weak var reader: SelectableReaderView.Coordinator?
     @ObservationIgnored private weak var store: AppStore?
     @ObservationIgnored private(set) var pending: Task<Void, Never>?
@@ -30,6 +33,7 @@ final class MarkdownFoldState {
     func refresh(_ document: LoadedDocument?, editor: MarkdownEditorSession? = nil, waitForRender: Bool = false) {
         deferredRevision = nil
         guard let document, document.format == .markdown, !document.isTruncatedExcerpt, document.fallbackReason == nil else {
+            modelRevision &+= 1
             pending?.cancel()
             pending = nil
             if model != nil { model = nil }
@@ -51,6 +55,8 @@ final class MarkdownFoldState {
     }
 
     func update(_ id: DocumentID, source: String, dialect: MarkdownDialect, editing: Bool, deferUntilRendered revision: String? = nil) {
+        modelRevision &+= 1
+        let generation = modelRevision
         deferredRevision = nil
         pending?.cancel()
         isUsingEditor = editing
@@ -73,14 +79,17 @@ final class MarkdownFoldState {
                 if editing { try await Task.sleep(for: .milliseconds(180)) }
                 let parsed = try await MarkdownFolds.parse(source, dialect: dialect)
                 try Task.checkCancellation()
-                guard let self else { return }
-                modelRevision &+= 1
+                guard let self, modelRevision == generation else { return }
                 model = parsed
                 closed = parsed.restored(wanted)
                 if !editing { saveChoices(closed) }
                 pending = nil
             } catch {
-                // A newer source superseded this task.
+                // A failed current parse releases the reader's pending restore
+                // without pruning saved IDs. Superseded tasks must do nothing.
+                guard let self, modelRevision == generation else { return }
+                model = .empty
+                pending = nil
             }
         }
     }

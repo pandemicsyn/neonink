@@ -769,20 +769,24 @@ struct NeonInkCommands: Commands {
 
         CommandGroup(after: .toolbar) {
             let folds = coordinator.files.key?.folds ?? store.folds
+            let covered = coordinator.files.key == nil && store.passageResearch != nil
             if coordinator.files.key == nil, store.sourceEditor.mode == .live, let model = folds.model, !model.regions.isEmpty {
                 Button("Fold or Unfold Section") { store.sourceEditor.readingPosition.view?.folding?.performFold(.current) }
                     .keyboardShortcut("f", modifiers: [.command, .option, .control])
+                    .disabled(covered)
                 Button("Fold All") { store.sourceEditor.readingPosition.view?.folding?.performFold(.all) }
+                    .disabled(covered)
                 Button("Unfold All") { store.sourceEditor.readingPosition.view?.folding?.performFold(.none) }
-                    .disabled(folds.closed.isEmpty)
+                    .disabled(covered || folds.closed.isEmpty)
                 Divider()
             } else if let model = folds.model, !model.regions.isEmpty, folds.reader != nil {
                 Button("Fold or Unfold Section") { folds.reader?.performFold(.current) }
                     .keyboardShortcut("f", modifiers: [.command, .option, .control])
+                    .disabled(covered)
                 Button("Fold All") { folds.reader?.performFold(.all) }
-                    .disabled(folds.closed.count == model.regions.count)
+                    .disabled(covered || folds.closed.count == model.regions.count)
                 Button("Unfold All") { folds.reader?.performFold(.none) }
-                    .disabled(folds.closed.isEmpty)
+                    .disabled(covered || folds.closed.isEmpty)
                 Divider()
             }
             Button(store.isDistractionFree ? "Exit Focus" : "Enter Focus") {

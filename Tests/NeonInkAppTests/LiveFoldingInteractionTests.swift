@@ -32,6 +32,32 @@ final class LiveFoldingInteractionTests: XCTestCase {
         return view
     }
 
+    func testRawBreakAndCommentHeadingRemainInTheCorrectBody() async throws {
+        let text = "<br>\n# First\n\nbody\n# %%hidden%%\nmore\n<br>\n# Last\nend"
+        let view = try await editor(text, dialect: .init(hidesComments: true))
+        let folding = try XCTUnwrap(view.folding)
+        XCTAssertEqual(folding.state.model?.regions.count, 2)
+        let first = try XCTUnwrap(folding.state.model?.regions.first)
+        XCTAssertEqual(NSRange(first.body.utf16), (text as NSString).range(of: "\nbody\n# %%hidden%%\nmore\n<br>\n"))
+        folding.toggle(first.id)
+        XCTAssertEqual(view.accessibilityValue(), "<br>\n# First\n# Last\nend")
+        view.scrollRangeToVisible((text as NSString).range(of: "more"))
+        folding.toggle(first.id)
+        await Task.yield()
+        XCTAssertEqual(folding.state.closed, [first.id])
+        XCTAssertEqual(view.foldFilter?.hidden, [first.body.utf16])
+    }
+
+    func testRightToLeftButtonClearsTheLine() async throws {
+        let view = try await editor("# שלום\nbody")
+        let button = try XCTUnwrap(view.folding?.buttons.values.first)
+        let layout = try XCTUnwrap(view.textLayoutManager)
+        let fragment = try XCTUnwrap(layout.textLayoutFragment(for: layout.documentRange.location))
+        let line = try XCTUnwrap(fragment.textLineFragments.first)
+        XCTAssertGreaterThanOrEqual(button.frame.minX, view.textContainerOrigin.x + fragment.layoutFragmentFrame.minX + line.typographicBounds.maxX)
+        XCTAssertLessThanOrEqual(button.frame.maxX, view.bounds.maxX)
+    }
+
     func testControlsAndKeyboardProtectTheFoldEdges() async throws {
         let view = try await editor(source)
         let folding = try XCTUnwrap(view.folding)
@@ -219,6 +245,48 @@ final class LiveFoldingInteractionTests: XCTestCase {
 }
 
 extension LiveFoldingInteractionTests: AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
+    func testReaderLiveReaderChangesAndSupersededParse() async throws {
+        let base = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Shelf", rootPath: root.path)
+        let document = DocumentID(libraryID: library.id, relativePath: "Long.md")
+        let text = "# Long\n" + String(repeating: "a\n", count: LiveFoldFilter.limit + 1) + "# Small\nend"
+        _ = try writeUTF8(text, to: document.relativePath, in: root)
+        let (store, _, _) = try makeStore(appSupportDir: base, libraries: [library])
+        defer { store.shutdownMonitoring() }
+        store.openDocument(document, targetSlug: "long")
+        await flushDocumentWork(store)
+        let state = store.folds
+        await state.pending?.value
+        let regions = try XCTUnwrap(state.model?.regions)
+        state.toggle(regions[0].id)
+        let editor = store.sourceEditor
+        editor.selectMode(.live)
+        guard await waitUntil(condition: { editor.isEditing }) else { return XCTFail() }
+        await state.pending?.value
+        let view = try await self.editor(text)
+        let live = LiveFolding(view: view, state: state, documentID: document) { [weak self] in self?.notices.append($0) }
+        view.folding = live
+        live.sync()
+        XCTAssertNil(view.foldFilter)
+        XCTAssertEqual(notices.count, 1)
+        live.toggle(regions[1].id)
+        XCTAssertEqual(view.foldFilter?.hidden, [regions[1].body.utf16])
+        state.update(document, source: "temporary", dialect: .init(), editing: true)
+        let stale = state.pending
+        editor.returnToReader()
+        guard await waitUntil(condition: { !editor.isEditing }) else { return XCTFail() }
+        await stale?.value
+        await state.pending?.value
+        XCTAssertFalse(state.isUsingEditor)
+        XCTAssertEqual(state.closed, Set(regions.map(\.id)))
+        XCTAssertEqual(store.closedFolds(for: document), state.closed)
+        state.toggle(regions[1].id)
+        XCTAssertEqual(state.closed, [regions[0].id])
+        _ = await editor.flushPendingDraft()
+    }
+
     func testMountedLiveSourceAndJumpShareFoldsWithoutDirtyingTheNote() async throws {
         let base = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: base) }

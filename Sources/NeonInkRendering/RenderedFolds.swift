@@ -12,7 +12,7 @@ package struct RenderedFold: Sendable, Equatable {
 /// MarkdownKit emits a single string, sometimes without paragraph separators.
 struct FoldMarkers {
     enum Event {
-        case heading(Int), endHeading, item, compactItem, body, endItem, quoteStart, quoteEnd
+        case heading(Int), endHeading, item, compactItem(Int), body, endItem, quoteStart, quoteEnd
     }
 
     struct Block {
@@ -50,7 +50,15 @@ struct FoldMarkers {
         if let item = node as? ListItemNode {
             let nested = item.children.contains { $0 is ListNode }
             guard nested || item.children.contains(where: { $0 is HeaderNode || $0 is BlockQuoteNode }) else { return node }
-            var children: [MarkdownNode] = [marker(item.children.first is ListNode ? .compactItem : .item)]
+            // MarkdownKit puts each compact marker on a separate line.
+            // The first source line includes the innermost child as well.
+            var depth = 0
+            var first = item.children.first
+            while let list = first as? ListNode {
+                depth += 1
+                first = list.children.first?.children.first
+            }
+            var children: [MarkdownNode] = [marker(depth > 0 ? .compactItem(depth) : .item)]
             for (i, child) in item.children.enumerated() {
                 children.append(mark(child, events: &events))
                 if nested && i == 0 && !(child is ListNode) { children.append(marker(.body)) }
@@ -105,7 +113,7 @@ struct FoldMarkers {
         guard offsets.count == events.count else { valid = false; return [] }
         var labels: [NSRange] = []
         var stack: [(level: Int, label: NSRange)] = []
-        var items: [(start: Int, body: Int?, depth: Int)] = []
+        var items: [(start: Int, body: Int?, depth: Int, marker: NSRange?)] = []
         var pending = (level: 0, start: 0)
         func close(_ level: Int, at end: Int) {
             while stack.count > (items.last?.depth ?? 0), let h = stack.last, h.level >= level {
@@ -124,17 +132,29 @@ struct FoldMarkers {
                 labels.append(label)
                 stack.append((pending.level, label))
             case .quoteStart, .item:
-                items.append((position, nil, stack.count))
-            case .compactItem:
-                let newline = text.range(of: "\n", range: NSRange(location: position, length: text.length - position))
-                items.append((position, newline.location == NSNotFound ? nil : newline.location, stack.count))
+                items.append((position, nil, stack.count, nil))
+            case let .compactItem(depth):
+                let start = text.lineRange(for: NSRange(location: position, length: 0)).location
+                var end = position
+                for _ in 0..<depth where end < text.length {
+                    end = NSMaxRange(text.lineRange(for: NSRange(location: end + 1, length: 0)))
+                    if end > 0, [10, 0x2028].contains(text.character(at: end - 1)) { end -= 1 }
+                }
+                items.append((start, end, stack.count, NSRange(location: start, length: position - start)))
             case .body:
                 items[items.count - 1].body = position
             case .quoteEnd, .endItem:
                 close(0, at: position)
                 let item = items.removeLast()
                 if let body = item.body, body < position {
-                    let label = NSRange(location: item.start, length: body - item.start)
+                    let label = item.marker ?? NSRange(location: item.start, length: body - item.start)
+                    if item.marker != nil {
+                        let range = NSRange(location: body, length: position - body)
+                        if folds.last?.body != range {
+                            folds.append(RenderedFold(kind: .listItem, label: label, body: range))
+                        }
+                        continue
+                    }
                     if folds.last?.label != label || folds.last?.body.upperBound != position {
                         add(.listItem, label, position)
                     }
@@ -165,7 +185,7 @@ struct FoldMarkers {
         return folds.compactMap { fold -> RenderedFold? in
             var start = fold.body.location
             let end = NSMaxRange(fold.body)
-            if text.character(at: start) == 10 {
+            if [10, 0x2028].contains(text.character(at: start)) {
                 if end == start + 1 { return nil }
                 if end < text.length, text.character(at: end) != 10 { start += 1 }
             }

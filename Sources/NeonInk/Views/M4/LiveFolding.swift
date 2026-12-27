@@ -12,6 +12,7 @@ final class LiveFolding {
     private var labels: [Int: LiveFoldFilter.Body] = [:]
     private var regions: [LiveFoldFilter.Body] = []
     private var scheduled = false
+    private var pendingOpen = Set<MarkdownFoldID>()
     private var pendingSync = false
     private var didRestore = false
     private var scrollObserver: NSObjectProtocol?
@@ -111,13 +112,11 @@ final class LiveFolding {
         filter.onOpen = { [weak self] ids in
             guard let self else { return }
             schedule()
+            pendingOpen.formUnion(ids)
             // Navigation can originate in updateNSView. Defer publication
             // and check identity again before touching the shared state.
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.active, let view = self.view else { return }
-                let stillClosed = Set(view.foldFilter?.bodies.compactMap(\.id) ?? [])
-                self.state.open(ids.subtracting(stillClosed))
-                if view.foldFilter?.hidden.isEmpty == true { view.foldFilter = nil }
+                self?.publishPendingOpen()
             }
         }
         view.foldFilter = bodies.isEmpty ? nil : filter
@@ -131,8 +130,17 @@ final class LiveFolding {
         schedule()
     }
 
+    private func publishPendingOpen() {
+        guard active, let view, !pendingOpen.isEmpty else { return }
+        let ids = pendingOpen
+        pendingOpen.removeAll()
+        state.open(ids)
+        if view.foldFilter?.hidden.isEmpty == true { view.foldFilter = nil }
+    }
+
     func performFold(_ action: SelectableReaderView.Coordinator.FoldAction) {
         guard active, let view, !view.hasMarkedText() else { return }
+        publishPendingOpen()
         switch action {
         case .none:
             state.open(Set(view.foldFilter?.bodies.compactMap(\.id) ?? []))
@@ -153,6 +161,7 @@ final class LiveFolding {
 
     func toggle(_ id: MarkdownFoldID) {
         guard active, let view, !view.hasMarkedText() else { return }
+        publishPendingOpen()
         let current = view.foldFilter?.bodies ?? []
         if current.contains(where: { $0.id == id }) {
             state.open([id])
@@ -208,8 +217,16 @@ final class LiveFolding {
                 let length = min(80, text.paragraphRange(for: NSRange(location: offset, length: 0)).length)
                 let title = UTF16TextUtilities.safeSubstring(in: text, range: NSRange(location: offset, length: length)).trimmingCharacters(in: .whitespacesAndNewlines)
                 button.configure(title: title, collapsed: collapsed)
-                let y = frame.minY + (fragment.textLineFragments.first?.typographicBounds.midY ?? frame.height / 2)
-                let buttonFrame = NSRect(x: max(0, origin.x - 24), y: round(origin.y + y - 10), width: 20, height: 20)
+                let line = fragment.textLineFragments.first
+                let y = frame.minY + (line?.typographicBounds.midY ?? frame.height / 2)
+                // TextKit 2 measures the upstream edge from the line origin.
+                // For RTL the first logical character starts on the right.
+                var x = max(0, origin.x - 24)
+                if let line, line.characterRange.length > 0,
+                   line.locationForCharacter(at: 0).x > line.typographicBounds.width / 2 {
+                    x = origin.x + frame.minX + line.typographicBounds.maxX + 4
+                }
+                let buttonFrame = NSRect(x: x, y: round(origin.y + y - 10), width: 20, height: 20)
                 if button.frame != buttonFrame { button.frame = buttonFrame }
                 if button.superview == nil { view.addSubview(button) }
                 buttons[id] = button

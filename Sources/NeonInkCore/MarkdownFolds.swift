@@ -24,6 +24,7 @@ public struct MarkdownFolds: Sendable {
 
     /// Source order, outermost first. All coordinates refer to the original Markdown.
     public let regions: [Region]
+    package static let empty = Self(regions: [])
 
     @concurrent package static func parse(_ source: String, dialect: MarkdownDialect) async throws -> Self {
         try Task.checkCancellation()
@@ -42,7 +43,7 @@ public struct MarkdownFolds: Sendable {
         try Task.checkCancellation()
         guard text.utf8.count <= DocumentSource.defaultMaxRenderBytes else { return Self(regions: []) }
         var parser = try FoldParser(text)
-        try parser.collect()
+        try parser.collect(original: originalUTF8Offset)
         return try Self(regions: parser.regions(bytes: originalUTF8Offset, units: originalUTF16Range))
     }
 
@@ -129,6 +130,7 @@ private struct FoldParser {
     }
 
     let source: [UInt8]
+    let parserBytes: [UInt8]
     // Editor sessions normalize line endings and omit the BOM. Fingerprints
     // must survive that handoff while the parser and views use the real source.
     let identityBytes: [UInt8]
@@ -168,11 +170,25 @@ private struct FoldParser {
             if byte == 10 || byte == 13 { starts.append(Boundary(byte: i, unit: units, identityStart: i - removed, trimmedEnd: trimmed, contentEnd: content)) }
         }
         if starts.last?.byte != i { starts.append(Boundary(byte: i, unit: units, identityStart: i - removed, trimmedEnd: trimmed, contentEnd: content)) }
+        // Feed the same standalone-break boundaries as Read to cmark.
+        // Each synthetic line has zero width in every source coordinate.
+        var inserted = IndexSet()
+        let offset = starts[0].byte
+        if MarkdownPrefilter.hasBreak(text) {
+            let body = String(decoding: bytes[offset...], as: UTF8.self)
+            let separated = ReadingBreaks.separateBlocks(body) { inserted.insert($0) }
+            if !inserted.isEmpty {
+                starts = starts.enumerated().flatMap { index, boundary in
+                    index > 0 && inserted.contains(index - 1) ? [boundary, boundary] : [boundary]
+                }
+                parserBytes = Array(bytes[..<offset]) + separated.utf8
+            } else { parserBytes = bytes }
+        } else { parserBytes = bytes }
         lines = starts
         identityBytes = normalize ? normalized : bytes
     }
 
-    mutating func collect() throws {
+    mutating func collect(original: (Int) -> Int) throws {
         guard lines.count > 1 else { return }
         try Task.checkCancellation()
         // Walk the native block tree directly. Converting even the inline descendants
@@ -185,7 +201,7 @@ private struct FoldParser {
                 cmark_parser_attach_syntax_extension(parser, syntax)
             }
         }
-        try source.withUnsafeBytes { buffer in
+        try parserBytes.withUnsafeBytes { buffer in
             let data = buffer.bindMemory(to: CChar.self)
             guard let base = data.baseAddress else { return }
             for offset in stride(from: lines[0].byte, to: data.count, by: 16384) {
@@ -195,7 +211,7 @@ private struct FoldParser {
         }
         guard let document = cmark_parser_finish(parser) else { return }
         defer { cmark_node_free(document) }
-        try visit(document, end: lines.count - 1, path: Data(), depth: 0)
+        try visit(document, end: lines.count - 1, path: Data(), depth: 0, original: original)
     }
 
     typealias Node = UnsafeMutablePointer<cmark_node>
@@ -242,7 +258,7 @@ private struct FoldParser {
     }
 
     /// Each block quote and list item owns a separate heading stack.
-    mutating func visit(_ container: Node, end: Int, path: Data, depth: Int) throws {
+    mutating func visit(_ container: Node, end: Int, path: Data, depth: Int, original: (Int) -> Int) throws {
         guard depth < MarkdownParser.ResourceLimits.default.maximumNestingDepth else { return }
         var headings: [(level: Int, start: Int, body: Int, path: Data)] = []
         var next = cmark_node_first_child(container)
@@ -255,6 +271,12 @@ private struct FoldParser {
             guard start >= 0, start < limit else { continue }
             if type == CMARK_NODE_HEADING {
                 let start = try headingStart(child, start: start, end: limit)
+                // Read emits no block when projection removes the entire
+                // title. Keep literal empty headings in unprojected Markdown.
+                if cmark_node_first_child(child) == nil {
+                    let a = lines[start].byte, b = lines[limit].byte
+                    if b > a, original(b - 1) - original(a) > b - 1 - a { continue }
+                }
                 let level = Int(cmark_node_get_heading_level(child))
                 while let last = headings.last, last.level >= level {
                     headings.removeLast()
@@ -274,7 +296,7 @@ private struct FoldParser {
                         add(.listItem, start, body, limit, parent)
                     }
                 }
-                try visit(child, end: limit, path: parent, depth: depth + 1)
+                try visit(child, end: limit, path: parent, depth: depth + 1, original: original)
             }
         }
         for heading in headings {

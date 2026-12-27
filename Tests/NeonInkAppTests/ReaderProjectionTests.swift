@@ -96,4 +96,68 @@ import XCTest
         XCTAssertTrue(v.writeSelection(to: pb, types: v.writablePasteboardTypes))
         XCTAssertEqual(pb.string(forType: .string), "Start\nFinish")
     }
+
+    func testCompactLists() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for list in ["- - first\n  - second", "- - - first\n    - second\n  - third", "1. - first\n   - second", "- 1. first\n  2. second", "- [x] task\n  - second"] {
+            let source = "# Intro\n\nbody\n\n# List\n\n" + list
+            let (_, doc) = try await renderMarkdown(source, in: root)
+            let model = try await MarkdownFolds.parse(source)
+            let map = ReaderProjection(doc, model: model, closed: Set(model.regions.filter { $0.kind == .listItem }.map(\.id)))
+            let result = map.display(doc).attributedString.string
+            XCTAssertTrue(map.controls.allSatisfy { $0.fold.label.length > 0 })
+            XCTAssertEqual(map.controls.count, model.regions.count)
+            XCTAssertFalse(result.contains("second"))
+            XCTAssertTrue(result.contains("first") || result.contains("task"))
+        }
+    }
+
+    func testInlineWikiImageLabels() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: root.appendingPathComponent("Map.png"))
+        let inline = "# ![[Map.png]]\n\n- ![[Map.png]] parent\n  - child"
+        let (note, _) = try await renderMarkdown(inline, in: root, name: "inline.md")
+        let library = LibraryRecord(id: note.id.libraryID, displayName: "Fixture", rootPath: root.path)
+        let images = WikiImages(WikiLibrary(library: library, source: note.id))
+        let theme = AppearancePreferences.default.snapshot(for: .light)
+        let marked = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(note.parsedDocument), outline: note.outline, snapshot: theme, contentWidth: 680, images: images)
+        let parsed = try await MarkdownFolds.parse(inline)
+        let controls = ReaderProjection(marked, model: parsed, closed: []).controls
+        XCTAssertEqual(controls.count, 2)
+        for control in controls {
+            XCTAssertTrue(marked.attributedString.attributedSubstring(from: control.fold.label).containsAttachments)
+        }
+
+        let state = MarkdownFoldState()
+        state.refresh(note)
+        await state.pending?.value
+        let parent = SelectableReaderView(documentID: note.id, renderedDocument: marked, sourceText: inline, sourceRevision: note.contentRevision, documentFormat: .markdown, isSourceMode: false, themeSnapshot: theme, foldState: state, findMatches: [], activeFindMatchIndex: 0, findRevision: 0, scrollTarget: nil, scrollRequestRevision: 0, onContentWidthChange: { _ in }, onReadingPositionChange: { _, _ in }, onLinkTap: { _ in })
+        let coordinator = parent.makeCoordinator()
+        let scroll = coordinator.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 760, height: 400)
+        scroll.layoutSubtreeIfNeeded()
+        coordinator.applyViewUpdate(parent)
+        let text = try XCTUnwrap(coordinator.textView)
+        XCTAssertEqual(Set(text.foldButtons.values.compactMap { $0.accessibilityLabel() }), ["Fold section", "Fold parent"])
+    }
+
+    func testVaultBoundaries() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
+        for source in ["- - line1\n  line2\n  - second", "<br>\n# Visible\nbody", "# Visible\nbody\n# %%hidden%%\nmore\n# End\nlast"] {
+            let (loaded, doc) = try await renderMarkdown(source, in: root)
+            let model = try await MarkdownFolds.parse(source, dialect: loaded.dialect)
+            let map = ReaderProjection(doc, model: model, closed: Set(model.regions.map(\.id)))
+            let result = map.display(doc).attributedString.string
+            XCTAssertEqual(map.controls.count, model.regions.count, source)
+            XCTAssertFalse(map.controls.isEmpty, source)
+            if source.hasPrefix("-") { XCTAssertTrue(result.hasSuffix("line1"), result.debugDescription) }
+            else { XCTAssertTrue(result.contains("Visible") && !result.contains("body"), result.debugDescription) }
+        }
+    }
 }
