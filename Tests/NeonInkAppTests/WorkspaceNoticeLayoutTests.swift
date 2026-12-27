@@ -135,16 +135,50 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
                 folding.performFold(.all)
                 let action = try XCTUnwrap(store.statusBanner?.action)
                 XCTAssertEqual(store.sourceEditor.readingPosition.offsetIfCaretIsOffscreen() == nil, caretIsVisible)
+                let opened = store.scrollRequestRevision
                 action.perform()
-                try await settle(40)
+                // Folds load and the first width render finish at their own pace.
+                let ready = await self.waitUntil(timeout: 10) {
+                    store.folds.model != nil && store.folds.reader != nil && store.scrollRequestRevision > opened
+                }
+                XCTAssertTrue(ready)
+                try await settle(20)
                 let shown = self.visibleReaderText(in: window)
                 XCTAssertTrue(shown.contains("Line 18 of section 139,"), "caret visible: \(caretIsVisible), fold: \(keepsFold), \(shown.prefix(200))")
                 XCTAssertEqual(store.folds.closed, saved)
                 // A later render, such as a new width or theme, keeps the place.
+                let request = store.scrollRequestRevision
                 store.reRenderPreservingAnchor()
-                try await settle(30)
+                let rendered = await self.waitUntil(timeout: 10) { store.scrollRequestRevision > request }
+                XCTAssertTrue(rendered)
+                try await settle(20)
                 XCTAssertEqual(self.visibleReaderText(in: window), shown)
             }
+        }
+    }
+
+    func testAReaderJumpYieldsOnlyToANewerNavigation() async throws {
+        try await withWorkspace("# One\n\nText.\n\n## Two\n\nMore.\n", width: 920) { store, _ in
+            store.sourceEditor.returnToReader()
+            let read = await self.waitUntil(timeout: 10) { !store.sourceEditor.isEditing && store.renderedDocument != nil }
+            XCTAssertTrue(read)
+            let rendered = try XCTUnwrap(store.renderedDocument)
+            let id = try XCTUnwrap(store.currentDocumentID)
+            let back = NavigationEntry(documentID: id, anchor: nil, mode: .read, revision: store.currentDocumentRevision, selection: NSRange(location: 0, length: 3))
+            let request = store.scrollRequestRevision
+
+            store.pendingScrollTarget = .headingSlug("two")
+            store.scrollRequestRevision += 1
+            store.passageSelection.returningSelection = back
+            store.readerDidJump(to: 6, lineY: 24, in: rendered, replacing: .characterOffset(0), request: request)
+            XCTAssertEqual(store.pendingScrollTarget, .headingSlug("two"))
+            XCTAssertNotNil(store.passageSelection.returningSelection)
+
+            // A finished render advances the request without changing its target.
+            store.readerDidJump(to: 6, lineY: 24, in: rendered, replacing: .headingSlug("two"), request: request)
+            guard case .anchor(let anchor) = store.pendingScrollTarget else { return XCTFail("The jump wasn't kept") }
+            XCTAssertEqual(anchor.characterOffset, 6)
+            XCTAssertNil(store.passageSelection.returningSelection)
         }
     }
 

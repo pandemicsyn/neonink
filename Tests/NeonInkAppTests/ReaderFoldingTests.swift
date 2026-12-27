@@ -424,8 +424,8 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         func turn() async {
             await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
         }
-        enum Scenario { case restore, early, leave, cancelled, empty }
-        for scenario in [Scenario.restore, .early, .leave, .cancelled, .empty] {
+        enum Scenario { case restore, early, jumped, leave, cancelled, empty }
+        for scenario in [Scenario.restore, .early, .jumped, .leave, .cancelled, .empty] {
             let state = MarkdownFoldState()
             state.refresh(loaded)
             await state.pending?.value
@@ -433,7 +433,11 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
             state.update(loaded.id, source: scenario == .empty ? "plain" : source, dialect: .init(), editing: true)
             var reports: [Int] = []
             let controller = PassageSelectionController()
-            let view = SelectableReaderView(documentID: loaded.id, renderedDocument: doc, sourceText: source, sourceRevision: loaded.contentRevision, documentFormat: .markdown, isSourceMode: false, themeSnapshot: AppearancePreferences.default.snapshot(for: .light), foldState: state, findMatches: [], activeFindMatchIndex: 0, findRevision: 0, scrollTarget: .anchor(anchor), scrollRequestRevision: 1, passageSelectionController: controller, onContentWidthChange: { _ in }, onReadingPositionChange: { offset, _ in reports.append(offset) }, onLinkTap: { _ in })
+            var target = AppStore.ScrollTarget.anchor(anchor)
+            func makeView() -> SelectableReaderView {
+                SelectableReaderView(documentID: loaded.id, renderedDocument: doc, sourceText: source, sourceRevision: loaded.contentRevision, documentFormat: .markdown, isSourceMode: false, themeSnapshot: AppearancePreferences.default.snapshot(for: .light), foldState: state, findMatches: [], activeFindMatchIndex: 0, findRevision: 0, scrollTarget: target, scrollRequestRevision: 1, passageSelectionController: controller, onContentWidthChange: { _ in }, onReadingPositionChange: { offset, _ in reports.append(offset) }, onJump: { offset, _ in target = .characterOffset(offset) }, onLinkTap: { _ in })
+            }
+            let view = makeView()
             let c = view.makeCoordinator()
             let scroll = c.makeScrollView()
             scroll.frame = NSRect(x: 0, y: 0, width: 540, height: 320)
@@ -466,11 +470,14 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
                 c.flushReadingPosition()
                 XCTAssertFalse(reports.isEmpty)
                 text.setSelectedRange(reading)
+            case .jumped:
+                NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+                _ = await controller.jump(to: reading)
             case .cancelled: state.pending?.cancel()
             default: break
             }
             await state.pending?.value
-            c.applyRepresentableUpdate(view)
+            c.applyRepresentableUpdate(makeView())
             await turn()
             await turn()
             switch scenario {
@@ -480,6 +487,11 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
                 XCTAssertFalse(text.string.contains("saved"))
                 XCTAssertNil(controller.returningSelection)
                 if location.location != NSNotFound { XCTAssertEqual(y(location.location) - text.visibleRect.minY, 18, accuracy: 1) }
+            case .jumped:
+                let location = (text.string as NSString).range(of: "reading")
+                XCTAssertNotEqual(location.location, NSNotFound)
+                XCTAssertFalse(text.string.contains("saved"))
+                if location.location != NSNotFound { XCTAssertTrue(text.visibleRect.contains(NSPoint(x: 20, y: y(location.location) + 1))) }
             case .restore:
                 XCTAssertTrue(text.string.contains("saved"))
                 XCTAssertFalse(text.string.contains("reading"))

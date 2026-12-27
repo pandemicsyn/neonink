@@ -1371,6 +1371,8 @@ struct SelectableReaderView: NSViewRepresentable {
         private func scrollToCharacterRange(_ range: NSRange) -> Bool {
             cancelPendingScroll()
             endArrival()
+            // Scrolling before the jump no longer decides where saved folds settle.
+            earlyScrollRevision = nil
             reveal(range)
             let placed = placeLine(.jump(offset: projection.displayed(range.location)))
             // Saved folds or another render can still replay the scroll target.
