@@ -904,10 +904,12 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         try writeUTF8("# New\n", to: "new.md", in: root)
         store.scanLibrary(id: id)
         let paused = await waitUntil {
-            guard store.offlineLibraryIDs.contains(id), store.statusBanner?.message.contains("Refresh") == true else { return false }
-            return await !store.changeMonitor.isMonitoring(libraryID: id)
+            store.offlineLibraryIDs.contains(id) && store.statusBanner?.message.contains("Refresh") == true
         }
         XCTAssertTrue(paused)
+        // Monitoring has already stopped by the time Refresh is offered.
+        let monitoring = await store.changeMonitor.isMonitoring(libraryID: id)
+        XCTAssertFalse(monitoring)
         XCTAssertFalse(names().contains("new.md"))
         XCTAssertEqual(store.library(for: id)?.rootIdentity, library.rootIdentity)
         XCTAssertNil(store.library(for: id)?.pendingReviewReset)
