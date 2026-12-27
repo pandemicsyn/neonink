@@ -22,11 +22,14 @@ final class InboxWarningLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         let persistence = PersistenceStore(fileURL: base.appendingPathComponent("Profile/state.json"))
         let storage = persistence.reviewStorageDirectoryURL
-        defer {
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        addTeardownBlock { @MainActor in
+            store.banners.dismissBanner()
+            store.shutdownMonitoring()
+            await store.changeMonitor.shutdown()
             try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: storage.path)
             try? FileManager.default.removeItem(at: base)
         }
-        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
         let roots = ["Northlight", "Field Notes"].map { base.appendingPathComponent($0) }
         for root in roots {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -43,12 +46,15 @@ final class InboxWarningLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         let window = NSWindow(contentRect: NSRect(x: -4_000, y: -4_000, width: 1_240, height: 800),
                               styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        defer { window.close() }
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         window.contentView = host
         let scanned = await waitUntil {
             store.latestSnapshotsByLibrary.count == 2 && store.scanningLibraryIDs.isEmpty && store.reviewBaselineEstablished
         }
-        XCTAssertTrue(scanned)
+        guard scanned else { return XCTFail("The initial library scans did not finish") }
 
         // The default and minimum window sizes.
         let sizes = [NSSize(width: 1_240, height: 800), NSSize(width: 920, height: 600)]
@@ -64,7 +70,7 @@ final class InboxWarningLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         let warned = await waitUntil {
             store.offlineLibraryIDs.count == 1 && store.scanningLibraryIDs.isEmpty && (!storageFails || store.reviewStoreErrorMessage != nil)
         }
-        XCTAssertTrue(warned)
+        guard warned else { return XCTFail("Inbox did not report the offline library and expected warnings") }
         XCTAssertNotNil(ReviewInboxView.offlineNoticeMessage(libraries: store.searchLibraryOptions, scope: .allLibraries))
         // The storage error also shows a workspace notice. Check Inbox alone.
         store.banners.dismissBanner()
@@ -74,23 +80,29 @@ final class InboxWarningLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertEqual(actual, expected, "Columns moved at \(size)")
         }
         XCTAssertNil(store.statusBanner)
-        store.shutdownMonitoring()
-        await store.changeMonitor.shutdown()
     }
 
     private func columns(in window: NSWindow, at size: NSSize) async throws -> [NSRect] {
         window.setContentSize(size)
-        // Let the split view finish measuring its columns.
-        for _ in 0..<10 {
+        // Wait for the resized split view, then measure several consecutive
+        // layout passes so a late warning cannot move the columns unnoticed.
+        var previous: [NSRect] = []
+        var stablePasses = 0
+        let settled = await waitUntil {
             window.contentView?.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
-            try await Task.sleep(for: .milliseconds(20))
+            guard let content = window.contentView, content.frame.size == size,
+                  let split = self.descendants(content).lazy.compactMap({ $0 as? NSSplitView }).first else { return false }
+            let frames = split.arrangedSubviews.filter { !$0.isHidden && $0.frame.width > 0 }.map {
+                content.convert($0.bounds, from: $0).integral
+            }
+            stablePasses = frames == previous && frames.count == 3 ? stablePasses + 1 : 0
+            previous = frames
+            return stablePasses >= 10
         }
-        guard let content = window.contentView,
-              let split = descendants(content).lazy.compactMap({ $0 as? NSSplitView }).first else { return [] }
-        return split.arrangedSubviews.filter { !$0.isHidden && $0.frame.width > 0 }.map {
-            content.convert($0.bounds, from: $0).integral
-        }
+        try Task.checkCancellation()
+        XCTAssertTrue(settled, "Inbox columns did not settle at \(size)")
+        return previous
     }
 
     private func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
