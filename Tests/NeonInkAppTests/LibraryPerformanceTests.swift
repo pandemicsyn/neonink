@@ -139,6 +139,7 @@ final class LibraryPerformanceTests: XCTestCase {
             var hashes = 0
             var indexReads = 0
             var indexHashes = 0
+            var metadataRows = 0
             var indexCompleted: ContinuousClock.Instant?
         }
         let work = Mutex(Counts())
@@ -152,6 +153,9 @@ final class LibraryPerformanceTests: XCTestCase {
         await store.searchCoordinator.setHooks(onLibrarySyncCompleted: { [id = fixture.library.id] libraryID in
             if libraryID == id { work.withLock { $0.indexCompleted = .now } }
         })
+        await index.observeSyncMetadataForTesting { rows in
+            work.withLock { $0.metadataRows += rows }
+        }
         await index.observeSyncForTesting { activity in
             switch activity {
             case .read: work.withLock { $0.indexReads += 1 }
@@ -174,12 +178,15 @@ final class LibraryPerformanceTests: XCTestCase {
                 store.saveImmediately()
                 let flushed = ContinuousClock.now
                 let counts = work.withLock { $0 }
+                let inbox = await review.persistenceWork
                 let completed = try XCTUnwrap(counts.indexCompleted, "The edit never completed an index sync.")
                 record(sample, "edit.\(count)", [
                     "scanMs": ms(start, scanned), "publishMs": ms(scanned, published),
                     "indexCompleteFromPublishStartMs": ms(scanned, completed),
                     "indexWaitMs": ms(published, indexed), "flushMs": ms(indexed, flushed), "scanThroughFlushMs": ms(start, flushed),
                     "visits": Double(counts.visits), "hashes": Double(counts.hashes),
+                    "inboxRowsVisited": Double(inbox.documentsVisited), "inboxRowsWritten": Double(inbox.documentsWritten),
+                    "indexRowsVisited": Double(counts.metadataRows),
                     "indexReadCallbacks": Double(counts.indexReads), "indexHashCallbacks": Double(counts.indexHashes)
                 ])
 
@@ -222,9 +229,13 @@ final class LibraryPerformanceTests: XCTestCase {
         let ranked = try await index.search(tagged.query, in: fixture.libraries, limit: .max)
         XCTAssertTrue(Set(ranked.map(\.documentID)) == expected)
         for sample in 0...fixture.samples {
+            // Displace the previous membership. The SQLite pages stay warm.
+            _ = try await store.searchCoordinator.collectionMatches("tag:unrelated", in: fixture.libraries)
             let start = ContinuousClock.now
             let matches = try await store.searchCoordinator.collectionMatches(tagged.query, in: fixture.libraries)
             let queried = ContinuousClock.now
+            let repeated = try await store.searchCoordinator.collectionMatches(tagged.query, in: fixture.libraries)
+            let cached = ContinuousClock.now
             let members = store.members(of: tagged, matches: matches ?? [])
             let filtered = ContinuousClock.now
             let privateIDs = store.members(of: unread, matches: [])
@@ -232,11 +243,11 @@ final class LibraryPerformanceTests: XCTestCase {
             let combined = store.members(of: taggedUnread, matches: matches ?? [])
             let done = ContinuousClock.now
             record(sample, "collection", [
-                "taggedTextMs": ms(start, queried), "taggedFilterMs": ms(queried, filtered),
+                "taggedTextMs": ms(start, queried), "repeatQueryMs": ms(queried, cached), "taggedFilterMs": ms(cached, filtered),
                 "unreadMs": ms(filtered, privateFiltered), "taggedUnreadFilterMs": ms(privateFiltered, done),
                 "taggedCount": Double(members.count), "unreadCount": Double(privateIDs.count), "taggedUnreadCount": Double(combined.count)
             ])
-            XCTAssertTrue(matches == expected && members == expected)
+            XCTAssertTrue(matches == expected && repeated == expected && members == expected)
             XCTAssertTrue(privateIDs == expectedUnread)
             XCTAssertTrue(combined == expected.subtracting([read]))
         }
@@ -259,13 +270,18 @@ final class LibraryPerformanceTests: XCTestCase {
             let start = ContinuousClock.now
             let result = try await review.markRead(documentID: id, expectedRevision: revision, sourceText: text, at: date)
             let elapsed = ms(start)
+            let work = await review.persistenceWork
             let state = try XCTUnwrap(result.documentState)
             let retained = await review.retainedLastReadSource(for: id)
             XCTAssertEqual(state.lastReadRevision, revision)
             XCTAssertTrue(state.isCurrentRevisionRead)
             XCTAssertFalse(state.isCurrentRevisionReviewed)
             XCTAssertEqual(retained?.text, text)
-            record(sample, name, ["ms": elapsed, "retainedBytes": Double(retained?.byteCount ?? 0)])
+            record(sample, name, [
+                "ms": elapsed, "retainedBytes": Double(retained?.byteCount ?? 0),
+                "rowsWritten": Double(work.documentsWritten), "historyAdded": Double(work.historyInserted),
+                "retentionCandidates": Double(work.retentionCandidates), "scanSteps": Double(work.fullScanSteps)
+            ])
         }
 
         for sample in 0...fixture.samples {
@@ -312,8 +328,14 @@ final class LibraryPerformanceTests: XCTestCase {
             let start = ContinuousClock.now
             store.reportReadingPosition(characterOffset: 7 + sample, scrollFraction: 0.25)
             store.saveImmediately()
-            record(sample, "position", ["updateAndFlushMs": ms(start)])
-            XCTAssertEqual(store.currentLiveAnchor.characterOffset, 7 + sample)
+            let queued = ContinuousClock.now
+            store.readingPositions.database.waitForWrites()
+            let committed = ContinuousClock.now
+            record(sample, "position", ["enqueueMs": ms(start, queued), "updateAndFlushMs": ms(start, committed)])
+            let db = ReadingPositionStore(databaseURL: store.persistence.positionsDatabaseURL)
+            let saved = try await db.anchor(for: fixture.id(base + 5))
+            XCTAssertEqual(saved, store.currentLiveAnchor)
+            XCTAssertEqual(saved?.characterOffset, 7 + sample)
         }
 
         let filled = await review.libraryState(for: fixture.library.id)
@@ -415,6 +437,7 @@ final class LibraryPerformanceTests: XCTestCase {
         if phase == "first" { store.reportReadingPosition(characterOffset: 8, scrollFraction: 0.25) }
         let anchor = store.currentLiveAnchor
         store.saveImmediately()
+        store.readingPositions.database.waitForWrites()
         await monitor.shutdown()
         return anchor
     }
