@@ -547,6 +547,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                 XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("attachments/Gear.stl")), bytes)
                 let revealed = await waitUntil { store.folds.closed.isEmpty }
                 XCTAssertTrue(revealed)
+                XCTAssertEqual(store.sourceEditor.session.hasUnsavedChanges, !replacing)
                 if !replacing { _ = await store.sourceEditor.session.save() }
                 XCTAssertEqual(try Data(contentsOf: url), Data(expected.utf8))
             }
@@ -581,7 +582,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                     XCTAssertEqual(try Data(contentsOf: url.deletingLastPathComponent().appendingPathComponent("attachments/Gear.stl")), bytes)
                 } else {
                     panel.orderOut(nil)
-                    panel.setFrameOrigin(NSPoint(x: 50, y: 50))
+                    panel.setFrameOrigin(NSScreen.main?.visibleFrame.origin ?? .zero)
                     XCTAssertTrue(panel.makeFirstResponder(view))
                     let controller = try XCTUnwrap(view.completion)
                     controller.changed(view.string)
@@ -599,7 +600,8 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                     XCTAssertEqual(try Data(contentsOf: url), Data(before.utf8))
                     guard await waitUntil(condition: {
                         panel.contentView?.layoutSubtreeIfNeeded()
-                        return store.folds.model != nil && view.folding?.buttons.count == 2
+                        // The count returns only after Live rebuilds its ranges from the new parse.
+                        return store.folds.model != nil && store.folds.liveCount == 0 && view.folding?.buttons.count == 2
                     }) else { return XCTFail("Missing control after edit") }
                     let region = try XCTUnwrap(store.folds.model?.regions.first)
                     view.folding?.toggle(region.id)
@@ -631,7 +633,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                 return view.folding?.buttons.count == 2
             }) else { return XCTFail("No Live controls") }
             panel.orderOut(nil)
-            panel.setFrameOrigin(NSPoint(x: 50, y: 50))
+            panel.setFrameOrigin(NSScreen.main?.visibleFrame.origin ?? .zero)
             XCTAssertTrue(panel.makeFirstResponder(view))
             let controller = try XCTUnwrap(view.completion)
             let undo = try XCTUnwrap(view.undoManager)
@@ -650,13 +652,20 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertEqual(store.sourceEditor.text, expected)
             let shifted = try XCTUnwrap(view.foldFilter?.hidden.first)
             XCTAssertEqual((view.string as NSString).substring(with: NSRange(shifted)), String(body.dropFirst()))
+            XCTAssertEqual(store.folds.closed, [region.id])
+            XCTAssertFalse(view.accessibilityValue()?.contains("protected") == true)
             XCTAssertTrue(undo.canUndo)
             undo.undo()
             XCTAssertEqual(view.string, source)
             XCTAssertEqual(store.sourceEditor.text, source)
             XCTAssertEqual(view.foldFilter?.hidden, [region.body.utf16])
+            XCTAssertEqual(store.folds.closed, [region.id])
+            XCTAssertFalse(view.accessibilityValue()?.contains("protected") == true)
             XCTAssertFalse(undo.canUndo)
-            XCTAssertEqual(try Data(contentsOf: url), Data(source.utf8))
+            undo.redo()
+            XCTAssertEqual(view.string, expected)
+            _ = await store.sourceEditor.session.save()
+            XCTAssertEqual(try Data(contentsOf: url), Data(expected.utf8))
         }
     }
 
