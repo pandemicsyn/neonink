@@ -954,7 +954,7 @@ struct ReaderContainerView: View {
         isSourceMode: Bool
     ) -> some View {
         let freshRenderedDocument = isSourceMode ? nil : store.currentRenderedDocument(for: loaded)
-        let (scrollTarget, scrollRequest) = (store.pendingScrollTarget, store.scrollRequestRevision)
+        let navigation = store.find.scroll.navigation
         return SelectableReaderView(
             documentID: loaded.id,
             documentURL: loaded.fileURL,
@@ -970,8 +970,8 @@ struct ReaderContainerView: View {
             activeFindMatchIndex: store.find.currentIndex,
             findRevision: store.find.revision,
             isBacklinkHighlight: store.find.isBacklinkHighlight,
-            scrollTarget: scrollTarget,
-            scrollRequestRevision: scrollRequest,
+            scrollTarget: store.pendingScrollTarget,
+            scrollRequestRevision: store.scrollRequestRevision,
             passageSelectionController: store.passageSelection,
             mermaidSnapshotService: freshRenderedDocument?.mermaidDiagrams.isEmpty == false
                 ? MermaidReaderController.defaultService(for: store.persistence.fileURL) : nil,
@@ -996,8 +996,7 @@ struct ReaderContainerView: View {
             onJump: { offset, lineY in
                 guard let freshRenderedDocument, store.loadedDocument?.id == loaded.id,
                       store.loadedDocument?.contentRevision == loaded.contentRevision else { return }
-                store.readerDidJump(to: offset, lineY: lineY, in: freshRenderedDocument,
-                                    replacing: scrollTarget, request: scrollRequest)
+                store.readerDidJump(to: offset, lineY: lineY, in: freshRenderedDocument, navigation: navigation)
             },
             onLinkTap: { rawHref in
                 store.handleLinkTap(rawHref: rawHref)

@@ -135,11 +135,11 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
                 folding.performFold(.all)
                 let action = try XCTUnwrap(store.statusBanner?.action)
                 XCTAssertEqual(store.sourceEditor.readingPosition.offsetIfCaretIsOffscreen() == nil, caretIsVisible)
-                let opened = store.scrollRequestRevision
                 action.perform()
-                // Folds load and the first width render finish at their own pace.
+                // The settle after this leaves time for a render at the new width.
                 let ready = await self.waitUntil(timeout: 10) {
-                    store.folds.model != nil && store.folds.reader != nil && store.scrollRequestRevision > opened
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    return !store.sourceEditor.isEditing && store.folds.model != nil && store.folds.reader != nil
                 }
                 XCTAssertTrue(ready)
                 try await settle(20)
@@ -165,17 +165,22 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
             let rendered = try XCTUnwrap(store.renderedDocument)
             let id = try XCTUnwrap(store.currentDocumentID)
             let back = NavigationEntry(documentID: id, anchor: nil, mode: .read, revision: store.currentDocumentRevision, selection: NSRange(location: 0, length: 3))
-            let request = store.scrollRequestRevision
+            store.pendingScrollTarget = .headingSlug("two")
+            let shown = store.find.scroll.navigation
 
+            // Choosing the same heading again is still a newer request.
             store.pendingScrollTarget = .headingSlug("two")
             store.scrollRequestRevision += 1
             store.passageSelection.returningSelection = back
-            store.readerDidJump(to: 6, lineY: 24, in: rendered, replacing: .characterOffset(0), request: request)
+            store.readerDidJump(to: 6, lineY: 24, in: rendered, navigation: shown)
             XCTAssertEqual(store.pendingScrollTarget, .headingSlug("two"))
             XCTAssertNotNil(store.passageSelection.returningSelection)
 
-            // A finished render advances the request without changing its target.
-            store.readerDidJump(to: 6, lineY: 24, in: rendered, replacing: .headingSlug("two"), request: request)
+            // A finished render advances the revision and can move the target.
+            let current = store.find.scroll.navigation
+            store.pendingScrollTarget = .characterOffset(0)
+            store.find.advanceScrollRevision(preservingFind: false)
+            store.readerDidJump(to: 6, lineY: 24, in: rendered, navigation: current)
             guard case .anchor(let anchor) = store.pendingScrollTarget else { return XCTFail("The jump wasn't kept") }
             XCTAssertEqual(anchor.characterOffset, 6)
             XCTAssertNil(store.passageSelection.returningSelection)

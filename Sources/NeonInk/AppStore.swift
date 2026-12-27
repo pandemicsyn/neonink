@@ -2931,13 +2931,11 @@ public final class AppStore {
 
     /// The reader jumped without a scroll request, such as to the paragraph open in Live.
     /// Replace the older target, or applying saved folds or finishing a render returns to it.
-    /// A navigation the reader hasn't shown yet wins. A render alone advances the
-    /// revision and leaves the target, so either one matching means there isn't one.
-    func readerDidJump(to offset: Int, lineY: CGFloat, in rendered: RenderedMarkdownDocument,
-                       replacing target: ScrollTarget?, request: Int) {
+    /// A navigation the reader hasn't shown yet wins.
+    func readerDidJump(to offset: Int, lineY: CGFloat, in rendered: RenderedMarkdownDocument, navigation: Int) {
         guard let loaded = loadedDocument, loaded.id == currentDocumentID, !sourceEditor.isEditing,
               !isPresentingWhatsNew, !showSourceView, pendingLivePreviewID != loaded.id,
-              request == scrollRequestRevision || target == pendingScrollTarget else { return }
+              navigation == find.scroll.navigation else { return }
         // The replaced request must not leave its selection for this jump.
         if passageSelection.returningSelection?.documentID == loaded.id { passageSelection.returningSelection = nil }
         seedNavigationAnchor(at: offset, in: rendered)
