@@ -63,7 +63,7 @@ If Neon Ink can’t tell where the link belongs, choose **Copy** and paste it yo
 - [Organize files and folders](#create-and-organize-files-and-folders), [open an Obsidian vault](#import-obsidian-vaults), [import from Bear](#import-from-bear) or [search by tag](#tags-and-smart-collections).
 - **Favorites.** Click the star beside the title or press ⌘D to keep a document handy. You can also right-click a document in the list and choose **Add to Favorites**, even before downloading it from iCloud. Choose **Favorites** in the sidebar to filter starred documents across libraries by name or path. Removing a star leaves the document open.
 - Stars stay in local app data, outside your folders and private from agents. They follow files and folders you move or rename in Neon Ink. Copies start without a star. Offline and excluded documents stay out of the list. Removing a library clears its stars. If another editor replaces a file when saving, you may need to star it again.
-- **Planned for milestone 7.** Save searches as [smart collections](#tags-and-smart-collections).
+- Save searches as [smart collections](#tags-and-smart-collections).
 - **Future ideas.** Recents, YAML frontmatter filters, broken-link and unlinked-mention discovery, templates, daily notes and global quick capture.
 
 ### iCloud Drive
@@ -170,9 +170,13 @@ Neon Ink reads inline tags and the YAML `tags` and `aliases` properties at the b
 
 The sidebar follows the folders you see in Finder. Add `#travel/iceland` and `#photography` to `Trips/Iceland.md` and either tag search finds the same file. Search for `tag:travel tag:photography` to require both.
 
-**Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
+**Save a search.** In **Search text** (⌥⌘F), enter a search or choose a library, then click **Save**. Name your collection and choose a reading filter. For example, save `tag:travel -tag:archived "blue hour"` with **Favorites only** to keep your starred travel notes together. To start with just a reading filter, clear the search, choose **All Libraries** and open **Reading Filters**.
 
-- **Save a search.** Combine tags with text, library and reading filters. Save the filters as a smart collection that updates as notes change. Favorites and saved searches stay in local app data.
+**Unread** includes notes you’ve never opened and notes that changed since you last read them. **Changed Since Last Read** shows only the latter. When you open an unread note, it stays in the list until you move on. Matches update as notes, tags and stars change.
+
+Choose a collection in the sidebar to open it. Right-click its name to edit, rename or remove it. You can also focus it and press ⌘Return to edit, ⌥Return to rename or ⌘Delete to remove. If its library is offline, reconnect the library. If you removed the library, edit the collection to choose another one.
+
+Collections stay on this Mac, private from agents. Removing a collection leaves your notes and favorites unchanged.
 
 **Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Preview tag renames and merges. Filter by unfinished tasks, date and attachments in searches and smart collections.
 

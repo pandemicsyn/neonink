@@ -1,5 +1,6 @@
 import Accessibility
 import NeonInkCore
+import NeonInkKit
 import NeonInkRendering
 import SwiftUI
 
@@ -15,6 +16,7 @@ struct DocumentListView: View {
     private var scopeTitle: String {
         switch store.documentScope {
         case .favorites: return "Favorites"
+        case .collection: return store.activeCollection?.name ?? "Collections"
         case .allLibraries:
             return "All Libraries"
         case .library(let id):
@@ -37,6 +39,10 @@ struct DocumentListView: View {
         ScrollViewReader { proxy in
             list(proxy: proxy)
         }
+        .onAppear { store.checkCollectionDay() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in store.checkCollectionDay() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in store.checkCollectionDay() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in store.checkCollectionDay() }
     }
 
     private func list(proxy: ScrollViewProxy) -> some View {
@@ -46,7 +52,7 @@ struct DocumentListView: View {
         let owner = target?.folder == false ? target?.id : nil
         let selectedID = isFilterFocused && target == nil ? Self.selection(in: documents, preferred: keyboardSelection) : owner
         let accessibilityID = Self.accessibilitySelection(highlighted: selectedID, open: store.noteDrafts.active == nil ? store.currentDocumentID : nil)
-        let duplicates = store.duplicateFileNamesInVisibleList
+        let duplicates = WorkspaceDocumentList.duplicateFileNames(in: documents)
         let isAllLibraries = (store.documentScope.libraryID == nil)
 
         return VStack(spacing: 0) {
@@ -63,6 +69,8 @@ struct DocumentListView: View {
                 Spacer()
             } else if store.libraries.isEmpty {
                 noLibrariesEmptyState(colors: colors)
+            } else if documents.isEmpty, let search = store.activeCollection {
+                CollectionEmptyState(store: store, search: search)
             } else if documents.isEmpty, store.documentScope == .favorites {
                 favoritesEmptyState(colors: colors)
             } else if documents.isEmpty, let context = store.folderContext {
@@ -154,6 +162,9 @@ struct DocumentListView: View {
         .onChange(of: store.itemFeedback.generation) { _, _ in
             if focusedItem != store.focusedLibraryItem?.id { focusedItem = nil }
         }
+        .onChange(of: store.activeCollection != nil && owner != nil && !documents.contains { $0.id == owner }) { _, hidden in
+            if hidden { store.invalidateItemFocus() }
+        }
         .onChange(of: focusedItem) { _, id in
             if let id { keyboardSelection = id }
         }
@@ -173,7 +184,10 @@ struct DocumentListView: View {
         }
         .onChange(of: isFilterFocused) { _, focused in
             store.itemFeedback.filterFocused = focused
-            if focused { store.focusedLibraryItem = nil }
+            if focused {
+                store.focusedLibraryItem = nil
+                store.focusedCollection = nil
+            }
             if focused && keyboardSelection == nil {
                 keyboardSelection = store.listFilterQuery.isEmpty ? store.currentDocumentID : nil
             }

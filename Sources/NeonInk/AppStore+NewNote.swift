@@ -99,6 +99,11 @@ extension AppStore {
 
     func noteDestination(for destination: SidebarSelection?) -> NoteLocation? {
         let scope = destination ?? documentScope
+        if case .collection(let id) = scope, let libraryID = savedSearches.first(where: { $0.id == id })?.scope.libraryID {
+            guard let library = creationLibraries.first(where: { $0.id == libraryID }) else { return nil }
+            let directory = currentDocumentID.flatMap { $0.libraryID == libraryID ? $0.directoryPath : nil }
+            return NoteLocation(library, directory ?? "")
+        }
         if let id = scope.libraryID {
             return library(for: id).map { NoteLocation($0, scope.folderPath ?? "") }
         }
