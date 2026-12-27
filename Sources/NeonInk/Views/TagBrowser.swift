@@ -172,10 +172,12 @@ struct TagBrowser: View {
     /// Option isn't a menu shortcut on the Mac, so the focused control sees
     /// the key before the Rename button does. Leave every other Return alone.
     private func renameKey(_ press: KeyPress) -> KeyPress.Result {
-        guard press.modifiers.intersection([.command, .control, .option, .shift]) == .option, let name = model.selected else { return .ignored }
+        guard press.modifiers.intersection(Self.modifiers) == .option, let name = model.selected else { return .ignored }
         renaming = RenameRequest(id: name)
         return .handled
     }
+
+    private static let modifiers: EventModifiers = [.command, .control, .option, .shift]
 
     private func restoreFocus() {
         focus = lastFocus == .documents && model.document == nil ? .tags : lastFocus
@@ -284,7 +286,8 @@ struct TagBrowser: View {
                 return .handled
             }
             .onKeyPress(keys: [.return]) { press in
-                if renameKey(press) == .ignored { focusMatches() }
+                guard press.modifiers.isDisjoint(with: Self.modifiers) else { return renameKey(press) }
+                focusMatches()
                 return .handled
             }
             .onChange(of: model.filter) { if let name = model.selected { proxy.scrollTo(name) } }

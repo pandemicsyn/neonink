@@ -109,7 +109,7 @@ import XCTest
         XCTAssertTrue(window.makeFirstResponder(filter))
         try await wait { filter.currentEditor() != nil }
         try await renameThenEscape("filter")
-        XCTAssertTrue(window.makeFirstResponder(filter))
+        // The filter gets its focus back.
         try await wait { filter.currentEditor() != nil }
         // Prove the tags have focus: the arrows change the selected tag.
         try press("\u{f701}", 125, [.function, .numericPad])
@@ -120,6 +120,12 @@ import XCTest
         try await wait { model.selected == "travel/iceland" }
         try await renameThenEscape("tags")
         XCTAssertNil(model.document)
+        for flags in [NSEvent.ModifierFlags.shift, .control] {
+            try press("\r", 36, flags)
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertNil(model.document)
+            XCTAssertNil(window.attachedSheet)
+        }
         // Return still moves to the notes, where Rename works too.
         try press("\r", 36)
         try await wait { model.document != nil }
