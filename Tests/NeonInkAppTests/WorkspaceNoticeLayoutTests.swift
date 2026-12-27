@@ -26,7 +26,7 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
                 XCTAssertTrue(declined.hasPrefix("These folds would hide more than"))
                 shifts[width] = try await self.expectNotice("Fold All at \(width)", in: window, columns: before, editor: editor, top: top)
 
-                store.statusBanner = nil
+                store.banners.dismissBanner()
                 guard await self.waitUntil(condition: {
                     window.contentView?.layoutSubtreeIfNeeded()
                     return self.top(of: editor) == top
@@ -47,6 +47,11 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
                 let reopened = try XCTUnwrap(self.editor(in: window))
                 _ = try await self.expectNotice("saved folds at \(width)", in: window, columns: before, editor: reopened, top: top)
 
+                store.banners.dismissBanner()
+                guard await self.waitUntil(condition: {
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    return self.top(of: reopened) == top
+                }) else { return XCTFail("The editor did not return from Read at \(width)") }
                 store.showBanner(String(repeating: "This library is inside a folder you already added. ", count: 5), kind: .warning)
                 _ = try await self.expectNotice("long warning at \(width)", in: window, columns: before, editor: reopened, top: top)
             }
@@ -56,7 +61,13 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
     }
 
     private func expectNotice(_ step: String, in window: NSWindow, columns: [NSRect], editor: MarkdownSourceTextView, top: CGFloat, line: UInt = #line) async throws -> CGFloat {
-        for _ in 0..<15 {
+        let appeared = await waitUntil {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return self.top(of: editor) != top
+        }
+        XCTAssertTrue(appeared, "\(step): no notice", line: line)
+        // Let the split view finish measuring before checking the columns.
+        for _ in 0..<5 {
             window.contentView?.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
             try await Task.sleep(for: .milliseconds(20))
@@ -117,5 +128,6 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         try await check(store, window)
         store.sourceEditor.selectMode(.read)
         _ = await store.sourceEditor.flushPendingDraft()
+        await store.changeMonitor.shutdown()
     }
 }
