@@ -143,6 +143,34 @@ final class ReaderTextDecorationTests: XCTestCase {
         try assertPaint(reader, before: before, staysIn: [])
     }
 
+    /// Copy writes every type at once and uses AppKit's older name for plain text.
+    func testCopyingAcrossAVaultBreakWritesALineFeed() async throws {
+        let reader = try await Reader("Look for the **red** lantern\nnear the lighthouse.")
+        let view = reader.text
+        func copy(_ range: NSRange) throws -> (plain: String, rich: NSAttributedString) {
+            let board = NSPasteboard(name: .init(UUID().uuidString))
+            defer { board.releaseGlobally() }
+            view.setSelectedRange(range)
+            board.clearContents()
+            XCTAssertTrue(view.writeSelection(to: board, types: view.writablePasteboardTypes))
+            let plain = try XCTUnwrap(board.string(forType: .string))
+            XCTAssertEqual(board.pasteboardItems?.first?.string(forType: .string), plain)
+            let data = try XCTUnwrap(board.data(forType: .rtf))
+            return (plain, try NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil))
+        }
+
+        let match = try XCTUnwrap(reader.matches("lantern near").first)
+        XCTAssertEqual(reader.string.substring(with: match), "lantern\u{2028}near")
+        let broken = try copy(match)
+        XCTAssertEqual(broken.plain, "lantern\nnear")
+        XCTAssertEqual(broken.rich.string, "lantern\u{2028}near", "Rich text keeps its line break.")
+
+        let ordinary = try copy(reader.string.range(of: "the red lantern"))
+        XCTAssertEqual(ordinary.plain, "the red lantern")
+        XCTAssertEqual(ordinary.rich.string, "the red lantern")
+        XCTAssertEqual(reader.string.substring(with: match), "lantern\u{2028}near", "Copying never changes the text.")
+    }
+
     func testWrappedMultibyteAndNeighboringMatches() async throws {
         let phrase = "Þórsmörk 山の灯り 👩🏽‍🚀 café"
         let prose = Array(repeating: phrase, count: 14).joined(separator: " ")

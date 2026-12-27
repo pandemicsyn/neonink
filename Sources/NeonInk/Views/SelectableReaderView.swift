@@ -97,13 +97,14 @@ final class NeonInkTextView: NSTextView {
     }
 
     override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        if isReadingMarkdown, type == .string, let textStorage {
-            let selection = (textStorage.string as NSString).substring(with: selectedRange())
-            if selection.contains("\u{2028}") {
-                return pasteboard.setString(selection.replacingOccurrences(of: "\u{2028}", with: "\n"), forType: type)
-            }
+        // Copy asks for plain text by its older name, the only one NSTextView writes.
+        let plain = NSPasteboard.PasteboardType("NSStringPboardType")
+        guard isReadingMarkdown, type == .string || type == plain else {
+            return super.writeSelection(to: pasteboard, type: type)
         }
-        return super.writeSelection(to: pasteboard, type: type)
+        let written = super.writeSelection(to: pasteboard, type: plain)
+        guard written, let text = pasteboard.string(forType: plain), text.contains("\u{2028}") else { return written }
+        return pasteboard.setString(text.replacingOccurrences(of: "\u{2028}", with: "\n"), forType: plain)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
