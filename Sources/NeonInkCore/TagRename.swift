@@ -133,6 +133,8 @@ package struct TagRename: Sendable {
     private static func hidden(_ edits: [Edit], at hidden: IndexSet, source: String, updated: String) -> Hidden {
         var result = Hidden()
         result.count = hidden.count
+        guard !hidden.isEmpty else { return result }
+        let bytes = Array(source.utf8)
         func slice(_ text: String, _ range: Range<Int>) -> String {
             let start = text.utf8.index(text.startIndex, offsetBy: range.lowerBound)
             return String(text[start..<text.utf8.index(start, offsetBy: range.count)])
@@ -151,7 +153,9 @@ package struct TagRename: Sendable {
             var range = source.utf8.distance(from: source.startIndex, to: start)..<source.utf8.distance(from: source.startIndex, to: end)
             // Take in a tag cut by either end, with its number sign.
             for other in edits {
-                let tag = max(0, other.range.lowerBound - 1)..<other.range.upperBound
+                // Property edits can touch each other, so only step back over `#`.
+                let marked = other.range.lowerBound > 0 && bytes[other.range.lowerBound - 1] == UInt8(ascii: "#")
+                let tag = (other.range.lowerBound - (marked ? 1 : 0))..<other.range.upperBound
                 if tag.overlaps(range) { range = min(range.lowerBound, tag.lowerBound)..<max(range.upperBound, tag.upperBound) }
             }
             func moved(_ offset: Int) -> Int {

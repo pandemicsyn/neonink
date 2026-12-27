@@ -131,6 +131,30 @@ final class TagRenameTests: XCTestCase {
         ] { XCTAssertEqual(try change(text).hidden.count, hidden, text.debugDescription) }
     }
 
+    func testHiddenPassagesAllowNeighboringPropertyEdits() throws {
+        let merge = try XCTUnwrap(TagRename(from: "a", to: "b"))
+        let long = "very-long-subtag-name-that-is-over-sixty-bytes-long-1234567890"
+        // Merging removes whole list lines, which can touch each other.
+        for (lines, padding) in [("  - b/\(long)\n  - b\n  - a/\(long)\n  - a\n", 50), ("  - a\n  - a\n  - b\n", 41),
+                                 ("  - b\r\n  - a\r\n  - a\r\n", 41), ("  - 海\n  - b\n  - a\n", 41)] {
+            for shift in 0..<40 {
+                let text = "---\ntags:\n\(lines)---\n" + String(repeating: "x", count: padding + shift - 20) + "%% #a %% end"
+                let change = try XCTUnwrap(merge.rewrite(text, metadata: .extract(from: text), hidesComments: true))
+                let passage = try XCTUnwrap(change.hidden.passages.first)
+                XCTAssertEqual(change.hidden.passages.count, 1)
+                XCTAssertTrue(text.hasSuffix(passage.before), text)
+                XCTAssertTrue(String(decoding: change.data, as: UTF8.self).hasSuffix(passage.after), text)
+                XCTAssertTrue(passage.before.hasSuffix("%% #a %% end") && passage.after.hasSuffix("%% #b %% end"), text)
+            }
+        }
+        for tags in ["[\"\u{3000}a\"]", "[b, 海, a]"] {
+            let text = "---\ntags: \(tags)\n---\n%% #a %% end"
+            guard let change = try? merge.rewrite(text, metadata: .extract(from: text), hidesComments: true) else { continue }
+            XCTAssertEqual(change.hidden.passages.map(\.before), [text])
+            XCTAssertEqual(change.hidden.passages.map(\.after), [String(decoding: change.data, as: UTF8.self)])
+        }
+    }
+
     func testPreviewRechecksAFolderThatBecomesAVault() throws {
         let f = try Fixture()
         defer { f.cleanup() }
