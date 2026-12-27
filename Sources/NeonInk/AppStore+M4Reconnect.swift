@@ -491,6 +491,7 @@ extension AppStore {
         mcpRescanScheduledLibraryIDs.remove(libraryID)
         inbox.invalidate(libraryID: libraryID)
         libraryStateDidChange(libraryID)
+        recentChanges.forgetEdits(in: libraryID)
         invalidateRecentlyChangedItems(purgeStaleCache: true)
 
         // One reset per replacement. A snapshot arriving during the reset joins it.

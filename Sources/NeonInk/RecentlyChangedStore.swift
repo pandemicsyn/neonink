@@ -148,6 +148,11 @@ import Observation
         isLoading = false
     }
 
+    /// A replacement folder keeps its library ID, so filtering by library can't drop the old edits.
+    func forgetEdits(in libraryID: UUID) {
+        records.removeAll { $0.libraryID == libraryID }
+    }
+
     func removeLibrary(_ id: UUID) {
         clearCache()
         if scope == .library(id) { scope = .allLibraries }

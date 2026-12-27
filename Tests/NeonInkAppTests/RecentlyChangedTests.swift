@@ -150,6 +150,11 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         let removed = await waitUntil { store.recentFeed.first { $0.agentName == "A" && !$0.files.isEmpty }?.files.count == 1 }
         XCTAssertTrue(removed)
         XCTAssertFalse(store.canOpenChange(try XCTUnwrap(group.files.first { $0.documentID.libraryID == libraries[1].id })))
+        // A replacement folder keeps its ID. Its first rebuild can't use the old folder's edits.
+        store.recentChanges.forgetEdits(in: libraries[0].id)
+        store.invalidateRecentlyChangedItems(purgeStaleCache: true)
+        XCTAssertEqual(store.recentFeed.map(\.documentID.libraryID), [libraries[0].id])
+        XCTAssertTrue(store.recentFeed.allSatisfy { $0.agentName == nil })
     }
 
     // MARK: - 1. Pure Sorting, Deterministic Ties & Duplicate Filenames
