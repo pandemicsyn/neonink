@@ -82,13 +82,23 @@ extension NeonInkLayoutManager {
         let paragraph = text.trimmingEnd(of: text.paragraphRange(for: marker), in: .whitespacesAndNewlines)
         let end = NSMaxRange(paragraph)
         let visibleEnd = visible.map { min(end, NSMaxRange($0)) } ?? end
-        let last = min(glyphIndexForCharacter(at: max(marker.location, visibleEnd - 1)), numberOfGlyphs - 1)
+        // Asking for the glyph count would generate glyphs for the entire note.
+        let glyphs = glyphRange(
+            forCharacterRange: NSRange(location: marker.location, length: max(1, visibleEnd - marker.location)),
+            actualCharacterRange: nil
+        )
+        guard glyphs.length > 0 else { return nil }
+        let last = NSMaxRange(glyphs) - 1
+        var lastLine = NSRange()
+        let lastRect = lineFragmentRect(forGlyphAt: last, effectiveRange: &lastLine)
+        // A redraw can also cover only the start of the final line.
+        let continues = NSMaxRange(characterRange(forGlyphRange: lastLine, actualGlyphRange: nil)) < end
         func baseline(_ glyph: Int) -> CGFloat {
             lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY + location(forGlyphAt: glyph).y
         }
         let top = baseline(glyph) - ink.maxY
         let left = lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minX + location(forGlyphAt: glyph).x + ink.minX
-        let bottom = visibleEnd < end ? lineFragmentRect(forGlyphAt: last, effectiveRange: nil).maxY : baseline(last) - ink.minY
+        let bottom = continues ? lastRect.maxY : baseline(last) - ink.minY
         let full = NSRect(x: left, y: top, width: ink.width, height: bottom - top)
         guard full.height > ink.height + 1 else { return (full, .zero) }
         return (full, full.divided(atDistance: ink.height - 1, from: .minYEdge).remainder)

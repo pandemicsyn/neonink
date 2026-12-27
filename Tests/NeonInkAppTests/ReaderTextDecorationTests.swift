@@ -273,6 +273,16 @@ final class ReaderTextDecorationTests: XCTestCase {
         XCTAssertEqual(rule.maxY, reader.lineRect(399).maxY, accuracy: 0.5)
         XCTAssertEqual(rule.minY, full.minY, accuracy: 0.5)
         XCTAssertGreaterThan(full.maxY, rule.maxY)
+
+        // A redraw of one word on the final line keeps the rule out of the gap.
+        for source in ["> Short quote.\n\nAshore", "> Shelter below.<br>Short quote.\n\nAshore"] {
+            let reader = try await Reader(source)
+            let full = try XCTUnwrap(reader.rules().first)
+            let word = reader.string.range(of: "Short")
+            let partial = try XCTUnwrap(reader.layout.quoteRule(forMarker: marker, visible: word))
+            XCTAssertEqual(partial.full, full)
+            XCTAssertEqual(partial.tail.isEmpty, !source.contains("<br>"))
+        }
     }
 
     func testBidirectionalMatchLeavesTheLettersBetweenUnpainted() async throws {
