@@ -418,7 +418,7 @@ public struct FullTextSearchView: View {
             .frame(minWidth: 0, maxWidth: .infinity)
 
             if let store {
-                SaveCollectionButton(store: store, query: query, scope: scope)
+                SaveCollectionButton(store: store, query: query, scope: effectiveScope)
             }
             if !completing, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, case .results = state,
                resultCount > 0 || indexingProgress == nil {

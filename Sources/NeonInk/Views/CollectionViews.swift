@@ -53,13 +53,17 @@ struct CollectionRow: View {
     @State private var editing = false
     @State private var renaming = false
     @State private var removing = false
+    @FocusState private var focused: Bool
 
     static func label(_ name: String) -> String { "\(name), collection" }
 
     var body: some View {
         let selected = store.middlePane == .documents && store.documentScope == .collection(search.id)
         let colors = store.activeColors
-        SidebarSelectableRow(isSelected: selected, colors: colors, action: { store.selectSidebar(.collection(search.id)) }) {
+        SidebarSelectableRow(isSelected: selected, colors: colors, action: {
+            focused = true
+            store.selectSidebar(.collection(search.id))
+        }) {
             HStack(spacing: 7) {
                 Image(systemName: "folder.badge.gearshape").frame(width: 16)
                     .foregroundStyle(selected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
@@ -70,6 +74,8 @@ struct CollectionRow: View {
             .font(.system(size: 13, weight: selected ? .semibold : .medium))
             .padding(.horizontal, 8).padding(.vertical, 6)
         }
+        .focusable()
+        .focused($focused)
         .contextMenu { actions }
         .onKeyPress(keys: [.return, .delete]) { key in
             switch (key.key, key.modifiers.subtracting(.capsLock)) {
@@ -163,6 +169,7 @@ struct CollectionEditor: View {
         }
         .padding(20).frame(width: 360)
         .onAppear { naming = true }
+        .onChange(of: draft) { failure = nil }
     }
 }
 
@@ -174,23 +181,35 @@ struct CollectionEmptyState: View {
     var body: some View {
         let connected = search.connected(store.libraries, offline: store.offlineLibraryIDs)
         VStack(spacing: 10) {
-            if connected.isEmpty {
-                Text("Library unavailable").font(.headline)
-                Text("Reconnect the library or edit this collection to choose another one.")
+            if let id = search.scope.libraryID, store.library(for: id) == nil {
+                Text("Library removed").font(.headline)
+                Text("Edit this collection to choose another library.")
+            } else if connected.isEmpty {
+                Text(search.scope.libraryID == nil ? "Libraries offline" : "Library offline").font(.headline)
+                if let id = search.scope.libraryID {
+                    Button("Reconnect Folder…") { store.presentReconnectPanel(for: id) }
+                        .accessibilityLabel("Reconnect \(store.libraryLabel(for: id))")
+                } else {
+                    Menu("Reconnect Folder…") {
+                        ForEach(store.searchLibraryOptions) { library in
+                            Button(library.displayName) { store.presentReconnectPanel(for: library.id) }
+                        }
+                    }.fixedSize()
+                }
             } else if search.reading.status != .any && store.reviewInboxStore == nil {
-                Text("Reading history is unavailable.").font(.headline)
+                Text("Reading history is unavailable").font(.headline)
                 Text("Reopen Neon Ink or change the reading filter to Any.")
             } else if search.needsIndex && store.isRebuildingSearchIndex {
                 ProgressView("Rebuilding search…")
             } else if search.needsIndex && store.collectionResults.phase == .failed {
-                Text("We couldn’t search your notes.").font(.headline)
+                Text("We couldn’t search your notes").font(.headline)
                 Button("Rebuild Search") { store.rebuildSearchIndex() }
             } else if store.waitingForHistory(search) || store.collectionResults.phase == .loading ||
                 connected.contains(where: { store.scanningLibraryIDs.contains($0.id) }) ||
                 (search.needsIndex && store.indexingProgress(for: search.scope.libraryID) != nil) {
                 ProgressView("Finding notes…")
-            } else if !store.listFilterQuery.isEmpty {
-                Text("No names or paths match.")
+            } else if !store.listFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("No names or paths match").font(.headline)
                 Button("Clear Filter") { store.listFilterQuery = "" }
             } else {
                 Text("No notes match yet").font(.headline)

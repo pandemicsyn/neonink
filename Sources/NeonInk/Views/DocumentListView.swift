@@ -67,10 +67,10 @@ struct DocumentListView: View {
             }
             if store.noteDrafts.active != nil && (documents.isEmpty || selectedOfflineLibrary != nil) {
                 Spacer()
-            } else if documents.isEmpty, let search = store.activeCollection {
-                CollectionEmptyState(store: store, search: search)
             } else if store.libraries.isEmpty {
                 noLibrariesEmptyState(colors: colors)
+            } else if documents.isEmpty, let search = store.activeCollection {
+                CollectionEmptyState(store: store, search: search)
             } else if documents.isEmpty, store.documentScope == .favorites {
                 favoritesEmptyState(colors: colors)
             } else if documents.isEmpty, let context = store.folderContext {

@@ -278,6 +278,45 @@ final class CollectionTests: XCTestCase {
         XCTAssertEqual(persistence.load().savedSearches, [search])
     }
 
+    func testUnavailableHistoryDoesNotWaitOrAssumeUnread() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let lib = try library()
+        try persistence.save(AppStateSnapshot(libraries: [lib]))
+        let review = persistence.reviewStorageDirectoryURL
+        try FileManager.default.createDirectory(at: review, withIntermediateDirectories: true)
+        try Data("invalid".utf8).write(to: review.appendingPathComponent("state.json"))
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        XCTAssertNil(store.reviewInboxStore)
+        try await scan(lib, in: store)
+        XCTAssertEqual(store.visibleDocuments.count, 1)
+        for status in [ReadingFilter.Status.unread, .read, .changedSinceLastRead] {
+            let search = SavedSearch(name: status.title, query: "", reading: .init(status: status))
+            try store.saveCollection(search)
+            store.selectSidebar(.collection(search.id))
+            XCTAssertFalse(store.waitingForHistory(search))
+            XCTAssertTrue(store.visibleDocuments.isEmpty)
+        }
+    }
+
+    func testCollectionNoteDestination() throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let lib = try library()
+        let other = try library("Books")
+        try persistence.save(AppStateSnapshot(libraries: [lib, other]))
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let search = SavedSearch(name: "Trips", query: "", scope: .library(lib.id))
+        try store.saveCollection(search)
+        store.selectSidebar(.collection(search.id))
+        store.currentDocumentID = DocumentID(libraryID: other.id, relativePath: "Other/Title.md")
+        XCTAssertEqual(store.noteDestination(for: nil), NoteLocation(lib))
+        store.currentDocumentID = DocumentID(libraryID: lib.id, relativePath: "Coast/Title.md")
+        XCTAssertEqual(store.noteDestination(for: nil), NoteLocation(lib, "Coast"))
+        store.offlineLibraryIDs.insert(lib.id)
+        XCTAssertNil(store.noteDestination(for: nil))
+    }
+
     func testRetainedRowRenameAndAdjacentNavigation() async throws {
         defer { try? FileManager.default.removeItem(at: base) }
         let lib = try library(count: 4)
