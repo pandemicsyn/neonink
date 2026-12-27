@@ -593,4 +593,126 @@ extension EditorCompletionTests {
         let rows = await provider.results(token, text: text)
         XCTAssertEqual(rows.map(\.target), ["Finish"])
     }
+
+    func testBreaksInHeadingTitlesMatchTheReader() async throws {
+        let source = """
+        ## Use `<br>` here
+
+        ## <br> Plan
+
+        ## Next <br>
+
+        ## <br>
+
+        ## Literal \\<br> tag
+
+        ## Code ``a ` <br>`` then<br>text
+
+        ## Rate `100%%` now
+        """
+        for vault in [true, false] {
+            let workspace = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: workspace) }
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            if vault { try writeUTF8("{}", to: ".obsidian/app.json", in: root) }
+            try writeUTF8(source, to: "Target.md", in: root)
+            let target = DocumentID(libraryID: library.id, relativePath: "Target.md")
+            let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Profile"), libraries: [library])
+            defer { store.shutdownMonitoring() }
+            store.openDocument(target)
+            await flushDocumentWork(store)
+            let outline = try XCTUnwrap(store.loadedDocument?.outline)
+            XCTAssertEqual(outline.count, 7)
+            let entries = SourceHeadingExtractor.readerHeadings(in: source, dialect: MarkdownDialect(hidesComments: vault))
+            XCTAssertEqual(entries.map { OutlineHeading.makeSlug(from: $0.title) }, outline.map { OutlineHeading.makeSlug(from: $0.title) })
+            XCTAssertEqual(Array(entries.map(\.title).prefix(4)), ["Use <br> here", "Plan", "Next", "Untitled Heading"])
+
+            let provider = EditorCompletionProvider(.init(library: library, path: "Source.md", items: [item("Target.md", in: library)],
+                                                          search: nil, revision: 1, metadataRevision: 1))
+            let local = EditorCompletionProvider(.init(library: library, path: "Target.md", items: [], search: nil, revision: 1, metadataRevision: 1))
+            store.sourceEditor.beginEditing()
+            for _ in 0..<200 where !store.sourceEditor.isEditing { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(store.sourceEditor.isEditing)
+            let lines = source.components(separatedBy: "\n\n")
+            for (query, heading) in zip(["Use", "Plan", "Next", "Untitled", "Literal", "Code", "Rate"], outline) {
+                let other = try await rows("[[Target#" + query, from: provider)
+                let same = try await rows(source + "\n\n[[#" + query, from: local)
+                XCTAssertEqual(other.count, 1, query)
+                XCTAssertEqual(same.map(\.target), other.map(\.target), query)
+                let row = try XCTUnwrap(other.first)
+                XCTAssertEqual(OutlineHeading.makeSlug(from: row.target), heading.slug)
+                let start = (source as NSString).range(of: lines[heading.index] + (heading.index < 6 ? "\n" : "")).location
+                store.followHeading(row.target)
+                XCTAssertEqual(store.sourceEditor.selection.nsRange.location, start, query)
+                store.sourceEditor.selection = EditorSelection()
+                store.jumpToHeading(heading)
+                XCTAssertEqual(store.sourceEditor.selection.nsRange.location, start, query)
+                XCTAssertNil(store.banners.statusBanner, query)
+            }
+        }
+    }
+
+    func testHeadingSuggestionsStayInTheLibrary() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        for path in ["Private/Secret.md", "Plan.md"] { try writeUTF8("## Tokyo", to: path, in: root) }
+        try writeUTF8("## Tokyo", to: "Outside.md", in: workspace)
+        for (name, target) in [("Link.md", "Private/Secret.md"), ("Away.md", "../Outside.md")] {
+            try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent(name).path, withDestinationPath: target)
+        }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path, exclusions: ["Private"], rootIdentity: LibraryRootIdentity.capture(at: root))
+        let items = ["Plan.md", "Link.md", "Away.md"].map { item($0, in: library) }
+        func provider() -> EditorCompletionProvider {
+            EditorCompletionProvider(.init(library: library, path: "Source.md", items: items, search: nil, revision: 1, metadataRevision: 1))
+        }
+        let plan = try await rows("[[Plan#", from: provider())
+        XCTAssertEqual(plan.map(\.target), ["Tokyo"])
+        for name in ["Link", "Away"] {
+            let found = try await rows("[[\(name)#", from: provider())
+            XCTAssertEqual(found, [], name)
+        }
+
+        // The file moved to iCloud after the last scan.
+        let remote = ICloudDrive(metadata: { _ in ICloudMetadata(isUbiquitous: true, availability: .cloudOnly) })
+        let cloud = try await ICloudDrive.$current.withValue(remote) { try await rows("[[Plan#", from: provider()) }
+        XCTAssertEqual(cloud, [])
+
+        // Another folder now has the library's path.
+        try FileManager.default.moveItem(at: root, to: workspace.appendingPathComponent("Moved"))
+        try writeUTF8("## Tokyo", to: "Plan.md", in: root)
+        let replaced = try await rows("[[Plan#", from: provider())
+        XCTAssertEqual(replaced, [])
+    }
+
+    func testHeadingsReloadWhenTheirNoteChanges() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("## Tokyo", to: "Plan.md", in: root)
+        func source(size: Int64, date: Date = .distantPast, _ revision: UInt64) -> EditorCompletionSource {
+            .init(library: library, path: "Source.md", items: [item("Plan.md", in: library, size: size, modifiedAt: date)],
+                  search: nil, revision: revision, metadataRevision: Int(revision))
+        }
+        let provider = EditorCompletionProvider(source(size: 8, 1))
+        let first = try await rows("[[Plan#", from: provider)
+        XCTAssertEqual(first.map(\.target), ["Tokyo"])
+        try writeUTF8("## Osaka", to: "Plan.md", in: root)
+        // A new revision alone, such as after saving Source.md, keeps the cache.
+        let kept = try await rows("[[Plan#", from: provider, snapshot: source(size: 8, 2))
+        XCTAssertEqual(kept.map(\.target), ["Tokyo"])
+        let changed = try await rows("[[Plan#", from: provider, snapshot: source(size: 8, date: .now, 3))
+        XCTAssertEqual(changed.map(\.target), ["Osaka"])
+    }
+
+    private func item(_ path: String, in library: LibraryRecord, size: Int64 = 1, modifiedAt: Date? = nil) -> DocumentItem {
+        DocumentItem(id: DocumentID(libraryID: library.id, relativePath: path), title: path, fileName: path, relativePath: path,
+                     directoryPath: "", format: .markdown, fileSize: size, modifiedAt: modifiedAt)
+    }
+
+    private func rows(_ text: String, from provider: EditorCompletionProvider, snapshot: EditorCompletionSource? = nil) async throws -> [CompletionRow] {
+        let token = try XCTUnwrap(MarkdownCompletion.token(in: text as NSString, caret: text.utf16.count))
+        return await provider.results(token, text: text, snapshot: snapshot)
+    }
 }

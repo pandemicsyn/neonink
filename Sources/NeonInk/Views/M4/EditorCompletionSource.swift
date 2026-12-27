@@ -42,7 +42,18 @@ actor EditorCompletionProvider {
     private var indexedTags: [String]?
     private var liveTags: (surroundings: String, names: Set<String>)?
     private var tags: CompletionCatalog?
-    private var headings: (path: String, catalog: CompletionCatalog)?
+    private var headings: (path: String, file: File?, catalog: CompletionCatalog)?
+
+    private struct File: Equatable {
+        let size: Int64
+        let modifiedAt: Date?
+
+        init?(_ source: EditorCompletionSource, _ path: String) {
+            guard let item = source.items.first(where: { $0.relativePath == path }) else { return nil }
+            size = item.fileSize
+            modifiedAt = item.modifiedAt
+        }
+    }
 
     init(_ source: EditorCompletionSource) { self.source = source }
 
@@ -51,6 +62,7 @@ actor EditorCompletionProvider {
             // Autosave also bumps the catalog for changes to size and mtime.
             // These don't change the set of available targets.
             let inventoryChanged = snapshot.library?.exclusions != source.library?.exclusions ||
+                snapshot.library?.rootPath != source.library?.rootPath || snapshot.library?.rootIdentity != source.library?.rootIdentity ||
                 (snapshot.revision != source.revision && !snapshot.items.elementsEqual(source.items) {
                     $0.id == $1.id && $0.isCloudOnly == $1.isCloudOnly && $0.format == $1.format
                 })
@@ -59,6 +71,9 @@ actor EditorCompletionProvider {
                 notes = nil
                 indexedTags = nil
                 tags = nil
+            }
+            // Saving this note doesn't change another note's headings.
+            if inventoryChanged || snapshot.search !== source.search || headings.map({ $0.file != File(snapshot, $0.path) }) == true {
                 headings = nil
             }
             source = snapshot
@@ -110,9 +125,8 @@ actor EditorCompletionProvider {
         guard let path = notes.resolve(name), eligible.contains(path) else { return [] }
         if path == source.path { return localHeadings(token, text: text) }
         if headings?.path != path {
-            let id = DocumentID(libraryID: library.id, relativePath: path)
-            guard let document = try? DocumentLoader.load(documentID: id, in: library) else { return [] }
-            headings = (path, CompletionCatalog(document: document))
+            guard !Task.isCancelled, let document = try? DocumentLoader.headingSource(at: path, in: library), !Task.isCancelled else { return [] }
+            headings = (path, File(source, path), CompletionCatalog(document: document))
         }
         var rows = headings?.catalog.suggestions(for: token) ?? []
         for i in rows.indices { rows[i].headingDocument = path }
@@ -124,7 +138,9 @@ actor EditorCompletionProvider {
     private func localHeadings(_ token: MarkdownCompletion, text: String) -> [CompletionRow] {
         let surroundings = (text as NSString).replacingCharacters(in: token.range, with: "")
         if local?.surroundings.utf8.elementsEqual(surroundings.utf8) != true {
+            guard !Task.isCancelled else { return [] }
             let document = DocumentLoader.preview(text, path: source.path, in: source.library)
+            guard !Task.isCancelled else { return [] }
             local = (surroundings, CompletionCatalog(document: document, source: text))
         }
         return local?.catalog.suggestions(for: token) ?? []

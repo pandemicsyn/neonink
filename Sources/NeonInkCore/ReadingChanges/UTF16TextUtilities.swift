@@ -554,6 +554,11 @@ public enum SourceHeadingExtractor {
 
     /// Extracts Markdown ATX headings (`#`–`######`) while ignoring fenced code blocks.
     public static func extractMarkdownHeadings(from text: String) -> [AnchorHeadingEntry] {
+        extractMarkdownHeadings(from: text, title: { $0 })
+    }
+
+    /// `title` can change a heading's Markdown before its markers are removed.
+    static func extractMarkdownHeadings(from text: String, title: (String) -> String) -> [AnchorHeadingEntry] {
         let (lines, _) = UTF16TextUtilities.splitLines(text)
         guard !lines.isEmpty else { return [] }
 
@@ -604,7 +609,7 @@ public enum SourceHeadingExtractor {
             if let stripped = stripClosingATXHashes(rawTitle) {
                 rawTitle = stripped
             }
-            let cleanedTitle = stripBasicMarkdownInlineSyntax(rawTitle)
+            let cleanedTitle = stripBasicMarkdownInlineSyntax(title(rawTitle))
             let displayTitle = cleanedTitle.isEmpty ? "Untitled Heading" : cleanedTitle
 
             while let last = stack.last, last.level >= hashCount {

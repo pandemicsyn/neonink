@@ -2967,7 +2967,9 @@ public final class AppStore {
         if sourceEditor.isEditing {
             let headings = SourceHeadingExtractor.readerHeadings(in: sourceEditor.text, dialect: loadedDocument?.dialect ?? MarkdownDialect())
             guard let target = headings.first(where: { $0.index == heading.index && $0.title == heading.title })
-                ?? headings.first(where: { $0.headingPath == heading.headingPath }) else {
+                ?? headings.first(where: { $0.headingPath == heading.headingPath })
+                // Titles here keep some Markdown markers, such as a backslash.
+                ?? headings.first(where: { $0.index == heading.index && OutlineHeading.makeSlug(from: $0.title) == OutlineHeading.makeSlug(from: heading.title) }) else {
                 showBanner("This heading has changed. Save your edits to refresh the outline.", kind: .warning)
                 return
             }
