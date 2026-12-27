@@ -9,8 +9,9 @@ final class SavedSearchTests: XCTestCase {
     private var persistence: PersistenceStore { PersistenceStore(fileURL: base.appendingPathComponent("Profile/state.json")) }
 
     func testMalformedEntriesAndMissingKey() throws {
-        let old = try JSONDecoder().decode(AppStateSnapshot.self, from: Data("{}".utf8))
-        XCTAssertTrue(old.savedSearches.isEmpty)
+        let minimal = try JSONSerialization.data(withJSONObject: ["schemaVersion": AppStateSnapshot.currentSchemaVersion, "libraries": []] as [String: Any])
+        let decodedMinimal = try JSONDecoder().decode(AppStateSnapshot.self, from: minimal)
+        XCTAssertTrue(decodedMinimal.savedSearches.isEmpty)
         var state = AppStateSnapshot()
         state.savedSearches = [SavedSearch(name: "Trips", query: "  tag:travel  "), SavedSearch(name: "Books", query: "tag:read")]
         let data = try JSONEncoder().encode(state)
