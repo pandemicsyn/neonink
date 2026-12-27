@@ -674,6 +674,15 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         let noteID = try XCTUnwrap(notes.first?.id)
         let threadID = try XCTUnwrap(threads.first?.id)
 
+        // Read still owes a jump to the next revision. Choosing a comment replaces it.
+        let next = LibraryRecord(displayName: "Next", rootPath: tempRoot.appendingPathComponent("Next", isDirectory: true).path)
+        _ = try writeUTF8(v2, to: "spec.md", in: URL(filePath: next.rootPath))
+        let nextRevision = try DocumentLoader.load(documentID: DocumentID(libraryID: next.id, relativePath: "spec.md"), in: next).contentRevision
+        store.passageSelection.scheduleJumpToRenderedParagraph(
+            PassageParagraphJumpTarget(sourceText: v2, sourceUTF16Offset: (v2 as NSString).range(of: "Replacement introduction").location),
+            expectedRevision: nextRevision
+        )
+
         // Navigate to attached shared comment -> PassageSelectionController records navigation.
         controller.send(
             .navigateToAnnotation(
@@ -695,6 +704,8 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         await controller.refresh()
         await controller.waitForPendingTasks()
 
+        XCTAssertEqual(store.loadedDocument?.contentRevision, nextRevision)
+        XCTAssertNil(store.passageSelection.lastNavigationResult)
         let docV2 = try XCTUnwrap(controller.state.document)
         XCTAssertEqual(docV2.needsReattachmentCount, 2)
 

@@ -19,6 +19,8 @@ import Observation
 @MainActor @Observable final class ReaderFindStore {
     let scroll = ReaderScroll()
     @ObservationIgnored var searchableText: () -> String? = { nil }
+    /// The reader asked to see a match. Searching again after a render doesn't count.
+    @ObservationIgnored var willNavigate: () -> Void = {}
     var isPresented: Bool = false
     private(set) var query: String = ""
     private(set) var caseSensitive: Bool = false
@@ -79,11 +81,13 @@ import Observation
 
     func updateQuery(_ query: String) {
         self.query = query
+        if !query.isEmpty { willNavigate() }
         recompute()
     }
 
     func toggleCaseSensitive() {
         caseSensitive.toggle()
+        if !query.isEmpty { willNavigate() }
         recompute()
     }
 
@@ -114,10 +118,12 @@ import Observation
     }
 
     func next() {
+        if canNavigate { willNavigate() }
         navigate(by: 1)
     }
 
     func previous() {
+        if canNavigate { willNavigate() }
         navigate(by: -1)
     }
 

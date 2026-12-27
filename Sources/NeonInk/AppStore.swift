@@ -673,6 +673,7 @@ public final class AppStore {
             return .init(snapshots: self.latestSnapshotsByLibrary, libraries: self.libraries, documentsByLibrary: self.documentsByLibrary, offlineLibraryIDs: self.offlineLibraryIDs)
         }
         find.searchableText = { [weak self] in self?.searchableReaderText() }
+        find.willNavigate = { [weak self] in self?.sourceEditor.cancelReaderJump() }
         welcomeFlow.onComplete = { [weak self] in self?.saveImmediately() }
         configureSearchSessionCallbacks()
         refreshCollection(reset: true)
@@ -3202,6 +3203,7 @@ public final class AppStore {
             return
         }
         find.isPresented = true
+        if !find.query.isEmpty { find.willNavigate() }
         find.recompute()
     }
 }

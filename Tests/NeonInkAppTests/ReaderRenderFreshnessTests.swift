@@ -476,10 +476,10 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
     /// Return to Read queues a jump, which waits for a render or a reload. Whatever
     /// the reader is asked to show after that must win.
     func testNavigationSupersedesAQueuedParagraphJump() async throws {
-        enum Navigation { case none, noteLink, searchResult, headingWhileFoldsLoad }
+        enum Navigation { case none, openFindRefreshes, find, findNext, noteLink, searchResult, headingWhileFoldsLoad }
         let section = { (name: String) in "## \(name)\n\n" + (1...60).map { "\(name) line \($0)." }.joined(separator: "\n\n") }
         let source = "# Queue\n\n" + ["One", "Two", "Three", "Four"].map(section).joined(separator: "\n\n") + "\n"
-        for navigation in [Navigation.none, .noteLink, .searchResult, .headingWhileFoldsLoad] {
+        for navigation in [Navigation.none, .openFindRefreshes, .find, .findNext, .noteLink, .searchResult, .headingWhileFoldsLoad] {
             let root = try makeTempDirectory(prefix: "ReaderQueuedJump")
             defer { try? FileManager.default.removeItem(at: root) }
             let docs = root.appendingPathComponent("Docs", isDirectory: true)
@@ -501,6 +501,11 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
 
             let four = try XCTUnwrap(store.renderedDocument?.heading(forSlug: "four")).outline
 
+            if navigation == .openFindRefreshes || navigation == .findNext {
+                store.openFind()
+                store.find.updateQuery("line 40.")
+            }
+
             // No reader is ready yet, so the jump waits.
             store.passageSelection.scheduleJumpToRenderedParagraph(
                 PassageParagraphJumpTarget(sourceText: source, sourceUTF16Offset: (source as NSString).range(of: "Two line 30.").location),
@@ -514,6 +519,15 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
                 // A search result opens the same note at its matched heading.
                 store.openDocument(id, targetSlug: "four", keepMiddlePane: true)
                 await flushDocumentWork(store)
+            case .openFindRefreshes:
+                // Find repeats its search after a render. The reader didn't ask to move.
+                store.reRenderPreservingAnchor()
+                await store.renderTask?.value
+            case .find:
+                store.openFind()
+                store.find.updateQuery("Four line 40.")
+            case .findNext:
+                store.find.next()
             case .none, .headingWhileFoldsLoad: break
             }
 
@@ -539,13 +553,19 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
 
             let text = try XCTUnwrap(coordinator.textView)
             let layout = try XCTUnwrap(coordinator.layoutManager)
-            let expected = navigation == .none ? "Two line 30." : "Four"
+            let keepsJump = navigation == .none || navigation == .openFindRefreshes
+            let expected = switch navigation {
+            case .none, .openFindRefreshes: "Two line 30."
+            case .find: "Four line 40."
+            case .findNext: "Two line 40."
+            case .noteLink, .searchResult, .headingWhileFoldsLoad: "Four"
+            }
             let offset = (text.string as NSString).range(of: expected).location
             XCTAssertNotEqual(offset, NSNotFound)
             let line = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: offset), effectiveRange: nil)
             let y = line.minY + text.textContainerOrigin.y - text.visibleRect.minY
-            XCTAssertEqual(y, navigation == .none ? 64 : 16, accuracy: 2, "\(navigation)")
-            XCTAssertEqual(store.passageSelection.lastNavigationResult == nil, navigation != .none, "\(navigation)")
+            XCTAssertEqual(y, expected == "Four" ? 16 : 64, accuracy: 2, "\(navigation)")
+            XCTAssertEqual(store.passageSelection.lastNavigationResult != nil, keepsJump, "\(navigation)")
             XCTAssertEqual(store.folds.closed, saved)
         }
     }
