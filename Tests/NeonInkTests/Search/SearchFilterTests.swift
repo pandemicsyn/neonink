@@ -114,6 +114,16 @@ struct SearchFilterTests {
         }
     }
 
+    @Test func `checked tasks follow the index rules`() {
+        for note in ["- [x] Ship", "> - [x] Ship", "> 1. [X] Ship", "Text\n\n- One\n  - [x] Two", "---\ntags: [film]\n---\n> - [x] Ship"] {
+            #expect(MarkdownRecordExtractor.hasCheckedTask(note), "\(note)")
+        }
+        for note in ["- [ ] Ship", "> - [ ] Ship", "- Ship [x]", "> - Ship [x]", "- \\[x] Ship", "> - `[x]` Ship", "```\n- [x] Ship\n```", "    - [x] Ship",
+                     "---\nnotes:\n  - [x]\n---\nText"] {
+            #expect(!MarkdownRecordExtractor.hasCheckedTask(note), "\(note)")
+        }
+    }
+
     @Test func `unfinished filters need a choice`() {
         for token in ["has:", "-HAS:ta", "has:attach", "modified:", "-modified:yes", "modified:7", "modified:2026-12", "modified:..",
                       "modified:2026-12-26..2026-12-01", "tag:", "-tag:#", "tag:travel/"] {
