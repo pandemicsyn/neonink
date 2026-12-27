@@ -7,7 +7,10 @@ import Foundation
 /// `NEON_INK_MCP_TOKEN` using each client's declarative environment variable syntax and never embed
 /// raw secrets or shell commands.
 public enum MCPClientConfiguration: String, CaseIterable, Sendable {
+    /// Codex started from a Terminal window, which passes the token along.
     case codex
+    /// The Codex Mac app. It shares the configuration file and uses a saved sign-in.
+    case codexApp
     case claudeCode
     case cursor
     case stdio
@@ -22,7 +25,9 @@ public enum MCPClientConfiguration: String, CaseIterable, Sendable {
     public var title: String {
         switch self {
         case .codex:
-            return "Codex"
+            return "Codex in Terminal"
+        case .codexApp:
+            return "Codex app"
         case .claudeCode:
             return "Claude Code"
         case .cursor:
@@ -37,7 +42,7 @@ public enum MCPClientConfiguration: String, CaseIterable, Sendable {
     /// Whether the example launches the helper inside the app instead of using HTTP.
     public var usesHelper: Bool {
         switch self {
-        case .codex, .cursor, .stdio: true
+        case .codex, .codexApp, .cursor, .stdio: true
         case .claudeCode, .generic: false
         }
     }
@@ -73,7 +78,7 @@ public enum MCPClientConfiguration: String, CaseIterable, Sendable {
         let serverName = Self.serverName
 
         switch self {
-        case .codex:
+        case .codex, .codexApp:
             return """
             [mcp_servers.\(serverName)]
             command = \(Self.quoted(helper))
