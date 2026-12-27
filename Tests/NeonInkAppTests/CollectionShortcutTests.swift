@@ -122,6 +122,70 @@ final class CollectionShortcutTests: XCTestCase {
         XCTAssertNil(store.collectionRequest)
         XCTAssertNil(store.focusedCollection)
         XCTAssertEqual(store.savedSearches.map(\.id), [trips.id, films.id])
-        if let sheet = window.attachedSheet { window.endSheet(sheet) }
+
+        func press(_ title: String, line: UInt = #line) throws {
+            func button(in view: NSView) -> NSButton? {
+                if let button = view as? NSButton, button.title == title { return button }
+                return view.subviews.lazy.compactMap(button(in:)).first
+            }
+            let sheet = try XCTUnwrap(window.attachedSheet, line: line)
+            try XCTUnwrap(sheet.contentView.flatMap(button(in:)), title, line: line).performClick(nil)
+        }
+        // Cancel keeps the collection and its commands. Confirm removes it.
+        try press("Cancel")
+        try await settle { window.attachedSheet == nil && store.focusedCollection == trips.id }
+        XCTAssertEqual(store.savedSearches.count, 2)
+        menu.update()
+        XCTAssertTrue(menu.performKeyEquivalent(with: try commandDelete()))
+        try await settle { window.attachedSheet != nil }
+        try press("Remove Collection")
+        try await settle { store.savedSearches.map(\.id) == [films.id] && store.focusedCollection == nil }
+        store.requestCollection(.remove, for: trips.id)
+        XCTAssertNil(store.collectionRequest)
+    }
+
+    func testTextKeepsCommandDeleteWhileACollectionHasFocus() throws {
+        _ = NSApplication.shared
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try makeStore()
+        defer { store.shutdownMonitoring() }
+        func makeWindow() -> (NSWindow, NSTextView) {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 80), styleMask: .titled, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.alphaValue = 0
+            let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
+            text.string = "blue hour"
+            window.contentView?.addSubview(text)
+            window.makeFirstResponder(text)
+            return (window, text)
+        }
+        func delete(in window: NSWindow) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                           windowNumber: window.windowNumber, context: nil, characters: "\u{7f}",
+                                           charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: 51))
+        }
+        let (window, text) = makeWindow()
+        let probe = ItemReaderWindow.Probe()
+        probe.store = store
+        window.contentView?.addSubview(probe)
+        window.orderBack(nil)
+        defer { window.close() }
+        store.setCollectionFocus(trips.id, active: true)
+
+        XCTAssertTrue(probe.sendDeleteToText(try delete(in: window)))
+        XCTAssertEqual(text.string, "")
+        store.requestCollection(.remove, for: trips.id)
+        XCTAssertNil(store.collectionRequest)
+
+        window.makeFirstResponder(nil)
+        XCTAssertFalse(probe.sendDeleteToText(try delete(in: window)))
+        let (sheet, field) = makeWindow()
+        window.beginSheet(sheet)
+        XCTAssertTrue(probe.sendDeleteToText(try delete(in: sheet)))
+        XCTAssertEqual(field.string, "")
+        store.requestCollection(.remove, for: trips.id)
+        XCTAssertNil(store.collectionRequest)
+        window.endSheet(sheet)
+        XCTAssertEqual(store.savedSearches.count, 2)
     }
 }

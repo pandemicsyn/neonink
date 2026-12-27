@@ -62,6 +62,7 @@ extension AppStore {
     /// A menu built before focus moved can still receive its key equivalent.
     func requestCollection(_ action: CollectionRequest.Action, for id: UUID) {
         guard focusedCollection == id, savedSearches.contains(where: { $0.id == id }),
+              NSApp.keyWindow == nil || NSApp.keyWindow === itemReaderWindow,
               itemReaderWindow?.attachedSheet == nil, !(itemReaderWindow?.firstResponder is NSText) else { return }
         collectionRequest = CollectionRequest(id: id, action: action)
     }

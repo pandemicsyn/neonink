@@ -111,18 +111,28 @@ struct CollectionRow: View {
         }
         // Keep item shortcuts away from the text fields in these sheets.
         .onChange(of: presenting) { _, shown in
-            if shown { store.invalidateItemFocus() }
+            if shown {
+                store.pendingFolderFocus?.cancel()
+                store.focusedLibraryItem = nil
+                store.focusedCollection = nil
+            } else {
+                focused = true
+            }
         }
-        .onChange(of: store.collectionRequest, initial: true) { _, request in
+        .onChange(of: store.collectionRequest) { _, request in
             guard let request, request.id == search.id else { return }
             store.collectionRequest = nil
+            guard !presenting else { return }
             switch request.action {
             case .edit: editing = true
             case .rename: renaming = true
             case .remove: removing = true
             }
         }
-        .onDisappear { store.setCollectionFocus(search.id, active: false) }
+        .onDisappear {
+            store.setCollectionFocus(search.id, active: false)
+            if store.collectionRequest?.id == search.id { store.collectionRequest = nil }
+        }
         .help("\(search.name) · Edit Collection (⌘Return)")
         .accessibilityLabel(Self.label(search.name))
         .accessibilityHint("Press Command Return to edit, Option Return to rename or Command Delete to remove.")
