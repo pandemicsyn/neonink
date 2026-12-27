@@ -971,6 +971,7 @@ struct ReaderContainerView: View {
                 onOpenLink: { store.handleLinkTap(rawHref: $0) },
                 controller: store.sourceEditor
             )
+            .environment(\.completionSource, store.completionSource(for: store.currentDocumentID))
             .task(id: citationID) {
                 if let citationID { await store.insertPendingCitation(id: citationID) }
             }
