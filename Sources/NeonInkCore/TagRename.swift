@@ -34,23 +34,26 @@ package struct TagRename: Sendable {
     struct Change {
         let data: Data
         let count: Int
-        let before: String
-        let after: String
-        let hidden: Hidden
+        let hiddenCount: Int
+        let edits: [LinePair]
     }
 
-    /// Changes inside vault comments, which Read leaves out.
-    package struct Hidden: Sendable, Equatable {
-        package struct Passage: Sendable, Equatable {
-            package let before: String
-            package let after: String
+    /// One edit on the line it changes, before and after. Long lines are cut
+    /// around the edit at the same places on both sides.
+    package struct LinePair: Sendable, Equatable {
+        package struct Side: Sendable, Equatable {
+            package let lead: String
+            package let changed: String
+            package let trail: String
+            package var text: String { lead + changed + trail }
         }
 
-        package var count = 0
-        /// One passage can cover several nearby changes.
-        package var passages = [Passage]()
-        package var truncated = false
-        static let limit = 20
+        package let before: Side
+        /// Merging removes a list item when the new tag is already in the list.
+        package let after: Side?
+        /// Inside a vault comment, which Read leaves out.
+        package let hidden: Bool
+        static let limit = 100
     }
 
     enum Unsafe: Error { case syntax }
@@ -108,12 +111,13 @@ package struct TagRename: Sendable {
               parsed.metadata.aliases == metadata.aliases,
               (header == nil) == (MarkdownMetadata.frontmatterRange(in: updated) == nil),
               Self.occurrences(parsed.body).map({ Data($0.utf8) }) == inline.expected else { throw Unsafe.syntax }
-        let hiddenEdits = hidesComments ? Self.hiddenEdits(edits, in: source) : []
-        // Hidden changes have their own passages, so lead with a visible one.
-        let lead = edits.indices.first { !hiddenEdits.contains($0) } ?? 0
+        let hidden = hidesComments ? Self.hiddenEdits(edits, in: source) : []
+        // A note can hold thousands of edits. Keep the ones Read hides first.
+        var shown = IndexSet(hidden.prefix(LinePair.limit))
+        for index in edits.indices where shown.count < min(LinePair.limit, edits.count) { shown.insert(index) }
         let excerpts = Excerpts(edits: edits, source: source, updated: updated)
-        let visible = excerpts.passage(around: lead, before: 70, after: 300).passage
-        return Change(data: data, count: edits.count, before: visible.before, after: visible.after, hidden: Self.hidden(edits, at: hiddenEdits, in: excerpts))
+        let pairs = shown.map { excerpts.line(around: $0, hidden: hidden.contains($0)) }
+        return Change(data: data, count: edits.count, hiddenCount: hidden.count, edits: pairs)
     }
 
     private static func hiddenEdits(_ edits: [Edit], in source: String) -> IndexSet {
@@ -121,23 +125,7 @@ package struct TagRename: Sendable {
         return IndexSet(edits.indices.filter { projection.hides(utf8: edits[$0].range) })
     }
 
-    private static func hidden(_ edits: [Edit], at hidden: IndexSet, in excerpts: Excerpts) -> Hidden {
-        var result = Hidden()
-        result.count = hidden.count
-        var shown = 0
-        for index in hidden where edits[index].range.upperBound > shown {
-            guard result.passages.count < Hidden.limit else {
-                result.truncated = true
-                break
-            }
-            let next = excerpts.passage(around: index, before: 60, after: 120)
-            shown = next.end
-            result.passages.append(next.passage)
-        }
-        return result
-    }
-
-    /// Cuts both passages at the same places in the note, so every change in
+    /// Cuts both sides at the same places in the note, so every change in
     /// `before` also appears in `after`, however long the new name is.
     private struct Excerpts {
         let edits: [Edit]
@@ -156,38 +144,55 @@ package struct TagRename: Sendable {
             edits.reduce(offset) { $1.range.upperBound <= offset ? $0 + $1.text.utf8.count - $1.range.count : $0 }
         }
 
-        func passage(around index: Int, before: Int, after: Int) -> (passage: Hidden.Passage, end: Int) {
-            func position(_ offset: Int) -> String.Index { source.utf8.index(source.startIndex, offsetBy: offset) }
-            func offset(_ position: String.Index) -> Int { source.utf8.distance(from: source.startIndex, to: position) }
+        private func position(_ offset: Int) -> String.Index { source.utf8.index(source.startIndex, offsetBy: offset) }
+        private func offset(_ position: String.Index) -> Int { source.utf8.distance(from: source.startIndex, to: position) }
+
+        func line(around index: Int, hidden: Bool) -> LinePair {
             let edit = edits[index].range
-            let start = source.index(position(edit.lowerBound), offsetBy: -before, limitedBy: source.startIndex) ?? source.startIndex
-            let end = source.index(position(edit.upperBound), offsetBy: after, limitedBy: source.endIndex) ?? source.endIndex
-            var range = offset(start)..<offset(end)
+            let mark = tag(edits[index])
+            var lower = position(edit.lowerBound), upper = position(edit.upperBound)
+            if edits[index].text.isEmpty, source[lower..<upper].last?.isNewline == true {
+                let line = source[lower..<upper].trimmingCharacters(in: .whitespacesAndNewlines)
+                return LinePair(before: .init(lead: "", changed: line, trail: ""), after: nil, hidden: hidden)
+            }
+            // Only walk as far as the excerpt needs. A line can be a whole note long.
+            for _ in 0..<50 where lower > source.startIndex {
+                let previous = source.index(before: lower)
+                if source[previous].isNewline { break }
+                lower = previous
+            }
+            for _ in 0..<80 where upper < source.endIndex {
+                if source[upper].isNewline { break }
+                upper = source.index(after: upper)
+            }
+            var range = offset(lower)..<offset(upper)
             // Take in a tag cut by either end. Trimming must leave these tags whole.
-            var changed = tag(edits[index])
+            var changed = mark
             for other in edits.lazy.map(tag) where other.overlaps(range) {
                 changed = min(changed.lowerBound, other.lowerBound)..<max(changed.upperBound, other.upperBound)
                 range = min(range.lowerBound, other.lowerBound)..<max(range.upperBound, other.upperBound)
             }
-            var lower = position(range.lowerBound), upper = position(range.upperBound)
+            lower = position(range.lowerBound)
+            upper = position(range.upperBound)
             let first = position(changed.lowerBound), last = position(changed.upperBound)
             // Drop a word cut by either end. Long links and languages written
             // without spaces have no near break, so keep their text.
             let reach = 24
-            if lower > source.startIndex {
-                if !source[source.index(before: lower)].isWhitespace, let space = source[lower..<first].prefix(reach).firstIndex(where: \.isWhitespace) { lower = space }
-                lower = source[lower..<first].firstIndex { !$0.isWhitespace } ?? first
+            if lower > source.startIndex, !source[source.index(before: lower)].isWhitespace,
+               let space = source[lower..<first].prefix(reach).firstIndex(where: \.isWhitespace) { lower = space }
+            lower = source[lower..<first].firstIndex { !$0.isWhitespace } ?? first
+            if upper < source.endIndex, !source[upper].isWhitespace,
+               let space = source[last..<upper].suffix(reach).lastIndex(where: \.isWhitespace) { upper = space }
+            while upper > last, source[source.index(before: upper)].isWhitespace { upper = source.index(before: upper) }
+            let opening = source[..<lower].last { !$0.isWhitespace || $0.isNewline }.map { !$0.isNewline } == true ? "…" : ""
+            let closing = source[upper...].first { !$0.isWhitespace || $0.isNewline }.map { !$0.isNewline } == true ? "…" : ""
+            func side(_ text: String, _ place: (Int) -> Int) -> LinePair.Side {
+                let cuts = [offset(lower), mark.lowerBound, mark.upperBound, offset(upper)].map {
+                    text.utf8.index(text.startIndex, offsetBy: place($0))
+                }
+                return .init(lead: opening + text[cuts[0]..<cuts[1]], changed: String(text[cuts[1]..<cuts[2]]), trail: text[cuts[2]..<cuts[3]] + closing)
             }
-            if upper < source.endIndex {
-                if !source[upper].isWhitespace, let space = source[last..<upper].suffix(reach).lastIndex(where: \.isWhitespace) { upper = space }
-                while upper > last, source[source.index(before: upper)].isWhitespace { upper = source.index(before: upper) }
-            }
-            let opening = source[..<lower].contains { !$0.isWhitespace } ? "…" : ""
-            let closing = source[upper...].contains { !$0.isWhitespace } ? "…" : ""
-            let cut = moved(offset(lower))..<moved(offset(upper))
-            let begin = updated.utf8.index(updated.startIndex, offsetBy: cut.lowerBound)
-            let finish = updated.utf8.index(begin, offsetBy: cut.count)
-            return (.init(before: opening + source[lower..<upper] + closing, after: opening + updated[begin..<finish] + closing), offset(upper))
+            return LinePair(before: side(source) { $0 }, after: side(updated, moved), hidden: hidden)
         }
     }
 
