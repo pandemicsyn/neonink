@@ -278,6 +278,30 @@ final class TagRenameTests: XCTestCase {
         try await check(result, scrollers: 1)
     }
 
+    func testEditShortcutsWorkOnceWithoutTheMenu() async throws {
+        for active in [true, false] {
+            var moves = [Int]()
+            let host = NSHostingView(rootView: HStack { TagEditStepper(position: 0, count: 3, usesShortcuts: active) { moves.append($0) } })
+            host.frame = CGRect(x: 0, y: 0, width: 300, height: 60)
+            let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            for _ in 0..<5 {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            for (key, typed, code) in [("]", "‘", UInt16(30)), ("[", "“", UInt16(33)), ("]", "‘", UInt16(30))] {
+                let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
+                                                           windowNumber: window.windowNumber, context: nil, characters: typed,
+                                                           charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+                // Handling it here stops AppKit from offering it to the menu.
+                XCTAssertEqual(window.performKeyEquivalent(with: event), active, key)
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(moves, active ? [1, -1, 1] : [])
+        }
+    }
+
     func testFullNoteMatchesThePreviewedVersion() throws {
         let f = try Fixture()
         defer { f.cleanup() }

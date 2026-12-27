@@ -317,7 +317,7 @@ public struct DocumentChangesView: View {
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
                             .fill(diffPalette.addedBackground)
                     )
-                    .accessibilityLabel("\(summary.addedLines) lines added")
+                    .accessibilityLabel(summary.addedLines == 1 ? "1 line added" : "\(summary.addedLines) lines added")
             }
 
             if summary.removedLines > 0 {
@@ -330,7 +330,7 @@ public struct DocumentChangesView: View {
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
                             .fill(diffPalette.removedBackground)
                     )
-                    .accessibilityLabel("\(summary.removedLines) lines removed")
+                    .accessibilityLabel(summary.removedLines == 1 ? "1 line removed" : "\(summary.removedLines) lines removed")
             }
 
             if summary.totalHunks > 0 {

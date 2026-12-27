@@ -143,6 +143,25 @@ private struct FittingHeight: Layout {
     }
 }
 
+/// This sheet opens over the tag browser, where the Navigate menu can't reach it.
+/// The buttons own the shortcuts and give them up while the full comparison is open.
+struct TagEditStepper: View {
+    let position: Int
+    let count: Int
+    let usesShortcuts: Bool
+    let move: (Int) -> Void
+
+    var body: some View {
+        Button("Previous Edit", systemImage: "chevron.up") { move(-1) }
+            .labelStyle(.iconOnly).help("Previous Edit (⌥⌘[)")
+            .keyboardShortcut(usesShortcuts ? KeyboardShortcut("[", modifiers: [.option, .command]) : nil)
+        Text("\(position + 1) of \(count)").monospacedDigit().fixedSize().accessibilityLabel("Edit \(position + 1) of \(count)")
+        Button("Next Edit", systemImage: "chevron.down") { move(1) }
+            .labelStyle(.iconOnly).help("Next Edit (⌥⌘])")
+            .keyboardShortcut(usesShortcuts ? KeyboardShortcut("]", modifiers: [.option, .command]) : nil)
+    }
+}
+
 struct TagRenameSheet: View {
     let store: AppStore
     let tag: String
@@ -359,17 +378,11 @@ struct TagRenameSheet: View {
             Text(row.id).bold().lineLimit(1).truncationMode(.middle).help(row.id).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
             if count > 1 {
-                Button("Previous Edit", systemImage: "chevron.up") { move(-1, in: row) }
-                    .labelStyle(.iconOnly).help("Previous Edit (⌥⌘[)")
-                Text("\(position + 1) of \(count)").monospacedDigit().fixedSize().accessibilityLabel("Edit \(position + 1) of \(count)")
-                Button("Next Edit", systemImage: "chevron.down") { move(1, in: row) }
-                    .labelStyle(.iconOnly).help("Next Edit (⌥⌘])")
+                TagEditStepper(position: position, count: count, usesShortcuts: comparison == nil) { move($0, in: row) }
             }
             Button("Compare Full Note") { compare(row, in: plan) }.fixedSize().disabled(applying)
         }
         .controlSize(.small)
-        .focusedSceneValue(\.changeNavigation, count > 1 && comparison == nil
-            ? ChangeNavigation(previous: { move(-1, in: row) }, next: { move(1, in: row) }) : nil)
         if row.edits.indices.contains(position) {
             FittingHeight(least: 56, most: 150) {
                 ScrollView { pair(row.edits[position], of: row) }
