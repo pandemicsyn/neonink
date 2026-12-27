@@ -100,7 +100,7 @@ public enum MCPToolCatalog {
     private static func searchTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.search.rawValue,
-            description: "Search titles, headings, aliases and text in local documents across shared libraries. Filter by tags, folder and format. No iCloud downloads.",
+            description: "Search titles, headings, aliases and text in local documents across shared libraries. Filter by tags, folder and format. Use has:task for unfinished tasks, has:attachment for local files and modified:7d for the last seven days. No iCloud downloads.",
             inputSchema: objectSchema(
                 properties: [
                     "query": stringSchema(

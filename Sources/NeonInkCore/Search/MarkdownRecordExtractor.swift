@@ -1,4 +1,5 @@
 import Foundation
+import Markdown
 import MarkdownKit
 
 enum MarkdownRecordExtractor {
@@ -14,7 +15,7 @@ enum MarkdownRecordExtractor {
         switch outcome {
         case .parsed(let documentNode, _):
             return extractFromAST(
-                documentNode,
+                documentNode, source: source,
                 fallbackTitle: fallbackTitle,
                 includeImages: includeImages,
                 recordLink: recordLink
@@ -28,7 +29,7 @@ enum MarkdownRecordExtractor {
     }
 
     private static func extractFromAST(
-        _ documentNode: DocumentNode,
+        _ documentNode: DocumentNode, source: String,
         fallbackTitle: String,
         includeImages: Bool = false,
         recordLink: (String) -> Void
@@ -40,6 +41,8 @@ enum MarkdownRecordExtractor {
         var headingSlug: String?
         var slugs = MarkdownSource.HeadingSlugs()
         var order = 0
+        var facts = SearchContentFacts()
+        var missingDestination = false
 
         func collectInlineText(_ node: MarkdownNode) -> String {
             var text = ""
@@ -49,11 +52,16 @@ enum MarkdownRecordExtractor {
                 else if let code = node as? InlineCodeNode { text += code.code }
                 else if let math = node as? MathNode { text += math.equation }
                 else if let image = node as? ImageNode {
-                    if includeImages, let source = image.source { recordLink(source) }
+                    if let source = image.source {
+                        facts.inspect(source)
+                        if includeImages { recordLink(source) }
+                    } else { missingDestination = true }
                     text += image.altText ?? ""
                 } else {
+                    if let link = node as? LinkNode, link.destination == nil { missingDestination = true }
                     if let link = node as? LinkNode,
                        let href = link.destination?.trimmingCharacters(in: .whitespacesAndNewlines), !href.isEmpty {
+                        facts.inspect(href)
                         recordLink(href)
                         let start = text.utf8.count
                         let index = marks.count
@@ -81,7 +89,36 @@ enum MarkdownRecordExtractor {
             return text
         }
 
+        // cmark checks the whole line, so a quote prefix can hide the marker
+        // and a later "[x]" can mark an unchecked item complete. Only inspect
+        // the source at a parser-confirmed list item, never arbitrary lines.
+        lazy var lines = source.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
+        func unfinished(_ item: ListItemNode) -> Bool {
+            if item.checkbox == .unchecked { return true }
+            if item.checkbox == .none {
+                guard let paragraph = item.children.first as? ParagraphNode,
+                      let first = paragraph.children.first as? TextNode, first.text.hasPrefix("[ ]") else { return false }
+            }
+            guard let start = item.range?.lowerBound, lines.indices.contains(start.line - 1) else { return false }
+            let bytes = lines[start.line - 1].utf8.dropFirst(max(0, start.column - 1))
+            let marker = bytes.prefix { $0 != 32 && $0 != 9 }
+            let rest = bytes.dropFirst(marker.count).drop { $0 == 32 || $0 == 9 }
+            guard rest.starts(with: "[ ]".utf8) else { return false }
+            return rest.count == 3 || rest.dropFirst(3).first == 32 || rest.dropFirst(3).first == 9
+        }
+
         func visitBlock(_ node: MarkdownNode) {
+            if facts.task.isEmpty, let item = node as? ListItemNode, unfinished(item) {
+                let start = bodySegments.count
+                facts.task = "Unfinished task"
+                for child in item.children { visitBlock(child) }
+                if bodySegments.count > start {
+                    let text = bodySegments[start]
+                    facts.task = String((item.checkbox == .none ? text.dropFirst(3).drop(while: \.isWhitespace) : text[...]).prefix(160))
+                    if facts.task.isEmpty { facts.task = "Unfinished task" }
+                }
+                return
+            }
             if let header = node as? HeaderNode {
                 let rawHeading = collectInlineText(header)
                 let heading = WhitespaceNormalizer.inline(rawHeading)
@@ -186,10 +223,28 @@ enum MarkdownRecordExtractor {
 
         visitBlock(documentNode)
 
+        // MarkdownKit can strip relative paths containing a colon, even in
+        // a fragment. Only revisit a parser-accepted (at most 2 MiB) source
+        // once, when an unresolved destination could have an extension.
+        // A dot can also appear as a percent escape or an HTML entity.
+        if missingDestination, !facts.attachment, source.utf8.contains(58),
+           source.utf8.contains(46) || source.utf8.contains(37) || source.utf8.contains(38) {
+            func inspectPaths(_ node: any Markup, depth: Int) {
+                guard depth < 128, !facts.attachment else { return }
+                if let href = (node as? Markdown.Link)?.destination ?? (node as? Markdown.Image)?.source,
+                   href.utf8.contains(58) {
+                    // Presence only. Never open or record unsanitized destinations.
+                    facts.inspect(href)
+                }
+                for child in node.children { inspectPaths(child, depth: depth + 1) }
+            }
+            inspectPaths(Markdown.Document(parsing: source, options: [.disableSmartOpts]), depth: 0)
+        }
+
         let title = firstH1 ?? fallbackTitle
         let body = bodySegments.joined(separator: "\n")
         return ExtractedDocumentContent(
-            title: title,
+            facts: facts, title: title,
             headings: headings,
             body: body,
             references: references
@@ -234,7 +289,7 @@ enum MarkdownRecordExtractor {
         }
 
         return ExtractedDocumentContent(
-            title: firstH1 ?? fallbackTitle,
+            facts: nil, title: firstH1 ?? fallbackTitle,
             headings: headings,
             body: bodyLines.joined(separator: "\n")
         )

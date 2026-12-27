@@ -168,11 +168,23 @@ Search for `#travel` to see text matches. Choose **Search tag travel** (Control-
 
 Type `tag:` or `-tag:` and use the arrow keys and Return to insert a tag. Continue typing to add another filter. For example, complete `tag:travel`, press Space and add `-tag:archived`. Counts cover the chosen scope before other filters apply. Press Control-Return while suggestions are open to search for the operator as text.
 
+Type `has:` or `modified:` to see more filters. Use the arrow keys and Return to choose one. Try `tag:travel has:task -has:attachment modified:7d film` to find travel notes about film with unfinished tasks and no local attachments, last changed today or in the previous six days.
+
+- `has:task` finds unchecked Markdown list items like `- [ ] Pack film`, including numbered and nested tasks. Use `-has:task` for documents without unfinished tasks. HTML files have no Markdown tasks.
+- `has:attachment` finds local links and images like `[Guide](guide.pdf)`, `![Map](images/map.png)` and `![[Part.stl]]`. HTML links and images count too. Neon Ink recognizes a fixed list of common image, model, document, media, data and archive extensions, even if the file is missing. A name ending in `.zip` counts as an archive. Names ending in `.com` or `.app`, dotted note names like `[[2026.12.26]]`, web links, headings and links to Markdown or HTML files don’t count.
+- `modified:today`, `modified:yesterday` and `modified:7d` use the file’s last change in your local time zone. Use `modified:2026-12-26` for one day or `modified:2026-12-01..2026-12-26` for both dates and the days between them. Leave one end open with `modified:2026-12-01..` or `modified:..2026-12-26`.
+
+Each filter must match. Put a minus sign before a filter to exclude matches, as in `-modified:today`. Use double quotes to search for literal text like `"has:task"`. Incomplete or invalid filters count as text.
+
+Search skips files stored only in iCloud. When Neon Ink can only index an excerpt or can’t parse a Markdown file, the file can still match a date. It won’t match either form of a task or attachment filter.
+
 Neon Ink reads inline tags and the YAML `tags` and `aliases` properties at the beginning of Markdown files. Use a single value or a list. Quote YAML values that start with `#`. Properties stay in the source and out of the reading outline. You can use `&` and `*` as punctuation in text and comments. Neon Ink treats malformed or deeply nested headers, headers over 64 KiB and headers that use YAML anchors or alias references as ordinary Markdown. Rebuilding search restores the local index from your files.
 
 The sidebar follows the folders you see in Finder. Add `#travel/iceland` and `#photography` to `Trips/Iceland.md` and either tag search finds the same file. Search for `tag:travel tag:photography` to require both.
 
 **Save a search.** In **Search text** (⌥⌘F), enter a search or choose a library, then click **Save**. Name your collection and choose a reading filter. For example, save `tag:travel -tag:archived "blue hour"` with **Favorites only** to keep your starred travel notes together. To start with just a reading filter, clear the search, choose **All Libraries** and open **Reading Filters**.
+
+Task, attachment and date filters work in smart collections too. Save `tag:travel has:task -has:attachment modified:7d` with **Unread** and **Favorites only** to find starred travel notes you still need to read. The collection updates as you check off tasks, add attachments or change files. Relative dates follow your local calendar, so you don’t need to edit the search each day.
 
 **Unread** includes notes you’ve never opened and notes that changed since you last read them. **Changed Since Last Read** shows only the latter. When you open an unread note, it stays in the list until you move on. Matches update as notes, tags and stars change.
 
@@ -180,7 +192,7 @@ Choose a collection in the sidebar to open it. Right-click its name to edit, ren
 
 Collections stay on this Mac, private from agents. Removing a collection leaves your notes and favorites unchanged.
 
-**Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Preview tag renames and merges. Filter by unfinished tasks, date and attachments in searches and smart collections.
+**Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Preview tag renames and merges.
 
 **Proposed controls.** Let the tag picker edit the YAML list. Show search filters as removable chips.
 

@@ -616,10 +616,11 @@ public actor SearchIndexCoordinator {
         let incomingPaths: Set<String>
         let needsFull: Bool
         if !forceFullSync, let reconciliation {
-            if !reconciliation.hasChanges, reconciliation.availabilityChanged.isEmpty {
+            if !reconciliation.hasChanges, reconciliation.availabilityChanged.isEmpty, reconciliation.modificationDateChanged.isEmpty {
                 return
             }
             var paths = Set(reconciliation.availabilityChanged.map(\.relativePath))
+            for id in reconciliation.modificationDateChanged { paths.insert(id.relativePath) }
             for id in reconciliation.removed { paths.insert(id.relativePath) }
             for id in reconciliation.renamed.keys { paths.insert(id.relativePath) }
             for id in reconciliation.added { paths.insert(id.relativePath) }
@@ -914,11 +915,11 @@ public actor SearchIndexCoordinator {
         }
     }
 
-    package func collectionMatches(_ query: String, in libraries: [LibraryRecord]) async throws -> Set<DocumentID> {
+    package func collectionMatches(_ query: String, in libraries: [LibraryRecord], time: SearchTime = .live) async throws -> Set<DocumentID> {
         do {
             let activeIndex = try loadIndex()
             guard !requiresRebuildAfterRecovery else { throw SearchDatabaseError.recoveryRequired }
-            let rows = try await activeIndex.search(query, in: libraries, limit: .max)
+            let rows = try await activeIndex.search(query, in: libraries, limit: .max, time: time)
             return Set(rows.map(\.documentID))
         } catch let error as SearchDatabaseError where error.isCorruption {
             if !requiresRebuildAfterRecovery { invalidateOpenIndex() }
@@ -949,7 +950,7 @@ public actor SearchIndexCoordinator {
         _ query: String,
         in libraries: [LibraryRecord],
         allowedLibraryIDs: Set<UUID>? = nil,
-        limit: Int = 100
+        limit: Int = 100, time: SearchTime = .live
     ) async throws -> [SearchSnippetResult] {
         do {
             let activeIndex = try openIndex().index
@@ -960,7 +961,7 @@ public actor SearchIndexCoordinator {
                 query,
                 in: libraries,
                 allowedLibraryIDs: allowedLibraryIDs,
-                limit: limit
+                limit: limit, time: time
             )
         } catch let dbError as SearchDatabaseError where dbError.isCorruption {
             if !requiresRebuildAfterRecovery {

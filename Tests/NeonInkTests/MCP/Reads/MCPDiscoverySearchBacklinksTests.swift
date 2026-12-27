@@ -74,6 +74,32 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         XCTAssertFalse(result.incomplete)
     }
 
+    func testContentFiltersStayWithinPinnedSearchScope() throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path, exclusions: ["Trips/Private"])
+        let other = LibraryRecord(displayName: "Other", rootPath: workspace.appendingPathComponent("Other").path)
+        let time = try SearchTime(now: Date("2026-12-26T18:00:00Z", strategy: .iso8601),
+                                  calendar: Calendar(identifier: .gregorian), timeZone: .gmt)
+        let text = "#travel/film blue hour\n\n- [ ] Print\n\n![[missing.jpg]]"
+        for (folder, path) in [(root, "Trips/One.md"), (root, "Trips/Private/Secret.md"),
+                               (root, "Elsewhere/Two.md"), (other.rootURL, "Trips/Other.md")] {
+            let file = try writeUTF8(text, to: path, in: folder)
+            try FileManager.default.setAttributes([.modificationDate: time.now], ofItemAtPath: file.path)
+        }
+        try writeUTF8("has:task", to: "Trips/Literal.md", in: root)
+        func paths(_ query: String) throws -> [String] {
+            try MCPReadService.search(query: query, in: [library, other], libraryID: library.id,
+                                      pathPrefix: "Trips", time: time).hits.map(\.path)
+        }
+        XCTAssertEqual(try paths("tag:travel has:task has:attachment modified:today blue hour"), ["Trips/One.md"])
+        XCTAssertEqual(try paths("has:task"), ["Trips/One.md"])
+        XCTAssertEqual(try paths("-has:task -has:attachment"), ["Trips/Literal.md"])
+        XCTAssertEqual(try paths(#""has:task""#), ["Trips/Literal.md"])
+        XCTAssertEqual(try paths("modified:yesterday has:task"), [])
+    }
+
     func testNestedTagsAndSearchUseLiveMetadata() throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
