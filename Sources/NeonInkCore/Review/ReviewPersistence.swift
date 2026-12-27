@@ -96,9 +96,13 @@ struct PersistedDocumentRecord: Equatable, Sendable {
         lastSeenAt = timestamp
         deletedAt = nil
         excludedAt = nil
-        guard currentRevision != document.contentRevision else { return false }
+        return observeRevision(document.contentRevision, at: timestamp)
+    }
+
+    mutating func observeRevision(_ revision: String, at timestamp: Date) -> Bool {
+        guard currentRevision != revision else { return false }
         previousRevision = currentRevision
-        currentRevision = document.contentRevision
+        currentRevision = revision
         revisionGeneration &+= 1
         lastChangedAt = timestamp
         return true
@@ -205,6 +209,9 @@ struct PersistedLibraryRecord: Codable, Equatable {
     var connectionState: ReviewLibraryConnectionState = .connected
     var baselineEstablishedAt: Date?
     var lastReconciledAt: Date?
+    /// Committed with each move imported from the registry, even after the
+    /// downstream stores have drained their queue and acknowledged the move.
+    var lastWorkspaceMove: UUID?
 }
 
 /// Actor-owned projection for the synchronous, nonthrowing query API. Apply a batch only

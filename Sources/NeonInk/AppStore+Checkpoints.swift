@@ -15,7 +15,9 @@ extension AppStore {
                       current.rootPath == library.rootPath, current.exclusions == library.exclusions,
                       current.pendingReviewReset == nil, libraryBaselines[id] == nil else { continue }
                 guard let checkpoint else {
-                    forgetCheckpoint(id)
+                    // The registry can survive a lost checkpoint or a change
+                    // of exclusions. A verified root still owns its handoff.
+                    if workspaceMoves[id]?.deferred.isEmpty != false { forgetCheckpoint(id) }
                     continue
                 }
                 libraryBaselines[id] = checkpoint.baseline
@@ -23,7 +25,7 @@ extension AppStore {
                 if workspaceMoves[id]?.generation == checkpoint.generation {
                     recoveringMoves.insert(id)
                     needsFullCheckpoint.insert(id)
-                } else {
+                } else if workspaceMoves[id]?.deferred.isEmpty != false {
                     workspaceMoves[id] = nil
                 }
             } catch {

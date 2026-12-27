@@ -532,7 +532,6 @@ public final class AppStore {
     var libraryBaselines: [UUID: LibraryBaseline] = [:]
     private let snapshots = LibrarySnapshotCoordinator()
     @ObservationIgnored private var reviewNeedsFullSync = Set<UUID>()
-    @ObservationIgnored private var missedReviewEdits: [UUID: MissedReviewEdits] = [:]
     private(set) var favoriteSnapshotRevision: UInt64 = 0
     /// Reconnects that haven't finished reopening the selected note. Two can overlap for one library.
     private(set) var reconnecting: [UUID: Int] = [:]
@@ -1072,7 +1071,7 @@ public final class AppStore {
     ) async {
         let generation = monitoringGeneration
         let libraryID = snapshot.libraryID
-        var remainingMoves: [DocumentID: DocumentID]?
+        var remainingChanges: LibraryReconciliation?
         await snapshots.apply(
             snapshot, reconciliation: reconciliation, isInitialBaseline: isInitialBaseline, includeReview: reviewInboxStore != nil,
             monitorUpdate: monitorUpdate, savedBaseline: { self.libraryBaselines[libraryID] },
@@ -1088,7 +1087,7 @@ public final class AppStore {
             },
             resolvedSnapshot: { snapshot in
                 if recoveringMoves.contains(libraryID), let receipt = workspaceMoves[libraryID], let baseline = libraryBaselines[libraryID] {
-                    remainingMoves = await receipt.remainingMoves(from: baseline, to: snapshot)
+                    remainingChanges = await receipt.remainingChanges(from: baseline, to: snapshot)
                 }
             },
             authorize: {
@@ -1109,11 +1108,14 @@ public final class AppStore {
                 }
                 let canPatch = needsFullCheckpoint.insert(libraryID).inserted
                 let prior = publication.projection.replacementIDs == nil ? libraryBaselines[libraryID] : nil
-                let moves = publication.cleanReplacement ? [:] : remainingMoves ?? publication.reconciliation?.renamed ?? [:]
+                let observed = publication.cleanReplacement ? nil : remainingChanges ?? publication.reconciliation
+                let moves = observed?.renamed ?? [:]
+                let moveID = moves.isEmpty ? nil : UUID()
+                let observedAt = Date()
                 recoveringMoves.remove(libraryID)
                 if publication.cleanReplacement { forgetCheckpoint(libraryID) }
-                if !moves.isEmpty, let saved = checkpointGenerations[libraryID] {
-                    workspaceMoves[libraryID, default: WorkspaceMoveReceipt(generation: saved)].record(moves)
+                if !moves.isEmpty {
+                    workspaceMoves[libraryID, default: WorkspaceMoveReceipt(generation: checkpointGenerations[libraryID])].record(moves)
                 }
                 let favoritesChanged = publishCatalog(publication, moves: moves)
                 // A restored collection can use its existing index as soon as
@@ -1123,7 +1125,7 @@ public final class AppStore {
                     refreshCollection()
                 }
                 let namingOpenNote = newNoteTitle?.submitting == true && newNoteTitle?.id == currentDocumentID
-                let positionMoves = (publication.reconciliation?.renamed ?? [:]).merging(moves) { original, _ in original }
+                let positionMoves = moves
                 if !positionMoves.isEmpty {
                     if let currentDocumentID, moves[currentDocumentID] != nil { flushReadingPositions() }
                     readingPositions.beginMove(positionMoves, in: libraryID)
@@ -1135,7 +1137,8 @@ public final class AppStore {
                 } else if favoritesChanged {
                     scheduleSave()
                 }
-                return (naming: namingOpenNote, renamedTo: activeDocumentRenamedTo, prior: prior, canPatch: canPatch, positionMoves: positionMoves)
+                return (naming: namingOpenNote, renamedTo: activeDocumentRenamedTo, prior: prior, canPatch: canPatch,
+                        positionMoves: positionMoves, operation: moveID, stagedAt: observedAt, observed: observed)
             },
             reconcile: { publication, reader, currentRoot in
                 let snapshot = publication.snapshot
@@ -1146,6 +1149,16 @@ public final class AppStore {
                 var inboxUpdates = publication.projection.replacementIDs
                 var indexScheduled = false
                 defer {
+                    if !reviewSucceeded, let changes = reader.observed,
+                       !changes.modified.isEmpty || !changes.renamed.isEmpty,
+                       let live = library(for: libraryID), live.pendingReviewReset == nil,
+                       let root = publication.library.rootIdentity, live.rootIdentity?.matches(root) == true {
+                        // Publication already exposed this change. Preserve the
+                        // observation even if cancellation preempted the Inbox.
+                        workspaceMoves[libraryID, default: WorkspaceMoveReceipt(generation: checkpointGenerations[libraryID])]
+                            .deferChanges(changes, in: snapshot, operation: reader.operation, at: reader.stagedAt)
+                        saveImmediately()
+                    }
                     if !reader.positionMoves.isEmpty { readingPositions.endMove(in: libraryID) }
                     // Publication already advanced the catalog. A cancelled
                     // turn may still owe the index the edits in this scan.
@@ -1156,22 +1169,23 @@ public final class AppStore {
                 await publication.synchronize(
                     currentRoot: currentRoot,
                     review: {
-                        let result = await reconcileSnapshotReview(publication, currentRoot: currentRoot)
+                        let result = await reconcileSnapshotReview(publication, observed: reader.observed, previous: reader.prior,
+                                                                   operation: reader.operation, currentRoot: currentRoot)
                         reviewSucceeded = result != nil
                         if result?.incremental != true { inboxUpdates = nil }
                         return result?.summary
                     },
                     annotations: { summary in
                         // Never replay a monitor rename without a receipt after an Inbox write failed.
-                        if summary == nil, let open = sourceEditor.session.documentID, publication.reconciliation?.renamed[open] != nil {
+                        if summary == nil, let open = sourceEditor.session.documentID, reader.positionMoves[open] != nil {
                             // Keep the editor's fallback from moving drafts without an operation ID.
                             sourceEditor.documentWillChange()
                             showBanner("Editing paused after the file moved. Neon Ink will check for the recovery copy when Inbox is available.", kind: .warning)
                         }
-                        if summary == nil { readingPositions.holdChanges(reader.positionMoves, in: libraryID) }
-                        guard summary != nil || reviewInboxStore == nil else { return false }
-                        reviewSucceeded = summary != nil
-                        return await reconcileM4Stores(for: snapshot, reconciliation: publication.reconciliation, reviewSummary: summary,
+                        if summary == nil, reader.operation != nil {
+                            readingPositions.holdChanges(reader.positionMoves, in: libraryID)
+                        }
+                        return await reconcileM4Stores(for: snapshot, reconciliation: reader.observed, reviewSummary: summary,
                                                        isInitialBaseline: publication.isInitialBaseline, activeExclusions: publication.library.exclusions,
                                                        isCurrent: { currentRoot() != nil })
                     },
@@ -1275,45 +1289,20 @@ public final class AppStore {
         return favoritesChanged
     }
 
-    /// Keep the first uncommitted edit per document during an Inbox outage. If
-    /// A → B fails to commit and the next scan sees A again, observing B first
-    /// still advances the review generation and prevents approval resurrection.
-    private struct MissedReviewEdits {
-        let root: LibraryRootIdentity?
-        let exclusions: [String]
-        let capturedAt: Date
-        var documents: [DocumentID: ReviewSnapshotDocument] = [:]
-        var pathsStillMatch = true
-
-        mutating func remember(_ publication: LibrarySnapshotPublication) {
-            // Never apply a later edit at a reused path to the note that held
-            // that path before a failed move. Earlier observations still belong
-            // to the committed Inbox, before the outstanding lifecycle changes.
-            guard pathsStillMatch, !publication.isInitialBaseline, let changes = publication.reconciliation,
-                  changes.renamed.isEmpty, changes.added.isEmpty, changes.removed.isEmpty, changes.availabilityChanged.isEmpty else {
-                pathsStillMatch = false
-                return
-            }
-            let modified = Set(changes.modified).subtracting(documents.keys)
-            guard !modified.isEmpty else { return }
-            let edits = ReviewSnapshotAdapter.replacements(in: publication.snapshot, ids: modified)
-            for document in edits.documents { documents[document.id] = document }
-        }
-    }
-
     private func reconcileSnapshotReview(
-        _ publication: LibrarySnapshotPublication,
+        _ publication: LibrarySnapshotPublication, observed: LibraryReconciliation?, previous: LibraryBaseline?, operation: UUID?,
         currentRoot: @MainActor () -> LibraryRecord?
     ) async -> (summary: ReviewReconcileSummary, incremental: Bool)? {
         guard let reviewInboxStore else { return nil }
         let libraryID = publication.library.id
         let snapshot = publication.snapshot
         let changes = publication.projection.replacements?.reviewChanges
-        if publication.cleanReplacement || missedReviewEdits[libraryID]?.root != publication.library.rootIdentity ||
-            missedReviewEdits[libraryID]?.exclusions != publication.library.exclusions {
-            missedReviewEdits[libraryID] = nil
-        }
         do {
+            if let held = workspaceMoves[libraryID]?.deferred, !held.isEmpty {
+                try await reviewInboxStore.stageDeferredChanges(held, in: libraryID)
+                guard currentRoot() != nil else { return nil }
+                workspaceMoves[libraryID]?.didStageDeferredMoves()
+            }
             var blockedRename = false
             while let pending = await reviewInboxStore.pendingRename(for: libraryID) {
                 _ = await reconcileM4Stores(for: snapshot, reconciliation: nil, reviewSummary: pending,
@@ -1325,25 +1314,9 @@ public final class AppStore {
                 }
             }
             guard currentRoot() != nil else { return nil }
-            if !blockedRename, let missed = missedReviewEdits[libraryID], !missed.documents.isEmpty {
-                let replay = ReviewLibrarySnapshot(libraryID: libraryID, documents: Array(missed.documents.values),
-                                                   capturedAt: missed.capturedAt)
-                do {
-                    let summary = try await reviewInboxStore.reconcileChanges(replay)
-                    guard currentRoot() != nil else { return nil }
-                    _ = await reconcileM4Stores(for: snapshot, reconciliation: nil, reviewSummary: summary,
-                                                isInitialBaseline: false, activeExclusions: publication.library.exclusions,
-                                                isCurrent: { currentRoot() != nil })
-                } catch ReviewStoreError.requiresFullReconciliation {
-                    // The Inbox itself lost its baseline. Only the current complete
-                    // snapshot can re-establish presence and rename authority.
-                }
-                guard currentRoot() != nil else { return nil }
-            }
             if !blockedRename, let changes {
                 do {
                     let summary = try await reviewInboxStore.reconcileChanges(changes)
-                    guard currentRoot() != nil else { return nil }
                     return (summary, true)
                 } catch ReviewStoreError.requiresFullReconciliation {
                     // Unknown or disconnected records must recover from a full inventory.
@@ -1352,22 +1325,19 @@ public final class AppStore {
             let prepared = await publication.projection.completeReview(for: snapshot, reconciliation: publication.reconciliation)
             guard currentRoot() != nil else { return nil }
             let complete = prepared.snapshot(cleanReplacement: publication.cleanReplacement,
-                                             activeExclusions: publication.library.exclusions)
+                                             activeExclusions: publication.library.exclusions,
+                                             remainingRenames: observed?.renamed)
             // Establish a first draft before the operation's reuse cutoff.
             if let id = sourceEditor.session.documentID, complete.renames[id] != nil {
                 _ = await sourceEditor.session.flushDraft()
                 guard currentRoot() != nil else { return nil }
             }
-            let summary = try await reviewInboxStore.reconcile(complete, stageRenames: true)
-            guard currentRoot() != nil else { return nil }
-            missedReviewEdits[libraryID] = nil
-            if reviewStoreErrorMessage != nil { reviewStoreErrorMessage = nil }
+            let summary = try await reviewInboxStore.reconcile(complete, stageRenames: true, initialChanges: observed,
+                                                               previous: previous, operation: operation)
+            if currentRoot() != nil, reviewStoreErrorMessage != nil { reviewStoreErrorMessage = nil }
             return (summary, false)
         } catch {
             guard currentRoot() != nil else { return nil }
-            missedReviewEdits[libraryID, default: MissedReviewEdits(
-                root: publication.library.rootIdentity, exclusions: publication.library.exclusions, capturedAt: snapshot.capturedAt
-            )].remember(publication)
             CrashReporting.record(error, operation: "review_store.reconcile")
             let message = "Could not update Inbox state: \(error.localizedDescription)"
             reviewStoreErrorMessage = message
@@ -2328,7 +2298,6 @@ public final class AppStore {
         documentsByLibrary[id] = nil
         folderTreesByLibrary[id] = nil
         latestSnapshotsByLibrary[id] = nil
-        missedReviewEdits[id] = nil
         reviewNeedsFullSync.remove(id)
         pendingIndexUpdates[id] = nil
         libraryCatalogRevisions[id] = nil

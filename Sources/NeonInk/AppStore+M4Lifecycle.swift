@@ -188,14 +188,21 @@ extension AppStore {
         var delta = Self.buildM4SnapshotDelta(
             libraryID: libraryID,
             reconciliation: isInitialBaseline ? nil : reconciliation,
-            reviewSummary: reviewSummary?.wasInitialBaseline == true && !recovering ? nil : reviewSummary,
+            reviewSummary: reviewSummary?.wasInitialBaseline == true && reviewSummary?.renameOperationID == nil ? nil : reviewSummary,
             activeExclusions: activeExclusions
         )
-        if reviewSummary == nil, !delta.renames.isEmpty {
-            // A missing Inbox cannot supply a durable move ID. Preserve the
-            // source and destination records for recovery, but still invalidate
-            // approvals on independently observed edits and deletions.
-            let held = Set(delta.renames.keys).union(delta.renames.values)
+        if reviewSummary == nil {
+            // Leave annotations and drafts in place until the move handoff
+            // commits. A reused source can be deleted again in the meantime.
+            var held = Set<DocumentID>()
+            for batch in workspaceMoves[libraryID]?.deferred ?? [] {
+                for move in batch.renamedDocuments {
+                    held.insert(move.from)
+                    held.insert(move.to)
+                }
+            }
+            held.formUnion(delta.renames.keys)
+            held.formUnion(delta.renames.values)
             delta.renames.removeAll()
             delta.changed.subtract(held)
             delta.deleted.subtract(held)
@@ -674,11 +681,20 @@ extension AppStore {
         snapshot: LibrarySnapshot,
         staged: ReviewReconcileSummary?, metadata: RevisionReviewStore.ReconciliationMetadata?
     ) async -> DocumentRevisionAuthority? {
-        if let saved = staged?.stagedAuthorities { return saved[documentID.relativePath] }
-        if let reviewInboxStore,
-           let state = await reviewInboxStore.documentState(for: documentID) {
+        if let saved = staged?.stagedAuthorities {
+            guard let current = saved[documentID.relativePath] else { return nil }
+            guard staged?.wasInitialBaseline == true || staged?.importedFromWorkspace == true, let prior = metadata?.latestAuthority else { return current }
+            // A fresh Inbox starts counting at zero. Preserve the older
+            // participant's generation and never increment twice on replay.
+            let floor = prior.revisionGeneration
+            let next = prior.revision == current.revision || floor == .max ? floor : floor + 1
+            return .init(revision: current.revision, revisionGeneration: max(next, current.revisionGeneration))
+        }
+        if staged != nil, let reviewInboxStore, let state = await reviewInboxStore.documentState(for: documentID) {
             return DocumentRevisionAuthority(reviewState: state)
         }
+        // A failed Inbox commit can leave a readable but obsolete row. Only
+        // the verified snapshot can tell us which revision we observed.
         guard let revision = snapshot.documents[documentID]?.revision else { return nil }
         let floor = metadata?.latestAuthority?.revisionGeneration ?? 0
         return DocumentRevisionAuthority(revision: revision, revisionGeneration: floor == .max ? .max : floor + 1)

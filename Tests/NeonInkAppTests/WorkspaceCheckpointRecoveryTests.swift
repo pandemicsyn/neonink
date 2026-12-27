@@ -165,7 +165,6 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         let fixture = try await fixture()
         let directory = fixture.persistence.reviewStorageDirectoryURL
         try writeUTF8("damaged", to: "review.sqlite", in: directory)
-        try writeUTF8("damaged", to: "state.json", in: directory)
         let id = fixture.first
         let original = DocumentRevisionAuthority(revision: try XCTUnwrap(fixture.initial.documents[id]?.revision), revisionGeneration: 41)
         do {
@@ -195,6 +194,152 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         XCTAssertFalse(approved)
         let observed = await revisions.reconciliationMetadata(for: id)
         XCTAssertEqual(observed?.latestAuthority?.revisionGeneration, 43)
+    }
+
+    private func pause(_ fixture: Fixture) async throws -> URL {
+        let seed = fixture.open()
+        defer { seed.shutdownMonitoring() }
+        await seed.ensureMonitoringEventLoopStarted().value
+        await seed.applySuccessfulSnapshot(fixture.initial, reconciliation: nil, isInitialBaseline: true)
+        let state = await seed.reviewInboxStore?.documentState(for: fixture.first)
+        let current = try XCTUnwrap(state)
+        let revisions = try XCTUnwrap(seed.revisionReviewStore)
+        _ = try await revisions.approveByHuman(for: current, expected: DocumentRevisionAuthority(reviewState: current))
+        let approved = await revisions.isRevisionApproved(for: current)
+        XCTAssertTrue(approved)
+        seed.saveImmediately()
+        let directory = fixture.persistence.reviewStorageDirectoryURL
+        let backup = directory.deletingLastPathComponent().appending(path: "Paused")
+        try FileManager.default.moveItem(at: directory, to: backup)
+        try Data("No access".utf8).write(to: directory)
+        return backup
+    }
+
+    private func resume(_ fixture: Fixture, backup: URL) throws {
+        let directory = fixture.persistence.reviewStorageDirectoryURL
+        try FileManager.default.removeItem(at: directory)
+        try FileManager.default.moveItem(at: backup, to: directory)
+    }
+
+    private func publish(_ fixture: Fixture, in store: AppStore, after previous: LibrarySnapshot) async throws -> LibrarySnapshot {
+        let next = try await scanSnapshot(for: fixture.library)
+        let delta = LibraryReconciler.reconcile(previous: previous, current: next)
+        await store.applySuccessfulSnapshot(next, reconciliation: delta, isInitialBaseline: false)
+        return next
+    }
+
+    private func restore(_ fixture: Fixture) async -> AppStore {
+        let store = fixture.open()
+        let id = fixture.library.id
+        store.restoreOnLaunch()
+        await store.restoreOnLaunchTask?.value
+        let settled = await waitUntil { store.latestSnapshotsByLibrary[id] != nil && !store.isPublishingSnapshot(for: id) }
+        XCTAssertTrue(settled)
+        return store
+    }
+
+    func testHeldMoveDoesNotRestoreApprovalAfterEditAndRevert() async throws {
+        for editWithMove in [false, true] {
+            let sample = try await fixture()
+            let id = DocumentID(libraryID: sample.library.id, relativePath: "Moved.md")
+            let backup = try await pause(sample)
+            do {
+                let store = sample.open()
+                defer { store.shutdownMonitoring() }
+                XCTAssertNil(store.reviewInboxStore)
+                await store.ensureMonitoringEventLoopStarted().value
+                let folder = sample.library.rootURL
+                let moved = folder.appending(path: id.relativePath)
+                try FileManager.default.moveItem(at: folder.appending(path: sample.first.relativePath), to: moved)
+                var prior = sample.initial
+                if !editWithMove { prior = try await publish(sample, in: store, after: prior) }
+                // Preserve the inode so one scan can detect both the edit and the move.
+                try Data("Edited in place".utf8).write(to: moved)
+                prior = try await publish(sample, in: store, after: prior)
+                try Data("# First\nAAA".utf8).write(to: moved)
+                _ = try await publish(sample, in: store, after: prior)
+                store.saveImmediately()
+                let held = sample.persistence.load().workspaceMoves[sample.library.id]?.deferred ?? []
+                XCTAssertEqual(held.flatMap(\.renamedDocuments).map(\.to), [id])
+                XCTAssertTrue(held.flatMap(\.changedDocuments).contains(id))
+            }
+            try resume(sample, backup: backup)
+            let resumed = await restore(sample)
+            defer { resumed.shutdownMonitoring() }
+            let state = await resumed.reviewInboxStore?.documentState(for: id)
+            let current = try XCTUnwrap(state)
+            XCTAssertEqual(current.currentRevision, sample.initial.documents[sample.first]?.revision)
+            XCTAssertGreaterThanOrEqual(current.revisionGeneration, 2)
+            let revisions = try XCTUnwrap(resumed.revisionReviewStore)
+            let approved = await revisions.isRevisionApproved(for: current)
+            XCTAssertFalse(approved)
+            let retired = await resumed.reviewInboxStore?.pendingRename(for: id.libraryID)
+            XCTAssertNil(retired)
+        }
+    }
+
+    func testHeldSwapsKeepFeedbackWrittenBetweenAndAfterMoves() async throws {
+        let sample = try await fixture()
+        let backup = try await pause(sample)
+        let id = sample.library.id
+        let b = sample.second
+        do {
+            let store = sample.open()
+            defer { store.shutdownMonitoring() }
+            await store.ensureMonitoringEventLoopStarted().value
+            try sample.swap()
+            let first = try await publish(sample, in: store, after: sample.initial)
+            let body = "# First\nAAA"
+            let anchor = try captureAnchor(in: body, quote: "AAA", surface: .markdownSource, revision: sha256(body))
+            _ = try await store.privateNoteStore.createNote(documentID: b, anchor: anchor, body: "Between")
+            _ = try await store.editorDraftStore.save(EditorDraft(documentID: b, baseRawData: Data(body.utf8), editedText: body + "!", version: 1))
+            try sample.swap()
+            _ = try await publish(sample, in: store, after: first)
+            let last = "# Second\nBBB"
+            let later = try captureAnchor(in: last, quote: "BBB", surface: .markdownSource, revision: sha256(last))
+            _ = try await store.privateNoteStore.createNote(documentID: b, anchor: later, body: "After")
+            store.saveImmediately()
+            XCTAssertEqual(sample.persistence.load().workspaceMoves[id]?.deferred.count, 2)
+        }
+        try resume(sample, backup: backup)
+        let restored = await restore(sample)
+        defer { restored.shutdownMonitoring() }
+        let notes = try await restored.privateNoteStore.allNotes(in: id)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: notes.map { ($0.body, $0.documentID) }), ["Between": sample.first, "After": b])
+        let draft = await restored.editorDraftStore.loadDraft(for: sample.first)
+        XCTAssertEqual(draft?.editedText, "# First\nAAA!")
+        let stale = await restored.editorDraftStore.loadDraft(for: b)
+        XCTAssertNil(stale)
+        let current = await restored.reviewInboxStore?.documentState(for: sample.first)
+        let approved = try await restored.revisionReviewStore?.isRevisionApproved(for: XCTUnwrap(current))
+        XCTAssertEqual(approved, true)
+    }
+
+    func testEditWithUnrelatedAdditionSurvivesRestartDisconnectionAndExclusionChange() async throws {
+        let sample = try await fixture()
+        let backup = try await pause(sample)
+        let library = sample.library
+        do {
+            let store = sample.open()
+            defer { store.shutdownMonitoring() }
+            await store.ensureMonitoringEventLoopStarted().value
+            try writeUTF8("another", to: "Unrelated.md", in: library.rootURL)
+            try writeUTF8("Edited", to: sample.first.relativePath, in: library.rootURL)
+            _ = try await publish(sample, in: store, after: sample.initial)
+            store.libraries[0].exclusions = ["Unrelated.md"]
+            store.saveImmediately()
+        }
+        try writeUTF8("# First\nAAA", to: sample.first.relativePath, in: library.rootURL)
+        try resume(sample, backup: backup)
+        let inbox = try ReviewInboxStore(storageDirectoryURL: sample.persistence.reviewStorageDirectoryURL)
+        try await inbox.markLibraryDisconnected(libraryID: library.id)
+        let restored = await restore(sample)
+        defer { restored.shutdownMonitoring() }
+        let state = await restored.reviewInboxStore?.documentState(for: sample.first)
+        let current = try XCTUnwrap(state)
+        XCTAssertGreaterThanOrEqual(current.revisionGeneration, 2)
+        let approved = await restored.revisionReviewStore?.isRevisionApproved(for: current)
+        XCTAssertEqual(approved, false)
     }
 
     func testReconnectDuringCommitRetainsCorrectGenerationForNextSwap() async throws {

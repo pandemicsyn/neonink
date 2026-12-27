@@ -518,6 +518,7 @@ public struct ReviewReconcileSummary: Codable, Equatable, Sendable {
     public internal(set) var renameStagedAt: Date?
     package var stagedAuthorities: [String: DocumentRevisionAuthority]?
     package var stagedPreviousRevisions: [String: String]?
+    package var importedFromWorkspace: Bool?
     public let libraryID: UUID
     public let wasInitialBaseline: Bool
     public let reconnectedFromDisconnected: Bool

@@ -57,6 +57,82 @@ public actor ReviewInboxStore {
         try storage.commit(ReviewChanges(dequeue: (libraryID, operationID)))
     }
 
+    /// Import path permutations and intervening edits when the Inbox couldn't
+    /// commit. The complete scan immediately following this step verifies
+    /// contents and membership. Do not replay a swap when the app stopped
+    /// between committing this transaction and retiring its registry receipt.
+    package func stageDeferredChanges(_ receipts: [ReviewReconcileSummary], in libraryID: UUID) throws {
+        guard !receipts.isEmpty else { return }
+        try storage.prepare()
+        let last = storage.libraries[libraryID]?.record.lastWorkspaceMove
+        let completed = last.flatMap { op in receipts.lastIndex { $0.renameOperationID == op } }
+        for receipt in receipts.dropFirst((completed ?? -1) + 1) {
+            let moves = receipt.renamedDocuments
+            guard receipt.libraryID == libraryID, let operation = receipt.renameOperationID,
+                  receipt.importedFromWorkspace == true, let date = receipt.renameStagedAt,
+                  receipt.addedDocuments.isEmpty, receipt.deletedDocuments.isEmpty,
+                  receipt.changedDocuments.allSatisfy({ $0.libraryID == libraryID }),
+                  Set(moves.map(\.from)).count == moves.count, Set(moves.map(\.to)).count == moves.count,
+                  moves.allSatisfy({ $0.from.libraryID == libraryID && $0.to.libraryID == libraryID && $0.from != $0.to })
+            else { throw ReviewStoreError.requiresFullReconciliation }
+
+            // All sources must be read before publishing any destination, including
+            // in a swap. A fresh Inbox can still have private records to move.
+            var library = storage.libraries[libraryID]?.record ?? PersistedLibraryRecord(libraryID: libraryID)
+            library.lastWorkspaceMove = operation
+            var changes = ReviewChanges(library: library)
+            var authorities: [String: DocumentRevisionAuthority] = [:]
+            for move in moves {
+                guard var record = storage.document(move.from), record.presence == .present || record.presence == .disconnected else { continue }
+                changes.removed.insert(move.from)
+                record.id = move.to
+                record.format = move.to.format
+                record.title = (move.to.fileName as NSString).deletingPathExtension
+                record.renamedFrom = move.from
+                record.lastRenamedAt = date
+                changes.documents[move.to] = record
+                authorities[move.to.relativePath] = .init(revision: record.currentRevision, revisionGeneration: record.revisionGeneration)
+                if record.hasSubmission {
+                    changes.history.append(.init(
+                        libraryID: libraryID, documentID: move.to, documentFormat: record.format, timestamp: date,
+                        kind: .documentRenamed(from: move.from, to: move.to, matchedByFilesystemIdentity: move.matchedByFilesystemIdentity, contentChanged: false)
+                    ))
+                }
+            }
+            // The file can already have reverted by the time we reopen.
+            // Apply this observation even behind an earlier blocked move or
+            // while the library record is still marked disconnected.
+            var previous: [String: String] = [:]
+            for id in receipt.changedDocuments {
+                guard let observed = receipt.stagedAuthorities?[id.relativePath],
+                      observed.isValidRevision else { throw ReviewStoreError.requiresFullReconciliation }
+                guard var record = changes.documents[id] ?? (changes.removed.contains(id) ? nil : storage.document(id)),
+                      record.presence != .deleted else {
+                    authorities[id.relativePath] = observed
+                    continue
+                }
+                let former = record.currentRevision
+                if record.observeRevision(observed.revision, at: date) {
+                    changes.documents[id] = record
+                    if record.hasSubmission {
+                        changes.history.append(.init(
+                            libraryID: libraryID, documentID: id, documentFormat: record.format, timestamp: date,
+                            kind: .documentChanged(fromRevision: former, toRevision: observed.revision)
+                        ))
+                    }
+                }
+                previous[id.relativePath] = former
+                authorities[id.relativePath] = .init(revision: record.currentRevision, revisionGeneration: record.revisionGeneration)
+            }
+            changes.removed.subtract(changes.documents.keys)
+            var queued = receipt
+            queued.stagedAuthorities = authorities
+            queued.stagedPreviousRevisions = previous
+            changes.enqueue = queued
+            try storage.commit(changes)
+        }
+    }
+
     /// Apply an independently verified batch of replacements at surviving paths.
     /// Omitted paths are untouched. Discovery, moves, exclusions and availability
     /// changes need a complete scan, as does an unfinished move handoff.
@@ -148,7 +224,7 @@ public actor ReviewInboxStore {
     @discardableResult
     package func reconcile(
         _ snapshot: ReviewLibrarySnapshot, stageRenames: Bool,
-        initialChanges: LibraryReconciliation?, previous: LibraryBaseline?
+        initialChanges: LibraryReconciliation?, previous: LibraryBaseline?, operation: UUID? = nil
     ) throws -> ReviewReconcileSummary {
         try validateSnapshot(snapshot)
 
@@ -164,9 +240,13 @@ public actor ReviewInboxStore {
             return try updateExisting(snapshot, in: current, partial: false)
         }
         // Release all borrowed document dictionaries before publishing the patch.
-        let (updates, summary) = makeFullChanges(
+        var (updates, summary) = makeFullChanges(
             snapshot, current: current, stageRenames: stageRenames, initialChanges: initialChanges, previous: previous
         )
+        if let operation, summary.renameOperationID != nil {
+            summary.renameOperationID = operation
+            updates.enqueue?.renameOperationID = operation
+        }
         try storage.commit(updates, expiringAt: snapshot.capturedAt)
         rememberSeen(snapshot)
         return summary

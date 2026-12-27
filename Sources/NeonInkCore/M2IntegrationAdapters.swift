@@ -54,11 +54,12 @@ public enum ReviewSnapshotAdapter {
             }
         }
 
-        package func snapshot(cleanReplacement: Bool, activeExclusions: [String]?) -> ReviewLibrarySnapshot {
+        package func snapshot(cleanReplacement: Bool, activeExclusions: [String]?,
+                              remainingRenames: [DocumentID: DocumentID]? = nil) -> ReviewLibrarySnapshot {
             ReviewLibrarySnapshot(
                 libraryID: libraryID,
                 documents: documents,
-                renames: cleanReplacement ? [:] : renames,
+                renames: cleanReplacement ? [:] : remainingRenames ?? renames,
                 pendingDocumentIDs: pending,
                 downloadedDocumentIDs: cleanReplacement ? [] : downloaded,
                 activeExclusions: activeExclusions,
