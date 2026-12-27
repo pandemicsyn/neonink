@@ -671,7 +671,11 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         XCTAssertEqual(outcome, .queued(canonicalPath: path))
         XCTAssertTrue(response.applied)
         XCTAssertEqual(response.reviewQueued, false)
-        XCTAssertNotNil(response.reviewWarning)
+        let warning = try XCTUnwrap(response.reviewWarning)
+        XCTAssertTrue(warning.contains("out of date"))
+        for text in ["request_review", latest.revision, "Second", "Editor", path, harness.workspaceDir.path] {
+            XCTAssertFalse(warning.contains(text), text)
+        }
         XCTAssertNotEqual(response.resultingRevision, latest.revision)
         XCTAssertEqual(try DocumentRevisionHasher.sha256Hex(data: Data(contentsOf: file)), latest.revision)
 

@@ -13,6 +13,8 @@ package struct AgentDocumentSubmissions: Sendable {
         case unchanged
         case quiet
         case queued(canonicalPath: String)
+        /// The document changed again before this save could be queued.
+        case stale
         case failed
     }
 
@@ -84,8 +86,9 @@ package struct AgentDocumentSubmissions: Sendable {
                         throw cancellation
                     } catch let accessError as MCPAccessError {
                         throw accessError
+                    } catch MCPReadError.staleRevision {
+                        outcome = .stale
                     } catch {
-                        // Queue storage failed or a later edit won the race.
                         outcome = .failed
                     }
                 }
