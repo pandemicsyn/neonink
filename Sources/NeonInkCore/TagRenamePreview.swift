@@ -1,6 +1,17 @@
 import Darwin
 import Foundation
 
+/// One note a rename saved, with the versions it had before.
+package struct RewrittenNote: Equatable, Sendable {
+    package let replaced: Set<String>
+    package let written: String
+
+    package init(replaced: Set<String>, written: String) {
+        self.replaced = replaced
+        self.written = written
+    }
+}
+
 package struct TagRenamePreview: Sendable {
     package struct Row: Identifiable, Sendable, Equatable {
         package let id: String
@@ -25,16 +36,17 @@ package struct TagRenamePreview: Sendable {
         let paths: Set<String>
         let merge: Bool
         let incompleteCoverage: Bool
-        let replaced: [DocumentID: Set<String>]
+        let rewritten: [DocumentID: RewrittenNote]
     }
 
     package func retry(_ result: LinkImpact.MoveResult) -> Retry {
         Retry(paths: Set(result.remaining).union(unfinished), merge: merge, incompleteCoverage: incompleteCoverage,
-              replaced: replacedRevisions(result))
+              rewritten: rewritten(result))
     }
 
     private let retryScope: Retry?
     private var revisions = [String: String]()
+    private var written = [String: String]()
 
     /// The preview read this exact version, and applying it checks again. Notes
     /// to update don't count. Undoing back to that version restores the old tag.
@@ -42,11 +54,12 @@ package struct TagRenamePreview: Sendable {
         revisions[path] == revision && !rows.contains { $0.id == path }
     }
 
-    /// The versions each saved note had before this rename, including earlier tries.
-    package func replacedRevisions(_ result: LinkImpact.MoveResult) -> [DocumentID: Set<String>] {
+    /// The notes this rename saved, including in earlier tries.
+    package func rewritten(_ result: LinkImpact.MoveResult) -> [DocumentID: RewrittenNote] {
         let remaining = Set(result.remaining)
-        return rows.filter { !remaining.contains($0.id) }.reduce(into: retryScope?.replaced ?? [:]) {
-            $0[DocumentID(libraryID: library.id, relativePath: $1.id), default: []].insert($1.revision)
+        return rows.filter { !remaining.contains($0.id) }.reduce(into: retryScope?.rewritten ?? [:]) {
+            let id = DocumentID(libraryID: library.id, relativePath: $1.id)
+            $0[id] = RewrittenNote(replaced: ($0[id]?.replaced ?? []).union([$1.revision]), written: written[$1.id] ?? "")
         }
     }
 
@@ -101,6 +114,7 @@ package struct TagRenamePreview: Sendable {
                         continue
                     }
                     guard let change = try rename.rewrite(file.text, metadata: metadata) else { continue }
+                    written[path] = DocumentRevisionHasher.sha256Hex(data: change.data)
                     guard file.writable else {
                         skipped[path] = "Read-only file or folder"
                         continue

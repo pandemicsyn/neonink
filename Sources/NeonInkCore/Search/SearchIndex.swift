@@ -485,6 +485,7 @@ public actor SearchIndex {
     /// Whether any note in a connected library is still at one of the given revisions.
     /// One actor call. A large set reads each library's revisions once.
     func stillHolds(_ revisions: [DocumentID: Set<String>], in libraries: [LibraryRecord]) throws -> Bool {
+        try Task.checkCancellation()
         let connected = Set(libraries.map(\.id))
         let current = revisions.filter { connected.contains($0.key.libraryID) }
         if current.count <= 32 {

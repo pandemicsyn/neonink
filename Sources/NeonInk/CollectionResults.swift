@@ -77,10 +77,14 @@ final class CollectionResults {
 
     /// Undoing the rename or a failed sync can leave an old revision current, so
     /// the wait always ends soon after the rename's own scan.
-    func awaitRewrite(_ revisions: [DocumentID: Set<String>], scan: Task<Void, Never>?, expired: @escaping @MainActor () -> Void) {
-        guard !revisions.isEmpty else { return }
-        // The index may still be behind an earlier rename too.
-        rewritten.merge(revisions) { $0.union($1) }
+    func awaitRewrite(_ notes: [DocumentID: RewrittenNote], scan: Task<Void, Never>?, expired: @escaping @MainActor () -> Void) {
+        guard !notes.isEmpty else { return }
+        // The index may still be behind an earlier rename too. Renaming back
+        // makes an earlier revision current again, so don't wait for that one.
+        for (id, note) in notes {
+            let old = rewritten[id, default: []].union(note.replaced).subtracting([note.written])
+            rewritten[id] = old.isEmpty ? nil : old
+        }
         rewriteDeadline?.cancel()
         rewriteDeadline = Task { [weak self, rewriteGrace] in
             await scan?.value

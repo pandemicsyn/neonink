@@ -1214,7 +1214,7 @@ public final class AppStore {
         return sourceEditor.resumeMode
     }
 
-    func commitSavedSearches(_ next: [SavedSearch], renamingTags replaced: [DocumentID: Set<String>]? = nil) throws {
+    func commitSavedSearches(_ next: [SavedSearch], renamingTags replaced: [DocumentID: RewrittenNote]? = nil) throws {
         let previous = activeCollection
         let removing = previous.map { search in !next.contains { $0.id == search.id } } ?? false
         try persistStateSnapshot(libraries: libraries, selectedSidebar: removing ? .allLibraries : selectedSidebar, currentDocument: currentDocumentID,

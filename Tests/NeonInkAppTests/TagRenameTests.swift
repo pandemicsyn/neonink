@@ -418,7 +418,12 @@ final class TagRenameTests: XCTestCase {
         XCTAssertEqual(finished.collections, .updated)
         XCTAssertEqual(store.savedSearches.first?.query, "tag:trips")
         // The index may not have read the first try's notes either.
-        XCTAssertEqual(Set(retry.replacedRevisions(finished.notes).keys.map(\.relativePath)), ["A.md", "B.md"])
+        let saved = retry.rewritten(finished.notes)
+        XCTAssertEqual(Set(saved.keys.map(\.relativePath)), ["A.md", "B.md"])
+        for (id, note) in saved {
+            XCTAssertEqual(note.replaced, [DocumentRevisionHasher.sha256Hex(data: Data("#travel".utf8))])
+            XCTAssertEqual(note.written, try DocumentRevisionHasher.sha256Hex(data: Data(f.read(id.relativePath).utf8)))
+        }
     }
 
     private func syncIndex(_ store: AppStore, _ f: Fixture) async throws {
@@ -518,7 +523,8 @@ final class TagRenameTests: XCTestCase {
         func startWaiting(refreshing: Bool = true) async throws {
             await select(search)
             XCTAssertEqual(rows(), ["A.md"])
-            try store.updateSavedSearchQueries([.init(id: search.id, expectedQuery: search.query, newQuery: "tag:trips")], replacing: [id: [old]])
+            try store.updateSavedSearchQueries([.init(id: search.id, expectedQuery: search.query, newQuery: "tag:trips")],
+                                               replacing: [id: .init(replaced: [old], written: "new")])
             await results.task?.value
             XCTAssertEqual(rows(), ["A.md"])
             if refreshing {
@@ -546,11 +552,13 @@ final class TagRenameTests: XCTestCase {
         let removed = [DocumentID(libraryID: UUID(), relativePath: "A.md"): Set([old])]
         let connected = try await coordinator.collectionMatches("tag:trips", in: [f.library], replacing: removed)
         XCTAssertEqual(connected?.map(\.relativePath), ["B.md"])
-        let cancelled = Task { [many, library = f.library] in
-            withUnsafeCurrentTask { $0?.cancel() }
-            return try await coordinator.collectionMatches("tag:trips", in: [library], replacing: many)
+        for notes in [many, [id: [old]]] {
+            let cancelled = Task { [library = f.library] in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await coordinator.collectionMatches("tag:trips", in: [library], replacing: notes)
+            }
+            do { _ = try await cancelled.value; XCTFail("Expected cancellation") } catch { XCTAssertTrue(error is CancellationError) }
         }
-        do { _ = try await cancelled.value; XCTFail("Expected cancellation") } catch { XCTAssertTrue(error is CancellationError) }
 
         // Moving on ends the wait. A second refresh can't leave the new list loading.
         try await startWaiting()
@@ -572,10 +580,26 @@ final class TagRenameTests: XCTestCase {
 
         // A second rename before the index catches up still waits for the first.
         try await startWaiting()
-        try store.updateSavedSearchQueries([.init(id: search.id, expectedQuery: "tag:trips", newQuery: "tag:trips -tag:sea")], replacing: [id: ["newer"]])
+        try store.updateSavedSearchQueries([.init(id: search.id, expectedQuery: "tag:trips", newQuery: "tag:trips -tag:sea")], replacing: [id: .init(replaced: ["new"], written: "newer")])
         await results.task?.value
         XCTAssertEqual(rows(), ["A.md"])
-        XCTAssertEqual(results.rewritten, [id: [old, "newer"]])
+        XCTAssertEqual(results.rewritten, [id: [old, "new"]])
+
+        // Renaming back restores the indexed version, so there's nothing to wait for.
+        try store.updateSavedSearchQueries([.init(id: search.id, expectedQuery: "tag:trips -tag:sea", newQuery: "tag:trips")],
+                                           replacing: [id: .init(replaced: ["newer"], written: old)])
+        XCTAssertEqual(results.rewritten, [id: ["new", "newer"]])
+        await results.task?.value
+        XCTAssertTrue(results.rewritten.isEmpty)
+        XCTAssertEqual(rows(), ["B.md"])
+
+        // A failed search ends the wait too.
+        try restoreQuery()
+        try await startWaiting(refreshing: false)
+        results.refresh(reset: false, search: search, rebuilding: false) { _ in throw CocoaError(.fileReadUnknown) }
+        await results.task?.value
+        XCTAssertEqual(results.phase, .failed)
+        XCTAssertTrue(results.rewritten.isEmpty)
         try restoreQuery()
         await results.task?.value
 

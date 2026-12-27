@@ -106,7 +106,7 @@ extension AppStore {
                   live.scope != .allLibraries || (libraries.count == 1 && offlineLibraryIDs.isEmpty && !editing) else { return .conflict }
         }
         do {
-            try updateSavedSearchQueries(changes, replacing: preview.replacedRevisions(notes))
+            try updateSavedSearchQueries(changes, replacing: preview.rewritten(notes))
             return .updated
         } catch is SavedSearchError {
             return .conflict
