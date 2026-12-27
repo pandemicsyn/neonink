@@ -28,6 +28,44 @@ enum MarkdownRecordExtractor {
         }
     }
 
+    /// Whether the note has a checked task, by the same rules the index uses
+    /// for unfinished ones. Metadata and examples inside code don't count.
+    static func hasCheckedTask(_ source: String) -> Bool {
+        let body = MarkdownMetadata.parse(source).body
+        guard case .parsed(let document, _) = MarkdownSource.parser().parseOutcome(body) else { return false }
+        lazy var lines = sourceLines(body)
+        func checked(_ node: MarkdownNode) -> Bool {
+            if let item = node as? ListItemNode,
+               item.checkbox == .checked || (item.checkbox == .none && opens(item, with: ["[x]", "[X]"])),
+               ["x", "X"].contains(taskMark(item, in: lines)) { return true }
+            return node.children.contains(where: checked)
+        }
+        return checked(document)
+    }
+
+    private static func sourceLines(_ source: String) -> [Substring] {
+        source.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
+    }
+
+    private static func opens(_ item: ListItemNode, with boxes: [String]) -> Bool {
+        guard let paragraph = item.children.first as? ParagraphNode, let first = paragraph.children.first as? TextNode else { return false }
+        return boxes.contains { first.text.hasPrefix($0) }
+    }
+
+    /// The character between the brackets right after a list marker.
+    ///
+    /// cmark checks the whole line, so a quote prefix can hide the marker
+    /// and a later "[x]" can mark an unchecked item complete. Only inspect
+    /// the source at a parser-confirmed list item, never arbitrary lines.
+    private static func taskMark(_ item: ListItemNode, in lines: [Substring]) -> Unicode.Scalar? {
+        guard let start = item.range?.lowerBound, lines.indices.contains(start.line - 1) else { return nil }
+        let bytes = lines[start.line - 1].utf8.dropFirst(max(0, start.column - 1))
+        let marker = bytes.prefix { $0 != 32 && $0 != 9 }
+        let rest = Array(bytes.dropFirst(marker.count).drop { $0 == 32 || $0 == 9 }.prefix(4))
+        guard rest.count >= 3, rest[0] == 91, rest[2] == 93, rest.count == 3 || rest[3] == 32 || rest[3] == 9 else { return nil }
+        return Unicode.Scalar(rest[1])
+    }
+
     private static func extractFromAST(
         _ documentNode: DocumentNode, source: String,
         fallbackTitle: String,
@@ -89,22 +127,11 @@ enum MarkdownRecordExtractor {
             return text
         }
 
-        // cmark checks the whole line, so a quote prefix can hide the marker
-        // and a later "[x]" can mark an unchecked item complete. Only inspect
-        // the source at a parser-confirmed list item, never arbitrary lines.
-        lazy var lines = source.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
+        lazy var lines = sourceLines(source)
         func unfinished(_ item: ListItemNode) -> Bool {
             if item.checkbox == .unchecked { return true }
-            if item.checkbox == .none {
-                guard let paragraph = item.children.first as? ParagraphNode,
-                      let first = paragraph.children.first as? TextNode, first.text.hasPrefix("[ ]") else { return false }
-            }
-            guard let start = item.range?.lowerBound, lines.indices.contains(start.line - 1) else { return false }
-            let bytes = lines[start.line - 1].utf8.dropFirst(max(0, start.column - 1))
-            let marker = bytes.prefix { $0 != 32 && $0 != 9 }
-            let rest = bytes.dropFirst(marker.count).drop { $0 == 32 || $0 == 9 }
-            guard rest.starts(with: "[ ]".utf8) else { return false }
-            return rest.count == 3 || rest.dropFirst(3).first == 32 || rest.dropFirst(3).first == 9
+            if item.checkbox == .none, !opens(item, with: ["[ ]"]) { return false }
+            return taskMark(item, in: lines) == " "
         }
 
         func visitBlock(_ node: MarkdownNode) {

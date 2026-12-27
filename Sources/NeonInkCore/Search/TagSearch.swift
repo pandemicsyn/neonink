@@ -138,11 +138,46 @@ extension SearchIndex {
     }
 
     struct Selection {
-        let sql: String
+        /// Everything before the order and page, whose two bindings come last.
+        let source: String
+        let order: String
         let bindings: [SQLiteBinding]
         let query: DocumentSearchQuery
         let hasText: Bool
         let time: SearchTime
+
+        var sql: String { source + " ORDER BY \(order) LIMIT ? OFFSET ?" }
+    }
+
+    /// Every match, for a list that only shows the first page. Skip the ranking
+    /// and stream the paths because exclusions can be newer than the index.
+    func matchCount(_ input: String, in libraries: [LibraryRecord], allowedLibraryIDs: Set<UUID>, time: SearchTime = .live) throws -> Int {
+        let scope = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
+        guard let plan = Self.selection(DocumentSearchQuery(parsing: input), scope: scope, limit: 1, time: time) else { return 0 }
+        var rules: [String: [String]] = [:]
+        for library in libraries where scope.contains(library.id) {
+            rules[library.id.uuidString] = LibraryFileSystem.normalizedExclusions(library.exclusions)
+        }
+        var count = 0
+        try database.run("SELECT d.library, d.path " + plan.source, bindings: Array(plan.bindings.dropLast(2))) { row in
+            guard let exclusions = rules[SearchDatabase.text(row, 0)],
+                  !LibraryFileSystem.isPathExcluded(relativePath: SearchDatabase.text(row, 1), normalizedExclusions: exclusions) else { return }
+            count += 1
+        }
+        return count
+    }
+
+    /// Whether this note still passes every other filter now that it has no
+    /// unfinished tasks. A changed tag or date is a different reason to leave.
+    func matchesWithoutTasks(_ input: String, document: DocumentID, time: SearchTime) throws -> Bool {
+        var query = DocumentSearchQuery(parsing: input)
+        guard query.predicates.contains(.task(true)) else { return false }
+        query.predicates = query.predicates.map { $0 == .task(true) ? .task(false) : $0 }
+        guard let plan = Self.selection(query, scope: [document.libraryID], limit: 1, time: time) else { return false }
+        var found = false
+        try database.run("SELECT 1 " + plan.source + " AND d.path = ?",
+                         bindings: plan.bindings.dropLast(2) + [.text(document.relativePath)]) { _ in found = true }
+        return found
     }
 
     /// Exclusions can change before the inventory catches up. Keep the ordinary
@@ -223,8 +258,8 @@ extension SearchIndex {
                 clauses.append((negated ? "NOT " : "") + "(" + conditions.joined(separator: " AND ") + ")")
             }
         }
-        let sql = "FROM \(from) WHERE \(clauses.joined(separator: " AND ")) ORDER BY \(order) LIMIT ? OFFSET ?"
-        return Selection(sql: sql, bindings: bindings + [.int64(Int64(limit)), .int64(Int64(offset))], query: query, hasText: phrase != nil, time: time)
+        let source = "FROM \(from) WHERE \(clauses.joined(separator: " AND "))"
+        return Selection(source: source, order: order, bindings: bindings + [.int64(Int64(limit)), .int64(Int64(offset))], query: query, hasText: phrase != nil, time: time)
     }
 
     public func search(_ query: DocumentSearchQuery, allowedLibraryIDs: Set<UUID>, limit: Int = 100, time: SearchTime = .live) throws -> [SearchResult] {
@@ -249,39 +284,34 @@ extension SearchIndex {
     /// turning them into text snippets or accidental reader jump targets.
     func filterResults(_ plan: Selection) throws -> [SearchSnippetResult] {
         let required = Set(plan.query.requiredTags.map(MarkdownMetadata.key))
-        let evidence = required.isEmpty ? "NULL" : "(SELECT group_concat(tag, ' ') FROM document_tags WHERE source = d.id)"
+        let tagColumn = required.isEmpty ? "NULL" : "(SELECT group_concat(tag, ' ') FROM document_tags WHERE source = d.id)"
         var rows: [SearchSnippetResult] = []
-        try database.run("SELECT d.library, d.path, d.revision, d.title, " + evidence + ", d.task, d.modified " + plan.sql, bindings: plan.bindings) { row in
+        try database.run("SELECT d.library, d.path, d.revision, d.title, " + tagColumn + ", d.task, d.modified " + plan.sql, bindings: plan.bindings) { row in
             guard let library = UUID(uuidString: SearchDatabase.text(row, 0)) else { return }
             let result = SearchResult(libraryID: library, relativePath: SearchDatabase.text(row, 1),
                                       revision: SearchDatabase.text(row, 2), title: SearchDatabase.text(row, 3))
-            let reason: String
-            if plan.query.predicates.contains(.task(true)) {
-                reason = SearchDatabase.text(row, 5)
-            } else if plan.query.untagged {
-                reason = "Untagged"
-            } else if required.isEmpty, plan.query.hasDateFilter {
-                let date = Date(timeIntervalSince1970: Double(SearchDatabase.int64(row, 6)))
-                reason = "Modified " + date.formatted(Date.FormatStyle(
-                    date: .abbreviated, time: .omitted, calendar: plan.time.calendar, timeZone: plan.time.calendar.timeZone
-                ))
-            } else if required.isEmpty, plan.query.predicates.contains(.attachment(true)) {
-                reason = "Has an attachment"
-            } else if required.isEmpty, plan.query.predicates.contains(.attachment(false)) {
-                reason = "No attachments"
-            } else if required.isEmpty, plan.query.predicates.contains(.task(false)) {
-                reason = "No unfinished tasks"
-            } else if required.isEmpty {
-                reason = "Without " + plan.query.excludedTags.map { "#" + $0 }.joined(separator: ", ")
-            } else {
+            let filters = plan.query
+            var evidence: [SearchEvidence] = []
+            if filters.predicates.contains(.task(true)) { evidence.append(.task(SearchDatabase.text(row, 5))) }
+            if filters.predicates.contains(.attachment(true)) { evidence.append(.fileLink) }
+            if !required.isEmpty {
                 let tags = SearchDatabase.text(row, 4).split(separator: " ").map(String.init)
                 let parents = Set(tags.compactMap { tag in tag.lastIndex(of: "/").map { String(tag[..<$0]) } })
-                reason = tags.filter { tag in
+                evidence.append(.tags(tags.filter { tag in
                     !parents.contains(tag) && required.contains { tag == $0 || tag.hasPrefix($0 + "/") }
-                }.map { "#" + $0 }.joined(separator: "  ")
+                }.map { "#" + $0 }.joined(separator: "  ")))
             }
+            if filters.untagged { evidence.append(.detail("Untagged")) }
+            if filters.hasDateFilter {
+                let date = Date(timeIntervalSince1970: Double(SearchDatabase.int64(row, 6)))
+                evidence.append(.detail("Modified " + date.formatted(Date.FormatStyle(
+                    date: .abbreviated, time: .omitted, calendar: plan.time.calendar, timeZone: plan.time.calendar.timeZone
+                ))))
+            }
+            // A note can only match an exclusion by what it lacks.
+            if evidence.isEmpty { evidence = filters.summary(time: plan.time).map(SearchEvidence.detail) }
             rows.append(SearchSnippetResult(result: result, matchedHeading: nil, matchedHeadingSlug: nil,
-                                            tagReason: reason, snippet: "", highlights: []))
+                                            evidence: evidence, snippet: "", highlights: []))
         }
         return rows
     }

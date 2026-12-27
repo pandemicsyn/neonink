@@ -73,7 +73,7 @@ public struct SearchSnippetResult: Sendable, Equatable, Hashable {
     public let result: SearchResult
     public let matchedHeading: String?
     public let matchedHeadingSlug: String?
-    public let tagReason: String?
+    public let evidence: [SearchEvidence]
     public let snippet: String
     public let highlights: [SearchSnippetHighlight]
 
@@ -81,14 +81,14 @@ public struct SearchSnippetResult: Sendable, Equatable, Hashable {
         result: SearchResult,
         matchedHeading: String?,
         matchedHeadingSlug: String?,
-        tagReason: String? = nil,
+        evidence: [SearchEvidence] = [],
         snippet: String,
         highlights: [SearchSnippetHighlight]
     ) {
         self.result = result
         self.matchedHeading = matchedHeading
         self.matchedHeadingSlug = matchedHeadingSlug
-        self.tagReason = tagReason
+        self.evidence = evidence
         self.snippet = snippet
         self.highlights = highlights
     }

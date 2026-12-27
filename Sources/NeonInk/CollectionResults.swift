@@ -1,5 +1,6 @@
 import Foundation
 import NeonInkCore
+import NeonInkKit
 import Observation
 
 /// Only index changes need SQLite. Reapply private filters to the current
@@ -11,6 +12,9 @@ final class CollectionResults {
     private(set) var phase = Phase.loading
     private(set) var matches = Set<DocumentID>()
     var retained: DocumentID?
+    /// The open note, after checking its last task took it out of these matches.
+    /// It isn't a match. The list keeps its row until someone moves on.
+    var finished: DocumentID?
     /// Notes tag renames wrote for this list, with the revisions they replaced.
     /// The index can't answer for the new tag until it has read past them.
     @ObservationIgnored private(set) var rewritten: [DocumentID: Set<String>] = [:]
@@ -104,6 +108,7 @@ final class CollectionResults {
     /// `fetch` gets the revisions the index must have passed and returns nil
     /// while it still holds one of them.
     func refresh(reset: Bool, search: SavedSearch?, rebuilding: Bool,
+                 finishing: (@MainActor (Set<DocumentID>) async -> DocumentID?)? = nil,
                  fetch: @escaping @MainActor ([DocumentID: Set<String>]) async throws -> Set<DocumentID>?) {
         cancel()
         if reset || rebuilding {
@@ -113,6 +118,7 @@ final class CollectionResults {
         // Without a finished list there are no rows to keep.
         if phase != .ready { endRewrite() }
         if reset { retained = nil; cache = nil }
+        if reset || rebuilding || search == nil { finished = nil }
         guard let search else { return }
         guard search.needsIndex else { phase = .ready; return }
         guard !rebuilding else { return }
@@ -124,15 +130,20 @@ final class CollectionResults {
             do {
                 let ids = try await fetch(awaiting)
                 // No answer yet. Keep these rows until the next index sync asks again.
-                guard let self, let ids, request == token, !Task.isCancelled else { return }
+                guard let ids, !Task.isCancelled else { return }
+                let done = await finishing?(ids)
+                guard let self, request == token, !Task.isCancelled else { return }
                 endRewrite()
+                // Publish both together so the list never flashes an empty state between them.
                 matches = ids
+                finished = done
                 phase = .ready
             } catch {
                 guard let self, request == token, !Task.isCancelled else { return }
                 endRewrite()
                 phase = .failed
                 matches = []
+                finished = nil
             }
         }
     }
@@ -172,10 +183,36 @@ extension AppStore {
 
     func retainCollectionRow(_ id: DocumentID?) {
         collectionResults.retained = nil
+        collectionResults.finished = nil
         guard let id, middlePane == .documents, let search = activeCollection,
               search.reading.status == .unread || search.reading.status == .changedSinceLastRead,
               collectionIDs.contains(id) else { return }
         collectionResults.retained = id
+    }
+
+    /// The open note, if this list shows it because of an unfinished task.
+    private func openTaskNote(in search: SavedSearch) -> DocumentID? {
+        guard let id = currentDocumentID, DocumentSearchQuery(parsing: search.query).predicates.contains(.task(true)),
+              collectionResults.finished == id || collectionIDs.contains(id) else { return nil }
+        return id
+    }
+
+    /// The finished note, while the collection's other rules still hold for it.
+    var finishedCollectionNote: DocumentID? {
+        guard let id = collectionResults.finished, id == currentDocumentID, case .collection = documentScope, let search = activeCollection,
+              !collectionResults.matches.contains(id), listFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let item = documentsByLibrary[id.libraryID]?.first(where: { $0.id == id }) else { return nil }
+        let members = search.members(libraries: libraries, offline: offlineLibraryIDs, documents: [id.libraryID: [item]], matches: [id],
+                                     read: inbox.readDocuments, changed: changedSinceReading,
+                                     favorites: isFavorite(id) ? [id] : [], retained: id)
+        return members.contains(id) ? id : nil
+    }
+
+    /// The rows to draw. A finished note keeps its place without counting as a match.
+    var collectionRows: [DocumentItem] {
+        guard let finished = finishedCollectionNote else { return visibleDocuments }
+        return WorkspaceDocumentList.documents(in: documentScope, filter: "", libraries: libraries,
+                                               documentsByLibrary: documentsByLibrary, collection: collectionIDs.union([finished]))
     }
 
     func checkCollectionDay(now: Date = Date(), calendar: Calendar = .current) {
@@ -188,7 +225,14 @@ extension AppStore {
         let search = middlePane == .documents ? activeCollection : nil
         guard search != nil || collectionResults.task != nil || reset else { return }
         let connected = search?.connected(libraries, offline: offlineLibraryIDs) ?? []
-        collectionResults.refresh(reset: reset, search: search, rebuilding: isRebuildingSearchIndex) { [searchCoordinator] replaced in
+        let open = reset ? nil : search.flatMap(openTaskNote)
+        collectionResults.refresh(reset: reset, search: search, rebuilding: isRebuildingSearchIndex, finishing: { [weak self] matches in
+            guard let open, let search, !matches.contains(open), let library = connected.first(where: { $0.id == open.libraryID }),
+                  let coordinator = self?.searchCoordinator,
+                  await (try? coordinator.finishedTasks(search.query, document: open, in: library, time: time ?? .live)) == true,
+                  self?.currentDocumentID == open else { return nil }
+            return open
+        }) { [searchCoordinator] replaced in
             guard let search, !connected.isEmpty else { return [] }
             return try await searchCoordinator.collectionMatches(search.query, in: connected, replacing: replaced, time: time ?? .live)
         }

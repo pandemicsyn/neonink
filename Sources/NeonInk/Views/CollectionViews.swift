@@ -20,14 +20,19 @@ struct SaveCollectionButton: View {
 
     var search: SavedSearch { SavedSearch(name: "", query: query, scope: scope) }
 
+    static func unfinishedHelp(_ token: String) -> String {
+        "Finish “\(token)” first, or put it in quotes to find it as text."
+    }
+
     var body: some View {
         let search = self.search
+        let unfinished = DocumentSearchQuery.unfinishedFilter(in: query)
         Group {
             if search.hasFilters {
-                Button("Save", systemImage: "folder.badge.plus") { draft = search }
-                    .labelStyle(.titleOnly)
-                    .help("Save Search as Collection")
-                    .accessibilityLabel("Save Search as Collection")
+                Button("Save Collection…") { draft = search }
+                    .disabled(unfinished != nil)
+                    .help(unfinished.map(Self.unfinishedHelp) ?? "Save this search as a collection")
+                    .accessibilityHint(unfinished.map(Self.unfinishedHelp) ?? "")
             } else {
                 Menu("Reading Filters", systemImage: "line.3.horizontal.decrease.circle") {
                     Section("New Collection") {
@@ -78,13 +83,15 @@ struct CollectionRow: View {
     static func label(_ name: String) -> String { "\(name), collection" }
     private var presenting: Bool { editing || renaming || removing }
 
+    private func open() {
+        focused = true
+        store.selectCollectionRow(search.id)
+    }
+
     var body: some View {
         let selected = store.middlePane == .documents && store.documentScope == .collection(search.id)
         let colors = store.activeColors
-        SidebarSelectableRow(isSelected: selected, colors: colors, action: {
-            focused = true
-            store.selectCollectionRow(search.id)
-        }) {
+        SidebarSelectableRow(isSelected: selected, colors: colors, action: open) {
             HStack(spacing: 7) {
                 Image(systemName: "folder.badge.gearshape").frame(width: 16)
                     .foregroundStyle(selected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
@@ -98,10 +105,14 @@ struct CollectionRow: View {
         .focusable()
         .focused($focused)
         .contextMenu { actions }
-        .onKeyPress(keys: [.return]) { key in
-            switch key.modifiers.subtracting(.capsLock) {
-            case .command: editing = true
-            case .option: renaming = true
+        // Tab focuses this wrapper, so the inner button never sees these keys.
+        .onKeyPress(keys: [.return, .space]) { key in
+            // A sheet's keys reach the row that presents it too.
+            guard !presenting else { return .ignored }
+            switch (key.key, key.modifiers.subtracting(.capsLock)) {
+            case (.return, .command): editing = true
+            case (.return, .option): renaming = true
+            case (_, []): if key.phase == .down { open() }
             default: return .ignored
             }
             return .handled
@@ -162,62 +173,122 @@ struct CollectionEditor: View {
     var renameOnly = false
     @Environment(\.dismiss) private var dismiss
     @State private var failure: String?
+    @State private var showsFilters = false
+    @State private var nameSelection: TextSelection?
     @FocusState private var naming: Bool
 
-    var body: some View {
+    static func title(renaming: Bool, new: Bool) -> String {
+        renaming ? "Rename Collection" : new ? "New Collection" : "Edit Collection"
+    }
+
+    static func action(renaming: Bool, new: Bool) -> String {
+        renaming ? "Rename" : new ? "Save Collection" : "Save Changes"
+    }
+
+    static func isDuplicate(_ draft: SavedSearch, among searches: [SavedSearch]) -> Bool {
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let duplicate = store.savedSearches.contains { $0.id != draft.id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }
+        return searches.contains { $0.id != draft.id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    /// An older collection may already search for `has:` as text. Only ask
+    /// about a query someone changed here.
+    static func unfinishedFilter(in draft: SavedSearch, original: SavedSearch?) -> String? {
+        if let original, original.query.utf8.elementsEqual(draft.query.utf8) { return nil }
+        return DocumentSearchQuery.unfinishedFilter(in: draft.query)
+    }
+
+    var body: some View {
+        let new = original == nil
+        let duplicate = Self.isDuplicate(draft, among: store.savedSearches)
+        let unfinished = renameOnly ? nil : Self.unfinishedFilter(in: draft, original: original)
+        let editing = !renameOnly && (!new || showsFilters)
         VStack(alignment: .leading, spacing: 14) {
-            Text(renameOnly ? "Rename Collection" : original == nil ? "Save Search as Collection" : "Edit Collection").font(.headline)
+            Text(Self.title(renaming: renameOnly, new: new)).font(.headline)
             Form {
-                TextField("Name", text: $draft.name).focused($naming)
-                if !renameOnly {
-                    TextField("Search", text: $draft.query, prompt: Text("Words, tags or filters"))
-                        .autocorrectionDisabled()
-                    Picker("Library", selection: $draft.scope) {
-                        Text("All Libraries").tag(FullTextSearchScope.allLibraries)
-                        if let id = draft.scope.libraryID, store.library(for: id) == nil {
-                            Text("Library Unavailable").tag(FullTextSearchScope.library(id))
-                        }
-                        ForEach(store.searchLibraryOptions) { library in
-                            Text(library.isOffline ? "\(library.displayName) (Offline)" : library.displayName)
-                                .lineLimit(1).tag(FullTextSearchScope.library(library.id))
-                        }
-                    }
-                    Picker("Reading", selection: $draft.reading.status) {
-                        ForEach(ReadingFilter.Status.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    Toggle("Favorites only", isOn: $draft.reading.favoritesOnly)
-                }
-            }
-            if !renameOnly, draft.reading.status == .unread {
-                Text("Unread includes notes you haven’t opened and notes that changed since you last read them.").foregroundStyle(.secondary)
+                TextField("Name", text: $draft.name, selection: $nameSelection).focused($naming)
+                if editing { filters }
             }
             if !renameOnly {
-                Text("Collections stay on this Mac. Agents can’t see them.").foregroundStyle(.secondary)
+                if !editing { scope }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(draft.ruleSummary).fixedSize(horizontal: false, vertical: true)
+                    if !editing, draft.needsIndex {
+                        Text(draft.query.trimmingCharacters(in: .whitespacesAndNewlines))
+                            .font(.callout.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                            .help(draft.query).accessibilityLabel("Search, \(draft.query)")
+                    }
+                }
+                Divider()
+                if draft.reading.status == .unread {
+                    Text("Unread includes notes you haven’t opened and notes that changed since you last read them.").foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    if draft.hasFilters, unfinished == nil { CollectionMatchCount(store: store, search: draft).fontWeight(.medium) }
+                    Text("Collections stay on this Mac. Agents can’t see them.").foregroundStyle(.secondary)
+                }.fixedSize(horizontal: false, vertical: true)
             }
             if let failure { Text(failure) }
             else if duplicate { Text("You already have a collection with this name.") }
+            else if let unfinished { Text(SaveCollectionButton.unfinishedHelp(unfinished)) }
             else if !draft.hasFilters { Text("Enter a search or choose a library or reading filter.") }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(renameOnly ? "Rename" : "Save") {
-                    do {
-                        try store.saveCollection(draft, replacing: original)
-                        dismiss()
-                        if original == nil {
-                            store.listFilterQuery = ""
-                            store.selectSidebar(.collection(draft.id))
-                        }
-                    } catch let error as SavedSearchError { failure = error.localizedDescription }
-                    catch { failure = "We couldn’t save the collection. Check the space on your Mac and try again." }
-                }.keyboardShortcut(.defaultAction).disabled(name.isEmpty || duplicate || !draft.hasFilters)
+                Button(Self.action(renaming: renameOnly, new: new), action: save)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || unfinished != nil || !draft.hasFilters)
             }
         }
-        .padding(20).frame(width: 360)
+        .padding(20).frame(width: 380)
         .onAppear { naming = true }
         .onChange(of: draft) { failure = nil }
+    }
+
+    /// Saving the search as it stands is the usual case, so its rules start as a summary.
+    private var scope: some View {
+        HStack {
+            Label(store.scopeLabel(for: draft), systemImage: "folder").lineLimit(1).truncationMode(.middle)
+                .accessibilityLabel("Library, \(store.scopeLabel(for: draft))")
+            Spacer(minLength: 8)
+            Button("Edit Filters") { showsFilters = true }.fixedSize()
+        }
+    }
+
+    @ViewBuilder private var filters: some View {
+        TextField("Search", text: $draft.query, prompt: Text("Words, tags or filters"))
+            .autocorrectionDisabled()
+        Picker("Library", selection: $draft.scope) {
+            Text("All Libraries").tag(FullTextSearchScope.allLibraries)
+            if let id = draft.scope.libraryID, store.library(for: id) == nil {
+                Text("Library Unavailable").tag(FullTextSearchScope.library(id))
+            }
+            ForEach(store.searchLibraryOptions) { library in
+                Text(library.isOffline ? "\(library.displayName) (Offline)" : library.displayName)
+                    .lineLimit(1).tag(FullTextSearchScope.library(library.id))
+            }
+        }
+        Picker("Reading", selection: $draft.reading.status) {
+            ForEach(ReadingFilter.Status.allCases, id: \.self) { Text($0.title).tag($0) }
+        }
+        Toggle("Favorites only", isOn: $draft.reading.favoritesOnly)
+    }
+
+    private func save() {
+        // Return on a taken name selects it, so typing replaces it.
+        guard !Self.isDuplicate(draft, among: store.savedSearches) else {
+            naming = true
+            nameSelection = TextSelection(range: draft.name.startIndex..<draft.name.endIndex)
+            return
+        }
+        do {
+            try store.saveCollection(draft, replacing: original)
+            dismiss()
+            if original == nil {
+                store.listFilterQuery = ""
+                store.selectSidebar(.collection(draft.id))
+            }
+        } catch let error as SavedSearchError { failure = error.localizedDescription }
+        catch { failure = "We couldn’t save the collection. Check the space on your Mac and try again." }
     }
 }
 

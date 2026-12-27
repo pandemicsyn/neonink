@@ -435,7 +435,7 @@ public enum SearchPresentationAdapter {
                 format: docID.format,
                 matchedHeading: match.matchedHeading,
                 matchedHeadingSlug: match.matchedHeadingSlug,
-                tagReason: match.tagReason,
+                evidence: match.evidence,
                 snippet: match.snippet,
                 highlights: match.highlights,
                 matchCount: max(1, match.highlights.count),
@@ -937,6 +937,19 @@ public actor SearchIndexCoordinator {
             if !requiresRebuildAfterRecovery { invalidateOpenIndex() }
             throw error
         }
+    }
+
+    /// Whether a note left a collection because someone checked its last task.
+    package func finishedTasks(_ query: String, document: DocumentID, in library: LibraryRecord, time: SearchTime = .live) async throws -> Bool {
+        let activeIndex = try loadIndex()
+        guard !requiresRebuildAfterRecovery else { return false }
+        return try await activeIndex.finishedTasks(query, document: document, in: library, time: time)
+    }
+
+    func matchCount(_ query: String, in libraries: [LibraryRecord], allowedLibraryIDs: Set<UUID>, time: SearchTime) async throws -> Int {
+        let activeIndex = try loadIndex()
+        guard !requiresRebuildAfterRecovery else { throw SearchDatabaseError.recoveryRequired }
+        return try await activeIndex.matchCount(query, in: libraries, allowedLibraryIDs: allowedLibraryIDs, time: time)
     }
 
     public func tagDocuments(in libraries: [LibraryRecord]) async throws -> [String: [DocumentID]] {

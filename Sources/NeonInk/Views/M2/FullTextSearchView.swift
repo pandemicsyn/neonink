@@ -8,6 +8,12 @@ import SwiftUI
 ///
 /// Distinct from `QuickOpenSheet` (`⌘K`), which performs filename/path jumping.
 public struct FullTextSearchView: View {
+    /// Keep literal searches such as "has:" readable without a second set of quotes.
+    static func noMatchesTitle(for query: String) -> String {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.contains("\"") ? "No matches for \(text)" : "No matches for “\(text)”"
+    }
+
     @Binding private var query: String
     @Binding private var scope: FullTextSearchScope
 
@@ -24,10 +30,21 @@ public struct FullTextSearchView: View {
     @State private var visibleAnchor: String?
     @State private var preview: SearchResultRowItem?
     @State private var collectionDraft: SavedSearch?
+    @State private var dateDraft: DateFilterDraft?
+    @State private var queryReturn: QueryReturn?
+
+    /// Where typing resumes when a sheet closes without leaving Search.
+    private struct QueryReturn {
+        var query: String
+        /// A UTF-8 offset, because an index belongs to one string.
+        var caret: Int
+        let document: DocumentID?
+        let focusRequest: Int?
+    }
 
     /// SwiftUI sends a sheet's keys to the view that presents it too. Leave
     /// them alone so the sheet's fields and Cancel button can act.
-    private var showsSheet: Bool { preview != nil || collectionDraft != nil }
+    private var showsSheet: Bool { preview != nil || collectionDraft != nil || dateDraft != nil }
 
     private func libraryLabel(for row: SearchResultRowItem) -> String {
         libraries.first { $0.id == row.documentID.libraryID }?.displayName ?? row.libraryName
@@ -57,15 +74,21 @@ public struct FullTextSearchView: View {
     @State private var inventory: [TagSuggestion] = []
     @State private var loadedKey: TagInventoryKey?
 
-    private var tagInput: TagInput? {
+    /// The caret while the field has focus.
+    private var liveCaret: String.Index? {
         // During typing SwiftUI can publish the new selection against the
         // previous text, then clear the binding. Read the field editor’s
         // actual caret only when it represents this exact query.
         let window = store?.itemReaderWindow ?? NSApp.keyWindow
         if isQueryFocused, let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor,
            editor.string.utf8.elementsEqual(query.utf8), let range = Range(editor.selectedRange(), in: query) {
-            return TagInput(query, caret: range.lowerBound)
+            return range.lowerBound
         }
+        return nil
+    }
+
+    private var tagInput: TagInput? {
+        if let caret = liveCaret { return TagInput(query, caret: caret) }
         if case .selection(let range) = querySelection?.indices {
             return TagInput(query, caret: range.lowerBound)
         }
@@ -99,7 +122,7 @@ public struct FullTextSearchView: View {
         if let input = tagInput, input.filter != nil { return suggestionLibraries.isEmpty ? [] : input.filterChoices }
         guard let key = inventoryKey, loadedKey?.sameScope(as: key) == true else { return [] }
         return tagInput?.options(inventory).map {
-            SearchChoice(name: $0.name, detail: $0.count == 1 ? "1 note" : "\($0.count) notes")
+            SearchChoice(name: $0.name, title: $0.name, detail: $0.count == 1 ? "1 note" : "\($0.count) notes")
         } ?? []
     }
 
@@ -127,8 +150,50 @@ public struct FullTextSearchView: View {
         Self.queryAccessibilityHint(completing: completing, input: tagInput, hasChoices: !choices.isEmpty)
     }
 
-    private func chooseTag(_ name: String?) {
+    private func choose(_ choice: SearchChoice?) {
         guard let input = tagInput else { return }
+        if choice?.opensDates == true {
+            rememberQuery(at: input.range.upperBound)
+            dateDraft = DateFilterDraft(query: query, input: input)
+        } else {
+            chooseTag(choice?.name, for: input)
+        }
+    }
+
+    private func insertDates(_ value: String, for draft: DateFilterDraft) {
+        dateDraft = nil
+        guard query.utf8.elementsEqual(draft.query.utf8) else { return }
+        let (updated, caret) = draft.input.replacing(in: query, with: value)
+        query = updated
+        queryReturn?.query = updated
+        queryReturn?.caret = updated.utf8.distance(from: updated.startIndex, to: caret)
+    }
+
+    private func rememberQuery(at caret: String.Index) {
+        queryReturn = QueryReturn(query: query, caret: query.utf8.distance(from: query.startIndex, to: caret),
+                                  document: store?.currentDocumentID, focusRequest: store?.queryFocusRequest)
+    }
+
+    /// Give the field back its caret once the sheet has gone. Saving a
+    /// collection, opening a note or typing elsewhere has already moved on.
+    private func resumeQuery() {
+        guard let saved = queryReturn else { return }
+        queryReturn = nil
+        if let store {
+            guard store.middlePane == .search, store.currentDocumentID == saved.document, !store.hasPendingReaderOpen else { return }
+        }
+        let responder = (store?.itemReaderWindow ?? NSApp.keyWindow)?.firstResponder
+        if responder is NSText, !isQueryFocused { return }
+        isQueryFocused = true
+        // Focusing a field selects all of it, so the next key would replace the search.
+        DispatchQueue.main.async {
+            // A search sent here meanwhile stays selected, ready to replace.
+            guard store?.queryFocusRequest == saved.focusRequest, query.utf8.elementsEqual(saved.query.utf8), isQueryFocused else { return }
+            querySelection = TextSelection(insertionPoint: query.utf8.index(query.startIndex, offsetBy: saved.caret))
+        }
+    }
+
+    private func chooseTag(_ name: String?, for input: TagInput) {
         let (updated, position) = input.replacing(in: query, with: name)
         query = updated
         querySelection = TextSelection(insertionPoint: position)
@@ -142,7 +207,7 @@ public struct FullTextSearchView: View {
         let option = options[index]
         selectedTag = option.name
         NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested,
-                             userInfo: [.announcement: "\(option.name), \(option.detail)", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+                             userInfo: [.announcement: "\(option.title), \(option.detail)", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         return .handled
     }
 
@@ -206,7 +271,7 @@ public struct FullTextSearchView: View {
                 .frame(height: 1)
 
             if !libraries.isEmpty {
-                scopeBar(resultCount: currentResults.count)
+                scopeBar
 
                 Rectangle()
                     .fill(colors.border.swiftUIColor)
@@ -219,7 +284,7 @@ public struct FullTextSearchView: View {
             }
             if indexingProgress == nil || !currentResults.isEmpty || completing {
                 if let input = tagInput, completing || (input.isHash && !choices.isEmpty) {
-                    TagSuggestions(input: input, options: choices, selected: input.isHash ? -1 : tagCursor, colors: colors, choose: chooseTag)
+                    TagSuggestions(input: input, options: choices, selected: input.isHash ? -1 : tagCursor, colors: colors, choose: choose)
                         .foregroundStyle(colors.text.swiftUIColor)
                 }
                 if !completing { contentArea(results: currentResults) }
@@ -254,7 +319,8 @@ public struct FullTextSearchView: View {
                 Text(result.fileName).font(.title2.weight(.semibold))
                 Text("\(libraryLabel(for: result)) › \(result.relativePath)").foregroundStyle(.secondary)
                 if let heading = result.matchedHeading { Text(heading).font(.headline) }
-                Text(result.tagReason.map { AttributedString($0) } ?? SearchPassage.excerpt(result, compact: false)).textSelection(.enabled)
+                Text(result.evidence.isEmpty ? SearchPassage.excerpt(result, compact: false)
+                    : AttributedString(result.evidence.map(\.text).joined(separator: "\n"))).textSelection(.enabled)
                 HStack {
                     Button("Cancel") { preview = nil }.keyboardShortcut(.cancelAction)
                     Spacer()
@@ -266,8 +332,11 @@ public struct FullTextSearchView: View {
             }.padding(24).frame(width: 510)
         }
         // Presented here, not from the scope bar, which goes away with the last library.
-        .sheet(item: $collectionDraft) { draft in
+        .sheet(item: $collectionDraft, onDismiss: resumeQuery) { draft in
             if let store { CollectionEditor(store: store, draft: draft) }
+        }
+        .sheet(item: $dateDraft, onDismiss: resumeQuery) { draft in
+            DateFilterSheet(prefix: (draft.input.isNegative ? "-" : "") + "modified:") { insertDates($0, for: draft) }
         }
         .onChange(of: query) { localCursor = nil; visibleAnchor = nil }
         .onChange(of: scope) { localCursor = nil; visibleAnchor = nil }
@@ -390,7 +459,7 @@ public struct FullTextSearchView: View {
                         // Held Return can outlast completion and reach fresh results.
                         if press.phase == .repeat { return .handled }
                         guard completing else { return .ignored }
-                        if choices.indices.contains(tagCursor) { chooseTag(choices[tagCursor].name) }
+                        if choices.indices.contains(tagCursor) { choose(choices[tagCursor]) }
                         return .handled
                     }
                     .onSubmit {
@@ -436,7 +505,7 @@ public struct FullTextSearchView: View {
 
     // MARK: - Scope Bar
 
-    private func scopeBar(resultCount: Int) -> some View {
+    private var scopeBar: some View {
         HStack(spacing: 8) {
             Picker("Search in", selection: $scope) {
                 Text("All Libraries").tag(FullTextSearchScope.allLibraries)
@@ -448,17 +517,16 @@ public struct FullTextSearchView: View {
             .labelsHidden()
             .lineLimit(1)
             .frame(minWidth: 0, maxWidth: .infinity)
+            .help(scopedLibrary?.displayName ?? "All Libraries")
 
-            if store != nil {
-                SaveCollectionButton(query: query, scope: effectiveScope, draft: $collectionDraft)
-            }
-            if !completing, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, case .results = state,
-               resultCount > 0 || indexingProgress == nil {
-                Text(resultCount == 1 ? "1 result" : "\(resultCount) results")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .fixedSize()
-                    .accessibilityLabel(resultCount == 1 ? "1 search result" : "\(resultCount) search results")
+            if store != nil, !completing {
+                SaveCollectionButton(query: query, scope: effectiveScope, draft: Binding {
+                    collectionDraft
+                } set: {
+                    // SwiftUI moves the selection to the start once the field loses focus.
+                    if $0 != nil { rememberQuery(at: liveCaret ?? query.endIndex) }
+                    collectionDraft = $0
+                })
             }
         }
         .padding(.horizontal, 12)
@@ -471,7 +539,7 @@ public struct FullTextSearchView: View {
     @ViewBuilder
     private func contentArea(results: [SearchResultRowItem]) -> some View {
         if case .noText = store?.restingReader {
-            // The scope bar already shows the match count.
+            // The footer already shows the match count.
             Spacer()
         } else if let emptyKind = emptyStateKind {
             emptyStateView(for: emptyKind)
@@ -502,6 +570,13 @@ public struct FullTextSearchView: View {
                     }
                     .scrollTargetLayout()
                     .padding(10)
+
+                    if let total = store?.searchTotal, total > results.count {
+                        Text("These are the first \(results.count.formatted()). Add a word or filter to narrow them down.")
+                            .font(.callout).foregroundStyle(colors.mutedText.swiftUIColor)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20).padding(.bottom, 12)
+                    }
                 }
                 .onScrollTargetVisibilityChange(idType: String.self) { ids in
                     if let first = ids.first { visibleAnchor = first }
@@ -541,7 +616,7 @@ public struct FullTextSearchView: View {
                 systemImage: "text.magnifyingglass",
                 tint: colors.accent.swiftUIColor,
                 title: "Search inside your documents",
-                message: "Try has:task for unfinished tasks or has:attachment for local files. Type modified: to choose a date.",
+                message: "Try has:task for unfinished tasks or has:attachment for links to local files. Type modified: to choose a date.",
                 colors: colors
             )
 
@@ -595,7 +670,7 @@ public struct FullTextSearchView: View {
             let scopeName = scopedLibrary.map { "“\($0.displayName)”" } ?? "your libraries"
             M2EmptyStateView(
                 systemImage: "doc.text.magnifyingglass",
-                title: "No matches for “\(query.trimmingCharacters(in: .whitespacesAndNewlines))” in \(scopeName)",
+                title: "\(Self.noMatchesTitle(for: query)) in \(scopeName)",
                 message: canBroadenToAllLibraries
                     ? "Remove a filter, try another word or search all libraries."
                     : "Try fewer words or filters, or check which files are excluded.",
@@ -654,10 +729,37 @@ public struct FullTextSearchView: View {
 
     // MARK: - Footer
 
+    /// Say “150+” until the full count arrives, so a capped page never looks complete.
+    static func resultCount(shown: Int, total: Int?) -> String {
+        let count = total ?? shown
+        return "\(count.formatted())\(total == nil ? "+" : "") \(count == 1 ? "result" : "results")"
+    }
+
+    private var resultCountLabel: String? {
+        guard !completing, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, case .results = state,
+              !results.isEmpty || indexingProgress == nil else { return nil }
+        return Self.resultCount(shown: results.count, total: store == nil ? results.count : store?.searchTotal)
+    }
+
+    /// The count has its own line so it stays put as the buttons change.
     private var footer: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let resultCountLabel {
+                Text(resultCountLabel).font(.caption.weight(.medium).monospacedDigit())
+                    .foregroundStyle(colors.mutedText.swiftUIColor).lineLimit(1)
+            }
+            footerActions
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(colors.sidebarBackground.swiftUIColor)
+    }
+
+    private var footerActions: some View {
         HStack(spacing: 12) {
             if completing {
-                Text(choices.isEmpty ? "⌃↩ As text" : "↑ ↓ Select   ↩ Insert   ⌃↩ As text").font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
+                Text(choices.isEmpty ? "⌃↩ As text" : "↑ ↓ Select   ↩ Choose   ⌃↩ As text").font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
                 Spacer(minLength: 0)
             } else if let index = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: results.count) {
                 Button("Preview") { preview = results[index] }.keyboardShortcut(.space, modifiers: [.command, .shift])
@@ -670,9 +772,6 @@ public struct FullTextSearchView: View {
                 Spacer()
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(colors.sidebarBackground.swiftUIColor)
     }
 }
 

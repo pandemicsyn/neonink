@@ -12,11 +12,15 @@ public final class SearchSessionController {
 
     public private(set) var isRebuildingSearchIndex: Bool = false
     public private(set) var searchState: FullTextSearchState = .idle
+    /// All matches, including those past `resultLimit`. Nil until they're counted.
+    public private(set) var searchTotal: Int?
+    static let resultLimit = 150
     public private(set) var backlinksState: BacklinksPanelState = .noDocumentSelected
     public private(set) var activeRebuildRequests: Int = 0
 
     public var onRebuildingStateChange: (@MainActor (Bool) -> Void)?
     public var onSearchStateChange: (@MainActor (FullTextSearchState) -> Void)?
+    public var onSearchTotalChange: (@MainActor (Int?) -> Void)?
     public var onBacklinksStateChange: (@MainActor (BacklinksPanelState) -> Void)?
     public var onBanner: (@MainActor (_ message: String, _ isWarning: Bool) -> Void)?
     public var onCorruptionDetected: (@MainActor () -> Void)?
@@ -161,6 +165,7 @@ public final class SearchSessionController {
         let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
 
         setSearchState(.searching)
+        let time = SearchTime.live
 
         return Task { [weak self] in
             guard let self else { return }
@@ -169,7 +174,7 @@ public final class SearchSessionController {
                     trimmed,
                     in: connectedLibs,
                     allowedLibraryIDs: allowedIDs,
-                    limit: 150
+                    limit: Self.resultLimit, time: time
                 )
                 guard !Task.isCancelled, self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
                 let rows = SearchPresentationAdapter.makeSearchResultRowItems(
@@ -178,6 +183,11 @@ public final class SearchSessionController {
                     modifiedDatesByDocumentID: modifiedDatesByDocumentID
                 )
                 self.setSearchState(.results(rows))
+                // A failed count leaves the rows alone. The list says how many it shows.
+                guard rows.count == Self.resultLimit,
+                      let total = try? await self.coordinator.matchCount(trimmed, in: connectedLibs, allowedLibraryIDs: allowedIDs, time: time),
+                      !Task.isCancelled, self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
+                self.setSearchTotal(max(total, rows.count))
             } catch let dbError as SearchDatabaseError where dbError.isCorruption {
                 guard !Task.isCancelled, self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
                 if let onCorruptionDetected = self.onCorruptionDetected {
@@ -371,7 +381,14 @@ public final class SearchSessionController {
         onRebuildingStateChange?(value)
     }
 
+    private func setSearchTotal(_ value: Int?) {
+        guard searchTotal != value else { return }
+        searchTotal = value
+        onSearchTotalChange?(value)
+    }
+
     private func setSearchState(_ state: FullTextSearchState) {
+        if case .results(let rows) = state, rows.count < Self.resultLimit { setSearchTotal(rows.count) } else { setSearchTotal(nil) }
         searchState = state
         onSearchStateChange?(state)
     }

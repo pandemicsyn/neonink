@@ -188,7 +188,7 @@ struct ReaderRestingView: View {
             if partial { Text("Some folders are offline or still being checked.") }
             FilterSearchAction(store: store)
         case .noText(let query, let broaden):
-            Text("No matches for “\(query)”").font(.title2).accessibilityAddTraits(.isHeader).lineLimit(3)
+            Text(FullTextSearchView.noMatchesTitle(for: query)).font(.title2).accessibilityAddTraits(.isHeader).lineLimit(3)
             Button("Clear Search") {
                 store.updateSearchQuery("")
                 coordinator?.requestedPaneFocus = .search

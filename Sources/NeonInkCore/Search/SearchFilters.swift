@@ -95,7 +95,7 @@ public enum SearchPredicate: Equatable, Sendable {
     case attachment(Bool)
     case modified(SearchModification, negated: Bool)
 
-    init?(_ token: String) {
+    package init?(_ token: String) {
         let negative = token.hasPrefix("-")
         let value = token.dropFirst(negative ? 1 : 0)
         switch value {
