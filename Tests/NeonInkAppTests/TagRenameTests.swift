@@ -104,6 +104,44 @@ final class TagRenameTests: XCTestCase {
         XCTAssertTrue(change.hidden.passages[19].after.contains("note 20 #trips"))
     }
 
+    func testHiddenPassagesMatchTheirChanges() throws {
+        let long = try XCTUnwrap(TagRename(from: "a", to: "project/2026/q4/planning"))
+        func change(_ text: String) throws -> TagRename.Change {
+            try XCTUnwrap(long.rewrite(text, metadata: .extract(from: text), hidesComments: true))
+        }
+        // The visible excerpt follows the visible change, even after a hidden one.
+        let mixed = try change("%% secret #a %%\n\n" + String(repeating: "Sea. ", count: 100) + "\n\nOpen #a end")
+        XCTAssertTrue(mixed.before.contains("Open #a end"))
+        XCTAssertTrue(mixed.after.contains("Open #project/2026/q4/planning end"))
+        XCTAssertFalse(mixed.before.contains("secret"))
+        XCTAssertEqual(mixed.hidden.passages, [.init(before: "%% secret #a %%\n\n" + String(repeating: "Sea. ", count: 24).prefix(115),
+                                                     after: "%% secret #project/2026/q4/planning %%\n\n" + String(repeating: "Sea. ", count: 24).prefix(115))])
+        for text in ["%% #a #a #a #a #a #a %%", "🪐 #a x #a %% é #a #a/b " + String(repeating: "#a ", count: 80) + "%%"] {
+            let result = try change(text)
+            XCTAssertFalse(result.hidden.truncated)
+            for passage in result.hidden.passages {
+                XCTAssertEqual(passage.before.replacingOccurrences(of: "#a", with: "#project/2026/q4/planning"), passage.after, text)
+            }
+            let covered = result.hidden.passages.map { $0.after.components(separatedBy: "#project").count - 1 }.reduce(0, +)
+            XCTAssertGreaterThanOrEqual(covered, result.hidden.count, text)
+        }
+        for (text, hidden) in [
+            ("\u{feff}%% #a %% #a", 1), ("\u{feff}---\ntags: [a]\n---\n%% #a %%", 1),
+            ("#a %% note %%", 0), ("%% note %% #a", 0), ("#a%% note %%", 0), ("%%\n#a", 0)
+        ] { XCTAssertEqual(try change(text).hidden.count, hidden, text.debugDescription) }
+    }
+
+    func testPreviewRechecksAFolderThatBecomesAVault() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("Hidden.md", "%% #travel %%")
+        let plan = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state)
+        XCTAssertEqual(plan.rows.map(\.hidden.count), [0])
+        try FileManager.default.createDirectory(at: f.file(".obsidian"), withIntermediateDirectories: false)
+        XCTAssertThrowsError(try plan.apply(stateURL: f.state, openNote: nil))
+        XCTAssertEqual(try f.read("Hidden.md"), "%% #travel %%")
+    }
+
     func testPreviewMarksHiddenTextOnlyInVaults() throws {
         for vault in [true, false] {
             let f = try Fixture()

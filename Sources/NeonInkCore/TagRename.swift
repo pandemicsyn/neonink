@@ -98,7 +98,7 @@ package struct TagRename: Sendable {
         var edits = try header.map { try yamlEdits(String(source[$0.range]), mapping: $0.mapping) } ?? []
         let inline = try inlineEdits(body, offset: offset)
         edits += inline.edits
-        guard let firstEdit = edits.first else { return nil }
+        guard !edits.isEmpty else { return nil }
         let data = try Self.applying(edits, to: source)
         let updated = String(decoding: data, as: UTF8.self)
         let parsed = MarkdownMetadata.parse(updated)
@@ -108,40 +108,57 @@ package struct TagRename: Sendable {
               parsed.metadata.aliases == metadata.aliases,
               (header == nil) == (MarkdownMetadata.frontmatterRange(in: updated) == nil),
               Self.occurrences(parsed.body).map({ Data($0.utf8) }) == inline.expected else { throw Unsafe.syntax }
-        func excerpt(_ text: String) -> String {
-            let pivot = text.utf8.index(text.startIndex, offsetBy: firstEdit.range.lowerBound)
+        let hiddenEdits = hidesComments ? Self.hiddenEdits(edits, in: source) : []
+        // Hidden changes have their own passages, so lead with a visible one.
+        let lead = edits.indices.first { !hiddenEdits.contains($0) } ?? 0
+        func excerpt(_ text: String, at offset: Int) -> String {
+            let pivot = text.utf8.index(text.startIndex, offsetBy: offset)
             let start = text.index(pivot, offsetBy: -70, limitedBy: text.startIndex) ?? text.startIndex
             let end = text.index(pivot, offsetBy: 300, limitedBy: text.endIndex) ?? text.endIndex
             return String(text[start..<end])
         }
-        return Change(data: data, count: edits.count, before: excerpt(source), after: excerpt(updated),
-                      hidden: hidesComments ? Self.hidden(edits, source: source, updated: updated) : Hidden())
+        let position = edits[lead].range.lowerBound
+        let moved = position + edits[..<lead].reduce(0) { $0 + $1.text.utf8.count - $1.range.count }
+        return Change(data: data, count: edits.count, before: excerpt(source, at: position), after: excerpt(updated, at: moved),
+                      hidden: Self.hidden(edits, at: hiddenEdits, source: source, updated: updated))
     }
 
-    private static func hidden(_ edits: [Edit], source: String, updated: String) -> Hidden {
+    private static func hiddenEdits(_ edits: [Edit], in source: String) -> IndexSet {
         let projection = MarkdownDialect(hidesComments: true).projection(of: source)
+        return IndexSet(edits.indices.filter { projection.hides(utf8: edits[$0].range) })
+    }
+
+    /// Cut both passages at the same places in the note, so every change in
+    /// `before` also appears in `after`, however long the new name is.
+    private static func hidden(_ edits: [Edit], at hidden: IndexSet, source: String, updated: String) -> Hidden {
         var result = Hidden()
-        var shown = 0, shift = 0
-        func passage(_ text: String, _ range: Range<Int>) -> (text: String, end: Int) {
-            let lower = text.utf8.index(text.startIndex, offsetBy: range.lowerBound)
-            let upper = text.utf8.index(text.startIndex, offsetBy: range.upperBound)
-            let start = text.index(lower, offsetBy: -60, limitedBy: text.startIndex) ?? text.startIndex
-            let end = text.index(upper, offsetBy: 120, limitedBy: text.endIndex) ?? text.endIndex
-            return (String(text[start..<end]), text.utf8.distance(from: text.startIndex, to: end))
+        result.count = hidden.count
+        func slice(_ text: String, _ range: Range<Int>) -> String {
+            let start = text.utf8.index(text.startIndex, offsetBy: range.lowerBound)
+            return String(text[start..<text.utf8.index(start, offsetBy: range.count)])
         }
-        for edit in edits {
-            let lower = edit.range.lowerBound + shift
-            shift += edit.text.utf8.count - edit.range.count
-            guard projection.hides(utf8: edit.range) else { continue }
-            result.count += 1
-            guard edit.range.upperBound > shown else { continue }
+        var shown = 0
+        for index in hidden where edits[index].range.upperBound > shown {
             guard result.passages.count < Hidden.limit else {
                 result.truncated = true
-                continue
+                break
             }
-            let before = passage(source, edit.range)
-            shown = before.end
-            result.passages.append(.init(before: before.text, after: passage(updated, lower..<(lower + edit.text.utf8.count)).text))
+            let edit = edits[index].range
+            let lower = source.utf8.index(source.startIndex, offsetBy: edit.lowerBound)
+            let upper = source.utf8.index(lower, offsetBy: edit.count)
+            let start = source.index(lower, offsetBy: -60, limitedBy: source.startIndex) ?? source.startIndex
+            let end = source.index(upper, offsetBy: 120, limitedBy: source.endIndex) ?? source.endIndex
+            var range = source.utf8.distance(from: source.startIndex, to: start)..<source.utf8.distance(from: source.startIndex, to: end)
+            // Take in a tag cut by either end, with its number sign.
+            for other in edits {
+                let tag = max(0, other.range.lowerBound - 1)..<other.range.upperBound
+                if tag.overlaps(range) { range = min(range.lowerBound, tag.lowerBound)..<max(range.upperBound, tag.upperBound) }
+            }
+            func moved(_ offset: Int) -> Int {
+                edits.reduce(offset) { $1.range.upperBound <= offset ? $0 + $1.text.utf8.count - $1.range.count : $0 }
+            }
+            shown = range.upperBound
+            result.passages.append(.init(before: slice(source, range), after: slice(updated, moved(range.lowerBound)..<moved(range.upperBound))))
         }
         return result
     }

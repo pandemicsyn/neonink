@@ -266,12 +266,6 @@ struct TagRenameSheet: View {
         if result == nil, let row = plan.rows.first(where: { $0.id == selected }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 5) {
-                    if row.hidden.count < row.count {
-                        Text("Before").bold()
-                        Text(verbatim: row.before)
-                        Text("After").bold()
-                        Text(verbatim: row.after)
-                    }
                     ForEach(Array(row.hidden.passages.enumerated()), id: \.offset) { _, passage in
                         Text("Before · Hidden in Read").bold()
                         Text(verbatim: passage.before)
@@ -281,8 +275,14 @@ struct TagRenameSheet: View {
                     if row.hidden.truncated {
                         Text("Only the first hidden changes are shown. Open the note in Source to check the rest.").foregroundStyle(.secondary)
                     }
+                    if row.hidden.count < row.count {
+                        Text("Before").bold()
+                        Text(verbatim: row.before)
+                        Text("After").bold()
+                        Text(verbatim: row.after)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-            }.frame(height: 115)
+            }.frame(height: row.hidden.count > 0 ? 165 : 115)
         }
     }
 
