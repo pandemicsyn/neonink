@@ -514,7 +514,7 @@ extension CollectionTests {
         await assertCount(.ready(0), for: starred, in: store)
 
         let token = store.collectionResults.token
-        store.libraries[0].readingPositions[a.relativePath] = ReadingAnchor(scrollFraction: 0.25)
+        store.readingPositions.record(ReadingAnchor(scrollFraction: 0.25), for: a)
         XCTAssertEqual(store.collectionResults.token, token)
         XCTAssertEqual(store.collectionResults.scopeEvaluations, scopes)
         XCTAssertEqual(queries.withLock { $0 }, 1)
