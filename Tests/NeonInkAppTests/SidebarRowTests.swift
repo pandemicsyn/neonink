@@ -123,6 +123,47 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
         XCTAssertGreaterThan(positions[0], positions[1] + 20, "Each menu sits on its own row")
     }
 
+    func testHoverRevealsTheMenuInPlace() async throws {
+        let workspace = try makeTempDirectory(prefix: "SidebarHover")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let library = LibraryRecord(displayName: "Field Notes", rootPath: "/missing/Field Notes")
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        defer { store.shutdownMonitoring() }
+        store.folderTreesByLibrary[library.id] = [FolderNode(libraryID: library.id, name: "Coastal walks", relativePath: "Coastal walks", children: [], documentCount: 4)]
+        store.expandedLibraryIDs.insert(library.id)
+        let window = window(SidebarView(store: store), width: 220)
+        defer { window.close() }
+        let host = try XCTUnwrap(window.contentView)
+        func move(to point: NSPoint) async throws {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .mouseMoved, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+            ))
+            // Tell the hosting view directly, so the test never moves the real pointer.
+            host.mouseExited(with: event)
+            host.mouseEntered(with: event)
+            try await settle(host)
+        }
+        for path in ["", "Coastal walks"] {
+            // Focus shows where each menu belongs.
+            let target = LibraryTarget(id: DocumentID(libraryID: library.id, relativePath: path), folder: true)
+            store.setItemFocus(target, active: true)
+            try await settle(host)
+            let place = try XCTUnwrap(rowMenus(in: host).first).convert(XCTUnwrap(rowMenus(in: host).first).bounds, to: nil)
+            store.setItemFocus(target, active: false)
+            try await settle(host)
+            XCTAssertEqual(rowMenus(in: host).count, 0)
+            // Point at the name, then at the menu itself.
+            for x in [90, place.midX] {
+                try await move(to: NSPoint(x: x, y: place.midY))
+                let menu = try XCTUnwrap(rowMenus(in: host).first, "\(path) at \(x)")
+                XCTAssertEqual(menu.convert(menu.bounds, to: nil), place)
+            }
+            try await move(to: NSPoint(x: 90, y: 20))
+            XCTAssertEqual(rowMenus(in: host).count, 0, "Leaving restores the count")
+        }
+    }
+
     /// The first menu button is Add Library.
     private func rowMenus(in host: NSView) -> [NSPopUpButton] {
         func find(_ view: NSView) -> [NSPopUpButton] { [view as? NSPopUpButton].compactMap(\.self) + view.subviews.flatMap(find) }
