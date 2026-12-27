@@ -66,6 +66,8 @@ NeonInkKit, NeonInkCore and NeonInkDocuments compiled for iOS devices and simula
 
 `MarkdownFolds.parse` walks cmark blocks off the main actor, with a separate heading stack per container. Pass the visible Markdown and both offset maps directly. The returned label and body spans are half-open original UTF-8 and UTF-16 ranges. Read still needs to translate them into rendered coordinates. A list item with a nested list keeps its first block visible. The remaining paragraphs, lists and code form one body so closing the item keeps its supporting material together.
 
+When a list marker and heading share the same label and body, the heading owns the single region. Body fingerprints combine disjoint source segments and child digests, so each level can reuse the work below it. A corrupt fold entry is discarded independently, and an unfamiliar cache format leaves the workspace intact.
+
 The closed set is independent of the merged hidden spans. Intersect saved IDs with the new regions after parsing. Each ID fingerprints the ancestor labels, label, kind and body. Indistinguishable copies also require the same visible revision and position. Library records hold up to 256 IDs per note for the 128 most recently updated notes. Standalone Finder windows have no saved reading position and should keep this set in memory. The model has no view integration yet.
 
 ## Find in the Markdown reader

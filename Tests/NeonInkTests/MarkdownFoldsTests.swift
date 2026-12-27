@@ -29,6 +29,38 @@ final class MarkdownFoldsTests: XCTestCase {
         XCTAssertEqual(model.regions.map { slice(source, $0.body) }, ["\nbody"])
     }
 
+    func testDefinitionOnlyBodiesAndSetextLabel() async throws {
+        let source = "# References\n[ref]: /page\nTitle\n===\n[^note]: text\n# Blank\n \t\n# End\n[id]: /url"
+        let model = try await MarkdownFolds.parse(source)
+        XCTAssertEqual(model.regions.map { slice(source, $0.label) }, ["# References\n", "Title\n===\n", "# End\n"])
+        XCTAssertEqual(model.regions.map { slice(source, $0.body) }, ["[ref]: /page\n", "[^note]: text\n", "[id]: /url"])
+        let quote = "> [ref]:\n>   /url\n> Real\n> title\n> ---\n> body"
+        let nested = try await MarkdownFolds.parse(quote)
+        XCTAssertEqual(nested.regions.map { slice(quote, $0.label) }, ["> Real\n> title\n> ---\n"])
+    }
+
+    func testEmptyTitleNULIndentedCodeAndLazyContinuation() async throws {
+        let source = "#\na\0b\n\n    # code\n\n> # Quote\n> first\nlazy\n\n# Empty"
+        let model = try await MarkdownFolds.parse(source)
+        XCTAssertEqual(model.regions.map { slice(source, $0.label) }, ["#\n", "> # Quote\n"])
+        XCTAssertEqual(model.regions.last.map { slice(source, $0.body) }, "> first\nlazy\n")
+    }
+
+    func testHeadingOnListMarkerOwnsSharedControl() async throws {
+        let model = try await MarkdownFolds.parse("- # Heading\n  - nested\n- sibling")
+        XCTAssertEqual(model.regions.map(\.kind), [.heading(level: 1)])
+    }
+
+    func testNestedFingerprintsIncludeChildBodyAndFollowingSiblings() async throws {
+        let text = "# Root\n- Parent\n  - Child\n- Sibling\n# Next\nother"
+        let original = try await MarkdownFolds.parse(text)
+        let ids = Set(original.regions.map(\.id))
+        for word in ["Child", "Sibling", "other"] {
+            let revised = try await MarkdownFolds.parse(text.replacingOccurrences(of: word, with: "changed"))
+            XCTAssertEqual(revised.restored(ids).count, word == "Child" ? 1 : 2)
+        }
+    }
+
     func testContainerBoundaries() async throws {
         let source = "> # Quote\n> quoted\n\noutside\n\n- # Inside\n  body\n- sibling\n\n# Done"
         let model = try await MarkdownFolds.parse(source)
@@ -90,6 +122,8 @@ final class MarkdownFoldsTests: XCTestCase {
         }, originalUTF16Offset: { i in
             i < 9 ? i : i + (i == 14 ? 20 : 11)
         })
+        XCTAssertEqual(model.enclosing(12).count, 1)
+        XCTAssertEqual(model.enclosing(26).count, 0)
         XCTAssertEqual(model.regions.map { slice(original, $0.body) }, ["left %%hidden%% right"])
     }
 
@@ -121,12 +155,17 @@ final class MarkdownFoldsTests: XCTestCase {
         let large = "# H\n" + String(repeating: "x", count: DocumentSource.defaultMaxRenderBytes)
         let skipped = try await MarkdownFolds.parse(large)
         XCTAssertTrue(skipped.regions.isEmpty)
-        let task = Task { try await MarkdownFolds.parse("# H\nbody") }
+        let full = "# H\n" + String(repeating: "x", count: DocumentSource.defaultMaxRenderBytes - 4)
+        let task = Task { try await MarkdownFolds.parse(full) }
+        try await Task.sleep(for: .milliseconds(2))
+        let clock = ContinuousClock()
+        let start = clock.now
         task.cancel()
         do {
             _ = try await task.value
             XCTFail("Expected cancellation")
         } catch is CancellationError {}
+        XCTAssertLessThan(start.duration(to: clock.now), .seconds(5))
     }
 
     func testWorkspaceRoundTripLimitsAndRenameSwap() async throws {
@@ -150,6 +189,9 @@ final class MarkdownFoldsTests: XCTestCase {
         XCTAssertTrue(result.changed)
         XCTAssertEqual(result.documentFolds?["A.md"], [ids[1]])
         XCTAssertEqual(result.documentFolds?["B.md"], [ids[0]])
+        let overwrite = LibraryRenameAnchorCarryover.carryOver(readingPositions: [:], documentFolds: folds, lastDocumentPath: nil, renamed: [a: b], libraryID: library.id)
+        XCTAssertEqual(overwrite.documentFolds?["B.md"], [ids[0]])
+        XCTAssertEqual(overwrite.documentFolds?["A.md"], [])
         for i in 0..<128 { folds["\(i)"] = [ids[0]] }
         XCTAssertTrue(folds["A.md"].isEmpty)
         folds["big"] = Set((0..<300).map { MarkdownFoldID(Data(String(format: "%032d", $0).utf8)) })

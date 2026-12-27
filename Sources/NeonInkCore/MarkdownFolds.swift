@@ -87,6 +87,8 @@ private struct FoldParser {
     struct Boundary {
         let byte: Int
         let unit: Int
+        let trimmedEnd: Int
+        let contentEnd: Int
     }
 
     struct Candidate {
@@ -94,14 +96,12 @@ private struct FoldParser {
         let start: Int
         let body: Int
         let end: Int
-        let key: Data
+        let path: Data
     }
 
     let source: [UInt8]
     let lines: [Boundary]
     var candidates: [Candidate] = []
-    var seen = Set<Data>()
-    var repeated = Set<Data>()
 
     init(_ text: String) throws {
         let bytes = Array(text.utf8)
@@ -109,16 +109,21 @@ private struct FoldParser {
         let header = MarkdownMetadata.frontmatterRange(in: text).map { text[$0].utf8.count }
         var i = header ?? (bytes.starts(with: [239, 187, 191]) ? 3 : 0)
         var units = String(decoding: bytes[..<i], as: UTF8.self).utf16.count
-        var starts = [Boundary(byte: i, unit: units)]
+        var trimmed = i, content = i
+        var starts = [Boundary(byte: i, unit: units, trimmedEnd: i, contentEnd: i)]
         while i < bytes.count {
             if i.isMultiple(of: 16384) { try Task.checkCancellation() }
             let byte = bytes[i]
             if byte & 0xC0 != 0x80 { units += byte >= 0xF0 ? 2 : 1 }
             i += 1
+            if byte != 32, byte != 9, byte != 10, byte != 13 {
+                trimmed = i
+                if byte != 62 { content = i } // Empty quote prefixes are blank.
+            }
             if byte == 13, i < bytes.count, bytes[i] == 10 { continue }
-            if byte == 10 || byte == 13 { starts.append(Boundary(byte: i, unit: units)) }
+            if byte == 10 || byte == 13 { starts.append(Boundary(byte: i, unit: units, trimmedEnd: trimmed, contentEnd: content)) }
         }
-        if starts.last?.byte != i { starts.append(Boundary(byte: i, unit: units)) }
+        if starts.last?.byte != i { starts.append(Boundary(byte: i, unit: units, trimmedEnd: trimmed, contentEnd: content)) }
         lines = starts
     }
 
@@ -130,8 +135,10 @@ private struct FoldParser {
         cmark_gfm_core_extensions_ensure_registered()
         guard let parser = cmark_parser_new(0) else { return }
         defer { cmark_parser_free(parser) }
-        for name in ["table", "tasklist", "strikethrough"] {
-            cmark_parser_attach_syntax_extension(parser, cmark_find_syntax_extension(name))
+        for name in ["table", "tasklist"] {
+            if let syntax = cmark_find_syntax_extension(name) {
+                cmark_parser_attach_syntax_extension(parser, syntax)
+            }
         }
         try source.withUnsafeBytes { buffer in
             let data = buffer.bindMemory(to: CChar.self)
@@ -153,15 +160,36 @@ private struct FoldParser {
         // cmark finalizes Setext headings on the next input line. When another
         // block follows, that line belongs to the body, even if it is blank.
         if cmark_node_get_type(node) == CMARK_NODE_HEADING,
-           end > Int(cmark_node_get_start_line(node)) + 1, cmark_node_next(node) != nil {
+           end < lines.count, end > Int(cmark_node_get_start_line(node)) + 1 {
+            // At EOF cmark may instead finish on the underline itself.
+            if cmark_node_next(node) == nil, end == lines.count - 1 {
+                let marker: UInt8 = cmark_node_get_heading_level(node) == 1 ? 61 : 45
+                let last = source[lines[end - 1].byte..<lines[end].byte]
+                if last.contains(marker), last.allSatisfy({ [marker, 32, 9, 10, 13, 62].contains($0) }) { return end }
+            }
             return end - 1
         }
         return end
     }
 
-    func hasNestedList(after first: Node) -> Bool {
+    func headingStart(_ node: Node, start: Int, end: Int) throws -> Int {
+        // cmark retains the paragraph start but removes reference definitions
+        // from its normalized content. Count the remaining title lines backwards.
+        guard end > start + 2, let text = cmark_node_get_string_content(node) else { return start }
+        var count = 0, i = 0
+        while text[i] != 0 {
+            if i.isMultiple(of: 16384) { try Task.checkCancellation() }
+            if text[i] == 10 { count += 1 }
+            i += 1
+        }
+        if i > 0, text[i - 1] != 10 { count += 1 }
+        return max(start, end - 1 - max(1, count))
+    }
+
+    func hasNestedList(after first: Node) throws -> Bool {
         var sibling = cmark_node_next(first)
         while let node = sibling {
+            try Task.checkCancellation()
             if cmark_node_get_type(node) == CMARK_NODE_LIST { return true }
             sibling = cmark_node_next(node)
         }
@@ -171,27 +199,24 @@ private struct FoldParser {
     /// Each block quote and list item owns a separate heading stack.
     mutating func visit(_ container: Node, end: Int, path: Data, depth: Int) throws {
         guard depth < MarkdownParser.ResourceLimits.default.maximumNestingDepth else { return }
-        var headings: [(level: Int, start: Int, body: Int, path: Data, index: Int)] = []
-        var index = 0
+        var headings: [(level: Int, start: Int, body: Int, path: Data)] = []
         var next = cmark_node_first_child(container)
         while let child = next {
             next = cmark_node_next(child)
             try Task.checkCancellation()
-            index += 1
             let type = cmark_node_get_type(child)
             let start = Int(cmark_node_get_start_line(child)) - 1
             let limit = min(end, blockEnd(child))
             guard start >= 0, start < limit else { continue }
             if type == CMARK_NODE_HEADING {
+                let start = try headingStart(child, start: start, end: limit)
                 let level = Int(cmark_node_get_heading_level(child))
                 while let last = headings.last, last.level >= level {
                     headings.removeLast()
-                    if last.index + 1 < index {
-                        add(.heading(level: last.level), last.start, last.body, start, last.path)
-                    }
+                    add(.heading(level: last.level), last.start, last.body, start, last.path)
                 }
-                let key = digest(headings.last?.path ?? path, start, limit)
-                headings.append((level, start, limit, key, index))
+                let key = try digest(headings.last?.path ?? path, start, limit)
+                headings.append((level, start, limit, key))
             } else if type == CMARK_NODE_BLOCK_QUOTE || type == CMARK_NODE_LIST || type == CMARK_NODE_ITEM {
                 var parent = headings.last?.path ?? path
                 if type == CMARK_NODE_ITEM, let first = cmark_node_first_child(child) {
@@ -199,36 +224,73 @@ private struct FoldParser {
                     // Keep its marker line and collapse subsequent lines only.
                     let compact = cmark_node_get_type(first) == CMARK_NODE_LIST
                     let body = compact ? start + 1 : blockEnd(first)
-                    if start < body, body < limit, compact || hasNestedList(after: first) {
-                        parent = digest(parent, start, body)
+                    if start < body, body < limit, try compact || hasNestedList(after: first) {
+                        parent = try digest(parent, start, body)
                         add(.listItem, start, body, limit, parent)
                     }
                 }
                 try visit(child, end: limit, path: parent, depth: depth + 1)
             }
         }
-        for heading in headings where heading.index < index {
+        for heading in headings {
             add(.heading(level: heading.level), heading.start, heading.body, end, heading.path)
         }
     }
 
-    func digest(_ path: Data, _ start: Int, _ end: Int) -> Data {
+    func feed(_ hash: inout SHA256, _ range: Range<Int>) throws {
+        for i in stride(from: range.lowerBound, to: range.upperBound, by: 16384) {
+            try Task.checkCancellation()
+            hash.update(data: source[i..<min(i + 16384, range.upperBound)])
+        }
+    }
+
+    func digest(_ path: Data, _ start: Int, _ end: Int) throws -> Data {
         var hash = SHA256()
         hash.update(data: path)
         let lower = lines[start].byte
-        var upper = lines[end].byte
-        while upper > lower, [9, 10, 13, 32].contains(source[upper - 1]) { upper -= 1 }
-        hash.update(data: source[lower..<upper])
+        try feed(&hash, lower..<max(lower, lines[end].trimmedEnd))
         return Data(hash.finalize())
     }
 
     mutating func add(_ kind: MarkdownFolds.Region.Kind, _ start: Int, _ body: Int, _ end: Int, _ path: Data) {
-        guard body < end else { return }
-        var prefix = path
-        prefix.append(kind == .listItem ? 0 : 1)
-        let key = digest(prefix, body, end)
-        if !seen.insert(key).inserted { repeated.insert(key) }
-        candidates.append(Candidate(kind: kind, start: start, body: body, end: end, key: key))
+        guard body < end, lines[end].contentEnd > lines[body].byte else { return }
+        candidates.append(Candidate(kind: kind, start: start, body: body, end: end, path: path))
+    }
+
+    /// Fold bodies form a tree. Consume each raw segment once and substitute the
+    /// child digest in its parent. Length prefixes keep the segments unambiguous.
+    func fingerprints(_ ordered: [Candidate]) throws -> [Data] {
+        var keys = Array(repeating: Data(), count: ordered.count)
+        var next = 0
+        func consume() throws -> Data {
+            try Task.checkCancellation()
+            let index = next
+            next += 1
+            let item = ordered[index]
+            var cursor = lines[item.body].byte
+            let upper = lines[item.end].trimmedEnd
+            var hash = SHA256()
+            func append(through end: Int) throws {
+                let length = max(0, end - cursor)
+                withUnsafeBytes(of: UInt64(length).bigEndian) { hash.update(bufferPointer: $0) }
+                try feed(&hash, cursor..<(cursor + length))
+            }
+            while next < ordered.count, ordered[next].body < item.end {
+                let child = ordered[next]
+                try append(through: lines[child.body].byte)
+                hash.update(data: try consume())
+                cursor = lines[child.end].trimmedEnd
+            }
+            try append(through: upper)
+            let body = Data(hash.finalize())
+            var prefix = item.path
+            prefix.append(item.kind == .listItem ? 0 : 1)
+            prefix.append(body)
+            keys[index] = Data(SHA256.hash(data: prefix))
+            return body
+        }
+        while next < ordered.count { _ = try consume() }
+        return keys
     }
 
     func regions(bytes: (Int) -> Int, units: (Int) -> Int) throws -> [MarkdownFolds.Region] {
@@ -238,11 +300,36 @@ private struct FoldParser {
                 utf16: MarkdownFolds.original(lines[start].unit..<lines[end].unit, map: units)
             )
         }
-        // Identical sections can be distinguished only within an unchanged revision.
-        let revision = repeated.isEmpty ? Data() : Data(SHA256.hash(data: source))
-        return try candidates.sorted { $0.body == $1.body ? $0.end > $1.end : $0.body < $1.body }.map { candidate in
+        var ordered: [Candidate] = []
+        let sorted = try candidates.sorted {
             try Task.checkCancellation()
-            var key = candidate.key
+            return $0.body == $1.body ? $0.end > $1.end : $0.body < $1.body
+        }
+        for candidate in sorted {
+            try Task.checkCancellation()
+            if let last = ordered.last, last.start == candidate.start, last.body == candidate.body, last.end == candidate.end {
+                // A heading on the list marker line owns the single control.
+                if candidate.kind != .listItem { ordered[ordered.count - 1] = candidate }
+            } else {
+                ordered.append(candidate)
+            }
+        }
+        let keys = try fingerprints(ordered)
+        var seen = Set<Data>(), repeated = Set<Data>()
+        for key in keys {
+            try Task.checkCancellation()
+            if !seen.insert(key).inserted { repeated.insert(key) }
+        }
+        // Identical sections can be distinguished only within an unchanged revision.
+        var revision = Data()
+        if !repeated.isEmpty {
+            var hash = SHA256()
+            try feed(&hash, source.indices)
+            revision = Data(hash.finalize())
+        }
+        return try zip(ordered, keys).map { candidate, fingerprint in
+            try Task.checkCancellation()
+            var key = fingerprint
             if repeated.contains(key) {
                 key.append(revision)
                 key.append(contentsOf: String(candidate.start).utf8)

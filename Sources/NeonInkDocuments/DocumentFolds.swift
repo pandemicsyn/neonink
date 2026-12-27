@@ -4,6 +4,20 @@ import Foundation
 public struct MarkdownFoldID: Hashable, Codable, Sendable {
     package let digest: Data
 
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let value = try container.decode(String.self)
+        guard value.utf8.count == 44, let bytes = Data(base64Encoded: value), bytes.count == 32 else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid fold fingerprint")
+        }
+        digest = bytes
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(digest.base64EncodedString())
+    }
+
     package init(_ digest: Data) {
         self.digest = digest
     }
@@ -20,9 +34,11 @@ public struct DocumentFolds: Codable, Hashable, Sendable {
     public init() {}
 
     public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        for entry in try container.decode([Entry].self).suffix(128) {
-            self[entry.path] = entry.ids.filter { $0.digest.count == 32 }
+        // This optional cache must never invalidate its enclosing library.
+        guard var container = try? decoder.unkeyedContainer() else { return }
+        while !container.isAtEnd, container.currentIndex < 128 {
+            guard let item = try? container.superDecoder() else { break }
+            if let entry = try? Entry(from: item) { self[entry.path] = entry.ids }
         }
     }
 

@@ -2884,10 +2884,11 @@ public final class AppStore {
     }
 
     func saveClosedFolds(_ ids: Set<MarkdownFoldID>, for document: DocumentID) {
-        guard let index = libraries.firstIndex(where: { $0.id == document.libraryID }),
-              closedFolds(for: document) != ids else { return }
+        guard let index = libraries.firstIndex(where: { $0.id == document.libraryID }) else { return }
         var folds = libraries[index].documentFolds ?? DocumentFolds()
+        let previous = folds[document.relativePath]
         folds[document.relativePath] = ids
+        guard folds[document.relativePath] != previous else { return }
         libraries[index].documentFolds = folds
         scheduleSave()
     }
