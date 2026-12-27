@@ -325,7 +325,7 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         var prefs = AppearancePreferences.default
         prefs.typography.measure = .comfortable
         let theme = prefs.snapshot(for: .light)
-        let source = "# Heading\n\n- parent\n  - nested\n    - child\n\n> # Quote\n> body\n\n# مرحبا\n\n- שלום\n  - child\n\n# עולם ABC\n\nbody"
+        let source = "# Heading\n\n- parent\n  - nested\n    - child\n\n> # Quote\n> body\n\n# مرحبا\n\nbody\n\n# 2026 مرحبا\n\n- שלום\n  - child\n\n# עולם ABC\n\nbody"
         for width: CGFloat in [280, 1200] {
             let (loaded, doc) = try await renderMarkdown(source, in: root, theme: theme, width: min(width - 52, theme.typography.layoutWidth))
             let state = MarkdownFoldState()
@@ -342,7 +342,7 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
             c.applyViewUpdate(parent)
             let text = try XCTUnwrap(c.textView)
             let lm = try XCTUnwrap(c.layoutManager)
-            XCTAssertEqual(text.foldButtons.count, 7)
+            XCTAssertEqual(text.foldButtons.count, 8)
             for (control, range) in c.buttonLocations {
                 let button = try XCTUnwrap(text.foldButtons[control.id])
                 let line = (text.string as NSString).lineRange(for: range)
@@ -384,7 +384,8 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
             state.foldAll()
             state.update(loaded.id, source: scenario == .empty ? "plain" : source, dialect: .init(), editing: true)
             var reports: [Int] = []
-            let view = SelectableReaderView(documentID: loaded.id, renderedDocument: doc, sourceText: source, sourceRevision: loaded.contentRevision, documentFormat: .markdown, isSourceMode: false, themeSnapshot: AppearancePreferences.default.snapshot(for: .light), foldState: state, findMatches: [], activeFindMatchIndex: 0, findRevision: 0, scrollTarget: .anchor(anchor), scrollRequestRevision: 1, onContentWidthChange: { _ in }, onReadingPositionChange: { offset, _ in reports.append(offset) }, onLinkTap: { _ in })
+            let controller = PassageSelectionController()
+            let view = SelectableReaderView(documentID: loaded.id, renderedDocument: doc, sourceText: source, sourceRevision: loaded.contentRevision, documentFormat: .markdown, isSourceMode: false, themeSnapshot: AppearancePreferences.default.snapshot(for: .light), foldState: state, findMatches: [], activeFindMatchIndex: 0, findRevision: 0, scrollTarget: .anchor(anchor), scrollRequestRevision: 1, passageSelectionController: controller, onContentWidthChange: { _ in }, onReadingPositionChange: { offset, _ in reports.append(offset) }, onLinkTap: { _ in })
             let c = view.makeCoordinator()
             let scroll = c.makeScrollView()
             scroll.frame = NSRect(x: 0, y: 0, width: 540, height: 320)
@@ -410,6 +411,8 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
                 XCTAssertTrue(reports.isEmpty)
                 continue
             case .early:
+                // Scrolling away gives up the selection Back was about to restore.
+                controller.returningSelection = NavigationEntry(documentID: loaded.id, anchor: anchor, mode: .read, revision: loaded.contentRevision, selection: saved)
                 scroll.contentView.scroll(to: NSPoint(x: 0, y: y(reading.location) - 18))
                 NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
                 c.flushReadingPosition()
@@ -427,6 +430,7 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
                 let location = (text.string as NSString).range(of: "reading")
                 XCTAssertEqual(text.selectedRange(), location)
                 XCTAssertFalse(text.string.contains("saved"))
+                XCTAssertNil(controller.returningSelection)
                 if location.location != NSNotFound { XCTAssertEqual(y(location.location) - text.visibleRect.minY, 18, accuracy: 1) }
             case .restore:
                 XCTAssertTrue(text.string.contains("saved"))

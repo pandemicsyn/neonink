@@ -142,7 +142,9 @@ extension SelectableReaderView.Coordinator {
             // actual run (including list markers), excluding line terminators.
             var level: UInt8 = 0
             _ = layoutManager.getGlyphs(in: NSRange(location: glyph, length: 1), glyphs: nil, properties: nil, characterIndexes: nil, bidiLevels: &level)
-            let rtl = level & 1 != 0
+            // Leading digits are level 2 in a right-to-left line. Only a
+            // left-to-right line starts at level 0.
+            let rtl = level > 0
             var edge = rect.minX + layoutManager.location(forGlyphAt: line.location).x
             if rtl, let container = textView.textContainer {
                 while line.length > 1, layoutManager.propertyForGlyph(at: NSMaxRange(line) - 1).contains(.controlCharacter) { line.length -= 1 }
