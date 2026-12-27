@@ -25,6 +25,7 @@ public struct EditorPane: View {
     @State private var isRecoverDraftConfirmationPresented = false
     @State private var isDiscardDraftConfirmationPresented = false
     @State private var undoController = EditorUndoController()
+    @State private var modelHint = EditorModelHint()
 
     public init(
         text: Binding<String>,
@@ -69,6 +70,9 @@ public struct EditorPane: View {
     private var colors: ThemePaletteColors {
         themeSnapshot.colors
     }
+
+    private var receipts: AttachmentReceipts? { controller?.attachmentReceipts }
+    private var receipt: AttachmentReceipt? { receipts?.receipt(for: controller?.session.documentID) }
 
     private var currentSourceUTF16Offset: Int {
         let clamped = selection.clamped(to: text)
@@ -188,6 +192,7 @@ public struct EditorPane: View {
                 .onAppear {
                     guard let view = undoController.textView else { return }
                     controller?.readingPosition.attach(view)
+                    modelHint.attach(view)
                     if let controller {
                         view.attachments = .editor(controller, undo: undoController)
                     } else if standalone {
@@ -203,10 +208,20 @@ public struct EditorPane: View {
                     view.scrollRangeToVisible(view.selectedRange())
                 }
                 .onDisappear {
+                    modelHint.detach()
                     undoController.textView?.folding?.detach()
                     undoController.textView?.folding = nil
                     undoController.textView?.attachments = nil
                     controller?.readingPosition.detach(undoController.textView)
+                }
+
+                if let controller, let store = controller.store, let receipt, receipts?.isExpanded == true {
+                    Rectangle()
+                        .fill(colors.border.swiftUIColor)
+                        .frame(height: 1)
+                    AttachmentReceiptCard(receipt: receipt, receipts: controller.attachmentReceipts, colors: colors) {
+                        Task { await store.showInFinder(receipt) }
+                    }
                 }
 
                 Rectangle()
@@ -220,6 +235,7 @@ public struct EditorPane: View {
         .onReceive(NotificationCenter.default.publisher(for: NSScrollView.didEndLiveScrollNotification)) { event in
             guard let scroll = event.object as? NSScrollView, scroll === undoController.textView?.enclosingScrollView else { return }
             controller?.readingPosition.flush()
+            modelHint.refresh()
         }
         .onChange(of: controller?.findRequest) { _, request in
             guard let request, let view = undoController.textView, state.conflict == nil else { return }
@@ -827,16 +843,19 @@ extension EditorPane {
     private var statusBar: some View {
         let metrics = undoController.lineIndexCache.cursorMetrics(for: text, selection: selection)
 
-        return statusBarMetrics(metrics: metrics)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 5)
-            .background(colors.windowBackground.swiftUIColor)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(
-                "Line \(metrics.line), Column \(metrics.column)"
-                    + (metrics.selectedCharacterCount > 0 ? ", \(metrics.selectedCharacterCount) characters selected" : "")
-            )
+        return HStack(spacing: 12) {
+            statusBarMetrics(metrics: metrics)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(
+                    "Line \(metrics.line), Column \(metrics.column)"
+                        + (metrics.selectedCharacterCount > 0 ? ", \(metrics.selectedCharacterCount) characters selected" : "")
+                )
+            EditorStatusAccessories(hint: modelHint, receipt: receipt, receipts: receipts, colors: colors)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5)
+        .background(colors.windowBackground.swiftUIColor)
     }
 
     private func statusBarMetrics(metrics: EditorCursorMetrics) -> some View {
