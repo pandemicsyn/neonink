@@ -337,6 +337,18 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         }
     }
 
+    func testModelHintAnswersTheEventsItsTrackingAreaSends() {
+        let hint = EditorModelHint()
+        // AppKit raises an exception if the owner is missing any of these.
+        for selector in [
+            #selector(NSResponder.mouseEntered(with:)),
+            #selector(NSResponder.mouseMoved(with:)),
+            #selector(NSResponder.mouseExited(with:))
+        ] {
+            XCTAssertTrue(hint.responds(to: selector), "\(selector)")
+        }
+    }
+
     func testMessageFitsNarrowWidths() {
         let library = LibraryRecord(displayName: "Notes", rootPath: "/private/tmp/none")
         let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "A.md"))
