@@ -63,6 +63,11 @@ struct SidebarView: View {
 
                         recentlyChangedRow(colors: colors)
 
+                        if !store.savedSearches.isEmpty {
+                            sectionHeader("Collections", colors: colors).padding(.top, 12)
+                            ForEach(store.savedSearches) { CollectionRow(store: store, search: $0) }
+                        }
+
                         HStack {
                             sectionHeader("Libraries", colors: colors)
                             Spacer()
@@ -918,7 +923,7 @@ private struct FolderTreeNodeView: View {
     }
 }
 
-private struct SidebarSelectableRow<Content: View>: View {
+struct SidebarSelectableRow<Content: View>: View {
     let isSelected: Bool
     let colors: ThemePaletteColors
     let action: () -> Void

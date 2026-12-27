@@ -99,16 +99,23 @@ public final class AppStore {
     public var offlineLibraryIDs: Set<UUID> = [] { didSet { validateNoteLocations() } }
     public var scanningLibraryIDs: Set<UUID> = []
 
+    let collectionResults = CollectionResults()
     package private(set) var savedSearches: [SavedSearch] = []
     var favorites: [DocumentID: DocumentFavorite] = [:]
     var trashedFavorites: [DocumentID: DocumentFavorite] = [:]
     public var selectedSidebar: SidebarSelection = .allLibraries {
-        didSet { if selectedSidebar != oldValue { leaveItemContext() } }
+        didSet {
+            if selectedSidebar != oldValue {
+                leaveItemContext()
+                refreshCollection(reset: true)
+            }
+        }
     }
 
     public var middlePane: WorkspaceMiddlePane = .documents {
         didSet {
             guard middlePane != oldValue else { return }
+            refreshCollection()
             leaveItemContext()
             if middlePane != .documents { noteDrafts.park() }
             if middlePane == .recentlyChanged {
@@ -229,6 +236,7 @@ public final class AppStore {
     public var currentDocumentID: DocumentID? {
         didSet {
             if currentDocumentID != oldValue {
+                retainCollectionRow(currentDocumentID)
                 if newNoteTitle?.id != currentDocumentID { newNoteTitle = nil }
                 wikiTask?.cancel()
                 linkFeedback.clear()
@@ -635,6 +643,7 @@ public final class AppStore {
         find.searchableText = { [weak self] in self?.searchableReaderText() }
         welcomeFlow.onComplete = { [weak self] in self?.saveImmediately() }
         configureSearchSessionCallbacks()
+        refreshCollection(reset: true)
         refreshMCPAccessState()
         if upgradeStateChanged, loadResult != .invalid, self.didLoadAuthoritativeStateOnLaunch || autoLaunchRestore {
             scheduleSave()
@@ -811,6 +820,7 @@ public final class AppStore {
         monitorEventsTask = nil
         monitoringReadyTask?.cancel()
         monitoringReadyTask = nil
+        collectionResults.cancel()
         searchSession.cancelPendingQueries()
         for task in humanSaveRescanTasks.values {
             task.cancel()
@@ -1184,9 +1194,17 @@ public final class AppStore {
     }
 
     func commitSavedSearches(_ next: [SavedSearch]) throws {
-        try persistStateSnapshot(libraries: libraries, selectedSidebar: selectedSidebar, currentDocument: currentDocumentID,
+        let previous = activeCollection
+        let removing = previous.map { search in !next.contains { $0.id == search.id } } ?? false
+        try persistStateSnapshot(libraries: libraries, selectedSidebar: removing ? .allLibraries : selectedSidebar, currentDocument: currentDocumentID,
                                  libraryBaselines: libraryBaselines, collections: next)
         savedSearches = next
+        if removing { reconcileSidebar(.allLibraries) }
+        else if let previous, let current = activeCollection,
+                previous.scope != current.scope || previous.reading != current.reading ||
+                !previous.query.utf8.elementsEqual(current.query.utf8) {
+            refreshCollection(reset: true)
+        }
     }
 
     func persistStateSnapshot(
@@ -1254,6 +1272,7 @@ public final class AppStore {
     private func configureSearchSessionCallbacks() {
         searchSession.onRebuildingStateChange = { [weak self] isRebuilding in
             self?.isRebuildingSearchIndex = isRebuilding
+            self?.refreshCollection()
             if !isRebuilding { self?.tagInventoryRevision &+= 1 }
         }
         searchSession.onSearchStateChange = { [weak self] state in
@@ -1389,6 +1408,7 @@ public final class AppStore {
             onSynced: { [weak self] in
                 guard let self else { return }
                 self.tagInventoryRevision &+= 1
+                self.refreshCollection()
                 if self.isSearchSelected && !self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.executeSearchNow()
                 }
@@ -2064,7 +2084,8 @@ public final class AppStore {
         WorkspaceDocumentList.documents(
             in: documentScope, filter: listFilterQuery, libraries: libraries, documentsByLibrary: documentsByLibrary,
             favorites: documentScope == .favorites ? Set(favorites.keys.filter(isFavorite)) : [],
-            libraryLabels: documentScope == .favorites && !listFilterQuery.isEmpty
+            collection: collectionIDs,
+            libraryLabels: (documentScope == .favorites || activeCollection != nil) && !listFilterQuery.isEmpty
                 ? Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, libraryLabel(for: $0.id)) }) : [:]
         )
     }

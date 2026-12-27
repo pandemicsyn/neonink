@@ -414,9 +414,12 @@ public struct FullTextSearchView: View {
                 }
             }
             .labelsHidden()
+            .lineLimit(1)
+            .frame(minWidth: 0, maxWidth: .infinity)
 
-            Spacer(minLength: 4)
-
+            if let store {
+                SaveCollectionButton(store: store, query: query, scope: scope)
+            }
             if !completing, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, case .results = state,
                resultCount > 0 || indexingProgress == nil {
                 Text(resultCount == 1 ? "1 result" : "\(resultCount) results")

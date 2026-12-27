@@ -64,7 +64,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         case libraries
         case pendingLibraryRemovals
         case selectedSidebar
-        case savedSearches
+        case savedSearches, selectedCollection
         case favorites
         case currentDocument
         case currentMarkdownMode
@@ -89,6 +89,9 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
                 search.name = search.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 if search.valid(among: savedSearches), seen.insert(search.id).inserted { savedSearches.append(search) }
             }
+        }
+        if let id = try? container.decode(UUID.self, forKey: .selectedCollection), savedSearches.contains(where: { $0.id == id }) {
+            selectedSidebar = .collection(id)
         }
         favorites = (try? container.decode([DocumentID: DocumentFavorite].self, forKey: .favorites)) ?? [:]
         self.currentDocument = try container.decodeIfPresent(DocumentID.self, forKey: .currentDocument)
@@ -120,7 +123,13 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(libraries, forKey: .libraries)
         if !pendingLibraryRemovals.isEmpty { try container.encode(pendingLibraryRemovals, forKey: .pendingLibraryRemovals) }
-        try container.encode(selectedSidebar, forKey: .selectedSidebar)
+        if case .collection(let id) = selectedSidebar {
+            // Earlier versions reject the entire workspace on an unfamiliar sidebar case.
+            try container.encode(SidebarSelection.allLibraries, forKey: .selectedSidebar)
+            try container.encode(id, forKey: .selectedCollection)
+        } else {
+            try container.encode(selectedSidebar, forKey: .selectedSidebar)
+        }
         if !savedSearches.isEmpty { try container.encode(savedSearches, forKey: .savedSearches) }
         if !favorites.isEmpty { try container.encode(favorites, forKey: .favorites) }
         try container.encodeIfPresent(currentDocument, forKey: .currentDocument)
