@@ -919,6 +919,90 @@ final class ReviewInspectorTests: XCTestCase {
         XCTAssertEqual(session.draftStore.bucket(for: document.documentID).composer.body, "x")
     }
 
+    func testFastTypingKeepsEveryCharacterInReviewEditors() async throws {
+        let note = ReviewPrivateNoteItem(id: UUID(), quote: "Roll out", body: "Old note", timestampLabel: "Now")
+        let thread = ReviewSharedThreadItem(
+            id: UUID(), quote: "Two phases",
+            messages: [ReviewThreadMessageItem(id: UUID(), author: .human, body: "Why two?", timestampLabel: "Now")],
+            updatedAtLabel: "Now"
+        )
+        let document = makeDocument(items: [.privateNote(note), .sharedThread(thread)])
+        let id = document.documentID
+        let selection = makeSelection()
+
+        // Queue the whole burst before SwiftUI can render again, as fast typing or dictation does.
+        func check(
+            _ name: String, open: (inout ReviewInspectorDraftStore) -> Void, body: (ReviewDocumentDraftBucket) -> String?
+        ) async throws {
+            let session = ReviewInspectorDraftSession()
+            open(&session.draftStore)
+            let host = NSHostingView(rootView: ReviewInspectorView(
+                colors: AppearancePreferences.default.resolvedColors(for: .light),
+                state: ReviewInspectorState(document: document, currentSelection: selection),
+                draftSession: session
+            ) { _ in })
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 320, height: 900),
+                styleMask: [.titled], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.close() }
+
+            func editor(in view: NSView) -> NSTextView? {
+                if let text = view as? NSTextView, text.isEditable { return text }
+                return view.subviews.lazy.compactMap { editor(in: $0) }.first
+            }
+            func settle() async throws {
+                for _ in 0..<5 {
+                    host.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            }
+            func type(_ text: String) throws {
+                for character in text.map(String.init) {
+                    let event = try XCTUnwrap(NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil,
+                        characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: 7
+                    ))
+                    window.sendEvent(event)
+                }
+            }
+            func expect(_ expected: String, _ text: NSTextView, caret: Int, line: UInt = #line) async throws {
+                XCTAssertEqual(body(session.draftStore.bucket(for: id)), expected, name, line: line)
+                try await settle()
+                XCTAssertEqual(text.string, expected, "\(name) after rendering", line: line)
+                XCTAssertEqual(body(session.draftStore.bucket(for: id)), expected, name, line: line)
+                XCTAssertEqual(text.selectedRange(), NSRange(location: caret, length: 0), name, line: line)
+            }
+
+            try await settle()
+            let text = try XCTUnwrap(editor(in: host), name)
+            XCTAssertTrue(window.makeFirstResponder(text), name)
+            try await settle()
+
+            text.selectAll(nil)
+            let first = "Try the pier after sunset."
+            try type(first)
+            try await expect(first, text, caret: first.utf16.count)
+
+            text.selectAll(nil)
+            try type("abcdefghijklmno")
+            try await expect("abcdefghijklmno", text, caret: 15)
+
+            // Replace a selection in the middle, then keep typing at the caret.
+            text.setSelectedRange(NSRange(location: 3, length: 9))
+            try type("é漢👩‍🚀!")
+            let replaced = "abcé漢👩‍🚀!mno"
+            try await expect(replaced, text, caret: "abcé漢👩‍🚀!".utf16.count)
+        }
+
+        try await check("composer", open: { $0.openComposer(for: id, selection: selection) }, body: { $0.composer.body })
+        try await check("note edit", open: { $0.beginEditingNote(note, documentID: id) }, body: { $0.noteEdits[note.id]?.body })
+        try await check("reply", open: { $0.updateReplyBody("", threadID: thread.id, documentID: id) }, body: { $0.replies[thread.id]?.body })
+    }
+
     func testInlineEditorRetriesFocusAfterSavingAndHonorsWithdrawal() async throws {
         var requested = true
         var draft = ""
