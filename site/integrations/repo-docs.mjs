@@ -200,14 +200,14 @@ export function rewriteLinks(markdown, sourcePath, routes) {
  * Splits ROADMAP.md into milestones for the landing page.
  * @param {string} markdown
  */
-function parseRoadmap(markdown) {
+export function parseRoadmap(markdown) {
 	const milestones = [];
 	/** @type {any} */
 	let current = null;
 	for (const line of markdown.split('\n')) {
-		const heading = line.match(/^##\s+(\d+)\.\s+(.*)$/);
+		const heading = line.match(/^##\s+(\d+(?:\.\d+)?)\.\s+(.*)$/);
 		if (heading) {
-			current = { number: Number(heading[1]), title: heading[2].trim(), done: 0, total: 0 };
+			current = { number: heading[1], title: heading[2].trim(), done: 0, total: 0 };
 			milestones.push(current);
 			continue;
 		}
