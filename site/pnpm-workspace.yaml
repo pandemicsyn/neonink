@@ -2,6 +2,10 @@ allowBuilds:
   esbuild: true
   workerd: true
 
-# Use the patched selector parser until SVGO and css-select drop their v7 dependency.
 overrides:
+  # Starlight 0.43.4 uses markdown-satteri 0.4. MDX 8.2 requires 0.5.
+  '@astrojs/starlight@0.43.4>@astrojs/mdx': ~8.1.6
+  # Keep SVGO on the patched selector parser until it drops css-what 7.
   css-what@7: 8.1.0
+  # SVGO 4.1.0 requests css-select 6, which cannot use patched domutils 4.
+  'svgo@4.1.0>css-select': 7.0.0
