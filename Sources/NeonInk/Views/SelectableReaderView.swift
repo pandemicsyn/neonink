@@ -7,12 +7,31 @@ final class NeonInkLayoutManager: NSLayoutManager {
     var codeBlockRanges: [NSRange] = []
     var codeBackgroundColor: NSColor = .quaternaryLabelColor
     var codeBorderColor: NSColor = .separatorColor
+    /// Sorted and never overlapping, in displayed coordinates.
+    var findRanges: [NSRange] = []
+    private var backgroundOrigin = NSPoint.zero
+
+    /// Selections and passage highlights also pass through here with their own colors.
+    override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int, forCharacterRange charRange: NSRange, color: NSColor) {
+        guard isFindMatch(at: charRange.location),
+              let match = temporaryAttribute(.backgroundColor, atCharacterIndex: charRange.location, effectiveRange: nil) as? NSColor,
+              match == color else {
+            super.fillBackgroundRectArray(rectArray, count: rectCount, forCharacterRange: charRange, color: color)
+            return
+        }
+        color.setFill()
+        for rect in matchRects(for: charRange) {
+            rect.offsetBy(dx: backgroundOrigin.x, dy: backgroundOrigin.y).fill(using: .sourceOver)
+        }
+    }
 
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        backgroundOrigin = origin
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
 
         guard let textContainer = textContainers.first else { return }
         let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        drawQuoteRules(in: visibleCharRange, at: origin)
 
         if !codeBlockRanges.isEmpty {
             for charRange in codeBlockRanges {
@@ -1169,6 +1188,7 @@ struct SelectableReaderView: NSViewRepresentable {
 
         func reapplyTemporaryHighlights() {
             guard let layoutManager, let storage = layoutManager.textStorage else { return }
+            layoutManager.findRanges = currentFindMatches
             let fullRange = NSRange(location: 0, length: storage.length)
             if let previous = backlinkForegroundRange {
                 let remaining = NSIntersectionRange(previous, fullRange)
