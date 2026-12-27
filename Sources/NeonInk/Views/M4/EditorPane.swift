@@ -162,7 +162,15 @@ public struct EditorPane: View {
                     onReturnToReaderShortcut: triggerReturnToReader
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onAppear { controller?.readingPosition.attach(undoController.textView) }
+                .onAppear {
+                    guard let view = undoController.textView else { return }
+                    controller?.readingPosition.attach(view)
+                    if let controller {
+                        view.attachments = .editor(controller, undo: undoController)
+                    } else if standalone {
+                        view.attachments = .standalone(view)
+                    }
+                }
                 .task {
                     // A recovery prompt can keep the newly attached source view read-only.
                     guard standalone else { return }
@@ -170,7 +178,10 @@ public struct EditorPane: View {
                     guard !Task.isCancelled, let view = undoController.textView else { return }
                     view.scrollRangeToVisible(view.selectedRange())
                 }
-                .onDisappear { controller?.readingPosition.detach(undoController.textView) }
+                .onDisappear {
+                    undoController.textView?.attachments = nil
+                    controller?.readingPosition.detach(undoController.textView)
+                }
 
                 Rectangle()
                     .fill(colors.border.swiftUIColor)

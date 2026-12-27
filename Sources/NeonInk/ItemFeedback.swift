@@ -101,6 +101,8 @@ extension AppStore {
     func invalidateItemFocus() {
         pendingFolderFocus?.cancel()
         focusedLibraryItem = nil
+        focusedCollection = nil
+        collectionRequest = nil
         itemFeedback.focusRequest = nil
         itemFeedback.pendingFolderSelection = nil
         itemFeedback.generation &+= 1

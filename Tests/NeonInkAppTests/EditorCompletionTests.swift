@@ -189,6 +189,13 @@ extension EditorCompletionTests {
             XCTAssertFalse(completion.handle(command))
             XCTAssertNil(completion.panel)
         }
+        let indented = "   #fe #ferry"
+        let partial = try XCTUnwrap(MarkdownCompletion.token(in: indented as NSString, caret: 6))
+        let indentedProvider = EditorCompletionProvider(EditorCompletionSource(
+            library: library, path: "Source.md", items: items, search: search, revision: 1, metadataRevision: 1
+        ))
+        let nearby = await indentedProvider.results(partial, text: indented)
+        XCTAssertEqual(nearby.map(\.target), ["ferry"])
         load("[[No")
         await completion.request?.value
         XCTAssertNotNil(completion.panel)

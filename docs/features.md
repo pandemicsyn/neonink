@@ -63,7 +63,7 @@ If Neon Ink can’t tell where the link belongs, choose **Copy** and paste it yo
 - [Organize files and folders](#create-and-organize-files-and-folders), [open an Obsidian vault](#import-obsidian-vaults), [import from Bear](#import-from-bear) or [search by tag](#tags-and-smart-collections).
 - **Favorites.** Click the star beside the title or press ⌘D to keep a document handy. You can also right-click a document in the list and choose **Add to Favorites**, even before downloading it from iCloud. Choose **Favorites** in the sidebar to filter starred documents across libraries by name or path. Removing a star leaves the document open.
 - Stars stay in local app data, outside your folders and private from agents. They follow files and folders you move or rename in Neon Ink. Copies start without a star. Offline and excluded documents stay out of the list. Removing a library clears its stars. If another editor replaces a file when saving, you may need to star it again.
-- **Planned for milestone 7.** Save searches as [smart collections](#tags-and-smart-collections).
+- Save searches as [smart collections](#tags-and-smart-collections).
 - **Future ideas.** Recents, YAML frontmatter filters, broken-link and unlinked-mention discovery, templates, daily notes and global quick capture.
 
 ### iCloud Drive
@@ -170,9 +170,13 @@ Neon Ink reads inline tags and the YAML `tags` and `aliases` properties at the b
 
 The sidebar follows the folders you see in Finder. Add `#travel/iceland` and `#photography` to `Trips/Iceland.md` and either tag search finds the same file. Search for `tag:travel tag:photography` to require both.
 
-**Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
+**Save a search.** In **Search text** (⌥⌘F), enter a search or choose a library, then click **Save**. Name your collection and choose a reading filter. For example, save `tag:travel -tag:archived "blue hour"` with **Favorites only** to keep your starred travel notes together. To start with just a reading filter, clear the search, choose **All Libraries** and open **Reading Filters**.
 
-- **Save a search.** Combine tags with text, library and reading filters. Save the filters as a smart collection that updates as notes change. Favorites and saved searches stay in local app data.
+**Unread** includes notes you’ve never opened and notes that changed since you last read them. **Changed Since Last Read** shows only the latter. When you open an unread note, it stays in the list until you move on. Matches update as notes, tags and stars change.
+
+Choose a collection in the sidebar to open it. Right-click its name to edit, rename or remove it. You can also focus it and press ⌘Return to edit, ⌥Return to rename or ⌘Delete to remove. If its library is offline, reconnect the library. If you removed the library, edit the collection to choose another one.
+
+Collections stay on this Mac, private from agents. Removing a collection leaves your notes and favorites unchanged.
 
 **Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Preview tag renames and merges. Filter by unfinished tasks, date and attachments in searches and smart collections.
 
@@ -277,13 +281,23 @@ Neon Ink opens editable Markdown in **Live** by default. Inbox reviews, links to
 - **Write in Live Preview.** Move the caret into a paragraph to reveal its Markdown. Command-click a link to follow it. Click a task box or press `⌥⌘Return` on its line to toggle it. Move the caret inside the brackets to edit the marker directly.
 - **Link notes and add tags.** In Live or Source, type `[[` to find a note in this library. Check the folder path when names match. Type `[[Trips/Iceland#` for headings in that note or `[[#` for headings in your current text. Type `#` and start a tag to see tags used elsewhere in this note or indexed in other notes in this library, such as `#travel/iceland`. Click a suggestion or use ↑ and ↓, then Return or Tab. Escape closes the list. Files opened on their own suggest only their own headings.
 - **Edit tables and media.** Click a cell to edit the whole pipe table, including the alignment row. Move outside the block to see the grid again. Incomplete tables stay editable as text. Click a local image or Mermaid diagram to edit its source. Choose **Read** to select text in a rendered table. [See examples and performance results](../experiments/live-preview/README.md).
+- **Add images and STL models.** In Live or Source, paste a screenshot or drag files from Finder to the insertion point. You can also copy files in Finder and press `⌘V`. Put an image on its own line to see it in Live. Follow an STL link to open the [3D viewer](#stl-models). If an app copies both text and a picture of the text, Neon Ink pastes the text.
 - **Switch views without losing your place.** The menu in the toolbar shows whether you’re in Read, Live or Source. In **Read**, choose **Live** or press `⌥⌘E` to start editing. Switch between **Live** and **Source** with `⌥⌘U`. Both share the same selection, undo history and formatting toolbar. Use `⌘B` for bold, `⌘I` for italic, `⌘E` for inline code, `⇧⌘K` for a link, `⌥⌘1` to `⌥⌘6` for headings and `⌥⌘0` for a plain paragraph. Return to the saved paragraph with `⌘Return`.
 - **Save as you write.** Live and Source save directly to your Markdown file after a short pause, periodically during longer edits, and when you leave the note. Press `⌘S` to save immediately. Other apps, sync services and agents with access can see saved changes.
 - **Preserve untouched bytes.** Atomic, revision-checked saves keep UTF-8 BOMs, line endings (LF, CRLF, CR or mixed), trailing newlines and untouched lines byte-for-byte. Opening and closing a document without edits leaves its bytes unchanged.
 - **Recover unsaved edits.** If a save fails, Neon Ink keeps a private recovery copy outside your library folders. Choose **Review Changes** in the reader, then **Restore Changes…** or **Discard Changes…** in the editor. Restoring your changes leaves the file untouched until you edit it or choose **Save**.
 - **Reconcile conflicting edits.** If the file changes while you’re editing, choose **Compare with Saved File** or **Later**. Choosing **Later** keeps your edits and reading status. **Diff** opens at the first change. Choose **Use Saved Change** on individual changes, undo a merge, or switch to **Edit Text**. Review the result and check the confirmation before **Save Changes to File**. Another change to the saved file requires a fresh review. **Discard Changes and Use Saved File…** requires separate confirmation.
-- **Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Paste images or drop images and STL files into a note.
 - **Future ideas.** Typewriter mode, slash commands, automatic list continuation, editing cells directly in the rendered grid, frontmatter editing, local revision history and HTML or PDF export.
+
+### Where attachments go
+
+Files already in this library stay where they are. Neon Ink copies other files into an `attachments` folder beside the note and saves pasted images there as PNG. The original files stay untouched. Other apps and people with access to that folder can see the copies.
+
+If a name is taken, Neon Ink reuses an identical file or adds a number, such as `Map 2.png`. The note contains ordinary relative Markdown links. **Undo** removes the links together and keeps the files. **Redo** restores the links.
+
+Use a note in a library. For a file opened on its own, add its folder as a library first. For an unsaved note, choose a folder and save there so the links stay valid. Choose original files outside excluded folders. Download files from outside the library in Finder first. If an app offers a file that hasn’t been saved yet, save it in Finder before dragging it.
+
+Add up to 100 items at once. Images can be up to 25 MiB and STL files up to 64 MiB, with up to 128 MiB of copies per batch.
 
 ## Agent tools
 

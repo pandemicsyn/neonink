@@ -78,7 +78,9 @@ actor EditorCompletionProvider {
             // Autosave can index the partial tag under the caret. Replace this
             // file's memberships with the live YAML and body, omitting only
             // that token. Keep the parse across query and index revisions.
-            let surroundings = (text as NSString).replacingCharacters(in: token.range, with: " ")
+            // A letter keeps the line's indentation from becoming a code block.
+            guard let range = Range(token.range, in: text) else { return [] }
+            let surroundings = text.replacingCharacters(in: range, with: "x")
             if liveTags?.surroundings.utf8.elementsEqual(surroundings.utf8) != true {
                 guard !Task.isCancelled else { return [] }
                 let names = MarkdownMetadata.extract(from: surroundings).tagPaths
