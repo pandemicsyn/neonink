@@ -977,7 +977,8 @@ final class ReviewInspectorTests: XCTestCase {
                 XCTAssertEqual(text.selectedRange(), NSRange(location: caret, length: 0), name, line: line)
             }
 
-            try await settle()
+            let deadline = ContinuousClock.now + .seconds(2)
+            repeat { try await settle() } while editor(in: host) == nil && ContinuousClock.now < deadline
             let text = try XCTUnwrap(editor(in: host), name)
             XCTAssertTrue(window.makeFirstResponder(text), name)
             try await settle()

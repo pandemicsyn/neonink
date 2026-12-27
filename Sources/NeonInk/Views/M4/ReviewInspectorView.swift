@@ -398,9 +398,11 @@ public struct ReviewInspectorView: View {
                     canCreateSharedComment: document.canCreateSharedComment,
                     isDisabled: isInFlight
                 ) { chosen in
+                    // Review the text as typed, even if this view hasn’t rendered it yet.
+                    let current = draftStore.bucket(for: document.documentID).composer
                     if !draftStore.setComposerAudience(chosen, for: document.documentID),
-                       chosen == .sharedComment, draft.hasUnsentText {
-                        conversion = draft
+                       chosen == .sharedComment, current.hasUnsentText {
+                        conversion = current
                     }
                 }
 
