@@ -16,22 +16,26 @@ package struct TagRenamePreview: Sendable {
     package private(set) var rows = [Row]()
     package private(set) var skipped = [String: String]()
     package private(set) var merge = false
-    /// Notes left alone because of an open edit. A retry can omit these from
-    /// `skipped`, but applying it must still allow for them.
+    package private(set) var collections = [TagCollectionChange]()
+    package private(set) var incompleteCoverage = false
+    package private(set) var unfinished = Set<String>()
+    /// A retry can omit open edits from skipped, but must still leave them alone.
     package let blocked: Set<String>
     package struct Retry: Sendable {
         let paths: Set<String>
         let merge: Bool
+        let incompleteCoverage: Bool
     }
 
     package func retry(_ result: LinkImpact.MoveResult) -> Retry {
-        Retry(paths: Set(result.remaining), merge: merge)
+        Retry(paths: Set(result.remaining).union(unfinished), merge: merge, incompleteCoverage: incompleteCoverage)
     }
 
     private let retryScope: Retry?
     private var revisions = [String: String]()
 
-    package init(library: LibraryRecord, rename: TagRename, stateURL: URL, blocked: Set<String> = [], retry: Retry? = nil) throws {
+    package init(library: LibraryRecord, rename: TagRename, stateURL: URL, blocked: Set<String> = [], retry: Retry? = nil,
+                 searches: [SavedSearch] = [], onlyLibrary: Bool = false) throws {
         self.library = library
         self.rename = rename
         self.blocked = blocked
@@ -72,7 +76,10 @@ package struct TagRenamePreview: Sendable {
                     revisions[path] = file.revision
                     let metadata = MarkdownMetadata.extract(from: file.text)
                     if retry == nil, target != rename.old, metadata.tagPaths.contains(target) { merge = true }
-                    if let retry, !retry.paths.contains(path) { continue }
+                    if let retry, !retry.paths.contains(path) {
+                        if metadata.tags.contains(where: { rename.replacement($0) != nil }) { incompleteCoverage = true }
+                        continue
+                    }
                     if blocked.contains(path) {
                         skipped[path] = "Unsaved changes or an edit in progress"
                         continue
@@ -99,6 +106,15 @@ package struct TagRenamePreview: Sendable {
             for path in beta { skipped[path] = "Unsaved changes" }
             rows.removeAll { beta.contains($0.id) }
             self.skipped = skipped
+            incompleteCoverage = incompleteCoverage || retry?.incompleteCoverage == true || !skipped.isEmpty || !blocked.isEmpty
+            if let retry {
+                unfinished = retry.paths.subtracting(rows.map(\.id)).filter { skipped[$0] != nil || revisions[$0] == nil }
+                for path in unfinished where skipped[path] == nil { self.skipped[path] = "No longer available" }
+                if !unfinished.isEmpty { incompleteCoverage = true }
+            }
+            collections = try searches.compactMap {
+                try TagCollectionChange($0, rename: rename, library: library.id, coversAll: onlyLibrary && !incompleteCoverage)
+            }
             rows.sort { $0.id < $1.id }
         }
     }

@@ -292,4 +292,133 @@ final class TagRenameTests: XCTestCase {
         let submissions = await inbox.inboxCandidates()
         XCTAssertFalse(submissions.contains(where: \.isPendingInInbox))
     }
+
+    private func workspace(_ f: Fixture, searches: [SavedSearch], other: LibraryRecord? = nil) async throws -> AppStore {
+        let persistence = PersistenceStore(fileURL: f.state)
+        var state = persistence.load()
+        if let other { state.libraries.append(other) }
+        state.savedSearches = searches
+        try persistence.save(state)
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        return store
+    }
+
+    func testScopedCollectionsAndAllLibraries() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let folder = f.base.appendingPathComponent("Second")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let other = LibraryRecord(displayName: "Second", rootPath: folder.path, rootIdentity: LibraryRootIdentity.capture(at: folder))
+        let local = SavedSearch(name: "Trips", query: " TAG:travel/x\t-tag:trips \"tag:travel\" has:task ", scope: .library(f.library.id))
+        let all = SavedSearch(name: "All", query: "tag:travel")
+        let elsewhere = SavedSearch(name: "Other", query: "tag:travel", scope: .library(other.id))
+        let store = try await workspace(f, searches: [local, all, elsewhere], other: other)
+        defer { store.shutdownMonitoring() }
+        let plan = try await store.previewTagRename(rename, in: f.library)
+        XCTAssertTrue(plan.rows.isEmpty)
+        store.offlineLibraryIDs.insert(other.id)
+        let offline = try await store.previewTagRename(rename, in: f.library)
+        XCTAssertNil(offline.collections[1].change)
+        XCTAssertEqual(plan.collections.map(\.id), [local.id, all.id])
+        XCTAssertTrue(plan.collections[0].contradiction)
+        XCTAssertNotNil(plan.collections[1].reason)
+        let result = try await store.applyTagRename(plan)
+        XCTAssertEqual(result.collections, .updated)
+        XCTAssertEqual(store.savedSearches.map(\.query), [" TAG:trips/x\t-tag:trips \"tag:travel\" has:task ", all.query, elsewhere.query])
+        XCTAssertEqual(PersistenceStore(fileURL: f.state).load().savedSearches, store.savedSearches)
+    }
+
+    func testSingleLibraryCoverageAndActiveCollection() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let all = SavedSearch(name: "All", query: "tag:travel tag:trips")
+        let local = SavedSearch(name: "Local", query: "tag:travel", scope: .library(f.library.id))
+        let store = try await workspace(f, searches: [all, local])
+        defer { store.shutdownMonitoring() }
+        try f.write("Broken.md", "---\ntags: [travel")
+        let skipped = try await store.previewTagRename(rename, in: f.library)
+        XCTAssertTrue(skipped.incompleteCoverage)
+        XCTAssertNil(skipped.collections[0].change)
+        XCTAssertNotNil(skipped.collections[1].change)
+        try f.write("Broken.md", "Plain text")
+        store.selectSidebar(.collection(all.id))
+        let plan = try await store.previewTagRename(rename, in: f.library)
+        XCTAssertFalse(plan.incompleteCoverage)
+        XCTAssertEqual(plan.collections[0].change?.newQuery, "tag:trips ")
+        let token = store.collectionResults.token
+        let result = try await store.applyTagRename(plan)
+        XCTAssertEqual(result.collections, .updated)
+        XCTAssertEqual(store.activeCollection?.query, "tag:trips ")
+        XCTAssertGreaterThan(store.collectionResults.token, token)
+    }
+
+    func testCollectionConflictsLeaveNotesAndAllowCollectionOnlyRetry() async throws {
+        for action in ["scope", "delete", "query"] {
+            let f = try Fixture()
+            defer { f.cleanup() }
+            try f.write("Plan.md", "#travel")
+            let first = SavedSearch(name: "Local", query: "tag:travel", scope: .library(f.library.id))
+            let second = SavedSearch(name: "Other", query: "-tag:travel", scope: .library(f.library.id))
+            let store = try await workspace(f, searches: [first, second])
+            defer { store.shutdownMonitoring() }
+            let plan = try await store.previewTagRename(rename, in: f.library)
+            if action == "delete" {
+                try store.removeCollection(second.id)
+            } else {
+                var changed = second
+                if action == "scope" { changed.scope = .allLibraries } else { changed.query = "tag:beach" }
+                try store.saveCollection(changed, replacing: second)
+            }
+            let before = store.savedSearches
+            let result = try await store.applyTagRename(plan)
+            XCTAssertEqual(result.collections, .conflict)
+            XCTAssertEqual(store.savedSearches, before)
+            XCTAssertEqual(try f.read("Plan.md"), "#trips")
+            try f.write("New.md", "#travel")
+            let retry = try await store.previewTagRename(rename, in: f.library, retry: plan.retry(result.notes))
+            XCTAssertTrue(retry.rows.isEmpty)
+            let retried = try await store.applyTagRename(retry)
+            XCTAssertEqual(retried.collections, .updated)
+            XCTAssertEqual(store.savedSearches.first?.query, "tag:trips")
+            XCTAssertEqual(try f.read("New.md"), "#travel")
+        }
+    }
+
+    func testPartialWritesDeferCollections() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        for path in ["A.md", "B.md"] { try f.write(path, "#travel") }
+        let search = SavedSearch(name: "All", query: "tag:travel")
+        let store = try await workspace(f, searches: [search])
+        defer { store.shutdownMonitoring() }
+        let plan = try await store.previewTagRename(rename, in: f.library)
+        let result = try await store.applyTagRename(plan) { path in
+            if path == "B.md" { throw ItemOperationError.changed }
+        }
+        XCTAssertEqual(result.collections, .pendingNotes)
+        XCTAssertEqual(store.savedSearches, [search])
+        await store.lastMonitoringTask?.value
+        for _ in 0..<300 where store.applyingItemScans[f.library.id, default: 0] > 0 { try await Task.sleep(for: .milliseconds(10)) }
+        let retry = try await store.previewTagRename(rename, in: f.library, retry: plan.retry(result.notes))
+        XCTAssertEqual(retry.rows.map(\.id), ["B.md"])
+        let finished = try await store.applyTagRename(retry)
+        XCTAssertEqual(finished.collections, .updated)
+        XCTAssertEqual(store.savedSearches.first?.query, "tag:trips")
+    }
+
+    func testCollectionPersistenceFailure() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let search = SavedSearch(name: "All", query: "tag:travel")
+        let store = try await workspace(f, searches: [search])
+        defer { store.shutdownMonitoring() }
+        let plan = try await store.previewTagRename(rename, in: f.library)
+        try FileManager.default.removeItem(at: f.state)
+        try FileManager.default.createDirectory(at: f.state, withIntermediateDirectories: false)
+        let result = try await store.applyTagRename(plan)
+        XCTAssertEqual(result.collections, .saveFailed)
+        XCTAssertEqual(store.savedSearches, [search])
+    }
 }

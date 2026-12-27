@@ -1,14 +1,26 @@
 import Foundation
 
-package struct PlannedQueryChange: Sendable, Equatable {
-    package let id: UUID
-    package let expectedQuery: String
-    package let newQuery: String
+package struct TagCollectionChange: Identifiable, Sendable {
+    package let search: SavedSearch
+    package let change: SavedSearchQueryChange?
+    package let contradiction: Bool
+    package let reason: String?
+    package var id: UUID { search.id }
 
-    package init(id: UUID, expectedQuery: String, newQuery: String) {
-        self.id = id
-        self.expectedQuery = expectedQuery
-        self.newQuery = newQuery
+    init?(_ search: SavedSearch, rename: TagRename, library: UUID, coversAll: Bool) throws {
+        guard search.scope == .library(library) || search.scope == .allLibraries else { return nil }
+        let rewrite = try rename.rewriteQuery(search.query)
+        guard !rewrite.query.utf8.elementsEqual(search.query.utf8) else { return nil }
+        self.search = search
+        if search.scope == .allLibraries && !coversAll {
+            reason = "All Libraries · Other libraries or skipped notes may still use the old tag."
+            change = nil
+            contradiction = false
+        } else {
+            reason = nil
+            change = SavedSearchQueryChange(id: search.id, expectedQuery: search.query, newQuery: rewrite.query)
+            contradiction = !rewrite.contradictions.isEmpty
+        }
     }
 }
 

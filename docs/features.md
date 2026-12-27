@@ -164,6 +164,10 @@ Control-click a tag and choose **Rename Tag…**, or select it and press Option-
 
 Select a note to compare the first change. Check the skipped items for notes that need attention. Neon Ink leaves excluded folders, cloud-only files, unsaved changes and tags it can’t safely edit alone. If a note changes before saving starts, preview again. If a save fails partway through, check the results and choose **Preview Remaining** to retry just the unfinished notes. Updating a note clears its approval.
 
+Expand a collection in the preview to compare its filters. Check for combinations that can’t match any notes. Collections for the chosen library follow the new tag. Skipped notes that still use the old tag may drop out. **All Libraries** filters stay the same unless this is your only library and nothing was skipped. Collections for other libraries stay untouched.
+
+Neon Ink saves notes first. If a save fails partway through, the filters stay unchanged. Choose **Preview Remaining** to finish the rename. If a collection changed or couldn’t be saved, your notes keep their changes. Choose **Preview Collections** to try just the filters again.
+
 Open **Search text** (`⌥⌘F`) and choose one library or all connected libraries. Try `tag:travel -tag:archived "blue hour"` to find travel notes and skip archived ones. Use `is:untagged` for documents without tags. A parent like `tag:travel` includes `#Travel/Iceland` and counts each document once.
 
 Search for `#travel` to see text matches. Choose **Search tag travel** (Control-Return) to include notes tagged only in YAML and notes with nested tags. Tag results show the matching branch. Add words to see excerpts instead. In Read, click a hashtag or select it with Control-T and press Return to search that document’s library. In Live Preview, Command-click the tag.
