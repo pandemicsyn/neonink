@@ -401,14 +401,29 @@ final class AgentServerModelTests: XCTestCase {
             return local
         }
         store.agentServer = model
+        // Setup events arrive from the listener, so wait for the check to settle.
+        func setup(_ expected: (AgentServerModel.SetupCheck) -> Bool) async throws -> Bool {
+            for _ in 0..<300 where !expected(model.setupCheck) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return expected(model.setupCheck)
+        }
+        func confirmed(_ check: AgentServerModel.SetupCheck) -> Bool {
+            if case .confirmed(_, "neonink-http-e2e") = check { true } else { false }
+        }
         await model.setEnabled(true)
+        model.showSetupCheck()
         let initialPort = await endpoint?.boundPort
         let token = try XCTUnwrap(tokens.load())
         let initial = LoopbackMCPClient(port: try XCTUnwrap(initialPort), token: token)
         defer { initial.invalidate() }
         _ = try await initial.discover()
+        let first = try await setup(confirmed)
+        XCTAssertTrue(first)
 
         await model.rotateToken()
+        XCTAssertEqual(model.setupCheck, .idle)
+        model.showSetupCheck()
         let port = await endpoint?.boundPort
         let replacement = try XCTUnwrap(tokens.load())
         XCTAssertNotEqual(token, replacement)
@@ -416,8 +431,13 @@ final class AgentServerModelTests: XCTestCase {
         defer { current.invalidate() }
         let rejected = try await current.postRaw(method: "server/discover", authorization: "Bearer \(token)")
         XCTAssertEqual(rejected.statusCode, 401)
+        let refused = try await setup { if case .waiting(_, true) = $0 { true } else { false } }
+        XCTAssertTrue(refused)
         _ = try await current.discover()
+        let second = try await setup(confirmed)
+        XCTAssertTrue(second)
         await model.revokeToken()
+        XCTAssertEqual(model.setupCheck, .idle)
         XCTAssertNil(try tokens.load())
         XCTAssertFalse(model.enabled)
         do {
