@@ -36,6 +36,21 @@ package struct TagRename: Sendable {
         let count: Int
         let before: String
         let after: String
+        let hidden: Hidden
+    }
+
+    /// Changes inside vault comments, which Read leaves out.
+    package struct Hidden: Sendable, Equatable {
+        package struct Passage: Sendable, Equatable {
+            package let before: String
+            package let after: String
+        }
+
+        package var count = 0
+        /// One passage can cover several nearby changes.
+        package var passages = [Passage]()
+        package var truncated = false
+        static let limit = 20
     }
 
     enum Unsafe: Error { case syntax }
@@ -58,7 +73,7 @@ package struct TagRename: Sendable {
         return result
     }
 
-    func rewrite(_ source: String, metadata: MarkdownMetadata) throws -> Change? {
+    func rewrite(_ source: String, metadata: MarkdownMetadata, hidesComments: Bool = false) throws -> Change? {
         let header = MarkdownMetadata.frontmatter(source)
         let first = source.prefix { !$0.isNewline }
         if header == nil, first.drop(while: { $0 == "\u{FEFF}" }).trimmingCharacters(in: .whitespaces) == "---" {
@@ -99,7 +114,36 @@ package struct TagRename: Sendable {
             let end = text.index(pivot, offsetBy: 300, limitedBy: text.endIndex) ?? text.endIndex
             return String(text[start..<end])
         }
-        return Change(data: data, count: edits.count, before: excerpt(source), after: excerpt(updated))
+        return Change(data: data, count: edits.count, before: excerpt(source), after: excerpt(updated),
+                      hidden: hidesComments ? Self.hidden(edits, source: source, updated: updated) : Hidden())
+    }
+
+    private static func hidden(_ edits: [Edit], source: String, updated: String) -> Hidden {
+        let projection = MarkdownDialect(hidesComments: true).projection(of: source)
+        var result = Hidden()
+        var shown = 0, shift = 0
+        func passage(_ text: String, _ range: Range<Int>) -> (text: String, end: Int) {
+            let lower = text.utf8.index(text.startIndex, offsetBy: range.lowerBound)
+            let upper = text.utf8.index(text.startIndex, offsetBy: range.upperBound)
+            let start = text.index(lower, offsetBy: -60, limitedBy: text.startIndex) ?? text.startIndex
+            let end = text.index(upper, offsetBy: 120, limitedBy: text.endIndex) ?? text.endIndex
+            return (String(text[start..<end]), text.utf8.distance(from: text.startIndex, to: end))
+        }
+        for edit in edits {
+            let lower = edit.range.lowerBound + shift
+            shift += edit.text.utf8.count - edit.range.count
+            guard projection.hides(utf8: edit.range) else { continue }
+            result.count += 1
+            guard edit.range.upperBound > shown else { continue }
+            guard result.passages.count < Hidden.limit else {
+                result.truncated = true
+                continue
+            }
+            let before = passage(source, edit.range)
+            shown = before.end
+            result.passages.append(.init(before: before.text, after: passage(updated, lower..<(lower + edit.text.utf8.count)).text))
+        }
+        return result
     }
 
     private static func occurrences(_ body: String) -> [String] {

@@ -53,6 +53,11 @@ package struct MarkdownProjection: Sendable {
         return low == 0 ? nil : gaps[low - 1]
     }
 
+    package func hides(utf8 range: Range<Int>) -> Bool {
+        guard let gap = lastGap(where: { $0.bytes.lowerBound <= range.lowerBound }) else { return false }
+        return range.upperBound <= gap.bytes.upperBound
+    }
+
     package func originalUTF8Offset(forVisible offset: Int) -> Int {
         guard let gap = lastGap(where: { $0.visibleByte <= offset }) else { return offset }
         return gap.bytes.upperBound + (offset - gap.visibleByte)

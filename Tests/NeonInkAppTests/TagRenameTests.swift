@@ -72,6 +72,65 @@ final class TagRenameTests: XCTestCase {
         }
     }
 
+    func testHiddenCommentChanges() throws {
+        for (input, count, hidden) in [
+            ("#travel %% #travel #travel/japan %% #travel", 4, 2),
+            ("---\ntags: [travel]\n---\n%%\r\n🦊 #travel\r\n%%\r\n#travel", 3, 1),
+            ("`%%` #travel `%%`", 1, 0),
+            ("\\%% #travel", 1, 0),
+            ("100%% sure #travel", 1, 0),
+            ("```\n%%\n```\n#travel\n```\n%%\n```", 1, 0),
+            ("https://a/%%1 #travel https://b/%%2", 1, 0),
+            ("%% `#travel` [#travel](#travel) %% #travel", 1, 0)
+        ] {
+            let metadata = MarkdownMetadata.extract(from: input)
+            let vault = try XCTUnwrap(rename.rewrite(input, metadata: metadata, hidesComments: true))
+            let plain = try XCTUnwrap(rename.rewrite(input, metadata: metadata))
+            XCTAssertEqual(vault.count, count, input)
+            XCTAssertEqual(vault.hidden.count, hidden, input)
+            XCTAssertEqual(vault.hidden.passages.isEmpty, hidden == 0, input)
+            XCTAssertTrue(vault.hidden.passages.allSatisfy { $0.before.contains("#travel") && $0.after.contains("#trips") }, input)
+            // Detection only explains the change. It never alters what's written.
+            XCTAssertEqual(vault.data, plain.data, input)
+            XCTAssertEqual(plain.hidden, TagRename.Hidden(), input)
+        }
+        let far = "#travel " + String(repeating: "🪐", count: 900) + (1...30).map { " %% note \($0) #travel " + String(repeating: "é", count: 200) + "%%" }.joined()
+        let change = try XCTUnwrap(rename.rewrite(far, metadata: .extract(from: far), hidesComments: true))
+        XCTAssertFalse(change.before.contains("note 1 "))
+        XCTAssertEqual(change.hidden.count, 30)
+        XCTAssertEqual(change.hidden.passages.count, 20)
+        XCTAssertTrue(change.hidden.truncated)
+        XCTAssertTrue(change.hidden.passages[0].before.contains("note 1 #travel"))
+        XCTAssertTrue(change.hidden.passages[19].after.contains("note 20 #trips"))
+    }
+
+    func testPreviewMarksHiddenTextOnlyInVaults() throws {
+        for vault in [true, false] {
+            let f = try Fixture()
+            defer { f.cleanup() }
+            // Only a real settings folder at the root makes a vault.
+            let settings = vault ? ".obsidian" : "West/.obsidian"
+            try FileManager.default.createDirectory(at: f.file(settings), withIntermediateDirectories: false)
+            if !vault { try FileManager.default.createSymbolicLink(at: f.file(".obsidian"), withDestinationURL: f.file("East")) }
+            let hidden = "# Plan\n\n%%\nKeep `#travel` #travel\n%%\n"
+            try f.write("Hidden.md", hidden)
+            try f.write("Open.md", "#travel")
+            let plan = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state)
+            XCTAssertEqual(plan.rows.map(\.id), ["Hidden.md", "Open.md"])
+            XCTAssertEqual(plan.rows.map(\.count), [1, 1])
+            XCTAssertEqual(plan.rows.map(\.hidden.count), vault ? [1, 0] : [0, 0])
+            if vault {
+                // The warning belongs to this preview. Check again if it no longer applies.
+                try FileManager.default.moveItem(at: f.file(".obsidian"), to: f.file("Old"))
+                XCTAssertThrowsError(try plan.apply(stateURL: f.state, openNote: nil))
+                XCTAssertEqual(try f.read("Hidden.md"), hidden)
+                try FileManager.default.moveItem(at: f.file("Old"), to: f.file(".obsidian"))
+            }
+            XCTAssertTrue(try plan.apply(stateURL: f.state, openNote: nil).remaining.isEmpty)
+            XCTAssertEqual(try f.read("Hidden.md"), "# Plan\n\n%%\nKeep `#travel` #trips\n%%\n")
+        }
+    }
+
     func testQueries() throws {
         for (input, expected, conflicts) in [
             ("  TAG:#Travel/日本\t-tag:travel  has:task", "  TAG:#trips/日本\t-tag:trips  has:task", Set<String>()),

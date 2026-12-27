@@ -197,6 +197,9 @@ struct TagRenameSheet: View {
         } else {
             if !plan.rows.isEmpty {
                 Text("Nested tags change too. Each name changes once. Updating a note clears its approval. There’s no automatic undo.")
+                if plan.rows.contains(where: { $0.hidden.count > 0 }) {
+                    Text(verbatim: "Some changes are inside %% comments %% that Read hides. Select a marked note to check them.")
+                }
                 if plan.merge { Text("These tags can’t be separated again automatically.").bold() }
             } else if !plan.collections.contains(where: { $0.change != nil }) || !plan.unfinished.isEmpty {
                 Text("No notes or collections are ready to update.")
@@ -241,7 +244,12 @@ struct TagRenameSheet: View {
                             if let result {
                                 Text(result.failureReasons[row.id] ?? "Updated")
                             } else {
-                                Text(row.count == 1 ? "1 occurrence" : "\(row.count) occurrences")
+                                VStack(alignment: .trailing) {
+                                    Text(row.count == 1 ? "1 occurrence" : "\(row.count) occurrences")
+                                    if row.hidden.count > 0 {
+                                        Text("\(row.hidden.count) hidden in Read").foregroundStyle(.orange)
+                                    }
+                                }
                             }
                         }.tag(row.id)
                     }
@@ -258,10 +266,21 @@ struct TagRenameSheet: View {
         if result == nil, let row = plan.rows.first(where: { $0.id == selected }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Before").bold()
-                    Text(verbatim: row.before)
-                    Text("After").bold()
-                    Text(verbatim: row.after)
+                    if row.hidden.count < row.count {
+                        Text("Before").bold()
+                        Text(verbatim: row.before)
+                        Text("After").bold()
+                        Text(verbatim: row.after)
+                    }
+                    ForEach(Array(row.hidden.passages.enumerated()), id: \.offset) { _, passage in
+                        Text("Before · Hidden in Read").bold()
+                        Text(verbatim: passage.before)
+                        Text("After · Hidden in Read").bold()
+                        Text(verbatim: passage.after)
+                    }
+                    if row.hidden.truncated {
+                        Text("Only the first hidden changes are shown. Open the note in Source to check the rest.").foregroundStyle(.secondary)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
             }.frame(height: 115)
         }
