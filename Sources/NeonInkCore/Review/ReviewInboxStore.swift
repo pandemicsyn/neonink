@@ -434,11 +434,18 @@ public actor ReviewInboxStore {
             let id = destinations[source] ?? source
             guard !updates.removed.contains(id),
                   var record = updates.documents[id] ?? current?.documents[id.relativePath],
-                  record.presence == .present else { continue }
+                  record.presence != .deleted else { continue }
             let advance = metadata.isDeleted || prior.revision != record.currentRevision
             let floor = prior.revisionGeneration
             let generation = advance && floor < .max ? floor + 1 : floor
             guard generation > record.revisionGeneration else { continue }
+            // Renumber only receipts for this exact revision and generation.
+            // A revert or a new lifecycle must not inherit older receipts.
+            if !advance {
+                if record.isCurrentRevisionRead { record.lastReadGeneration = generation }
+                if record.isCurrentRevisionReviewed { record.lastReviewedGeneration = generation }
+                if record.isCurrentRevisionSubmitted { record.submission?.generation = generation }
+            }
             record.revisionGeneration = generation
             updates.documents[id] = record
             if summary.stagedAuthorities?[id.relativePath] != nil {

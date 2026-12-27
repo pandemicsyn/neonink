@@ -16,7 +16,7 @@ struct PersistedRetainedSource: Equatable, Hashable, Sendable {
 
 struct PersistedSubmission: Codable, Equatable, Sendable {
     let revision: String
-    let generation: UInt64
+    var generation: UInt64
     var date: Date
     var reason: ReviewInboxReason
     var metadata: ReviewSubmissionMetadata?
