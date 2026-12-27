@@ -688,11 +688,10 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         let isMonitoringAfterBlock = await store.changeMonitor.isMonitoring(libraryID: lib.id)
         XCTAssertFalse(isMonitoringAfterBlock, "Monitoring must stop once a replaced root is blocked.")
 
-        // Record durable review store state file identity after the initial block.
+        // Observe commits from a separate SQLite connection.
         store.banners.dismissBanner()
-        let stateFileIdentityAfterFirstBlock = try XCTUnwrap(
-            LibraryFileSystem.fileIdentity(of: reviewStore.stateFileURL)
-        )
+        let observer = try XCTUnwrap(ReviewDatabase.open(at: reviewStore.stateFileURL, create: false))
+        let versionAfterFirstBlock = try observer.dataVersion
 
         // Subsequent snapshots from the same blocked replacement must be suppressed (no store re-parse,
         // no redundant durable markLibraryDisconnected write, no repeat banner).
@@ -708,8 +707,8 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
 
         XCTAssertNil(store.statusBanner, "Repeat snapshot for an already-blocked root must not re-show banner.")
         XCTAssertEqual(
-            LibraryFileSystem.fileIdentity(of: reviewStore.stateFileURL),
-            stateFileIdentityAfterFirstBlock,
+            try observer.dataVersion,
+            versionAfterFirstBlock,
             "Repeat snapshot for an already-blocked root must not rewrite ReviewInboxStore."
         )
         let stillStoppedAfterRepeat = await store.changeMonitor.isMonitoring(libraryID: lib.id)

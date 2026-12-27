@@ -33,10 +33,11 @@ public struct ReviewSnapshotDocument: Hashable, Sendable {
     }
 }
 
-/// A complete, successful scan snapshot for a single library.
+/// All documents in a successful scan for `reconcile`, or verified same-path
+/// replacements only when explicitly passed to `reconcileChanges`.
 public struct ReviewLibrarySnapshot: Equatable, Sendable {
     public let libraryID: UUID
-    /// All visible (non-excluded) Markdown and HTML documents currently in the library.
+    /// Visible Markdown and HTML documents covered by this snapshot.
     public let documents: [ReviewSnapshotDocument]
     /// Explicit rename mapping (`previousDocumentID -> currentDocumentID`) within `libraryID`.
     public let renames: [DocumentID: DocumentID]
@@ -520,7 +521,9 @@ public struct ReviewReconcileSummary: Codable, Equatable, Sendable {
     public let libraryID: UUID
     public let wasInitialBaseline: Bool
     public let reconnectedFromDisconnected: Bool
-    public let baselinedDocuments: [DocumentID]
+    /// The complete initial inventory is returned to the caller only. A queued
+    /// move replay needs just the changes and their captured authorities.
+    public internal(set) var baselinedDocuments: [DocumentID]
     public let addedDocuments: [DocumentID]
     public internal(set) var changedDocuments: [DocumentID]
     public let renamedDocuments: [ReviewRenamedDocument]
@@ -661,22 +664,28 @@ public enum ReviewRequestApplicationOutcome: Equatable, Sendable {
 public enum ReviewStoreError: Error, LocalizedError, Equatable, Sendable {
     case invalidSnapshotLibraryMismatch(expected: UUID, actual: UUID, documentID: DocumentID)
     case duplicateDocumentInSnapshot(DocumentID)
+    /// The partial update needs a complete scan before it can be applied safely.
+    case requiresFullReconciliation
     case unsupportedSchemaVersion(found: Int, supported: Int)
     case corruptedStateFile(path: String, underlyingDescription: String)
     case storageIOFailure(operation: String, path: String, underlyingDescription: String)
 
     public var errorDescription: String? {
+        // Keep paths, identifiers and technical details on the typed error.
+        // The localized text also appears in banners and agent responses.
         switch self {
-        case .invalidSnapshotLibraryMismatch(let expected, let actual, let docID):
-            return "Snapshot for library \(expected) contained document \(docID.relativePath) belonging to library \(actual)."
-        case .duplicateDocumentInSnapshot(let docID):
-            return "Snapshot contained duplicate entries for document \(docID.relativePath)."
-        case .unsupportedSchemaVersion(let found, let supported):
-            return "Unsupported review store schema version \(found) (supported up to \(supported))."
-        case .corruptedStateFile(let path, let detail):
-            return "Review store state file at \(path) could not be decoded: \(detail)"
-        case .storageIOFailure(let operation, let path, let detail):
-            return "Review store \(operation) failed at \(path): \(detail)"
+        case .invalidSnapshotLibraryMismatch:
+            return "A file belongs to a different library. Refresh the library and try again."
+        case .duplicateDocumentInSnapshot:
+            return "Neon Ink found the same file twice. Refresh the library and try again."
+        case .requiresFullReconciliation:
+            return "Refresh the library so Neon Ink can check all its files."
+        case .unsupportedSchemaVersion:
+            return "This version of Neon Ink can’t read your saved Inbox. Update the app and try again."
+        case .corruptedStateFile:
+            return "Neon Ink couldn’t read your saved Inbox. Your library files are unchanged."
+        case .storageIOFailure:
+            return "Neon Ink couldn’t access your saved Inbox. Reopen the app and try again."
         }
     }
 }

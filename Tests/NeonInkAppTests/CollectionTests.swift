@@ -389,7 +389,7 @@ final class CollectionTests: XCTestCase {
         try persistence.save(AppStateSnapshot(libraries: [lib]))
         let review = persistence.reviewStorageDirectoryURL
         try FileManager.default.createDirectory(at: review, withIntermediateDirectories: true)
-        try Data("invalid".utf8).write(to: review.appendingPathComponent("state.json"))
+        try Data("invalid".utf8).write(to: review.appendingPathComponent("review.sqlite"))
         let store = AppStore(persistence: persistence, autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         XCTAssertNil(store.reviewInboxStore)
