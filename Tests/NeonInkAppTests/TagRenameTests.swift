@@ -443,6 +443,93 @@ final class TagRenameTests: XCTestCase {
         XCTAssertEqual((window.firstResponder as? NSTextView)?.string, "trips")
     }
 
+    /// In the app, AppKit gives a removed control’s focus to Cancel while SwiftUI is still showing the form.
+    /// Windows in tests never become key, so this hands it over at the same moment.
+    func testBackFromARealPreviewKeepsFocusInTheTagName() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        for index in 10..<13 { try f.write("Roll \(index).md", "#travel") }
+        let store = try await workspace(f, searches: [])
+        defer { store.shutdownMonitoring() }
+        let window = keyWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id), size: CGSize(width: 580, height: 560))
+        defer { window.close() }
+        func focused() -> String? {
+            (window.firstResponder as? KeyboardButton)?.title ?? (window.firstResponder as? NSTextView).map { "Name: " + $0.string }
+        }
+        func wait(for expected: String, line: UInt = #line) async throws {
+            for _ in 0..<200 where focused() != expected { try await Task.sleep(for: .milliseconds(10)) }
+            // Later updates leave it there.
+            for _ in 0..<10 {
+                XCTAssertEqual(focused(), expected, line: line)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        func pressReturn(line: UInt = #line) async throws {
+            let key = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+            ))
+            // Preview Changes turns on once the sheet sees the typed name.
+            for _ in 0..<100 {
+                if window.performKeyEquivalent(with: key) { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTFail("Return didn’t start the preview", line: line)
+        }
+        func showPreview(line: UInt = #line) async throws -> NSTableView {
+            try await pressReturn(line: line)
+            for _ in 0..<200 where !(window.firstResponder is NSTableView) { try await Task.sleep(for: .milliseconds(10)) }
+            return try XCTUnwrap(window.firstResponder as? NSTableView, line: line)
+        }
+
+        try await wait(for: "Name: ")
+        (window.firstResponder as? NSTextView)?.insertText("trips", replacementRange: NSRange(location: NSNotFound, length: 0))
+        var handedOver = 0
+        let observer = window.observe(\.firstResponder) { window, _ in
+            MainActor.assumeIsolated {
+                guard window.firstResponder === window, let cancel = keyboardButton("Cancel", in: window) else { return }
+                if window.makeFirstResponder(cancel) { handedOver += 1 }
+            }
+        }
+        defer { observer.invalidate() }
+
+        // From the keyboard, on the first note.
+        _ = try await showPreview()
+        for _ in 0..<2 { try window.sendPaneKey("\t", 48) }
+        XCTAssertEqual(focused(), "Back")
+        handedOver = 0
+        try window.sendPaneKey(" ", 49)
+        try await wait(for: "Name: trips")
+        XCTAssertGreaterThan(handedOver, 0)
+
+        // With the mouse, on the last note. The list has focus this time.
+        let list = try await showPreview()
+        list.selectRowIndexes([list.numberOfRows - 1], byExtendingSelection: false)
+        try XCTUnwrap(keyboardButton("Back", in: window)).performClick(nil)
+        try await wait(for: "Name: trips")
+
+        // Tab still leaves the field in both directions, and focus stays where it was put.
+        try window.sendPaneKey("\t", 48)
+        try await wait(for: "Cancel")
+        try window.sendPaneKey("\u{19}", 48, modifiers: .shift)
+        try await wait(for: "Name: trips")
+        (window.firstResponder as? NSTextView)?.insertText("trip", replacementRange: NSRange(location: 0, length: 5))
+        try await wait(for: "Name: trip")
+
+        // When checking fails, the field comes back without taking focus from Cancel.
+        try FileManager.default.removeItem(atPath: f.library.rootPath)
+        try await pressReturn()
+        try await wait(for: "Cancel")
+        // Return works again, so the check has ended. With nothing else focused, the name gets its focus back.
+        observer.invalidate()
+        try window.sendPaneKey("\u{19}", 48, modifiers: .shift)
+        try await wait(for: "Name: trip")
+        try await pressReturn()
+        for _ in 0..<100 where focused() != nil { try await Task.sleep(for: .milliseconds(1)) }
+        XCTAssertNil(focused())
+        try await wait(for: "Name: trip")
+    }
+
     func testReturnAndEscapeWorkFromAnywhereInTheSheet() async throws {
         var pressed = [String]()
         let window = keyWindow(VStack {
@@ -1365,4 +1452,12 @@ final class TagRenameTests: XCTestCase {
         let result = try await store.applyTagRename(plan)
         XCTAssertEqual(result.collections, .updated)
     }
+}
+
+@MainActor private func keyboardButton(_ title: String, in window: NSWindow) -> KeyboardButton? {
+    func find(in view: NSView) -> KeyboardButton? {
+        if let button = view as? KeyboardButton { return button.title == title ? button : nil }
+        return view.subviews.lazy.compactMap { find(in: $0) }.first
+    }
+    return window.contentView.flatMap { find(in: $0) }
 }
