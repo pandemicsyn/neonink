@@ -1775,6 +1775,76 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertFalse(editor.hasRecoverableDraft)
     }
 
+    func testVaultPassageJumpAndReviewAnchor() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".obsidian"), withIntermediateDirectories: false)
+        let source = "%%\n# Wrong section\n%%\n# Correct\n\nFirst%%🪐%%<BR />second\n\n# Other\n\nFirst<br>second"
+        let library = LibraryRecord(displayName: "Vault", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "note.md")
+        try writeUTF8(source, to: id.relativePath, in: root)
+        let loaded = try await WorkspaceDocument.read(id, in: library).document
+        let rendered = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: loaded.outline,
+                                                             snapshot: AppearancePreferences.default.snapshot(for: .light), contentWidth: 480)
+        let passage = loaded.dialect.passage(in: source, atUTF16Offset: (source as NSString).range(of: "second").location)
+        let target = PassageParagraphJumpTarget(sourceText: passage.text, sourceUTF16Offset: passage.offset)
+        let match = try XCTUnwrap(PassageParagraphResolver.resolve(target: target, in: rendered))
+        let visible = rendered.attributedString.string
+        let range = (visible as NSString).range(of: "First\nsecond")
+        XCTAssertEqual(match.utf16Range.location, range.location)
+        guard case .captured(let anchor) = DocumentReviewAnchorEngine.captureUnambiguousAnchor(
+            in: visible, range: range, surface: .renderedMarkdown, revision: loaded.contentRevision
+        ) else { return XCTFail("Could not capture visible passage") }
+        XCTAssertEqual(anchor.quote, "First\nsecond")
+        XCTAssertTrue(DocumentReviewAnchorEngine.verifiesOriginalQuote(anchor, in: visible, revision: loaded.contentRevision))
+        XCTAssertNil(ResearchCitation.target(in: source, visible: visible, selection: range))
+    }
+
+    func testVaultParagraphSavePreservesOtherBytes() async throws {
+        for live in [true, false] {
+            let workspace = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: workspace) }
+            let root = workspace.appendingPathComponent("Vault")
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
+            let library = LibraryRecord(displayName: "Vault", rootPath: root.path)
+            let store = try makeStore(appSupportDir: workspace, libraries: [library]).store
+            let id = DocumentID(libraryID: library.id, relativePath: "Note.md")
+            let original = """
+            ---
+            custom: { nested: [one, two] }
+            ---
+            %% résumé  \nmore %%
+            > [!tip] Read  \n> carefully ^tip
+
+            Change this paragraph.
+
+            ```dataview
+            TABLE file.name
+            ```
+            ```dataviewjs
+            dv.list([])
+            ```
+            ```tasks
+            not done
+            ```
+            <% tp.file.title %>  \nend ^id
+            """.replacingOccurrences(of: "\n", with: "\r\n").replacingOccurrences(of: "%%\r\n>", with: "%%\n>") + (live ? "\r\n" : "")
+            let url = try writeUTF8(original, to: id.relativePath, in: root)
+            await openAndLoad(id, in: store)
+            let editor = store.sourceEditor
+            editor.selectMode(live ? .live : .source)
+            let opened = await waitUntil { editor.isEditing && editor.paneState != nil }
+            XCTAssertTrue(opened)
+            XCTAssertTrue(editor.text.contains("%% résumé"))
+            editor.text = editor.text.replacingOccurrences(of: "Change this", with: "Updated")
+            editor.save()
+            let saved = await editor.flushPendingDraft()
+            XCTAssertTrue(saved)
+            XCTAssertEqual(try Data(contentsOf: url), Data(original.replacingOccurrences(of: "Change this", with: "Updated").utf8))
+            await flushDocumentWork(store)
+        }
+    }
+
     func testHumanSavePreservesBOMAndCRLFPreservesEditorOnReloadAndNeverSubmitsToInbox() async throws {
         let workspace = try makeTempDirectory(prefix: "EditorHumanSave")
         defer { try? FileManager.default.removeItem(at: workspace) }

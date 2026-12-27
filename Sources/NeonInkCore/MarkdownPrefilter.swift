@@ -4,6 +4,16 @@ import Foundation
 /// every open and index, so scan bytes directly. Foundation and Swift collection searches
 /// can take longer here than parsing the Markdown.
 enum MarkdownPrefilter {
+    static func hasComment(_ text: String) -> Bool {
+        anyByte(37, in: text) { bytes, i in i + 1 < bytes.count && bytes[i + 1] == 37 }
+    }
+
+    static func hasBreak(_ text: String) -> Bool {
+        anyByte(60, in: text) { bytes, i in
+            i + 2 < bytes.count && bytes[i + 1] | 32 == 98 && bytes[i + 2] | 32 == 114
+        }
+    }
+
     static func hasWikiMarker(_ text: String) -> Bool {
         var text = text
         return text.withUTF8 { bytes in

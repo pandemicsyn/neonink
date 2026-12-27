@@ -125,6 +125,7 @@ public struct LoadedDocument: Sendable {
     public let parsedDocument: DocumentNode?
     public let outline: [OutlineHeading]
     public let fallbackReason: DocumentFallbackReason?
+    package fileprivate(set) var dialect = MarkdownDialect()
     public let parseDiagnostics: [String]
 
     public var canRenderRichMarkdown: Bool {
@@ -249,7 +250,9 @@ public enum DocumentLoader {
             return try DocumentSource.load(documentID: documentID, fileURL: url, handle: handle, maxRenderBytes: maxRenderBytes)
         }
 
-        return parse(source, in: library, maxRenderBytes: maxRenderBytes, allowAssets: true)
+        let dialect = source.id.format == .markdown && source.fallbackReason == nil
+            ? ObsidianSettings.dialect(in: library) : MarkdownDialect()
+        return parse(source, in: library, maxRenderBytes: maxRenderBytes, allowAssets: true, dialect: dialect)
     }
 
     /// Open exactly one leaf under the chosen directory, even if a symlink replaces it after selection.
@@ -272,13 +275,13 @@ public enum DocumentLoader {
         return parse(source, in: library, maxRenderBytes: defaultMaxRenderBytes, allowAssets: false)
     }
 
-    private static func parse(_ source: DocumentSource, in library: LibraryRecord, maxRenderBytes: Int, allowAssets: Bool) -> LoadedDocument {
+    private static func parse(_ source: DocumentSource, in library: LibraryRecord, maxRenderBytes: Int, allowAssets: Bool, dialect: MarkdownDialect = .init()) -> LoadedDocument {
         func loaded(
             document: DocumentNode? = nil,
             fallback: DocumentFallbackReason? = nil,
             diagnostics: [String] = []
         ) -> LoadedDocument {
-            LoadedDocument(
+            var result = LoadedDocument(
                 id: source.id,
                 fileURL: source.fileURL,
                 format: source.id.format,
@@ -291,14 +294,18 @@ public enum DocumentLoader {
                 fallbackReason: fallback,
                 parseDiagnostics: diagnostics
             )
+            result.dialect = dialect
+            return result
         }
 
         guard source.fallbackReason == nil, source.id.format == .markdown else {
             return loaded(fallback: source.fallbackReason)
         }
 
-        let body = MarkdownMetadata.body(from: source.sourceText)
+        let reading = MarkdownReading(MarkdownMetadata.body(from: source.sourceText), dialect: dialect)
+        let body = reading.body
         var parser = MarkdownSource.parser(maxBytes: maxRenderBytes)
+        if let plugin = reading.plugin { parser.plugins.append(plugin) }
         let hasTags = MarkdownPrefilter.hasTagCandidate(body)
         if hasTags || MarkdownPrefilter.hasWikiMarker(body) { parser.plugins.append(WikiPlugin(body, includeTags: hasTags)) }
         // Both inline and reference Markdown images start with ![.
@@ -313,6 +320,7 @@ public enum DocumentLoader {
         if MarkdownPrefilter.mayHaveNoteLink(body), body.range(of: "neonink://open?", options: .caseInsensitive) != nil {
             parser.plugins.append(ReaderNoteLinks(source: body))
         }
+        if let marker = reading.marker { parser.plugins.append(RemoveCommentMarkers(marker: marker)) }
         let outcome = parser.parseOutcome(body)
 
         switch outcome {
@@ -355,7 +363,7 @@ public enum DocumentLoader {
 
         func walk(_ node: MarkdownNode) {
             if let header = node as? HeaderNode {
-                let title = flattenPlainText(header).trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = flattenPlainText(header).replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
                 let displayTitle = title.isEmpty ? "Untitled Heading" : title
                 let uniqueSlug = slugs.next(for: displayTitle)
 
