@@ -31,7 +31,14 @@ public struct FullTextSearchView: View {
     @State private var preview: SearchResultRowItem?
     @State private var collectionDraft: SavedSearch?
     @State private var dateDraft: DateFilterDraft?
-    @State private var dateCaret: String.Index?
+    @State private var queryReturn: QueryReturn?
+
+    /// Where typing resumes when a sheet closes without leaving Search.
+    private struct QueryReturn {
+        var query: String
+        var caret: String.Index
+        let document: DocumentID?
+    }
 
     /// SwiftUI sends a sheet's keys to the view that presents it too. Leave
     /// them alone so the sheet's fields and Cancel button can act.
@@ -65,15 +72,21 @@ public struct FullTextSearchView: View {
     @State private var inventory: [TagSuggestion] = []
     @State private var loadedKey: TagInventoryKey?
 
-    private var tagInput: TagInput? {
+    /// The caret while the field has focus.
+    private var liveCaret: String.Index? {
         // During typing SwiftUI can publish the new selection against the
         // previous text, then clear the binding. Read the field editor’s
         // actual caret only when it represents this exact query.
         let window = store?.itemReaderWindow ?? NSApp.keyWindow
         if isQueryFocused, let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor,
            editor.string.utf8.elementsEqual(query.utf8), let range = Range(editor.selectedRange(), in: query) {
-            return TagInput(query, caret: range.lowerBound)
+            return range.lowerBound
         }
+        return nil
+    }
+
+    private var tagInput: TagInput? {
+        if let caret = liveCaret { return TagInput(query, caret: caret) }
         if case .selection(let range) = querySelection?.indices {
             return TagInput(query, caret: range.lowerBound)
         }
@@ -138,7 +151,7 @@ public struct FullTextSearchView: View {
     private func choose(_ choice: SearchChoice?) {
         guard let input = tagInput else { return }
         if choice?.opensDates == true {
-            dateCaret = input.range.upperBound
+            rememberQuery(at: input.range.upperBound)
             dateDraft = DateFilterDraft(query: query, input: input)
         } else {
             chooseTag(choice?.name, for: input)
@@ -148,18 +161,31 @@ public struct FullTextSearchView: View {
     private func insertDates(_ value: String, for draft: DateFilterDraft) {
         dateDraft = nil
         guard query.utf8.elementsEqual(draft.query.utf8) else { return }
-        (query, dateCaret) = draft.input.replacing(in: query, with: value)
+        let (updated, caret) = draft.input.replacing(in: query, with: value)
+        query = updated
+        queryReturn?.query = updated
+        queryReturn?.caret = caret
     }
 
-    /// Give the field back its caret once the sheet has gone.
-    private func resumeAfterDates() {
+    private func rememberQuery(at caret: String.Index) {
+        queryReturn = QueryReturn(query: query, caret: caret, document: store?.currentDocumentID)
+    }
+
+    /// Give the field back its caret once the sheet has gone. Saving a
+    /// collection, opening a note or typing elsewhere has already moved on.
+    private func resumeQuery() {
+        guard let saved = queryReturn else { return }
+        queryReturn = nil
+        if let store {
+            guard store.middlePane == .search, store.currentDocumentID == saved.document, !store.hasPendingReaderOpen else { return }
+        }
+        let responder = (store?.itemReaderWindow ?? NSApp.keyWindow)?.firstResponder
+        if let text = responder as? NSText, !(text.isFieldEditor && text.string.utf8.elementsEqual(query.utf8)) { return }
         isQueryFocused = true
-        guard let caret = dateCaret else { return }
-        dateCaret = nil
-        let expected = query
+        // Focusing a field selects all of it, so the next key would replace the search.
         DispatchQueue.main.async {
-            guard query.utf8.elementsEqual(expected.utf8), isQueryFocused else { return }
-            querySelection = TextSelection(insertionPoint: caret)
+            guard query.utf8.elementsEqual(saved.query.utf8), isQueryFocused else { return }
+            querySelection = TextSelection(insertionPoint: min(saved.caret, query.endIndex))
         }
     }
 
@@ -302,10 +328,10 @@ public struct FullTextSearchView: View {
             }.padding(24).frame(width: 510)
         }
         // Presented here, not from the scope bar, which goes away with the last library.
-        .sheet(item: $collectionDraft) { draft in
+        .sheet(item: $collectionDraft, onDismiss: resumeQuery) { draft in
             if let store { CollectionEditor(store: store, draft: draft) }
         }
-        .sheet(item: $dateDraft, onDismiss: resumeAfterDates) { draft in
+        .sheet(item: $dateDraft, onDismiss: resumeQuery) { draft in
             DateFilterSheet(prefix: (draft.input.isNegative ? "-" : "") + "modified:") { insertDates($0, for: draft) }
         }
         .onChange(of: query) { localCursor = nil; visibleAnchor = nil }
@@ -490,7 +516,13 @@ public struct FullTextSearchView: View {
             .help(scopedLibrary?.displayName ?? "All Libraries")
 
             if store != nil, !completing {
-                SaveCollectionButton(query: query, scope: effectiveScope, draft: $collectionDraft)
+                SaveCollectionButton(query: query, scope: effectiveScope, draft: Binding {
+                    collectionDraft
+                } set: {
+                    // SwiftUI moves the selection to the start once the field loses focus.
+                    rememberQuery(at: liveCaret ?? query.endIndex)
+                    collectionDraft = $0
+                })
             }
         }
         .padding(.horizontal, 12)

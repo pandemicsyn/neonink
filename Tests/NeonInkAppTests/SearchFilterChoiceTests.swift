@@ -40,7 +40,10 @@ final class SearchFilterChoiceTests: XCTestCase {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 600), styleMask: .titled, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
-        window.contentView = NSHostingView(rootView: Pane(store: store))
+        let pane = NSHostingView(rootView: Pane(store: store))
+        pane.frame = NSRect(x: 0, y: 0, width: 260, height: 600)
+        window.contentView = NSView(frame: pane.frame)
+        window.contentView?.addSubview(pane)
         store.itemReaderWindow = window
         window.orderBack(nil)
         try await settle { self.window.firstResponder is NSTextView }
@@ -159,6 +162,80 @@ final class SearchFilterChoiceTests: XCTestCase {
         }
         try press(49, " ")
         try await settle { self.store.searchQuery == expected + " " }
+    }
+
+    private func openSaveSheet(line: UInt = #line) async throws -> NSWindow {
+        let host = try XCTUnwrap(window.contentView)
+        func field(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable { return field }
+            return view.subviews.lazy.compactMap(field(in:)).first
+        }
+        let query = try XCTUnwrap(field(in: host), line: line)
+        let point = NSPoint(x: host.bounds.maxX - 40, y: query.convert(query.bounds, to: nil).minY - 37)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            try window.sendEvent(XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
+            )))
+        }
+        try await settle(line: line) { self.window.attachedSheet?.firstResponder is NSTextView }
+        return try XCTUnwrap(window.attachedSheet, line: line)
+    }
+
+    private var queryHasFocus: Bool { (window.firstResponder as? NSTextView)?.string == store.searchQuery }
+
+    func testCancellingSaveReturnsToTheCaret() async throws {
+        try await start(["Trip.md": "#travel"])
+        let query = "tag:travel film"
+        for (offset, leavesField) in [(10, false), (query.utf16.count, false), (query.utf16.count, true)] {
+            try await replace(query)
+            (window.firstResponder as? NSTextView)?.setSelectedRange(NSRange(location: offset, length: 0))
+            try await Task.sleep(for: .milliseconds(60))
+            if leavesField { window.makeFirstResponder(nil) }
+            let sheet = try await openSaveSheet()
+            // The app leaves its window as first responder behind the sheet.
+            window.makeFirstResponder(nil)
+            try press(53, "\u{1b}", in: sheet)
+            try await settle {
+                self.window.attachedSheet == nil && self.queryHasFocus
+                    && (self.window.firstResponder as? NSTextView)?.selectedRange() == NSRange(location: offset, length: 0)
+            }
+            XCTAssertEqual(store.searchQuery, query)
+        }
+        try press(49, " ")
+        try await settle { self.store.searchQuery == query + " " }
+        XCTAssertTrue(store.savedSearches.isEmpty)
+    }
+
+    func testClosingSaveNeverTakesFocusBack() async throws {
+        try await start(["Trip.md": "#travel"])
+        func close(_ leave: () throws -> Void, line: UInt = #line) async throws {
+            store.selectSearch(scope: .library(library.id))
+            store.replaceSearchQuery("tag:travel", scope: .library(library.id))
+            try await settle(line: line) { self.queryHasFocus }
+            let sheet = try await openSaveSheet(line: line)
+            window.makeFirstResponder(nil)
+            try leave()
+            if window.attachedSheet != nil { try press(53, "\u{1b}", in: sheet) }
+            try await settle(line: line) { self.window.attachedSheet == nil }
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertFalse(queryHasFocus, line: line)
+        }
+        // Saving shows the new collection.
+        try await close {
+            let search = SavedSearch(name: "Trips", query: "tag:travel")
+            try store.saveCollection(search)
+            store.selectSidebar(.collection(search.id))
+        }
+        // A link can open a note while the sheet is up.
+        try await close { store.openDocument(DocumentID(libraryID: library.id, relativePath: "Trip.md")) }
+        // Someone is already typing in another field.
+        let other = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
+        try await close {
+            window.contentView?.addSubview(other)
+            XCTAssertTrue(window.makeFirstResponder(other))
+        }
+        XCTAssertTrue(window.firstResponder === other)
     }
 
     func testCountsMatchesPastTheFirstPage() async throws {
