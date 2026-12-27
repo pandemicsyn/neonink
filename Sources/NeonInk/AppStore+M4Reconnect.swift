@@ -491,7 +491,6 @@ extension AppStore {
         mcpRescanScheduledLibraryIDs.remove(libraryID)
         inbox.invalidate(libraryID: libraryID)
         libraryStateDidChange(libraryID)
-        recentChanges.forgetEdits(in: libraryID)
         invalidateRecentlyChangedItems(purgeStaleCache: true)
 
         // One reset per replacement. A snapshot arriving during the reset joins it.
@@ -515,6 +514,8 @@ extension AppStore {
                 }
                 guard !Task.isCancelled, self.monitoringGeneration == generation,
                       let live = self.library(for: libraryID), live.rootIdentity == identity else { return }
+                // The library stays out of Changes until it's published, after its saved edits are gone.
+                self.recentChanges.forgetEdits(in: libraryID)
                 guard let inbox = self.reviewInboxStore else { throw CocoaError(.fileReadUnknown) }
                 try await inbox.removeLibrary(libraryID)
                 guard !Task.isCancelled, self.monitoringGeneration == generation,

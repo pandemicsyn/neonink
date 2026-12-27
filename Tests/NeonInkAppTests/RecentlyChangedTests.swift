@@ -150,11 +150,56 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         let removed = await waitUntil { store.recentFeed.first { $0.agentName == "A" && !$0.files.isEmpty }?.files.count == 1 }
         XCTAssertTrue(removed)
         XCTAssertFalse(store.canOpenChange(try XCTUnwrap(group.files.first { $0.documentID.libraryID == libraries[1].id })))
-        // A replacement folder keeps its ID. Its first rebuild can't use the old folder's edits.
-        store.recentChanges.forgetEdits(in: libraries[0].id)
-        store.invalidateRecentlyChangedItems(purgeStaleCache: true)
-        XCTAssertEqual(store.recentFeed.map(\.documentID.libraryID), [libraries[0].id])
-        XCTAssertTrue(store.recentFeed.allSatisfy { $0.agentName == nil })
+    }
+
+    func testReplacedFolderEditsCannotReturnFromAnEarlierRead() async throws {
+        let root = try makeTempDirectory(prefix: "ChangesReplacement")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let libraries = try ["Replaced", "Kept"].map { name in
+            let folder = root.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(name.utf8).write(to: folder.appendingPathComponent("note.md"))
+            return LibraryRecord(displayName: name, rootPath: folder.path)
+        }
+        let (store, _, _) = try makeStore(appSupportDir: root.appendingPathComponent("State"), libraries: libraries)
+        defer { store.shutdownMonitoring() }
+        var old: [AgentEdit] = []
+        for library in libraries {
+            let snapshot = try await scanSnapshot(for: library)
+            await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+            let id = DocumentID(libraryID: library.id, relativePath: "note.md")
+            try old.append(AgentEdit(id: UUID(), libraryID: library.id, path: id.relativePath, operation: .update, previousRevision: nil,
+                                     resultingRevision: XCTUnwrap(snapshot.documents[id]?.revision), timestamp: Date(), metadata: .init(agent: "A")))
+        }
+        func labeled() -> Set<UUID> { Set(store.recentFeed.filter { $0.agentName != nil }.map(\.documentID.libraryID)) }
+        let changes = store.recentChanges
+        changes.readHistory = { [old] _ in old }
+        store.selectRecentlyChanged()
+        let loaded = await waitUntil { labeled() == Set(libraries.map(\.id)) }
+        XCTAssertTrue(loaded)
+
+        // Hold a read that already has the old edits, clear them, then let it finish.
+        let (started, start) = AsyncStream<Void>.makeStream()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let (finished, finish) = AsyncStream<Void>.makeStream()
+        changes.readHistory = { [old] _ in
+            start.yield()
+            await Task.detached { for await _ in gate { break } }.value
+            finish.yield()
+            return old
+        }
+        changes.reloadHistory()
+        for await _ in started { break }
+        changes.readHistory = { [old] _ in [old[1]] }
+        changes.forgetEdits(in: libraries[0].id)
+        let forgotten = await waitUntil { store.recentFeed.count == 2 && labeled() == [libraries[1].id] }
+        XCTAssertTrue(forgotten)
+        release.yield()
+        for await _ in finished { break }
+        for _ in 0..<20 {
+            try await Task.sleep(for: .milliseconds(5))
+            XCTAssertEqual(labeled(), [libraries[1].id])
+        }
     }
 
     // MARK: - 1. Pure Sorting, Deterministic Ties & Duplicate Filenames

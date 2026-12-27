@@ -46,6 +46,10 @@ import Observation
     @ObservationIgnored var asyncBuilder: (@Sendable ([RecentlyChangedLibraryInput]) async -> RecentlyChangedSnapshot?)?
 
     @ObservationIgnored var activity: AgentEditStore?
+    @ObservationIgnored var readHistory: @Sendable (AgentEditStore) async -> [AgentEdit] = { activity in
+        await Task.detached { (try? activity.records()) ?? [] }.value
+    }
+
     @ObservationIgnored private var records: [AgentEdit] = []
     @ObservationIgnored private var historyTask: Task<Void, Never>?
     var expanded: Set<ChangeSession> = [] {
@@ -60,10 +64,10 @@ import Observation
         guard isVisible(), let activity else { return }
         let delay = historyTask == nil ? Duration.zero : burstCoalesceDuration
         historyTask?.cancel()
-        historyTask = Task { [weak self] in
+        historyTask = Task { [weak self, readHistory] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled else { return }
-            let edits = await Task.detached { (try? activity.records()) ?? [] }.value
+            let edits = await readHistory(activity)
             guard !Task.isCancelled, let self, self.isVisible() else { return }
             self.historyTask = nil
             guard edits != self.records else { return }
@@ -149,8 +153,11 @@ import Observation
     }
 
     /// A replacement folder keeps its library ID, so filtering by library can't drop the old edits.
+    /// Call this once they're gone from disk. It also drops a read that began before then.
     func forgetEdits(in libraryID: UUID) {
+        historyTask?.cancel()
         records.removeAll { $0.libraryID == libraryID }
+        invalidate(purgeStaleCache: false)
     }
 
     func removeLibrary(_ id: UUID) {

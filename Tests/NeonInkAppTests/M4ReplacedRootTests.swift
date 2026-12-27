@@ -897,6 +897,11 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
             ), in: library, metadata: nil)
         }
         try record("old.md")
+        // Load the old edits into Changes, then leave it before the folder is replaced.
+        store.selectRecentlyChanged()
+        let listed = await waitUntil { store.recentFeed.contains { $0.agentName != nil } }
+        XCTAssertTrue(listed)
+        store.selectReviewInbox()
 
         // The activity folder stays writable, so only saving the registration fails.
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: support.path)
@@ -920,6 +925,10 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         store.refreshAllLibraries()
         let recovered = await waitUntil { names() == ["new.md"] && !store.offlineLibraryIDs.contains(id) }
         XCTAssertTrue(recovered)
+        // Checked before any new history read can finish.
+        store.selectRecentlyChanged()
+        XCTAssertEqual(store.recentFeed.map(\.relativePath), ["new.md"])
+        XCTAssertNil(store.recentFeed.first?.agentName)
         XCTAssertEqual(persistence.load().libraries.first?.rootIdentity, LibraryRootIdentity.capture(at: root))
         XCTAssertTrue(try edits.records().isEmpty)
         try record("delayed.md")
