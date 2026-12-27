@@ -37,12 +37,31 @@ package struct CompletionCatalog: Sendable {
         })
     }
 
-    package init(headings: [String]) {
-        var slugs = MarkdownSource.HeadingSlugs()
-        self.init(headings.compactMap { title in
-            let slug = slugs.next(for: title)
+    /// Use the reader's own outline. The search index keeps comments and break
+    /// tags, so its titles and numbering can name a heading the reader doesn't have.
+    /// Pass `source` for the note being edited. Its links move the caret, which
+    /// finds headings line by line. Leave out any the two would number differently.
+    package init(document: LoadedDocument, source: String? = nil) {
+        var headings = document.outline
+        if let source {
+            func counts(_ titles: [String]) -> [String: Int] {
+                Dictionary(titles.map { (OutlineHeading.makeSlug(from: $0), 1) }, uniquingKeysWith: +)
+            }
+            let entries = SourceHeadingExtractor.readerHeadings(in: source, dialect: document.dialect)
+            let reader = counts(headings.map(\.title)), editor = counts(entries.map(\.title))
+            var slugs = MarkdownSource.HeadingSlugs()
+            let found = Dictionary(uniqueKeysWithValues: entries.map { (slugs.next(for: $0.title), OutlineHeading.makeSlug(from: $0.title)) })
+            headings.removeAll {
+                let base = OutlineHeading.makeSlug(from: $0.title)
+                return reader[base] != editor[base] || found[$0.slug] != base
+            }
+        }
+        self.init(headings.compactMap { heading in
+            let slug = heading.slug
+            let title = WhitespaceNormalizer.inline(heading.title)
             guard !title.isEmpty, OutlineHeading.makeSlug(from: slug) == slug else { return nil }
-            let plain = slug == OutlineHeading.makeSlug(from: title) &&
+            // A vault would hide `%%` in the link itself.
+            let plain = slug == OutlineHeading.makeSlug(from: title) && !(document.dialect.hidesComments && title.contains("%%")) &&
                 title.rangeOfCharacter(from: CharacterSet(charactersIn: "#[]|*_~<>$\\\r\n`")) == nil
             let target = plain ? title : slug
             return Entry(label: plain ? title : "\(title) (\(slug))", name: title.lowercased(), key: title.lowercased() + " " + slug, target: target)
@@ -139,16 +158,5 @@ package extension SearchIndex {
         try tagDocuments(in: [library]).compactMap { name, documents in
             documents.contains { eligible.contains($0.relativePath) } ? name : nil
         }
-    }
-
-    func completionHeadings(for id: DocumentID) throws -> [String] {
-        var titles: [String] = []
-        try database.run("""
-        SELECT f.headings FROM documents d JOIN content_fts f ON f.rowid = d.id
-        WHERE d.library = ? AND d.path = ?
-        """, [id.libraryID.uuidString, id.relativePath]) { row in
-            titles = SearchDatabase.text(row, 0).components(separatedBy: "\n")
-        }
-        return titles
     }
 }

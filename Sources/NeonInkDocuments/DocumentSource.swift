@@ -43,6 +43,14 @@ public struct DocumentSource: Sendable {
         return try load(documentID: documentID, fileURL: fileURL, handle: handle, maxRenderBytes: maxRenderBytes)
     }
 
+    /// Text from an open editor, which can be ahead of the file.
+    package static func buffer(_ text: String, documentID: DocumentID, fileURL: URL) -> DocumentSource {
+        DocumentSource(
+            id: documentID, fileURL: fileURL, fileSizeBytes: Int64(text.utf8.count), contentRevision: "", sourceText: text,
+            isTruncatedExcerpt: false, containsImageMarker: text.contains("!["), fallbackReason: nil
+        )
+    }
+
     package static func load(documentID: DocumentID, fileURL: URL, handle: FileHandle, maxRenderBytes: Int) throws -> DocumentSource {
         let fileSize = try handle.seekToEnd()
         try handle.seek(toOffset: 0)

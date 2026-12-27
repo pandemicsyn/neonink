@@ -148,7 +148,7 @@ extension AppStore {
     func followHeading(_ heading: String) {
         guard let id = currentDocumentID else { return }
         if sourceEditor.isEditing {
-            let headings = SourceHeadingExtractor.extractMarkdownHeadings(from: sourceEditor.text)
+            let headings = SourceHeadingExtractor.readerHeadings(in: sourceEditor.text, dialect: loadedDocument?.dialect ?? MarkdownDialect())
             let saved = renderedDocument?.heading(forSlug: heading)?.outline
             let mapped = saved.flatMap { outline in
                 headings.first { $0.index == outline.index && $0.title == outline.title }

@@ -267,6 +267,31 @@ public enum DocumentLoader {
         return parse(source, in: library, maxRenderBytes: maxRenderBytes, allowAssets: true, dialect: dialect)
     }
 
+    /// Read an unsaved note as the reader will once it's saved. Files outside
+    /// a library use ordinary Markdown.
+    package static func preview(_ text: String, path: String, in library: LibraryRecord?) -> LoadedDocument {
+        let home = library ?? LibraryRecord(displayName: "", rootPath: "/")
+        let source = DocumentSource.buffer(text, documentID: DocumentID(libraryID: home.id, relativePath: path.isEmpty ? "Note.md" : path),
+                                           fileURL: home.rootURL.appendingPathComponent(path))
+        return parse(source, in: home, maxRenderBytes: defaultMaxRenderBytes, allowAssets: library != nil,
+                     dialect: library.map(ObsidianSettings.dialect) ?? .init())
+    }
+
+    /// Read a note's headings for link suggestions. Links and moved or replaced
+    /// folders fail here, because the text goes into another note's editor.
+    package static func headingSource(at path: String, in library: LibraryRecord) throws -> LoadedDocument {
+        let text = try ICloudDrive.withoutMaterializing {
+            guard ICloudDrive.current.metadata(at: library.rootURL.appendingPathComponent(path)).isLocal else { throw CocoaError(.fileReadUnknown) }
+            let raw = try PinnedFileAccess.readRaw(library: library, path: path, maxBytes: defaultMaxRenderBytes,
+                                                   expectedRootIdentity: library.rootIdentity)
+            guard raw.path == path, raw.format == .markdown else { throw CocoaError(.fileReadNoPermission) }
+            guard let text = String(data: raw.data, encoding: .utf8) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
+            return text
+        }
+        try Task.checkCancellation()
+        return preview(text, path: path, in: library)
+    }
+
     /// Open exactly one leaf under the chosen directory, even if a symlink replaces it after selection.
     package static func loadStandalone(documentID: DocumentID, in library: LibraryRecord) throws -> LoadedDocument {
         guard let identity = library.rootIdentity, documentID.libraryID == library.id,

@@ -25,6 +25,37 @@ package struct MarkdownDialect: Equatable, Sendable {
     }
 }
 
+package extension SourceHeadingExtractor {
+    /// Headings with the titles and numbering used in Read. Each range starts
+    /// at the heading's line in `source`, including any comment before it.
+    static func readerHeadings(in source: String, dialect: MarkdownDialect) -> [AnchorHeadingEntry] {
+        let projection = dialect.projection(of: source)
+        return extractMarkdownHeadings(from: projection.text, title: spacedBreaks).map { entry in
+            let start = (source as NSString).lineRange(
+                for: NSRange(location: projection.originalUTF16Offset(forVisible: entry.utf16Range.location), length: 0)
+            ).location
+            let end = projection.originalUTF16Offset(forVisible: max(entry.utf16Range.location, NSMaxRange(entry.utf16Range) - 1)) + 1
+            return AnchorHeadingEntry(index: entry.index, level: entry.level, title: entry.title, headingPath: entry.headingPath,
+                                      utf16Range: NSRange(location: start, length: end - start), pathOccurrenceIndex: entry.pathOccurrenceIndex)
+        }
+    }
+
+    /// Read shows a break as a space, except in code or after a backslash.
+    private static func spacedBreaks(_ title: String) -> String {
+        guard MarkdownPrefilter.hasBreak(title) else { return title }
+        let result = NSMutableString(string: title)
+        for match in breakOrLiteral.matches(in: title, range: NSRange(location: 0, length: result.length)).reversed()
+            where match.range(at: 2).location != NSNotFound {
+            result.replaceCharacters(in: match.range, with: " ")
+        }
+        return result as String
+    }
+
+    private static let breakOrLiteral = try! NSRegularExpression(
+        pattern: #"(?i)\\.|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|(<br(?: ?/)?>)"#
+    )
+}
+
 /// Deletions only. Visible offsets at a join belong to the following visible
 /// character. Original positions inside a deletion collapse to that join.
 /// Map the exclusive end of a nonempty UTF-8 range as
