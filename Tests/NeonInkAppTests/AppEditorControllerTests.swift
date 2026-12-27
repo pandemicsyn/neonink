@@ -821,6 +821,22 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             try await expect("# Other", "outline straight after a link")
             XCTAssertEqual(view.foldFilter?.hidden, closed)
 
+            // Reopening a later section leaves the layout above it in place.
+            for (region, start) in [(1, 0), (2, 0), (2, 1), (1, 3)] {
+                folding.performFold(.none)
+                store.jumpToHeading(outline[start])
+                try await settle()
+                folding.toggle(regions[region].id)
+                XCTAssertEqual(view.foldFilter?.hidden, [regions[region].body.utf16])
+                try await settle()
+                folding.toggle(regions[region].id)
+                XCTAssertNil(view.foldFilter)
+                try await settle()
+                let target = start == 3 ? 2 : 3
+                store.jumpToHeading(outline[target])
+                try await expect(target == 3 ? "# Other" : "## Plan", "outline after reopening section \(region) from \(start)")
+            }
+
             XCTAssertEqual(view.string, source)
             XCTAssertEqual(store.sourceEditor.text, source)
             XCTAssertFalse(store.sourceEditor.session.hasUnsavedChanges)

@@ -207,7 +207,21 @@ public final class MarkdownSourceTextView: NSTextView {
         if let layout = textLayoutManager, layout.usageBoundsForTextContainer.height == 0 {
             layout.textViewportLayoutController.layoutViewport()
         }
-        super.scrollRangeToVisible(range)
+        // Reopened text has only an estimated height until it is laid out.
+        // Scrolling lays it out, which can move the target out of view.
+        var top = lineTop(at: range.location)
+        for _ in 0..<3 {
+            super.scrollRangeToVisible(range)
+            let settled = lineTop(at: range.location)
+            guard let previous = top, let settled, abs(settled - previous) > 1 else { break }
+            top = settled
+        }
+    }
+
+    private func lineTop(at offset: Int) -> CGFloat? {
+        guard let layout = textLayoutManager, let content = textContentStorage,
+              let location = content.location(content.documentRange.location, offsetBy: offset) else { return nil }
+        return layout.textLayoutFragment(for: location)?.layoutFragmentFrame.minY
     }
 
     private func blocksUserEdit(_ range: NSRange) -> Bool {
