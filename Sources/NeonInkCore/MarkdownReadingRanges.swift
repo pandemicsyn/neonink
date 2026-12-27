@@ -96,8 +96,8 @@ package struct MarkdownReadingRanges: Sendable {
                 var depth = 0, closed = !angle
                 while cursor < bytes.count, !bytes[cursor].isEOL {
                     let b = bytes[cursor]
+                    if b == 96 || (b == 92 && cursor + 1 < bytes.count && bytes[cursor + 1] == 96) { break }
                     if b == 92, cursor + 1 < bytes.count, !bytes[cursor + 1].isEOL { cursor += 2; continue }
-                    if b == 96 { break }
                     if angle {
                         if b == 60 { break }
                         if b == 62 { cursor += 1; closed = true; break }

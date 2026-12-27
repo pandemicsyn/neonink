@@ -958,12 +958,10 @@ public enum MarkdownDocumentRenderer {
                     attr.addAttribute(.foregroundColor, value: barColor, range: found)
                     // MarkdownKit indents every line alike, but only the first
                     // has a bar. Align breaks and wrapped lines with its text.
-                    var prefix = found
-                    while nsString.substring(from: NSMaxRange(prefix)).hasPrefix(barString) { prefix.length += found.length }
                     let paragraph = nsString.paragraphRange(for: found)
                     if let current = attr.attribute(.paragraphStyle, at: found.location, effectiveRange: nil) as? NSParagraphStyle,
                        let style = current.mutableCopy() as? NSMutableParagraphStyle {
-                        style.headIndent = style.firstLineHeadIndent + attr.attributedSubstring(from: prefix).size().width
+                        style.headIndent = style.firstLineHeadIndent + attr.attributedSubstring(from: found).size().width
                         attr.addAttribute(.paragraphStyle, value: style, range: paragraph)
                     }
                 }

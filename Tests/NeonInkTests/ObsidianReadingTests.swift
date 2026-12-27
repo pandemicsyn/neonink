@@ -141,7 +141,10 @@ final class ObsidianReadingTests: XCTestCase {
             ("Use `https://example.com` and `%%code%%`", "Use `https://example.com` and `%%code%%`"),
             ("Links use `[text](` before. %%secret%% See `foo`.", "Links use `[text](` before.  See `foo`."),
             ("Links use `[text](` and `%%code%%`", "Links use `[text](` and `%%code%%`"),
-            ("Escape `](<` %%secret%% and `>`", "Escape `](<`  and `>`")
+            ("Escape `](<` %%secret%% and `>`", "Escape `](<`  and `>`"),
+            (#"Use `[text](\` %%secret%% and `foo`"#, #"Use `[text](\`  and `foo`"#),
+            (#"Use `[text](\` and `%%code%%`"#, #"Use `[text](\` and `%%code%%`"#),
+            (#"Escape `](<\` %%secret%% > and `foo`"#, #"Escape `](<\`  > and `foo`"#)
         ] { XCTAssertEqual(dialect.projection(of: source).text, expected) }
         for source in ["[a](<path %%1.md>) visible %%", "[a](https://en.wikipedia.org/wiki/Foo_(bar)_%%1) visible %%", "<a title=\"%%foo%%\">a</a>\n| h |\n|---|",
                        "[a < b](<path %%1.md>) <a title=\"x\">y</a> visible %%\n| h |\n|---|", "[a < b](path%%1.md) <span>x</span> visible %%\n| h |\n|---|"] {
