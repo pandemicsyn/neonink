@@ -328,9 +328,8 @@ final class LibraryReplacementBatchTests: XCTestCase {
         XCTAssertFalse(changes.hasChanges)
         XCTAssertTrue(changes.modificationDateChanged.isEmpty)
         XCTAssertEqual(changes.verifiedReplacementIDs(from: previous, to: outcome.snapshot), ids(["Same.md", "Echo.md"], in: library))
+        let published = await nextLibraryEvent(from: events)
         await monitor.shutdown()
-        var iterator = events.makeAsyncIterator()
-        let published = await iterator.next()
         XCTAssertEqual(published, .updated(snapshot: outcome.snapshot, reconciliation: changes))
     }
 
@@ -361,9 +360,8 @@ final class LibraryReplacementBatchTests: XCTestCase {
         XCTAssertEqual(changes.verifiedReplacementIDs(from: second.snapshot, to: edited.snapshot), ids(["B.md"], in: library))
         XCTAssertNil(changes.verifiedReplacementIDs(from: initial, to: edited.snapshot))
         try await assertMatchesDiscovery(edited.snapshot, from: published, in: library)
+        let firstPublication = await nextLibraryEvent(from: events)
         await monitor.shutdown()
-        var iterator = events.makeAsyncIterator()
-        let firstPublication = await iterator.next()
         XCTAssertEqual(firstPublication, .updated(snapshot: edited.snapshot, reconciliation: changes))
     }
 
@@ -382,9 +380,8 @@ final class LibraryReplacementBatchTests: XCTestCase {
         let changes = try XCTUnwrap(edited.reconciliation)
         XCTAssertEqual(changes.verifiedReplacementIDs(from: published, to: edited.snapshot), ids(["A.md"], in: library))
         XCTAssertEqual(changes.verifiedReplacementIDs(from: refreshed.snapshot, to: edited.snapshot), ids(["A.md"], in: library))
+        let firstPublication = await nextLibraryEvent(from: events)
         await monitor.shutdown()
-        var iterator = events.makeAsyncIterator()
-        let firstPublication = await iterator.next()
         XCTAssertEqual(firstPublication, .updated(snapshot: edited.snapshot, reconciliation: changes))
     }
 

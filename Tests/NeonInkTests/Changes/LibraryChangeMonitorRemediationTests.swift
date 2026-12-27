@@ -42,25 +42,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         XCTAssertEqual(afterStat.st_mtimespec.tv_nsec, beforeStat.st_mtimespec.tv_nsec)
     }
 
-    private func readNextEvent(
-        from stream: AsyncStream<LibraryChangeEvent>,
-        timeout: Duration = .seconds(3)
-    ) async -> LibraryChangeEvent? {
-        await withTaskGroup(of: LibraryChangeEvent?.self) { group in
-            group.addTask {
-                var iterator = stream.makeAsyncIterator()
-                return await iterator.next()
-            }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
-    }
-
     private func collectEvents(
         count: Int,
         from stream: AsyncStream<LibraryChangeEvent>,
@@ -326,7 +307,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
 
         // Per-library late subscriber receives only that library's latest event.
         let perLibStream = await monitor.events(for: emptyLib.id)
-        let replayedSingle = await readNextEvent(from: perLibStream, timeout: .seconds(2))
+        let replayedSingle = await nextLibraryEvent(from: perLibStream, timeout: .seconds(2))
         XCTAssertEqual(replayedSingle, .baseline(emptyOutcome.snapshot))
 
         // Explicit replayLatest: false receives no past events, only future ones.
@@ -336,13 +317,13 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         // Stopping a library delivers `.stopped` as the first event on both non-replaying streams
         // (proving no prior replay was buffered) and removes it from future late-subscriber replays.
         await monitor.stopMonitoring(libraryID: emptyLib.id)
-        let firstNoReplayGlobalEvent = await readNextEvent(from: noReplayGlobalStream, timeout: .seconds(2))
+        let firstNoReplayGlobalEvent = await nextLibraryEvent(from: noReplayGlobalStream, timeout: .seconds(2))
         XCTAssertEqual(
             firstNoReplayGlobalEvent,
             .stopped(libraryID: emptyLib.id),
             "Global replayLatest: false must not replay prior events and must deliver future events"
         )
-        let firstNoReplayEvent = await readNextEvent(from: noReplayStream, timeout: .seconds(2))
+        let firstNoReplayEvent = await nextLibraryEvent(from: noReplayStream, timeout: .seconds(2))
         XCTAssertEqual(
             firstNoReplayEvent,
             .stopped(libraryID: emptyLib.id),
@@ -351,7 +332,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
 
         let postStopStream = await monitor.events(for: emptyLib.id)
         await monitor.shutdown()
-        let postStopEvent = await readNextEvent(from: postStopStream, timeout: .seconds(2))
+        let postStopEvent = await nextLibraryEvent(from: postStopStream, timeout: .seconds(2))
         XCTAssertNil(postStopEvent, "Stopped library must not replay to new late subscribers")
     }
 
@@ -391,7 +372,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
             let expectedSnapshot = try startResult.get().snapshot
             XCTAssertEqual(expectedSnapshot.documents.count, hasFile ? 1 : 0)
 
-            let firstEvent = await readNextEvent(from: stream, timeout: .seconds(2))
+            let firstEvent = await nextLibraryEvent(from: stream, timeout: .seconds(2))
             XCTAssertEqual(
                 firstEvent,
                 .baseline(expectedSnapshot),
@@ -401,7 +382,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
             // Verify no duplicate .baseline event was queued and subsequent rescans still deliver.
             try writeUTF8("# FollowUp \(iteration)\n", to: "Added.md", in: libRoot)
             let rescanOutcome = try await monitor.rescan(libraryID: library.id, forceFullHash: true).get()
-            let secondEvent = await readNextEvent(from: stream, timeout: .seconds(2))
+            let secondEvent = await nextLibraryEvent(from: stream, timeout: .seconds(2))
             XCTAssertEqual(
                 secondEvent,
                 .updated(
@@ -980,5 +961,24 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
             .failure(.folderUnavailable(library.rootPath)),
             "Retargeting a symlinked library root mid-scan must fail before publishing a snapshot"
         )
+    }
+}
+
+func nextLibraryEvent(
+    from stream: AsyncStream<LibraryChangeEvent>,
+    timeout: Duration = .seconds(3)
+) async -> LibraryChangeEvent? {
+    await withTaskGroup(of: LibraryChangeEvent?.self) { group in
+        group.addTask {
+            var iterator = stream.makeAsyncIterator()
+            return await iterator.next()
+        }
+        group.addTask {
+            try? await Task.sleep(for: timeout)
+            return nil
+        }
+        let first = await group.next() ?? nil
+        group.cancelAll()
+        return first
     }
 }
