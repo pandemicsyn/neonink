@@ -33,12 +33,14 @@ public actor MCPHTTPService {
     public init(
         handler: MCPLiveToolHandler,
         token: String,
+        desktopToken: String? = nil,
         onEvent: @escaping MCPHTTPObserver = { _ in }
     ) {
         validToken = token.utf8.count >= 32 && token.utf8.allSatisfy { (33...126).contains($0) }
+            && (desktopToken.map(KeychainMCPTokenStore.isValidHeaderSafeToken) ?? true)
         var scoped = handler
         scoped.lifetime = lifetime
-        router = MCPHTTPRouter(handler: scoped, token: token, onEvent: onEvent)
+        router = MCPHTTPRouter(handler: scoped, token: token, desktopToken: desktopToken, onEvent: onEvent)
     }
 
     /// Port zero is used by isolated tests to request an ephemeral port.

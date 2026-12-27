@@ -28,7 +28,7 @@ let package = Package(
     targets: [
         .target(name: "NeonInkDocuments"),
         .target(name: "NeonInkLinks", dependencies: ["NeonInkDocuments"]),
-        .executableTarget(name: "NeonInkCLI", dependencies: ["NeonInkLinks"]),
+        .executableTarget(name: "NeonInkCLI", dependencies: ["NeonInkLinks", "NeonInkMCP"]),
         .target(
             name: "NeonInkCore",
             dependencies: [

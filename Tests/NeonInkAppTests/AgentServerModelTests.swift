@@ -109,7 +109,7 @@ final class AgentServerModelTests: XCTestCase {
     func testOffByDefaultPauseResumeRotateQuitAndRevoke() async throws {
         let (store, defaults, tokens) = try fixture()
         var endpoints: [Endpoint] = []
-        let factory: AgentServerModel.Factory = { _, token, observer in
+        let factory: AgentServerModel.Factory = { _, token, _, observer in
             let endpoint = Endpoint(token: token, observer: observer, fail: false)
             endpoints.append(endpoint)
             return endpoint
@@ -162,7 +162,7 @@ final class AgentServerModelTests: XCTestCase {
     func testMissingCredentialsAndBindFailureStopTheListener() async throws {
         let (store, defaults, tokens) = try fixture()
         var attempts = 0
-        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, observer in
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, _, observer in
             attempts += 1
             return Endpoint(token: token, observer: observer, fail: attempts == 1)
         }
@@ -192,7 +192,7 @@ final class AgentServerModelTests: XCTestCase {
     func testPrivateLibraryEventsDoNotWakeSubscribersAndActivityIsBounded() async throws {
         let (store, defaults, tokens) = try fixture()
         var endpoint: Endpoint?
-        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, observer in
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, _, observer in
             let instance = Endpoint(token: token, observer: observer, fail: false)
             endpoint = instance
             return instance
@@ -226,7 +226,7 @@ final class AgentServerModelTests: XCTestCase {
         let gate = AsyncStream<Void>.makeStream()
         defer { gate.continuation.finish() }
         var endpoint: Endpoint?
-        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, observer in
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, _, observer in
             let instance = Endpoint(token: token, observer: observer, fail: false, startupGate: gate.stream)
             endpoint = instance
             return instance
@@ -253,7 +253,7 @@ final class AgentServerModelTests: XCTestCase {
         let (store, defaults, tokens) = try fixture()
         let gate = AsyncStream<Void>.makeStream()
         defer { gate.continuation.finish() }
-        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, observer in
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, _, observer in
             Endpoint(token: token, observer: observer, fail: false, shutdownGate: gate.stream)
         }
         store.agentServer = model
@@ -275,7 +275,7 @@ final class AgentServerModelTests: XCTestCase {
 
     func testKeychainCopyFailureDoesNotResumePausedServerOrHideMissingToken() async throws {
         let (store, defaults, tokens) = try fixture()
-        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, observer in
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, _, observer in
             Endpoint(token: token, observer: observer, fail: false)
         }
         store.agentServer = model
@@ -300,7 +300,7 @@ final class AgentServerModelTests: XCTestCase {
     func testRotatingAndRevokingCredentialsOverLoopback() async throws {
         let (store, defaults, tokens) = try fixture()
         var endpoint: LocalEndpoint?
-        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { handler, token, observer in
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { handler, token, _, observer in
             let local = LocalEndpoint(MCPHTTPService(handler: handler, token: token, onEvent: observer))
             endpoint = local
             return local
@@ -340,7 +340,7 @@ final class AgentServerModelTests: XCTestCase {
         let library = try XCTUnwrap(store.addLibrary(url: directory))
 
         var endpoint: LocalEndpoint?
-        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { handler, token, observer in
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { handler, token, _, observer in
             let local = LocalEndpoint(MCPHTTPService(handler: handler, token: token, onEvent: observer))
             endpoint = local
             return local
@@ -402,5 +402,245 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertEqual(methods, ["notifications/subscriptions/acknowledged", "notifications/resources/updated"])
         XCTAssertFalse(model.isRunning)
         XCTAssertEqual(model.activeSubscriptions, 0)
+    }
+
+    private func unusedPort(_ store: AppStore) async throws -> Int {
+        let probe = MCPHTTPService(handler: store.makeMCPToolHandler(), token: LoopbackMCPClient.makeBearerToken())
+        let port = try await probe.start(port: 0)
+        await probe.stop()
+        return port
+    }
+
+    func testPairFailureAndCancelledOpenCleanUpBothCredentials() async throws {
+        for failHelper in [true, false] {
+            let (store, defaults, general) = try fixture()
+            let server = MemoryTokens(), helper = MemoryTokens()
+            let desktop = ClaudeDesktop(tokens: server, updateHelper: { secret in
+                helper.token.withLock { $0 = secret }
+                if secret != nil && failHelper { throw ClaudeDesktop.SetupError.keychain }
+            }, prepare: { { throw ClaudeDesktop.SetupError.open } })
+            let model = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop)
+            store.agentServer = model
+            await model.setPort(try unusedPort(store))
+            await model.connectDesktop(startServer: false)
+            XCTAssertFalse(model.enabled)
+            await model.connectDesktop(startServer: true)
+            XCTAssertNotNil(model.errorMessage)
+            XCTAssertTrue(model.isRunning)
+            XCTAssertFalse(model.desktopPaired)
+            XCTAssertNil(try server.load())
+            XCTAssertNil(try helper.load())
+            XCTAssertNotNil(try general.load())
+            XCTAssertFalse(FileManager.default.fileExists(atPath: DesktopEndpoint.location(state: store.persistence.fileURL).path))
+            await model.shutdown()
+        }
+    }
+
+    func testDesktopBridgeAndServerLifecycle() async throws {
+        try await desktopJourney(signedHelper: nil)
+    }
+
+    #if DEBUG
+        /// Opt in only on a disposable macOS account. A unique temporary state URL
+        /// scopes the test item. Never run the production pairing path in CI.
+        func testSignedDesktopHelper() async throws {
+            guard let identity = ProcessInfo.processInfo.environment["NEONINK_QA_SIGN_AS"], !identity.isEmpty else {
+                throw XCTSkip("Set NEONINK_QA_SIGN_AS in a disposable test account to exercise Keychain.")
+            }
+            let files = FileManager.default
+            let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let helper = root.appendingPathComponent("Neon Ink.app/Contents/Helpers/neonink")
+            try files.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+            defer { try? files.removeItem(at: root) }
+            let binary = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("NeonInkCLI")
+            try files.copyItem(at: binary, to: helper)
+            let sign = Process()
+            sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            sign.arguments = ["--force", "--options", "runtime", "--timestamp=none", "--sign", identity, helper.path]
+            try sign.run()
+            sign.waitUntilExit()
+            guard sign.terminationStatus == 0 else { return XCTFail("Couldn’t sign the test helper.") }
+            try await desktopJourney(signedHelper: helper)
+        }
+    #endif
+
+    private func desktopJourney(signedHelper: URL?) async throws {
+        let (store, defaults, general) = try fixture()
+        let state = store.persistence.fileURL
+        let root = state.deletingLastPathComponent()
+        let notes = root.appendingPathComponent("Shared")
+        let hidden = root.appendingPathComponent("Hidden")
+        let files = FileManager.default
+        try files.createDirectory(at: notes.appendingPathComponent("Excluded"), withIntermediateDirectories: true)
+        try files.createDirectory(at: hidden, withIntermediateDirectories: true)
+        try "# Synthetic".write(to: notes.appendingPathComponent("guide.md"), atomically: true, encoding: .utf8)
+        try "Private text".write(to: notes.appendingPathComponent("Excluded/secret.md"), atomically: true, encoding: .utf8)
+        let library = try XCTUnwrap(store.addLibrary(url: notes))
+        _ = try XCTUnwrap(store.addLibrary(url: hidden))
+        XCTAssertTrue(store.updateLibraryExclusions(id: library.id, exclusions: ["Excluded"]))
+        let server = MemoryTokens(), helper = MemoryTokens()
+        let replies = AsyncStream<Data>.makeStream()
+        var iterator = replies.stream.makeAsyncIterator()
+        let bridge = DesktopBridge(connection: { try DesktopEndpoint.connection(state: state, tokens: helper) },
+                                   output: { replies.continuation.yield($0) })
+        let environment = ["NEONINK_DESKTOP_QA_STATE": state.path]
+        let process = Process(), input = Pipe(), output = Pipe()
+        if let signedHelper {
+            let probe = Process()
+            probe.executableURL = signedHelper
+            probe.arguments = ["desktop-qa-check"]
+            probe.environment = environment
+            try probe.run()
+            probe.waitUntilExit()
+            guard probe.terminationStatus == 0 else { return XCTFail("Expected a debug helper with QA isolation.") }
+            process.executableURL = signedHelper
+            process.arguments = ["desktop-stdio"]
+            process.environment = environment
+            process.standardInput = input
+            process.standardOutput = output
+            try process.run()
+            Task.detached {
+                var frame = Data()
+                while true {
+                    let bytes = output.fileHandleForReading.availableData
+                    if bytes.isEmpty { break }
+                    for byte in bytes {
+                        frame.append(byte)
+                        if byte == 10 {
+                            replies.continuation.yield(frame)
+                            frame = Data()
+                        }
+                    }
+                }
+                replies.continuation.finish()
+            }
+        }
+        defer {
+            if let signedHelper {
+                try? input.fileHandleForWriting.close()
+                if process.isRunning { process.terminate() }
+                XCTAssertNoThrow(try ClaudeDesktop.runHelper(signedHelper, secret: nil, environment: environment))
+            }
+        }
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(30))
+            replies.continuation.finish()
+        }
+        defer { watchdog.cancel() }
+        let desktop = ClaudeDesktop(tokens: server, updateHelper: { secret in
+            if let signedHelper { try ClaudeDesktop.runHelper(signedHelper, secret: secret, environment: environment) }
+            helper.token.withLock { $0 = secret }
+        }, prepare: { {} })
+        var model = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop)
+        store.agentServer = model
+        await model.setPort(try unusedPort(store))
+        await model.connectDesktop(startServer: true)
+        XCTAssertTrue(model.desktopPaired, model.errorMessage ?? "")
+        let initial = try XCTUnwrap(general.load())
+        let secret = try XCTUnwrap(server.load())
+        XCTAssertNotEqual(initial, secret)
+        let endpointFile = DesktopEndpoint.location(state: state)
+        XCTAssertFalse(try Data(contentsOf: endpointFile).contains(Data(secret.utf8)))
+        let client = LoopbackMCPClient(port: model.port, token: initial)
+        defer { client.invalidate() }
+        _ = try await client.discover()
+        let rejected = try await client.postRaw(method: "server/discover", authorization: "Bearer \(secret)")
+        XCTAssertEqual(rejected.statusCode, 401)
+
+        typealias Object = [String: Any]
+        func rpc(_ method: String, _ params: Object = [:]) async throws -> String {
+            var data = try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": "test", "method": method, "params": params])
+            data.append(10)
+            if signedHelper != nil { try input.fileHandleForWriting.write(contentsOf: data) }
+            else { await bridge.receive(data) }
+            let next = await iterator.next(isolation: MainActor.shared)
+            let reply = try XCTUnwrap(next)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: reply) as? Object)
+            XCTAssertEqual(json["id"] as? String, "test")
+            return String(decoding: reply, as: UTF8.self)
+        }
+        let handshake = try await rpc("initialize", ["protocolVersion": "2025-11-25", "clientInfo": ["name": "QA", "version": "1"], "capabilities": Object()])
+        XCTAssertTrue(handshake.contains("2025-11-25"))
+        let initialized = Data("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n".utf8)
+        if signedHelper != nil { try input.fileHandleForWriting.write(contentsOf: initialized) }
+        else { await bridge.receive(initialized) }
+        let catalog = try await rpc("tools/list")
+        XCTAssertTrue(catalog.contains("read_document"))
+        let unsupported = try await rpc("server/discover", ["_meta": ["io.modelcontextprotocol/protocolVersion": "2099-01-01"]])
+        XCTAssertTrue(unsupported.contains("-32022"))
+        let modern: Object = ["io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": Object()]
+        let discovery = try await rpc("server/discover", ["_meta": modern])
+        XCTAssertTrue(discovery.contains("2026-07-28"))
+        let modernCatalog = try await rpc("tools/list", ["_meta": modern])
+        XCTAssertTrue(modernCatalog.contains("read_document"))
+        let list: Object = ["name": "list_libraries", "arguments": Object(), "_meta": modern]
+        let empty = try await rpc("tools/call", list)
+        XCTAssertFalse(empty.contains("Shared"))
+        XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: library.id))
+        let visible = try await rpc("tools/call", list)
+        XCTAssertTrue(visible.contains("Shared"))
+        XCTAssertFalse(visible.contains("Hidden"))
+        let id = library.id.uuidString
+        let read = try await rpc("tools/call", ["name": "read_document", "arguments": ["library_id": id, "path": "guide.md"]])
+        XCTAssertTrue(read.contains("Synthetic"))
+        XCTAssertFalse(read.contains("resultType"))
+        let excluded = try await rpc("tools/call", ["name": "read_document", "arguments": ["library_id": id, "path": "Excluded/secret.md"]])
+        XCTAssertTrue(excluded.contains("\"isError\":true"))
+        XCTAssertFalse(excluded.contains("Private text"))
+        let write = try await rpc("tools/call", ["name": "create_document", "arguments": [
+            "library_id": id, "path": "blocked.md", "preview": false, "content": "Blocked"
+        ] as Object])
+        XCTAssertTrue(write.contains("write_access_required"))
+        XCTAssertFalse(files.fileExists(atPath: notes.appendingPathComponent("blocked.md").path))
+        if signedHelper == nil {
+            helper.token.withLock { $0 = LoopbackMCPClient.makeBearerToken() }
+            let wrong = try await rpc("tools/list")
+            XCTAssertTrue(wrong.contains("Reconnect"))
+            try helper.remove()
+            let missing = try await rpc("tools/list")
+            XCTAssertTrue(missing.contains("reconnect"))
+            helper.token.withLock { $0 = secret }
+        }
+        await model.setPaused(true)
+        let paused = try await rpc("tools/list")
+        XCTAssertTrue(paused.contains("resume"))
+        await model.setPaused(false)
+        let resumed = try await rpc("tools/list")
+        XCTAssertTrue(resumed.contains("list_libraries"))
+        await model.rotateToken()
+        XCTAssertNotEqual(initial, try general.load())
+        XCTAssertEqual(secret, try server.load())
+        let rotated = try await rpc("tools/list")
+        XCTAssertTrue(rotated.contains("list_libraries"))
+        let oldPort = model.port
+        await model.setPort(try unusedPort(store))
+        XCTAssertNotEqual(oldPort, model.port)
+        let moved = try await rpc("tools/list")
+        XCTAssertTrue(moved.contains("list_libraries"))
+        await model.shutdown()
+        let quit = try await rpc("tools/list")
+        XCTAssertTrue(quit.contains("resume"))
+        model = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop)
+        store.agentServer = model
+        await model.startIfEnabled()
+        let restarted = try await rpc("tools/list")
+        XCTAssertTrue(restarted.contains("list_libraries"))
+        await model.disconnectDesktop()
+        XCTAssertTrue(model.isRunning)
+        XCTAssertNil(try server.load())
+        XCTAssertNil(try helper.load())
+        let disconnected = try await rpc("tools/list")
+        XCTAssertTrue(disconnected.contains("reconnect"))
+        await model.connectDesktop(startServer: false)
+        XCTAssertTrue(model.desktopPaired)
+        await model.revokeToken()
+        XCTAssertNil(try server.load())
+        XCTAssertNil(try helper.load())
+        XCTAssertNil(try general.load())
+        await model.setEnabled(true)
+        let revoked = try await rpc("tools/list")
+        XCTAssertTrue(revoked.contains("reconnect"))
+        await model.shutdown()
+        await bridge.finish()
     }
 }

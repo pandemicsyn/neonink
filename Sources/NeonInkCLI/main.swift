@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkLinks
+import NeonInkMCP
 
 @MainActor
 func openNote(_ arguments: [String]) async throws {
@@ -132,6 +133,25 @@ func run(_ words: [String]) async throws -> Object {
             result["protocol_version"] = Client.version
         }
         return result
+    }
+}
+
+if CommandLine.arguments.count == 2 {
+    switch CommandLine.arguments[1] {
+    #if DEBUG
+        case "desktop-qa-check":
+            exit(ProcessInfo.processInfo.environment["NEONINK_DESKTOP_QA_STATE"] == nil ? 1 : 0)
+    #endif
+    case "desktop-stdio":
+        await DesktopBridge().run()
+        exit(0)
+    case "desktop-pair", "desktop-forget":
+        do {
+            let secret = CommandLine.arguments[1] == "desktop-pair" ? try stdinText(limit: 512) : nil
+            try DesktopEndpoint.updateHelper(secret.map { Data($0.utf8) })
+            exit(0)
+        } catch { exit(1) }
+    default: break
     }
 }
 

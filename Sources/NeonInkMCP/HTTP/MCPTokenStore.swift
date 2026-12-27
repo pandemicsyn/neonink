@@ -128,12 +128,21 @@ struct SecurityKeychainBackend: MCPKeychainBackend {
 /// Stores a local-only (`ThisDeviceOnly`, non-synchronizable) generic password item in macOS
 /// Keychain with no plaintext file fallback and fails closed on Keychain or RNG errors.
 public struct KeychainMCPTokenStore: MCPTokenStore {
-    public static let serviceName = "com.neonink.mcp.http.bearer-token"
+    public static let serviceName = Purpose.server.rawValue
     public static let tokenByteCount = 32
     static let minimumTokenByteCount = 32
     static let minimumEncodedTokenLength = 43
     static let maximumEncodedTokenLength = 512
     static let itemLabel = "Neon Ink MCP HTTP Token"
+
+    private var label: String {
+        switch service {
+        case Purpose.desktopServer.rawValue: "Neon Ink – Claude Desktop"
+        case Purpose.desktopHelper.rawValue: "Neon Ink – Claude Desktop Helper"
+        case "app.neonink.test.desktop-helper": "Neon Ink – QA Desktop Helper"
+        default: Self.itemLabel
+        }
+    }
 
     public let stateURL: URL
     let service: String
@@ -143,10 +152,16 @@ public struct KeychainMCPTokenStore: MCPTokenStore {
     private let backend: any MCPKeychainBackend
     private let randomBytesGenerator: @Sendable (Int) -> (status: OSStatus, data: Data)
 
-    public init(stateURL: URL) {
+    public enum Purpose: String {
+        case server = "com.neonink.mcp.http.bearer-token"
+        case desktopServer = "app.neonink.NeonInk.desktop.server"
+        case desktopHelper = "app.neonink.NeonInk.desktop.helper"
+    }
+
+    public init(stateURL: URL, purpose: Purpose = .server) {
         self.init(
             stateURL: stateURL,
-            service: Self.serviceName,
+            service: purpose.rawValue,
             backend: SecurityKeychainBackend(),
             randomBytesGenerator: Self.systemRandomBytes
         )
@@ -202,13 +217,18 @@ public struct KeychainMCPTokenStore: MCPTokenStore {
             throw MCPTokenStoreError.invalidStateURL
         }
 
-        let token = try generateToken()
+        return try save(generateToken())
+    }
+
+    @discardableResult
+    func save(_ token: String) throws -> String {
+        guard isValidStateURL, Self.isValidHeaderSafeToken(token) else { throw MCPTokenStoreError.invalidStoredToken }
         let tokenData = Data(token.utf8)
 
         let updateStatus = backend.update(
             service: service,
             account: account,
-            label: Self.itemLabel,
+            label: label,
             data: tokenData
         )
         if updateStatus == errSecSuccess {
@@ -219,7 +239,7 @@ public struct KeychainMCPTokenStore: MCPTokenStore {
             let addStatus = backend.add(
                 service: service,
                 account: account,
-                label: Self.itemLabel,
+                label: label,
                 data: tokenData
             )
             if addStatus == errSecSuccess {
@@ -229,7 +249,7 @@ public struct KeychainMCPTokenStore: MCPTokenStore {
                 let retryStatus = backend.update(
                     service: service,
                     account: account,
-                    label: Self.itemLabel,
+                    label: label,
                     data: tokenData
                 )
                 if retryStatus == errSecSuccess {

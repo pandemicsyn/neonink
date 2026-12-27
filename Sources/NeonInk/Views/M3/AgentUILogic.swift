@@ -242,7 +242,6 @@ enum AgentServicePresentation {
         switch client {
         case .codex: "Add the example to your Codex configuration. Set NEON_INK_MCP_TOKEN in the environment that starts Codex."
         case .claudeCode: "Add the example to your Claude Code MCP configuration. Set NEON_INK_MCP_TOKEN before starting Claude Code."
-        case .claudeDesktop: "\(client.setupNote ?? "") Keep the configuration file private. It stores your token."
         case .cursor: "Add the example to your Cursor MCP configuration. Start Cursor with NEON_INK_MCP_TOKEN set."
         case .generic: "Enter the server URL in your app. Store NEON_INK_MCP_TOKEN in its secret settings and send it in the Authorization header as a Bearer token."
         }
