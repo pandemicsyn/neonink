@@ -1201,8 +1201,10 @@ public final class AppStore {
 
         guard let move = SnapshotDocumentRename(currentDocumentID, renamed: renamed, in: snapshot) else { return nil }
         let retained = collectionResults.retained == move.source
+        let finished = collectionResults.finished == move.source
         currentDocumentID = move.target
         if retained { collectionResults.moveRetainedRow(from: move.source, to: move.target) }
+        if finished { collectionResults.finished = move.target }
         if let receipt = deferredReadReceipt, receipt.documentID == move.source {
             deferredReadReceipt = move.remap(receipt)
         }
@@ -3135,7 +3137,7 @@ public final class AppStore {
         let cursor = attempted?.adjacent == true ? attempted?.id : pendingOpenID ?? currentDocumentID
         let recent = middlePane == .recentlyChanged
         let changes = recent ? recentFeed.filter { $0.files.isEmpty && $0.available } : []
-        let ids = recent ? changes.map(\.documentID) : visibleDocuments.map(\.id)
+        let ids = recent ? changes.map(\.documentID) : collectionRows.map(\.id)
         let index = cursor.flatMap { ids.firstIndex(of: $0) }.map { $0 + offset } ?? 0
         guard ids.indices.contains(index) else { return }
         startDocumentOpen(DocumentOpenRequest(id: ids[index], keepMiddlePane: recent, adjacent: true))

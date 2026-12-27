@@ -939,6 +939,13 @@ public actor SearchIndexCoordinator {
         }
     }
 
+    /// Whether a note left a collection because someone checked its last task.
+    package func finishedTasks(_ query: String, document: DocumentID, in library: LibraryRecord, time: SearchTime = .live) async throws -> Bool {
+        let activeIndex = try loadIndex()
+        guard !requiresRebuildAfterRecovery else { return false }
+        return try await activeIndex.finishedTasks(query, document: document, in: library, time: time)
+    }
+
     func matchCount(_ query: String, in libraries: [LibraryRecord], allowedLibraryIDs: Set<UUID>, time: SearchTime) async throws -> Int {
         let activeIndex = try loadIndex()
         guard !requiresRebuildAfterRecovery else { throw SearchDatabaseError.recoveryRequired }

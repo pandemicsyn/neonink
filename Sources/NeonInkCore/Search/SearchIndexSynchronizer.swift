@@ -239,6 +239,14 @@ public extension SearchIndex {
     /// Returns `true` if the document was inserted/updated, or `false` if it was unchanged,
     /// skipped, excluded, or deleted.
     @discardableResult
+    func finishedTasks(_ query: String, document: DocumentID, in library: LibraryRecord, time: SearchTime) throws -> Bool {
+        guard try matchesWithoutTasks(query, document: document, time: time) else { return false }
+        // Deleting a task leaves the index in the same state as checking it. Only the note knows.
+        guard let url = LibraryFileSystem.resolveDocumentURL(relativePath: document.relativePath, in: library.rootURL),
+              case .loaded(let loaded)? = BoundedDocumentReader.read(fileURL: url, maxFileBytes: DocumentLoader.defaultMaxRenderBytes) else { return false }
+        return loaded.source.contains(/(?m)^[ \t>]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]+\[[xX]\](?:[ \t]|$)/)
+    }
+
     func syncDocument(
         relativePath: String,
         in library: LibraryRecord,

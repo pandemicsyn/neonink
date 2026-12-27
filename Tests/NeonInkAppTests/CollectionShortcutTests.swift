@@ -187,23 +187,34 @@ final class CollectionShortcutTests: XCTestCase {
                 isARepeat: false, keyCode: code
             )))
         }
+        func click(_ point: NSPoint, in window: NSWindow) throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
+                )))
+            }
+        }
         for typed in [nil, "has:", "modified:", ""] {
             // SwiftUI draws Save itself, in the row below the field. The result
             // count can appear after it, so look from the trailing edge.
             let field = try XCTUnwrap(views(NSTextField.self, in: host).first { $0.isEditable })
             let row = field.convert(field.bounds, to: nil).minY - 37
             for inset in [38, 60, 82, 104, 38, 60, 82, 104] as [CGFloat] where window.attachedSheet == nil {
-                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
-                        with: type, location: NSPoint(x: host.bounds.maxX - inset, y: row), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
-                    )))
-                }
+                try click(NSPoint(x: host.bounds.maxX - inset, y: row), in: window)
                 try await Task.sleep(for: .milliseconds(200))
             }
             try await settle { window.attachedSheet?.firstResponder is NSTextView }
             let sheet = try XCTUnwrap(window.attachedSheet)
             if let typed {
+                // The query starts as a summary. Edit Filters shows its field.
+                let name = try XCTUnwrap(views(NSTextField.self, in: sheet.contentView).first { $0.isEditable })
+                let row = name.convert(name.bounds, to: nil).minY - 28
+                for y in [row, row - 6, row + 6, row - 12] where !views(NSTextField.self, in: sheet.contentView).contains(where: { $0.isEditable && $0.stringValue == query }) {
+                    try click(NSPoint(x: sheet.frame.width - 50, y: y), in: sheet)
+                    try await Task.sleep(for: .milliseconds(200))
+                }
+                try await settle { views(NSTextField.self, in: sheet.contentView).contains { $0.isEditable && $0.stringValue == query } }
                 let field = try XCTUnwrap(views(NSTextField.self, in: sheet.contentView).first { $0.isEditable && $0.stringValue == query })
                 XCTAssertTrue(sheet.makeFirstResponder(field))
                 try await settle { (sheet.firstResponder as? NSTextView)?.string == query }

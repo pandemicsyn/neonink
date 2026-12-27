@@ -8,6 +8,8 @@ struct DocumentListView: View {
     @Bindable var store: AppStore
     @FocusState private var isFilterFocused: Bool
     @FocusState private var focusedItem: DocumentID?
+    @State private var editedCollection: SavedSearch?
+    @State private var focusBeforeEditing: (target: LibraryTarget?, filter: Bool) = (nil, false)
     private var keyboardSelection: DocumentID? {
         get { store.documentsCursor }
         nonmutating set { store.documentsCursor = newValue }
@@ -47,7 +49,9 @@ struct DocumentListView: View {
 
     private func list(proxy: ScrollViewProxy) -> some View {
         let colors = store.activeColors
-        let documents = store.visibleDocuments
+        let finished = store.finishedCollectionNote
+        // Rows include a note whose last task was just checked. It isn't a match.
+        let documents = finished == nil ? store.visibleDocuments : store.collectionRows
         let target = store.focusedLibraryItem
         let owner = target?.folder == false ? target?.id : nil
         let selectedID = isFilterFocused && target == nil ? Self.selection(in: documents, preferred: keyboardSelection) : owner
@@ -115,6 +119,7 @@ struct DocumentListView: View {
                                 locations: store.documentLocations,
                                 showLibrary: isAllLibraries,
                                 query: store.listFilterQuery,
+                                isFinished: item.id == finished,
                                 colors: colors
                             ) {
                                 isFilterFocused = false
@@ -146,6 +151,10 @@ struct DocumentListView: View {
                         }
                     }
                     .padding(10)
+
+                    if let finished, documents.count == 1 {
+                        FinishedCollectionNotice(name: store.documentLocations.title(finished), colors: colors)
+                    }
                 }
                 .onChange(of: selectedID) { _, id in
                     if let id { proxy.scrollTo(id) }
@@ -159,6 +168,7 @@ struct DocumentListView: View {
             if let receipt = store.itemFeedback.receipt { ItemReceiptView(store: store, receipt: receipt) }
         }
         .background(colors.listBackground.swiftUIColor)
+        .sheet(item: $editedCollection, onDismiss: resumeAfterEditing) { CollectionEditor(store: store, draft: $0, original: $0) }
         .onChange(of: store.itemFeedback.generation) { _, _ in
             if focusedItem != store.focusedLibraryItem?.id { focusedItem = nil }
         }
@@ -213,8 +223,8 @@ struct DocumentListView: View {
         return M2KeyboardNavigation.movedIndex(current: current, delta: delta, count: documents.count)
     }
 
-    static func rowAccessibilityLabel(for item: DocumentItem, libraryName: String) -> String {
-        "\(item.fileName), \(M2FormatIcons.accessibleDescription(for: item.format)), in \(libraryName), path \(item.relativePath)"
+    static func rowAccessibilityLabel(for item: DocumentItem, libraryName: String, finished: Bool = false) -> String {
+        (finished ? "All tasks done, " : "") + "\(item.fileName), \(M2FormatIcons.accessibleDescription(for: item.format)), in \(libraryName), path \(item.relativePath)"
             + (item.isCloudOnly ? ", in iCloud" : "")
     }
 
@@ -278,6 +288,26 @@ struct DocumentListView: View {
 
     // MARK: - Header
 
+    private func editCollection(_ search: SavedSearch) {
+        focusBeforeEditing = (store.focusedLibraryItem, isFilterFocused)
+        // Keep item shortcuts such as Move to Trash away from the sheet's text fields.
+        store.pendingFolderFocus?.cancel()
+        store.focusedLibraryItem = nil
+        store.focusedCollection = nil
+        editedCollection = search
+    }
+
+    private func resumeAfterEditing() {
+        let (target, filter) = focusBeforeEditing
+        focusBeforeEditing = (nil, false)
+        if filter {
+            isFilterFocused = true
+        } else if let target, !target.folder, store.collectionRows.contains(where: { $0.id == target.id }) {
+            focusedItem = target.id
+            store.setItemFocus(target, active: true)
+        }
+    }
+
     private func header(documents: [DocumentItem], duplicates: Set<String>, colors: ThemePaletteColors, proxy: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -290,6 +320,10 @@ struct DocumentListView: View {
                         .labelStyle(.iconOnly).buttonStyle(.borderless).help("New Note (⌘N)")
                         .disabled(store.creation != nil || store.organizingItem)
                 }
+            }
+
+            if let search = store.activeCollection, case .collection = store.documentScope {
+                CollectionRuleButton(store: store, search: search, colors: colors) { editCollection(search) }
             }
 
             HStack(spacing: 6) {
@@ -512,6 +546,7 @@ private struct DocumentRowView: View {
     let locations: DocumentLocations
     let showLibrary: Bool
     let query: String
+    let isFinished: Bool
     let colors: ThemePaletteColors
     let onSelect: () -> Void
     @State private var isHovered = false
@@ -521,6 +556,7 @@ private struct DocumentRowView: View {
         let detail = locations.subtitle(item.id, library: showLibrary ? libraryName : nil)
         Button(action: onSelect) {
             HStack(spacing: 9) {
+                if isFinished { Image(systemName: "checkmark.circle").foregroundStyle(colors.accent.swiftUIColor).accessibilityHidden(true) }
                 if item.format == .html { HTMLFileIcon() }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
@@ -542,7 +578,7 @@ private struct DocumentRowView: View {
                             Text("Open").font(.caption.weight(.semibold)).fixedSize()
                         }
                     }
-                    MatchedName(name: detail, query: query)
+                    MatchedName(name: isFinished ? "All tasks done" : detail, query: query)
                         .font(.callout)
                         .foregroundStyle(selected ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
                         .lineLimit(1)
@@ -563,7 +599,7 @@ private struct DocumentRowView: View {
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .help("\(libraryName) › \(item.relativePath)" + (item.isCloudOnly ? " · Download from iCloud to open" : ""))
-        .accessibilityLabel(DocumentListView.rowAccessibilityLabel(for: item, libraryName: libraryName))
+        .accessibilityLabel(DocumentListView.rowAccessibilityLabel(for: item, libraryName: libraryName, finished: isFinished))
         .accessibilityHint(DocumentListView.rowAccessibilityHint(for: item))
         .accessibilityAddTraits(isAccessibilitySelected ? .isSelected : [])
     }

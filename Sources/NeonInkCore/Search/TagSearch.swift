@@ -167,6 +167,19 @@ extension SearchIndex {
         return count
     }
 
+    /// Whether this note still passes every other filter now that it has no
+    /// unfinished tasks. A changed tag or date is a different reason to leave.
+    func matchesWithoutTasks(_ input: String, document: DocumentID, time: SearchTime) throws -> Bool {
+        var query = DocumentSearchQuery(parsing: input)
+        guard query.predicates.contains(.task(true)) else { return false }
+        query.predicates = query.predicates.map { $0 == .task(true) ? .task(false) : $0 }
+        guard let plan = Self.selection(query, scope: [document.libraryID], limit: 1, time: time) else { return false }
+        var found = false
+        try database.run("SELECT 1 " + plan.source + " AND d.path = ?",
+                         bindings: plan.bindings.dropLast(2) + [.text(document.relativePath)]) { _ in found = true }
+        return found
+    }
+
     /// Exclusions can change before the inventory catches up. Keep the ordinary
     /// one-page query cheap, then grow subsequent pages to avoid repeated small
     /// reads when many higher-ranked paths are no longer eligible.
