@@ -16,6 +16,12 @@ final class AgentUILogicTests: XCTestCase {
         try files.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
         try files.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
         XCTAssertTrue(files.createFile(atPath: helper.path, contents: Data(), attributes: [.posixPermissions: 0o755]))
+        XCTAssertEqual(CLIInstallation.helper(app: app), helper)
+        XCTAssertNil(CLIInstallation.helper(app: home.appendingPathComponent("Moved.app")))
+        let translocated = home.appendingPathComponent("AppTranslocation/Neon Ink.app")
+        try files.createDirectory(at: translocated.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(at: app, to: translocated)
+        XCTAssertNil(CLIInstallation.helper(app: translocated))
         try Data("existing".utf8).write(to: link)
         _ = CLIInstallation.install(app: app, home: home)
         XCTAssertEqual(try Data(contentsOf: link), Data("existing".utf8))
@@ -205,7 +211,7 @@ final class AgentUILogicTests: XCTestCase {
         for client in MCPClientConfiguration.allCases {
             XCTAssertFalse(AgentServicePresentation.setupStep(for: client).isEmpty)
             XCTAssertTrue(AgentServicePresentation.tokenStep(for: client).contains(MCPClientConfiguration.tokenEnvironmentVariable))
-            XCTAssertTrue(client.snippet(port: 7483).contains(MCPClientConfiguration.tokenEnvironmentVariable))
+            XCTAssertTrue(client.snippet(port: 7483, helper: "/neonink").contains(MCPClientConfiguration.tokenEnvironmentVariable))
         }
         XCTAssertEqual(
             AgentServicePresentation.libraryStatusBadge(

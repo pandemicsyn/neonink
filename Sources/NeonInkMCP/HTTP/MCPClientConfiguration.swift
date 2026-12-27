@@ -1,13 +1,16 @@
-/// Copyable Streamable HTTP configuration templates for connecting MCP clients to Neon Ink's
-/// loopback endpoint (`http://127.0.0.1:<port>/mcp`).
+import Foundation
+
+/// Copyable templates for connecting MCP clients to Neon Ink.
 ///
-/// Neon Ink's embedded Streamable HTTP service targets MCP `2026-07-28` only. Templates reference
+/// The loopback endpoint (`http://127.0.0.1:<port>/mcp`) serves MCP `2026-07-28` only. Clients that
+/// still open with `initialize` run the bundled helper, which accepts both. Templates reference
 /// `NEON_INK_MCP_TOKEN` using each client's declarative environment variable syntax and never embed
 /// raw secrets or shell commands.
 public enum MCPClientConfiguration: String, CaseIterable, Sendable {
     case codex
     case claudeCode
     case cursor
+    case stdio
     case generic
 
     /// Environment variable name used across all generated client configuration templates.
@@ -24,14 +27,47 @@ public enum MCPClientConfiguration: String, CaseIterable, Sendable {
             return "Claude Code"
         case .cursor:
             return "Cursor"
+        case .stdio:
+            return "Generic stdio"
         case .generic:
             return "Generic HTTP"
         }
     }
 
-    /// Returns a copyable Streamable HTTP configuration snippet pointing to `127.0.0.1:<port>/mcp`
-    /// and referencing `NEON_INK_MCP_TOKEN` without embedding secrets or shell commands.
-    public func snippet(port: Int) -> String {
+    /// Whether the example launches the helper inside the app instead of using HTTP.
+    public var usesHelper: Bool {
+        switch self {
+        case .codex, .cursor, .stdio: true
+        case .claudeCode, .generic: false
+        }
+    }
+
+    /// Quote a path for JSON or a TOML basic string, which share these escapes.
+    private static func quoted(_ value: String) -> String {
+        let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes])
+        return data.map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+    }
+
+    private static func helperJSON(_ helper: String, port: Int, token: String) -> String {
+        """
+        {
+          "mcpServers": {
+            "\(serverName)": {
+              "command": \(quoted(helper)),
+              "args": ["mcp"],
+              "env": {
+                "NEON_INK_MCP_PORT": "\(port)",
+                "\(tokenEnvironmentVariable)": "\(token)"
+              }
+            }
+          }
+        }
+        """
+    }
+
+    /// Returns a copyable example that references `NEON_INK_MCP_TOKEN` without embedding secrets or
+    /// shell commands. `helper` is the absolute path to the app’s bundled `neonink`.
+    public func snippet(port: Int, helper: String) -> String {
         let endpoint = "http://127.0.0.1:\(port)/mcp"
         let envVar = Self.tokenEnvironmentVariable
         let serverName = Self.serverName
@@ -40,8 +76,10 @@ public enum MCPClientConfiguration: String, CaseIterable, Sendable {
         case .codex:
             return """
             [mcp_servers.\(serverName)]
-            url = "\(endpoint)"
-            bearer_token_env_var = "\(envVar)"
+            command = \(Self.quoted(helper))
+            args = ["mcp"]
+            env = { NEON_INK_MCP_PORT = "\(port)" }
+            env_vars = ["\(envVar)"]
             """
 
         case .claudeCode:
@@ -60,18 +98,10 @@ public enum MCPClientConfiguration: String, CaseIterable, Sendable {
             """
 
         case .cursor:
-            return """
-            {
-              "mcpServers": {
-                "\(serverName)": {
-                  "url": "\(endpoint)",
-                  "headers": {
-                    "Authorization": "Bearer ${env:\(envVar)}"
-                  }
-                }
-              }
-            }
-            """
+            return Self.helperJSON(helper, port: port, token: "${env:\(envVar)}")
+
+        case .stdio:
+            return Self.helperJSON(helper, port: port, token: "${\(envVar)}")
 
         case .generic:
             return """

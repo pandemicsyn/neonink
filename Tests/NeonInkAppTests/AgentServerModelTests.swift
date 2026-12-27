@@ -147,21 +147,21 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertNil(model.setupRequirement)
         let token = try XCTUnwrap(tokens.load())
         for client in MCPClientConfiguration.allCases {
-            let snippet = client.snippet(port: model.port)
-            XCTAssertTrue(snippet.contains(model.endpoint))
+            let snippet = client.snippet(port: model.port, helper: "/Applications/Neon Ink.app/Contents/Helpers/neonink")
+            XCTAssertTrue(snippet.contains(client.usesHelper ? "\"\(model.port)\"" : model.endpoint))
             XCTAssertFalse(snippet.contains(token))
         }
 
         let stale = ContinuousClock.now - .seconds(1)
         model.beginSetupCheck()
-        guard case .waiting(let since, false) = model.setupCheck else { return XCTFail("Expected waiting") }
+        guard case .waiting(let since, nil) = model.setupCheck else { return XCTFail("Expected waiting") }
         model.record(.request(method: "tools/list", tool: nil, client: nil, status: 200, setup: .succeeded(stale, Date())))
         model.record(.request(method: "tools/list", tool: nil, client: nil, status: 401, setup: .rejected(stale)))
         model.record(.request(method: "tools/list", tool: nil, client: "codex", status: 200))
         model.record(.request(method: "tools/call", tool: "list_libraries", client: nil, status: 200, outcome: .failed))
-        XCTAssertEqual(model.setupCheck, .waiting(since: since, rejected: false))
+        XCTAssertEqual(model.setupCheck, .waiting(since: since, problem: nil))
         model.record(.request(method: "POST", tool: nil, client: nil, status: 401, setup: .rejected(.now)))
-        XCTAssertEqual(model.setupCheck, .waiting(since: since, rejected: true))
+        XCTAssertEqual(model.setupCheck, .waiting(since: since, problem: .token))
         let date = Date()
         model.record(.request(method: "tools/list", tool: nil, client: "reported", status: 200, setup: .succeeded(.now, date)))
         XCTAssertEqual(model.setupCheck, .confirmed(at: date, reportedName: "reported"))
@@ -180,14 +180,14 @@ final class AgentServerModelTests: XCTestCase {
         await model.rotateToken()
         XCTAssertEqual(model.setupCheck, .idle)
         model.showSetupCheck()
-        guard case .waiting(let fresh, false) = model.setupCheck else { return XCTFail("Expected a new check") }
+        guard case .waiting(let fresh, nil) = model.setupCheck else { return XCTFail("Expected a new check") }
         // A late event from the retired listener can't confirm the replacement token. The current one can report.
         retired.observer(.request(method: "tools/list", tool: nil, client: "old", status: 200, setup: .succeeded(.now, Date())))
         endpoints.last?.observer(.request(method: "POST", tool: nil, client: nil, status: 401, setup: .rejected(.now)))
-        for _ in 0..<300 where model.setupCheck == .waiting(since: fresh, rejected: false) {
+        for _ in 0..<300 where model.setupCheck == .waiting(since: fresh, problem: nil) {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertEqual(model.setupCheck, .waiting(since: fresh, rejected: true))
+        XCTAssertEqual(model.setupCheck, .waiting(since: fresh, problem: .token))
         await model.setPaused(true)
         XCTAssertEqual(model.setupCheck, .idle)
         XCTAssertTrue(model.setupRequirement?.contains("Resume") == true)
@@ -431,8 +431,31 @@ final class AgentServerModelTests: XCTestCase {
         defer { current.invalidate() }
         let rejected = try await current.postRaw(method: "server/discover", authorization: "Bearer \(token)")
         XCTAssertEqual(rejected.statusCode, 401)
-        let refused = try await setup { if case .waiting(_, true) = $0 { true } else { false } }
+        let refused = try await setup { if case .waiting(_, .token) = $0 { true } else { false } }
         XCTAssertTrue(refused)
+        // An older client reaches the endpoint with the right token. Setup names the problem and stays unconfirmed.
+        let older = try await current.postRaw(method: "initialize", protocolVersion: "2025-06-18")
+        XCTAssertEqual(older.statusCode, 400)
+        let versioned = try await setup { if case .waiting(_, .version) = $0 { true } else { false } }
+        XCTAssertTrue(versioned)
+
+        // The helper reports a replaced token, then works again once it has the current one.
+        let bearer = Mutex(token)
+        let replies = AsyncStream<Data>.makeStream()
+        var lines = replies.stream.makeAsyncIterator()
+        let bridgePort = try XCTUnwrap(port)
+        let bridge = DesktopBridge(client: .configured, connection: { (bridgePort, bearer.withLock { $0 }) },
+                                   output: { replies.continuation.yield($0) })
+        let list = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n".utf8)
+        await bridge.receive(list)
+        let old = await lines.next(isolation: MainActor.shared)
+        XCTAssertTrue(String(decoding: old ?? Data(), as: UTF8.self).contains("didn’t accept the token"))
+        bearer.withLock { $0 = replacement }
+        await bridge.receive(list)
+        let renewed = await lines.next(isolation: MainActor.shared)
+        XCTAssertTrue(String(decoding: renewed ?? Data(), as: UTF8.self).contains("list_libraries"))
+        await bridge.finish()
+        model.beginSetupCheck()
         _ = try await current.discover()
         let second = try await setup(confirmed)
         XCTAssertTrue(second)

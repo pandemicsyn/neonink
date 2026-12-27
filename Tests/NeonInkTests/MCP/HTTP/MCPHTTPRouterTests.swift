@@ -466,9 +466,13 @@ final class MCPHTTPRouterTests: XCTestCase {
 
     func testRejectsLegacyInitializeAndLegacyProtocolVersions() async throws {
         let factoryCalls = Mutex(0)
+        let setups = Mutex<[MCPSetupObservation?]>([])
         let router = MCPHTTPRouter(
             token: Self.validToken,
-            onEvent: { _ in },
+            desktopToken: "paired",
+            onEvent: { event in
+                if case .request(_, _, _, _, _, let setup) = event { setups.withLock { $0.append(setup) } }
+            },
             keepAliveInterval: nil
         ) {
             factoryCalls.withLock { $0 += 1 }
@@ -511,6 +515,19 @@ final class MCPHTTPRouterTests: XCTestCase {
         XCTAssertEqual(legacyVersionResp.statusCode, 400)
         let legacyError = try XCTUnwrap(try decodeJSON(legacyVersionResp.bodyData)["error"] as? [String: Any])
         XCTAssertEqual(legacyError["code"] as? Int, MCPError.Code.unsupportedProtocolVersion.rawValue)
+
+        // Setup hears about an old version only from a client that has the shared token.
+        for (token, expected) in [(Self.validToken, true), ("paired", false), ("wrong", false)] {
+            let request = MCP.HTTPRequest(
+                method: "POST",
+                headerFields: makeHeaders(authorization: "Bearer " + token, protocolVersion: "2025-06-18"),
+                body: legacyInitBody,
+                path: "/mcp"
+            )
+            _ = await router.handle(request, port: Self.testPort)
+            let last = setups.withLock { $0.last ?? nil }
+            if case .unsupportedVersion = last { XCTAssertTrue(expected, token) } else { XCTAssertFalse(expected, token) }
+        }
 
         // 3. Legacy MCP-Session-Id header on POST -> 400
         let legacySessionReq = MCP.HTTPRequest(

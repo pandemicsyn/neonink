@@ -63,9 +63,11 @@ final class AgentServerModel {
     private(set) var activity: [AgentActivity] = []
     let canLaunchAtLogin: Bool
 
+    enum SetupProblem { case token, version }
+
     enum SetupCheck: Equatable {
         case idle
-        case waiting(since: ContinuousClock.Instant, rejected: Bool)
+        case waiting(since: ContinuousClock.Instant, problem: SetupProblem?)
         case confirmed(at: Date, reportedName: String?)
     }
 
@@ -83,7 +85,7 @@ final class AgentServerModel {
 
     func beginSetupCheck() {
         guard setupRequirement == nil else { return }
-        setupCheck = .waiting(since: .now, rejected: false)
+        setupCheck = .waiting(since: .now, problem: nil)
     }
 
     /// Start watching when setup appears, but keep a result from earlier in this session.
@@ -92,10 +94,12 @@ final class AgentServerModel {
     }
 
     private func observeSetup(_ observation: MCPSetupObservation?, client: String?) {
-        guard case .waiting(let since, let rejected) = setupCheck else { return }
+        guard case .waiting(let since, _) = setupCheck else { return }
         switch observation {
-        case .rejected(let started) where started >= since && !rejected:
-            setupCheck = .waiting(since: since, rejected: true)
+        case .rejected(let started) where started >= since:
+            setupCheck = .waiting(since: since, problem: .token)
+        case .unsupportedVersion(let started) where started >= since:
+            setupCheck = .waiting(since: since, problem: .version)
         case .succeeded(let started, let date) where started >= since:
             setupCheck = .confirmed(at: date, reportedName: client)
         default: break

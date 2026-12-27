@@ -3,30 +3,34 @@ import NeonInkMCP
 import XCTest
 
 final class MCPClientConfigurationTests: XCTestCase {
+    private let helper = "/Applications/Neon Ink.app/Contents/Helpers/neonink"
+
     func testAllCasesMetadataAndProtocolVersion() {
         XCTAssertEqual(
             MCPClientConfiguration.allCases,
-            [.codex, .claudeCode, .cursor, .generic]
+            [.codex, .claudeCode, .cursor, .stdio, .generic]
         )
         XCTAssertEqual(MCPClientConfiguration.tokenEnvironmentVariable, "NEON_INK_MCP_TOKEN")
         XCTAssertEqual(MCPServerConfiguration.protocolVersion, "2026-07-28")
 
         let titles = MCPClientConfiguration.allCases.map(\.title)
-        XCTAssertEqual(titles, ["Codex", "Claude Code", "Cursor", "Generic HTTP"])
+        XCTAssertEqual(titles, ["Codex", "Claude Code", "Cursor", "Generic stdio", "Generic HTTP"])
     }
 
-    func testCodexSnippetUsesTOMLAndBearerTokenEnvVar() {
-        let snippet = MCPClientConfiguration.codex.snippet(port: 43123)
+    func testCodexSnippetRunsHelperAndForwardsTokenByName() {
+        let snippet = MCPClientConfiguration.codex.snippet(port: 43123, helper: helper)
         let expected = """
         [mcp_servers.neonink]
-        url = "http://127.0.0.1:43123/mcp"
-        bearer_token_env_var = "NEON_INK_MCP_TOKEN"
+        command = "/Applications/Neon Ink.app/Contents/Helpers/neonink"
+        args = ["mcp"]
+        env = { NEON_INK_MCP_PORT = "43123" }
+        env_vars = ["NEON_INK_MCP_TOKEN"]
         """
         XCTAssertEqual(snippet, expected)
     }
 
     func testClaudeCodeSnippetIsValidJSONWithDollarBraceInterpolation() throws {
-        let snippet = MCPClientConfiguration.claudeCode.snippet(port: 43123)
+        let snippet = MCPClientConfiguration.claudeCode.snippet(port: 43123, helper: helper)
         XCTAssertFalse(snippet.contains("\\/"), "URL slashes should remain unescaped for copyability")
 
         let root = try XCTUnwrap(
@@ -41,24 +45,22 @@ final class MCPClientConfigurationTests: XCTestCase {
         XCTAssertEqual(headers["Authorization"], "Bearer ${NEON_INK_MCP_TOKEN}")
     }
 
-    func testCursorSnippetIsValidJSONWithEnvColonInterpolation() throws {
-        let snippet = MCPClientConfiguration.cursor.snippet(port: 43123)
-        XCTAssertFalse(snippet.contains("\\/"), "URL slashes should remain unescaped for copyability")
-
-        let root = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(snippet.utf8)) as? [String: Any]
-        )
-        let servers = try XCTUnwrap(root["mcpServers"] as? [String: Any])
-        let neonink = try XCTUnwrap(servers["neonink"] as? [String: Any])
-        let headers = try XCTUnwrap(neonink["headers"] as? [String: String])
-
-        XCTAssertNil(neonink["type"])
-        XCTAssertEqual(neonink["url"] as? String, "http://127.0.0.1:43123/mcp")
-        XCTAssertEqual(headers["Authorization"], "Bearer ${env:NEON_INK_MCP_TOKEN}")
+    func testHelperSnippetsAreValidJSONAndEscapePaths() throws {
+        let path = "/Users/sam/My \"Apps\" \\ é/Neon Ink.app/Contents/Helpers/neonink"
+        for (client, token) in [(MCPClientConfiguration.cursor, "${env:NEON_INK_MCP_TOKEN}"), (.stdio, "${NEON_INK_MCP_TOKEN}")] {
+            let root = try JSONSerialization.jsonObject(with: Data(client.snippet(port: 43123, helper: path).utf8)) as? [String: Any]
+            let servers = try XCTUnwrap(root?["mcpServers"] as? [String: Any])
+            let neonink = try XCTUnwrap(servers["neonink"] as? [String: Any])
+            XCTAssertEqual(neonink["command"] as? String, path)
+            XCTAssertEqual(neonink["args"] as? [String], ["mcp"])
+            XCTAssertEqual(neonink["env"] as? [String: String], ["NEON_INK_MCP_PORT": "43123", "NEON_INK_MCP_TOKEN": token])
+        }
+        XCTAssertTrue(MCPClientConfiguration.codex.snippet(port: 43123, helper: path)
+            .contains(#"command = "/Users/sam/My \"Apps\" \\ é/Neon Ink.app/Contents/Helpers/neonink""#))
     }
 
     func testGenericSnippetIsValidJSONWithLoopbackEndpointAndBearerPlaceholder() throws {
-        let snippet = MCPClientConfiguration.generic.snippet(port: 43123)
+        let snippet = MCPClientConfiguration.generic.snippet(port: 43123, helper: helper)
         XCTAssertFalse(snippet.contains("\\/"), "URL slashes should remain unescaped for copyability")
 
         let root = try XCTUnwrap(
@@ -88,11 +90,10 @@ final class MCPClientConfigurationTests: XCTestCase {
         for port in [8080, 43123, 65535] {
             let expectedEndpoint = "http://127.0.0.1:\(port)/mcp"
             for configuration in MCPClientConfiguration.allCases {
-                let snippet = configuration.snippet(port: port)
-                XCTAssertTrue(
-                    snippet.contains(expectedEndpoint),
-                    "\(configuration.rawValue) must include \(expectedEndpoint)"
-                )
+                let snippet = configuration.snippet(port: port, helper: helper)
+                XCTAssertEqual(snippet.contains(expectedEndpoint), !configuration.usesHelper)
+                XCTAssertEqual(snippet.contains(helper), configuration.usesHelper)
+                XCTAssertTrue(snippet.contains(String(port)))
                 XCTAssertTrue(
                     snippet.contains(MCPClientConfiguration.tokenEnvironmentVariable),
                     "\(configuration.rawValue) must reference NEON_INK_MCP_TOKEN"
@@ -101,12 +102,6 @@ final class MCPClientConfigurationTests: XCTestCase {
                     XCTAssertFalse(
                         snippet.contains(forbidden),
                         "\(configuration.rawValue) must not contain \(forbidden)"
-                    )
-                }
-                for launchKey in ["\"command\"", "\"args\"", "\"env\""] {
-                    XCTAssertFalse(
-                        snippet.contains(launchKey),
-                        "\(configuration.rawValue) must not contain \(launchKey)"
                     )
                 }
             }

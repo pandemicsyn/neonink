@@ -394,6 +394,123 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         }
     }
 
+    /// Run the command from the copied example, with only the variables it forwards.
+    func testHelperServesClientsWithOlderHandshakes() async throws {
+        let workspace = try await bootstrapBaselinedWorkspace(prefix: "HelperJourney")
+        defer {
+            workspace.store.shutdownMonitoring()
+            try? FileManager.default.removeItem(at: workspace.fixture.baseDir)
+        }
+        let app = workspace.fixture.baseDir.appendingPathComponent("QA Apps/Neon Ink.app")
+        let helper = app.appendingPathComponent("Contents/Helpers/neonink")
+        try FileManager.default.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(
+            at: Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("NeonInkCLI"), to: helper
+        )
+        XCTAssertEqual(CLIInstallation.helper(app: app), helper)
+        XCTAssertTrue(workspace.store.setMCPAccessLevel(.readOnly, for: workspace.sharedLibraryID))
+        try await withEmbeddedService(for: workspace.store) { _, client, token in
+            let port = try XCTUnwrap(client.endpoint.port)
+            let example = MCPClientConfiguration.stdio.snippet(port: port, helper: helper.path)
+            let root = try JSONSerialization.jsonObject(with: Data(example.utf8)) as? [String: Any]
+            let server = try XCTUnwrap((root?["mcpServers"] as? [String: Any])?["neonink"] as? [String: Any])
+            let command = try XCTUnwrap(server["command"] as? String)
+            let arguments = try XCTUnwrap(server["args"] as? [String])
+            let library = workspace.sharedLibraryID.uuidString
+            let requests = [
+                #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"older","version":"1"}}}"#,
+                #"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"progressToken":0}}}"#,
+                #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_libraries","arguments":{}}}"#,
+                #"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create_document","arguments":{"library_id":"\#(library)","path":"blocked.md","content":"Blocked","preview":false}}}"#
+            ]
+            let replies = try await Task.detached {
+                let process = Process(), input = Pipe(), output = Pipe()
+                process.executableURL = URL(fileURLWithPath: command)
+                process.arguments = arguments
+                process.environment = ["NEON_INK_MCP_PORT": String(port), "NEON_INK_MCP_TOKEN": token]
+                process.standardInput = input
+                process.standardOutput = output
+                try process.run()
+                let watchdog = Task {
+                    try await Task.sleep(for: .seconds(30))
+                    process.terminate()
+                }
+                defer { watchdog.cancel() }
+                var replies: [String] = []
+                for request in requests {
+                    try input.fileHandleForWriting.write(contentsOf: Data((request + "\n").utf8))
+                    var line = Data()
+                    while line.last != 10 {
+                        let bytes = output.fileHandleForReading.availableData
+                        if bytes.isEmpty { break }
+                        line.append(bytes)
+                    }
+                    replies.append(String(decoding: line, as: UTF8.self))
+                }
+                try input.fileHandleForWriting.close()
+                process.waitUntilExit()
+                XCTAssertEqual(process.terminationStatus, 0)
+                return replies
+            }.value
+            XCTAssertTrue(replies[0].contains("2025-06-18"), replies[0])
+            for tool in MCPToolName.allCases { XCTAssertTrue(replies[1].contains("\"\(tool.rawValue)\""), tool.rawValue) }
+            XCTAssertTrue(replies[2].contains("Shared Workspace"), replies[2])
+            XCTAssertFalse(replies[2].contains("Private Vault"))
+            XCTAssertTrue(replies[3].contains("write_access_required"), replies[3])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: workspace.fixture.sharedRoot.appendingPathComponent("blocked.md").path))
+
+            if let codex = ProcessInfo.processInfo.environment["NEONINK_QA_CODEX"], !codex.isEmpty {
+                try await self.checkCodex(codex, config: MCPClientConfiguration.codex.snippet(port: port, helper: helper.path),
+                                          token: token, home: workspace.fixture.baseDir.appendingPathComponent("Codex Home"))
+            }
+        }
+    }
+
+    /// Opt-in check with an installed Codex. Uses an empty home and stops after listing tools. No login or model call.
+    private func checkCodex(_ codex: String, config: String, token: String, home: URL) async throws {
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try config.write(to: home.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        let status = try await Task.detached {
+            let process = Process(), input = Pipe(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: codex)
+            process.arguments = ["app-server"]
+            process.environment = ["HOME": home.path, "CODEX_HOME": home.path, "PATH": "/usr/bin:/bin", "NEON_INK_MCP_TOKEN": token]
+            process.standardInput = input
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            let watchdog = Task {
+                try await Task.sleep(for: .seconds(45))
+                process.terminate()
+            }
+            defer {
+                watchdog.cancel()
+                process.terminate()
+            }
+            func send(_ text: String) throws { try input.fileHandleForWriting.write(contentsOf: Data((text + "\n").utf8)) }
+            try send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"qa","version":"1"}}}"#)
+            var buffer = Data()
+            while true {
+                let bytes = output.fileHandleForReading.availableData
+                if bytes.isEmpty { return "" }
+                buffer.append(bytes)
+                while let end = buffer.firstIndex(of: 10) {
+                    let line = Data(buffer[..<end])
+                    buffer = Data(buffer[buffer.index(after: end)...])
+                    let id = (try? JSONSerialization.jsonObject(with: line) as? [String: Any])?["id"] as? Int
+                    if id == 1 {
+                        try send(#"{"method":"initialized"}"#)
+                        try send(#"{"id":2,"method":"mcpServerStatus/list","params":{}}"#)
+                    } else if id == 2 {
+                        return String(decoding: line, as: UTF8.self)
+                    }
+                }
+            }
+        }.value
+        XCTAssertTrue(status.contains("\"toolsError\":null"), String(status.prefix(600)))
+        for tool in MCPToolName.allCases { XCTAssertTrue(status.contains("\"\(tool.rawValue)\""), tool.rawValue) }
+    }
+
     // MARK: - 1. Full Embedded HTTP Journey (Window Closed -> Live Reader Diff -> HTML Re-Review -> Quit & Relaunch)
 
     func testEmbeddedHTTPAppStoreReadyWhenJourney() async throws {

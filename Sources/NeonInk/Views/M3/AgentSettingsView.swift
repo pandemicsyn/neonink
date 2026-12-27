@@ -537,7 +537,8 @@ struct AgentSettingsView: View {
     }
 
     private var clientSetupSection: some View {
-        let snippet = selectedClient.snippet(port: agentServer.port)
+        let helper = CLIInstallation.helper(app: Bundle.main.bundleURL)
+        let snippet = selectedClient.snippet(port: agentServer.port, helper: helper?.path ?? "")
 
         return VStack(alignment: .leading, spacing: 12) {
             Picker("Agent app", selection: $selectedClient) {
@@ -557,6 +558,8 @@ struct AgentSettingsView: View {
                 if agentServer.enabled && !agentServer.hasToken && !agentServer.isBusy && !agentServer.isPaused && !agentServer.revocationPending {
                     Button("Create Token") { Task { await agentServer.rotateToken() } }
                 }
+            } else if selectedClient.usesHelper && helper == nil {
+                Text("This connection uses the helper inside Neon Ink. Move Neon Ink to Applications and open it there. If you still see this message, reinstall it from neonink.app.")
             } else {
                 Text("1. Add the example").font(.headline)
                 Text(AgentServicePresentation.setupStep(for: selectedClient)).textSelection(.enabled)
@@ -595,10 +598,14 @@ struct AgentSettingsView: View {
         switch agentServer.setupCheck {
         case .idle:
             Button("Check Connection") { agentServer.beginSetupCheck() }
-        case .waiting(_, let rejected):
+        case .waiting(_, let problem):
             Text("Waiting for a request with the shared token…")
-            if rejected {
+            switch problem {
+            case .token:
                 Text("A request had a missing or invalid token. Copy the current token, update the variable and restart the client.")
+            case .version:
+                Text("A client with the right token uses an older MCP version. Copy the example again and replace the old entry. For other apps, choose Generic stdio.")
+            case nil: EmptyView()
             }
         case .confirmed(let date, let name):
             Text("A request with the shared token succeeded at \(date.formatted(date: .omitted, time: .standard)).")
@@ -963,6 +970,16 @@ struct AgentSettingsView: View {
 }
 
 enum CLIInstallation {
+    /// The bundled helper, or nil when it’s missing or the app’s path won’t last.
+    /// Disk images and translocated copies are read-only and disappear.
+    static func helper(app: URL) -> URL? {
+        let helper = app.appendingPathComponent("Contents/Helpers/neonink")
+        let readOnly = try? app.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly
+        guard readOnly != true, !app.pathComponents.contains("AppTranslocation"),
+              FileManager.default.isExecutableFile(atPath: helper.path) else { return nil }
+        return helper
+    }
+
     static func install(app: URL, home: URL) -> String {
         let files = FileManager.default
         let helper = app.appendingPathComponent("Contents/Helpers/neonink")

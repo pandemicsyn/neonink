@@ -10,6 +10,33 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 /// One stdio connection. Keep framing, writes and request bookkeeping serialized
 /// while allowing independent HTTP exchanges to complete in any order.
 public actor DesktopBridge {
+    /// The Claude Desktop extension has its own pairing. Other apps launch the
+    /// same bridge with the shared token and report their own name.
+    public enum Client: Sendable {
+        case claudeDesktop, configured
+
+        var unavailable: String {
+            switch self {
+            case .claudeDesktop: "Open Neon Ink and resume access in Settings → Agents. If needed, reconnect Claude Desktop."
+            case .configured: "Can’t reach Neon Ink. Open it and check that the server is running in Settings → Agents. If the port changed, copy the example again."
+            }
+        }
+
+        var missingCredentials: String {
+            switch self {
+            case .claudeDesktop: unavailable
+            case .configured: "Can’t find a Neon Ink token. Set NEON_INK_MCP_TOKEN and restart this app, or run neonink auth login. Check that NEON_INK_MCP_PORT matches Settings → Agents."
+            }
+        }
+
+        var rejected: String {
+            switch self {
+            case .claudeDesktop: "Reconnect Claude Desktop in Neon Ink → Settings → Agents."
+            case .configured: "Neon Ink didn’t accept the token. Copy the current token in Settings → Agents. Update NEON_INK_MCP_TOKEN and restart this app, or run neonink auth login again."
+            }
+        }
+    }
+
     private enum ID: Hashable {
         // JSON-RPC string IDs compare exactly, without Unicode normalization.
         case string(Data)
@@ -17,6 +44,8 @@ public actor DesktopBridge {
     }
 
     private typealias Object = [String: Any]
+    private let client: Client
+    private var reportedName: String?
     private let connection: @Sendable () throws -> (Int, String)
     private let output: @Sendable (Data) throws -> Void
     private let send: @Sendable (URLRequest) async throws -> (Data, Int)
@@ -33,9 +62,11 @@ public actor DesktopBridge {
     /// with JSON escaping in each. Bound the decoded bytes even without a length.
     static let responseLimit = 32 * 1024 * 1024
 
-    public init(connection: @escaping @Sendable () throws -> (Int, String) = { try DesktopEndpoint.connection() },
+    public init(client: Client = .claudeDesktop,
+                connection: @escaping @Sendable () throws -> (Int, String) = { try DesktopEndpoint.connection() },
                 output: @escaping @Sendable (Data) throws -> Void = { try FileHandle.standardOutput.write(contentsOf: $0) },
                 send: @escaping @Sendable (URLRequest) async throws -> (Data, Int) = DesktopBridge.post) {
+        self.client = client
         self.connection = connection
         self.output = output
         self.send = send
@@ -151,7 +182,8 @@ public actor DesktopBridge {
         }
         guard let id = identifier(raw), pending[id] == nil else { return fail(nil, -32600, "Invalid or duplicate request ID.") }
         guard rpc["params"] == nil || rpc["params"] is Object else { return fail(raw, -32602, "Invalid parameters.") }
-        let declaredVersion = (params["_meta"] as? Object)?["io.modelcontextprotocol/protocolVersion"]
+        let meta = params["_meta"] as? Object
+        let declaredVersion = meta?["io.modelcontextprotocol/protocolVersion"]
         if let version = declaredVersion,
            version as? String != Self.version {
             let error: Object = ["code": -32022, "message": "Unsupported protocol version.", "data": ["supported": [Self.version]]]
@@ -161,6 +193,7 @@ public actor DesktopBridge {
         switch method {
         case "initialize":
             guard let requested = params["protocolVersion"] as? String else { return fail(raw, -32602, "Missing protocol version.") }
+            reportedName = (params["clientInfo"] as? Object)?["name"] as? String
             let result: Object = [
                 "protocolVersion": Self.handshakes.contains(requested) ? requested : Self.handshakes[0],
                 "serverInfo": ["name": "Neon Ink", "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1"],
@@ -172,10 +205,14 @@ public actor DesktopBridge {
         default: return fail(raw, -32601, "Method not found.")
         }
         guard pending.count < 16 else { return fail(raw, -32000, "Wait for other requests to finish.") }
+        let clientName: String = switch client {
+        case .claudeDesktop: "Claude Desktop"
+        case .configured: (meta?["io.modelcontextprotocol/clientInfo"] as? Object)?["name"] as? String ?? reportedName ?? "MCP client"
+        }
         params["_meta"] = [
             "io.modelcontextprotocol/protocolVersion": Self.version,
             "io.modelcontextprotocol/clientCapabilities": Object(),
-            "io.modelcontextprotocol/clientInfo": ["name": "Claude Desktop", "version": "1"]
+            "io.modelcontextprotocol/clientInfo": ["name": clientName, "version": "1"]
         ] as Object
         let upstream = UUID().uuidString
         let request: Object = ["jsonrpc": "2.0", "method": method, "id": upstream, "params": params]
@@ -201,8 +238,6 @@ public actor DesktopBridge {
         case .number(let number): raw = number
         case .string(let string): raw = String(decoding: string, as: UTF8.self)
         }
-        let unavailable = "Open Neon Ink and resume access in Settings → Agents. If needed, reconnect Claude Desktop."
-        let reconnect = "Reconnect Claude Desktop in Neon Ink → Settings → Agents."
         let unknown = "The connection was interrupted. Check whether the change was saved before trying again."
         guard !Task.isCancelled else { return }
         let credentials: (Int, String)? = await withCheckedContinuation { continuation in
@@ -210,7 +245,7 @@ public actor DesktopBridge {
         }
         guard !Task.isCancelled else { return }
         guard let (port, token) = credentials, (1024...65535).contains(port),
-              KeychainMCPTokenStore.isValidHeaderSafeToken(token) else { return fail(raw, -32000, unavailable) }
+              KeychainMCPTokenStore.isValidHeaderSafeToken(token) else { return fail(raw, -32000, client.missingCredentials) }
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/mcp")!)
         request.httpMethod = "POST"
         request.timeoutInterval = 180
@@ -224,7 +259,7 @@ public actor DesktopBridge {
             try Task.checkCancellation()
             let (data, status) = try await send(request)
             guard !Task.isCancelled else { return }
-            if status == 401 || status == 403 { return fail(raw, -32000, reconnect) }
+            if status == 401 || status == 403 { return fail(raw, -32000, client.rejected) }
             if status == 413 { return fail(raw, -32600, "Reduce the request size.") }
             guard var response = try JSONSerialization.jsonObject(with: data) as? Object,
                   response["jsonrpc"] as? String == "2.0", response["id"] as? String == upstream,
@@ -244,7 +279,7 @@ public actor DesktopBridge {
         } catch {
             guard !Task.isCancelled else { return }
             let failedToConnect = (error as? URLError)?.code == .cannotConnectToHost
-            fail(raw, -32000, name == nil || failedToConnect ? unavailable : unknown)
+            fail(raw, -32000, name == nil || failedToConnect ? client.unavailable : unknown)
         }
     }
 }

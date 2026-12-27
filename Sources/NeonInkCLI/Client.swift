@@ -2,9 +2,17 @@ import Foundation
 import Security
 
 enum Credentials {
-    static func token(port: Int, login: Bool) throws -> String {
+    /// Used by `neonink mcp` for each request, so a new login works without restarting the client.
+    static func connection(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> (Int, String) {
+        guard let port = Int(environment["NEON_INK_MCP_PORT"] ?? "7483"), (1024...65535).contains(port) else {
+            throw Failure("Set NEON_INK_MCP_PORT to an integer from 1024 to 65535.")
+        }
+        return try (port, token(port: port, login: false, environment: environment))
+    }
+
+    static func token(port: Int, login: Bool, environment: [String: String] = ProcessInfo.processInfo.environment) throws -> String {
         if login { return try stdinText(limit: 1024).trimmingCharacters(in: .whitespacesAndNewlines) }
-        if let token = ProcessInfo.processInfo.environment["NEON_INK_MCP_TOKEN"], !token.isEmpty { return token }
+        if let token = forwardedToken(environment) { return token }
         var query = key(port)
         query[kSecReturnData] = true
         var result: CFTypeRef?
@@ -15,6 +23,12 @@ enum Credentials {
         guard status == errSecSuccess, let data = result as? Data, let token = String(data: data, encoding: .utf8) else {
             throw Failure("Can’t read the CLI token. Check access to your login keychain.", "access_denied")
         }
+        return token
+    }
+
+    /// Some clients pass an unset ${VARIABLE} through as written. Treat it as missing and use the saved login.
+    static func forwardedToken(_ environment: [String: String]) -> String? {
+        guard let token = environment["NEON_INK_MCP_TOKEN"], !token.isEmpty, !token.hasPrefix("${") else { return nil }
         return token
     }
 

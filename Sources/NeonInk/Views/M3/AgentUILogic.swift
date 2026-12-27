@@ -243,15 +243,20 @@ enum AgentServicePresentation {
         case .codex: "Add the example to ~/.codex/config.toml. Replace any existing neonink entry."
         case .claudeCode: "Add neonink under mcpServers in .mcp.json at the root of your trusted project."
         case .cursor: "Add neonink under mcpServers in .cursor/mcp.json in your trusted project."
-        case .generic: "Use the example in your app’s MCP settings. Adapt the variable syntax to send NEON_INK_MCP_TOKEN as a Bearer token in the Authorization header."
+        case .stdio: "For apps that start a local command. Add neonink to your app’s MCP settings and adapt the variable syntax."
+        case .generic: "For apps that support MCP 2026-07-28 over HTTP. Use the example in your app’s MCP settings. Adapt the variable syntax to send NEON_INK_MCP_TOKEN as a Bearer token in the Authorization header."
         }
     }
 
     static func tokenStep(for client: MCPClientConfiguration) -> String {
         switch client {
-        case .codex, .claudeCode:
+        case .codex:
+            "In Terminal, type export NEON_INK_MCP_TOKEN=\"$(pbpaste)\". Choose Copy Token, then press Return in Terminal. Start Codex from that shell. For the Codex app, use the login under Command Line instead."
+        case .claudeCode:
             "In Terminal, type export NEON_INK_MCP_TOKEN=\"$(pbpaste)\". Choose Copy Token, then press Return in Terminal. Start \(client.title) from that shell."
-        case .cursor, .generic:
+        case .cursor, .stdio:
+            "Use the login under Command Line once to save the token in Keychain. Or set NEON_INK_MCP_TOKEN in the environment that launches the app, then quit and reopen it."
+        case .generic:
             "Set NEON_INK_MCP_TOKEN in the environment that launches the app, then quit and reopen it. Apps opened from the Dock may miss shell variables."
         }
     }

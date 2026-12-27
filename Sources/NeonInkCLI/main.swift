@@ -33,6 +33,7 @@ open PATH [--heading TITLE]
 skill
 auth login | auth logout
 status | doctor
+mcp
 tools | schema TOOL | call TOOL [JSON | --stdin]
 
 \(Command.commands.map(\.usage).joined(separator: "\n"))
@@ -42,6 +43,7 @@ Use --key=value for option values starting with --.
 Pipe UTF-8 content to --stdin. Create, update and replace preview unless you add --apply.
 Use Settings → Agents → Copy Token, then run pbpaste | neonink auth login.
 Set NEON_INK_MCP_PORT for a custom port or NEON_INK_MCP_TOKEN for automation.
+Agent apps can run neonink mcp to connect over stdio.
 """
 
 let skill = """
@@ -147,6 +149,10 @@ if CommandLine.arguments.count == 2 {
     case "desktop-stdio":
         signal(SIGPIPE, SIG_IGN)
         await DesktopBridge().run()
+        exit(0)
+    case "mcp":
+        signal(SIGPIPE, SIG_IGN)
+        await DesktopBridge(client: .configured, connection: { try Credentials.connection() }).run()
         exit(0)
     case "desktop-pair", "desktop-forget":
         signal(SIGPIPE, SIG_IGN)

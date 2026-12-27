@@ -137,7 +137,9 @@ actor MCPHTTPRouter {
         let eventMethod = metadata.eventMethod ?? httpMethod
 
         if let protocolRejection = validateStrictStatelessProtocol(request, requestID: metadata.requestID) {
-            onEvent(.request(method: eventMethod, tool: metadata.toolName, client: metadata.clientName, status: protocolRejection.statusCode))
+            let unsupported = request.value(forHeader: HTTPHeaderName.protocolVersion) != Self.supportedProtocolVersion
+            onEvent(.request(method: eventMethod, tool: metadata.toolName, client: metadata.clientName, status: protocolRejection.statusCode,
+                             setup: usedGeneralToken && unsupported ? .unsupportedVersion(started) : nil))
             return protocolRejection
         }
 

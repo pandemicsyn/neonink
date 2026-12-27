@@ -14,9 +14,13 @@ For Claude Desktop, use [Connect Claude Desktop…](#claude-desktop). For other 
    - [Codex](https://developers.openai.com/codex/mcp/) uses `~/.codex/config.toml` by default.
    - [Claude Code](https://code.claude.com/docs/en/mcp) reads `.mcp.json` at the root of your trusted project.
    - [Cursor](https://cursor.com/docs/context/mcp) reads `.cursor/mcp.json` in your trusted project.
-   - For **Generic HTTP**, adapt the variable syntax to your client’s MCP settings.
+   - **Generic stdio** suits other apps that start a local command. Adapt the variable syntax to your client’s MCP settings.
+   - **Generic HTTP** suits apps that support MCP 2026-07-28 over HTTP.
 2. Supply the token privately. For Codex or Claude Code in Terminal, type `export NEON_INK_MCP_TOKEN="$(pbpaste)"` and wait. Choose **Copy Token**, then press Return in Terminal within a minute. Start the client from that shell. Use a dedicated shell and close it when you’re done. For a desktop app, set `NEON_INK_MCP_TOKEN` in the environment that launches the app and restart it. Opening it from the Dock may skip shell variables. Keep the token out of chat, configuration files and shell history.
+   For Codex, Cursor and Generic stdio, you can [save the token once](#use-the-command-line) with `neonink auth login` instead. This also works for apps opened from the Dock. A token in the variable takes precedence.
 3. Ask the agent to run `list_libraries`. Compare names and permissions with **Library access**. With nothing shared, expect an empty list. Neon Ink shows when a request with the shared token succeeds. Any client using it can trigger that confirmation. The name is self-reported. Choose **Check Again** to watch for a fresh request. If the token is rejected, copy it again, update the variable and restart the client.
+
+The Codex, Cursor and Generic stdio examples run `neonink mcp`, the helper inside your copy of Neon Ink. It connects clients that use older MCP versions and has the same access as any client with the shared token. If you move Neon Ink or change the port, copy the example again. If you connected Codex over HTTP before, replace that entry. When setup says a client uses an older MCP version, switch it to one of these examples.
 
 Under **Advanced**, check the server URL and port, launch behavior and activity. Neon Ink serves [MCP 2026-07-28 over Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) on `http://127.0.0.1:7483/mcp` by default. If the port is busy, choose another from 1024 to 65535. Choose **Copy URL** or copy the updated example. Configure the endpoint with an `Authorization: Bearer <token>` header.
 
@@ -130,7 +134,7 @@ These settings govern Neon Ink’s MCP server. A client with separate filesystem
 
 ## HTTP and notifications
 
-Neon Ink serves one endpoint on IPv4 loopback. It checks the host, origin and bearer token. Each POST contains one JSON-RPC request with protocol metadata and returns either a JSON response or a request-scoped server-sent event stream. No session bootstrap or separate executable is needed.
+Neon Ink serves one endpoint on IPv4 loopback. It checks the host, origin and bearer token. Each POST contains one JSON-RPC request with protocol metadata and returns either a JSON response or a request-scoped server-sent event stream. It needs no session bootstrap. Clients that start with the older `initialize` handshake can run `neonink mcp` over stdio, which forwards tool calls to this endpoint.
 
 To verify the endpoint directly, run the following command in a shell where the token is already available. Adjust the port if you changed it.
 

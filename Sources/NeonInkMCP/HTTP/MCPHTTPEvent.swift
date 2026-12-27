@@ -7,9 +7,11 @@ public enum MCPHTTPEvent: Sendable, Equatable {
     case subscriptions(Int)
 }
 
-/// Only general-token successes and unauthenticated attempts are relevant to manual setup.
+/// Only general-token requests and unauthenticated attempts are relevant to manual setup.
 public enum MCPSetupObservation: Sendable, Equatable {
     case rejected(ContinuousClock.Instant)
+    /// The shared token was right, but the client asked for an MCP version `/mcp` doesn't serve.
+    case unsupportedVersion(ContinuousClock.Instant)
     case succeeded(ContinuousClock.Instant, Date)
 }
 
