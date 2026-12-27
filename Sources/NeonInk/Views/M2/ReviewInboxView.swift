@@ -216,16 +216,27 @@ public struct ReviewInboxView: View {
         )
 
         VStack(spacing: 0) {
-            header(counts: currentCounts)
+            header(counts: currentCounts, pending: Self.pendingSummary(currentCounts, zeroIsKnown: zeroIsKnown))
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)
                 .frame(height: 1)
 
-            HStack(spacing: 6) {
-                filterBar
+            Group {
                 if let scopeBinding, libraries.count > 1 {
-                    libraryScopeBar(scopeBinding: scopeBinding)
+                    // Stack the menus before either label gets too short to read.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            filterBar(counts: currentCounts)
+                            libraryScopeBar(scopeBinding: scopeBinding).frame(minWidth: 125, idealWidth: 125, maxWidth: .infinity)
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            filterBar(counts: currentCounts)
+                            libraryScopeBar(scopeBinding: scopeBinding, alignment: .leading)
+                        }
+                    }
+                } else {
+                    filterBar(counts: currentCounts)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -296,7 +307,35 @@ public struct ReviewInboxView: View {
 
     // MARK: - Header & Filter Bars
 
-    private func header(counts: ReviewInboxPresentationCounts) -> some View {
+    /// A zero is only true once every request in scope has loaded. A larger count always matches the list.
+    nonisolated static func zeroIsKnown(
+        libraries: [SearchLibraryOption], scope: FullTextSearchScope,
+        hasConnectedLibraries: Bool, baselineEstablished: Bool, errorMessage: String?
+    ) -> Bool {
+        hasConnectedLibraries && baselineEstablished && errorMessage?.isEmpty != false
+            && offlineState(libraries: libraries, scope: scope) == nil
+            && offlineNoticeMessage(libraries: libraries, scope: scope) == nil
+    }
+
+    private var zeroIsKnown: Bool {
+        Self.zeroIsKnown(libraries: libraries, scope: effectiveScope, hasConnectedLibraries: hasConnectedLibraries,
+                         baselineEstablished: baselineEstablished, errorMessage: errorMessage)
+    }
+
+    /// Work still waiting, whichever filter is selected.
+    nonisolated static func pendingSummary(_ counts: ReviewInboxPresentationCounts, zeroIsKnown: Bool) -> String? {
+        if counts.needsReview > 0 { return "\(counts.needsReview) pending" }
+        return zeroIsKnown ? "No pending requests" : nil
+    }
+
+    nonisolated static func filterLabel(
+        _ filter: ReviewInboxPresentationFilter, counts: ReviewInboxPresentationCounts, zeroIsKnown: Bool
+    ) -> String {
+        let count = counts.count(for: filter)
+        return count > 0 || zeroIsKnown ? "\(filter.title) · \(count)" : filter.title
+    }
+
+    private func header(counts: ReviewInboxPresentationCounts, pending: String?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 8) {
                 HStack(spacing: 6) {
@@ -305,14 +344,26 @@ public struct ReviewInboxView: View {
                         .foregroundStyle(colors.accent.swiftUIColor)
                         .accessibilityHidden(true)
 
-                    Text("Needs review · \(counts.needsReview)")
+                    Text("Inbox")
                         .lineLimit(1)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(colors.text.swiftUIColor)
                         .accessibilityAddTraits(.isHeader)
                 }
+                .fixedSize()
 
                 Spacer(minLength: 4)
+
+                if let pending {
+                    Text(pending)
+                        .font(.system(size: 11))
+                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                        .lineLimit(1)
+                        .help(counts.needsReview > 0 ? "\(counts.unreadNeedsReview) not opened yet" : "")
+                        .accessibilityLabel(counts.needsReview > 0
+                            ? "\(pending), \(counts.unreadNeedsReview) unopened, \(counts.readNeedsReview) read"
+                            : pending)
+                }
 
                 if isRefreshing {
                     ProgressView()
@@ -370,29 +421,18 @@ public struct ReviewInboxView: View {
                     .accessibilityLabel("Refresh Inbox")
                 }
             }
-
-            if counts.needsReview > 0 {
-                Text("\(counts.unreadNeedsReview) unopened")
-                    .font(.system(size: 11))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .lineLimit(1)
-                    .accessibilityLabel(
-                        "\(counts.unreadNeedsReview) unopened awaiting review, \(counts.readNeedsReview) read and still awaiting review"
-                    )
-            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(colors.windowBackground.swiftUIColor)
     }
 
-    private var filterBar: some View {
-        Picker("Filter Inbox", selection: $filter) {
-            Text("Needs Review").tag(ReviewInboxPresentationFilter.needsReview)
-            Text("Unread").tag(ReviewInboxPresentationFilter.unread)
-            Text("Read Pending").tag(ReviewInboxPresentationFilter.readPending)
-            Text("Reviewed").tag(ReviewInboxPresentationFilter.reviewed)
-            Text("All").tag(ReviewInboxPresentationFilter.all)
+    private func filterBar(counts: ReviewInboxPresentationCounts) -> some View {
+        let zeroIsKnown = zeroIsKnown
+        return Picker("Filter Inbox", selection: $filter) {
+            ForEach(ReviewInboxPresentationFilter.allCases) { option in
+                Text(Self.filterLabel(option, counts: counts, zeroIsKnown: zeroIsKnown)).tag(option)
+            }
         }
         .labelsHidden()
         .fixedSize(horizontal: true, vertical: false)
@@ -400,7 +440,7 @@ public struct ReviewInboxView: View {
         .accessibilityLabel("Filter Inbox submissions")
     }
 
-    private func libraryScopeBar(scopeBinding: Binding<FullTextSearchScope>) -> some View {
+    private func libraryScopeBar(scopeBinding: Binding<FullTextSearchScope>, alignment: Alignment = .trailing) -> some View {
         Picker("Filter Inbox by library", selection: scopeBinding) {
             Text("All Libraries").tag(FullTextSearchScope.allLibraries)
             ForEach(libraries) { library in
@@ -409,7 +449,7 @@ public struct ReviewInboxView: View {
             }
         }
         .labelsHidden()
-        .frame(maxWidth: .infinity, alignment: .trailing)
+        .frame(maxWidth: .infinity, alignment: alignment)
         .help("Limit Inbox to submissions in one library")
         .accessibilityLabel("Filter Inbox by library")
     }
@@ -737,7 +777,8 @@ public struct ReviewInboxView: View {
                 }
             }
             if let target {
-                Text("Return opens \(target.title)").font(.callout).lineLimit(2)
+                Text("Return opens \(target.isDuplicateFileName ? target.qualifiedPath(in: store) : target.fileName)")
+                    .font(.callout).lineLimit(2).truncationMode(.middle)
                     .help(target.qualifiedPath(in: store))
             }
         }

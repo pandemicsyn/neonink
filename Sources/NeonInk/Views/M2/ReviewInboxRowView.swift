@@ -1,3 +1,4 @@
+import Accessibility
 import NeonInkCore
 import NeonInkRendering
 import SwiftUI
@@ -42,35 +43,13 @@ struct ReviewInboxRowView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            // Primary clickable area opens the document to read (marks current revision read, never reviewed).
-            Button(action: onOpen) {
-                VStack(alignment: .leading, spacing: 4) {
-                    titleLine
-                    if let reason = entry.submissionMessage ?? structuralDetailText ?? entry.changeSummary {
-                        Text(verbatim: reason).font(.callout)
-                            .lineLimit(2).multilineTextAlignment(.leading).padding(.leading, contentIndent)
-                    }
-                    fileAndLibraryLine
-
-                    if entry.isModifiedSinceSubmission {
-                        modifiedSinceSubmissionNotice
-                            .padding(.top, 2)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+            HStack(alignment: .top, spacing: 4) {
+                openButton
+                actionsMenu
             }
-            .buttonStyle(.plain)
-            .disabled(!entry.canOpenDocument)
-            .accessibilityLabel(accessibilitySummary)
-            .accessibilityHint(
-                entry.canOpenDocument
-                    ? "Open document to read this submission without marking it reviewed"
-                    : "This file was removed from disk"
-            )
-            .accessibilityAddTraits(isOpenInReader ? .isSelected : [])
 
-            if let action = entry.conversationAction {
+            // A bare session ID means little to people, so it stays in the row’s menu.
+            if let action = entry.conversationAction, !action.onlyCopiesSessionID {
                 conversationActionButton(for: action).padding(.leading, contentIndent)
             }
         }
@@ -115,6 +94,55 @@ struct ReviewInboxRowView: View {
         )
     }
 
+    /// Opens the document to read (marks current revision read, never reviewed).
+    private var openButton: some View {
+        Button(action: onOpen) {
+            VStack(alignment: .leading, spacing: 4) {
+                titleLine
+                pathLine
+                if let reason = entry.submissionMessage ?? structuralDetailText ?? (entry.needsReview ? entry.changeSummary : nil) {
+                    Text(verbatim: reason).font(.callout)
+                        .lineLimit(2).multilineTextAlignment(.leading).padding(.leading, contentIndent)
+                }
+                contextLine
+
+                if entry.isModifiedSinceSubmission {
+                    modifiedSinceSubmissionNotice
+                        .padding(.top, 2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!entry.canOpenDocument)
+        .accessibilityLabel(accessibilitySummary)
+        .accessibilityValue(isOpenInReader ? "Open" : "")
+        .accessibilityHint(
+            entry.canOpenDocument
+                ? "Open document to read this submission without marking it reviewed"
+                : "This file was removed from disk"
+        )
+        .accessibilityAddTraits(isKeyboardSelected ? .isSelected : [])
+    }
+
+    /// The context menu’s actions, reachable without a secondary click.
+    private var actionsMenu: some View {
+        Menu {
+            contextMenuItems
+        } label: {
+            Image(systemName: copiedFeedbackLabel == nil ? "ellipsis" : "checkmark")
+                .font(.system(size: 12, weight: .medium))
+                .frame(width: 20, height: 18)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(copiedFeedbackLabel ?? "Actions for \(entry.fileName)")
+        .accessibilityLabel("Actions for \(entry.qualifiedPath(in: store))")
+        .accessibilityValue(copiedFeedbackLabel ?? "")
+    }
+
     // MARK: - Content Lines
 
     private var titleLine: some View {
@@ -131,22 +159,38 @@ struct ReviewInboxRowView: View {
         }
     }
 
-    private var fileAndLibraryLine: some View {
+    /// Requests can share a title, agent and time. The file tells them apart.
+    private var pathLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            if entry.format == .html { HTMLFileIcon() }
+            Text("\(Text(verbatim: "\(location) › "))\(Text(verbatim: entry.fileName).fontWeight(.semibold))")
+                .font(.callout).foregroundStyle(colors.text.swiftUIColor)
+                .lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
+        }
+        .help(entry.qualifiedPath(in: store))
+        .padding(.leading, contentIndent)
+    }
+
+    private var contextLine: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
-                if entry.format == .html { HTMLFileIcon() }
-                Text(verbatim: "\(location) › \(entry.fileName)").lineLimit(2).truncationMode(.middle)
-                Spacer(minLength: 0)
-                if isOpenInReader { Text("Open").fontWeight(.semibold) }
-            }
-            HStack {
                 if let sender = entry.agentName {
-                    Text(verbatim: "From \(sender)").lineLimit(1).help("Sender-provided name · \(sender)")
+                    Text(verbatim: sender).lineLimit(1).help("Sender-provided name · \(sender)")
                 }
-                Spacer(minLength: 2)
                 if let timestamp = entry.activityTimestamp {
+                    if entry.agentName != nil { Text(verbatim: "·") }
                     Text(verbatim: ReviewInboxPresentation.compactTimestamp(timestamp, relativeTo: referenceDate))
                         .fixedSize().help(timestampHelpText(for: timestamp))
+                }
+            }
+            if entry.isReviewed || isOpenInReader {
+                HStack(spacing: 4) {
+                    if entry.isReviewed {
+                        Text("Request reviewed")
+                            .help("\(entry.statusIndicatorHelpText). Approving a version is a separate step.")
+                    }
+                    Spacer(minLength: 0)
+                    if isOpenInReader { Text("Open").fontWeight(.semibold) }
                 }
             }
         }
@@ -393,6 +437,7 @@ struct ReviewInboxRowView: View {
     private func copyValue(_ value: String, feedback: String) {
         onCopyToPasteboard(value)
         copiedFeedbackLabel = feedback
+        AccessibilityNotification.Announcement(feedback).post()
         copyFeedbackTask?.cancel()
         copyFeedbackTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(1600))
@@ -453,7 +498,7 @@ struct ReviewInboxRowView: View {
 
     private var rowBorderColor: Color {
         if isKeyboardSelected {
-            return colors.accent.swiftUIColor.opacity(0.5)
+            return colors.accent.swiftUIColor
         }
         if isOpenInReader {
             return colors.border.swiftUIColor
@@ -498,6 +543,13 @@ struct ReviewInboxRowView: View {
             parts.append(detail)
         }
         return parts.joined(separator: ", ")
+    }
+}
+
+extension ReviewInboxConversationAction {
+    var onlyCopiesSessionID: Bool {
+        if case .copySessionID = kind { return true }
+        return false
     }
 }
 
