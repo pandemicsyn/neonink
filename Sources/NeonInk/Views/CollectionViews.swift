@@ -20,14 +20,19 @@ struct SaveCollectionButton: View {
 
     var search: SavedSearch { SavedSearch(name: "", query: query, scope: scope) }
 
+    static func unfinishedHelp(_ token: String) -> String {
+        "Finish “\(token)” first, or put it in quotes to find it as text."
+    }
+
     var body: some View {
         let search = self.search
+        let unfinished = DocumentSearchQuery.unfinishedFilter(in: query)
         Group {
             if search.hasFilters {
-                Button("Save", systemImage: "folder.badge.plus") { draft = search }
-                    .labelStyle(.titleOnly)
-                    .help("Save Search as Collection")
-                    .accessibilityLabel("Save Search as Collection")
+                Button("Save Collection…") { draft = search }
+                    .disabled(unfinished != nil)
+                    .help(unfinished.map(Self.unfinishedHelp) ?? "Save this search as a collection")
+                    .accessibilityHint(unfinished.map(Self.unfinishedHelp) ?? "")
             } else {
                 Menu("Reading Filters", systemImage: "line.3.horizontal.decrease.circle") {
                     Section("New Collection") {

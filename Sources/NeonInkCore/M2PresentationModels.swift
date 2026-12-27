@@ -82,7 +82,7 @@ public struct SearchResultRowItem: Identifiable, Hashable, Sendable {
     public let format: DocumentFormat
     public let matchedHeading: String?
     public let matchedHeadingSlug: String?
-    public let tagReason: String?
+    public let evidence: [SearchEvidence]
     public let snippet: String
     public let highlights: [SearchSnippetHighlight]
     public let matchCount: Int
@@ -99,7 +99,7 @@ public struct SearchResultRowItem: Identifiable, Hashable, Sendable {
         format: DocumentFormat? = nil,
         matchedHeading: String? = nil,
         matchedHeadingSlug: String? = nil,
-        tagReason: String? = nil,
+        evidence: [SearchEvidence] = [],
         snippet: String = "",
         highlights: [SearchSnippetHighlight] = [],
         matchCount: Int = 1,
@@ -119,7 +119,7 @@ public struct SearchResultRowItem: Identifiable, Hashable, Sendable {
         self.format = resolvedFormat
         self.matchedHeading = matchedHeading
         self.matchedHeadingSlug = matchedHeadingSlug
-        self.tagReason = tagReason
+        self.evidence = evidence
         self.snippet = snippet
         self.highlights = highlights
         self.matchCount = max(1, matchCount)

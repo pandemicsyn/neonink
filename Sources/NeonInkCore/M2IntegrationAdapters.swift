@@ -435,7 +435,7 @@ public enum SearchPresentationAdapter {
                 format: docID.format,
                 matchedHeading: match.matchedHeading,
                 matchedHeadingSlug: match.matchedHeadingSlug,
-                tagReason: match.tagReason,
+                evidence: match.evidence,
                 snippet: match.snippet,
                 highlights: match.highlights,
                 matchCount: max(1, match.highlights.count),
@@ -937,6 +937,12 @@ public actor SearchIndexCoordinator {
             if !requiresRebuildAfterRecovery { invalidateOpenIndex() }
             throw error
         }
+    }
+
+    func matchCount(_ query: String, in libraries: [LibraryRecord], allowedLibraryIDs: Set<UUID>, time: SearchTime) async throws -> Int {
+        let activeIndex = try loadIndex()
+        guard !requiresRebuildAfterRecovery else { throw SearchDatabaseError.recoveryRequired }
+        return try await activeIndex.matchCount(query, in: libraries, allowedLibraryIDs: allowedLibraryIDs, time: time)
     }
 
     public func tagDocuments(in libraries: [LibraryRecord]) async throws -> [String: [DocumentID]] {

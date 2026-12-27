@@ -29,7 +29,7 @@ struct FullTextSearchResultRow: View {
         if item.matchCount > 1 {
             parts.append("\(item.matchCount) matches")
         }
-        if let reason = item.tagReason { parts.append(reason) }
+        parts += item.evidence.map(\.text)
         if !item.snippet.isEmpty {
             parts.append(item.snippet)
         }
@@ -54,8 +54,8 @@ struct FullTextSearchResultRow: View {
                         .foregroundStyle(isKeyboardSelected ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
                 }
                 let excerpt = SearchPassage.excerpt(item, compact: true)
-                if let reason = item.tagReason {
-                    Text(reason).font(.callout).lineLimit(2).multilineTextAlignment(.leading)
+                if !item.evidence.isEmpty {
+                    SearchEvidenceView(evidence: item.evidence)
                 } else if !excerpt.characters.isEmpty {
                     Text(excerpt).font(.callout).lineLimit(2).multilineTextAlignment(.leading)
                 }
@@ -71,5 +71,22 @@ struct FullTextSearchResultRow: View {
         .accessibilityValue(isOpenInReader ? "Open" : "")
         .accessibilityHint("Jump to this match")
         .accessibilityAddTraits(isKeyboardSelected ? .isSelected : [])
+    }
+}
+
+/// The task gets its own lines. Everything else shares one quieter line.
+struct SearchEvidenceView: View {
+    let evidence: [SearchEvidence]
+
+    var body: some View {
+        let tasks = evidence.filter { if case .task = $0 { true } else { false } }
+        let others = evidence.filter { !tasks.contains($0) }
+        ForEach(tasks, id: \.self) { Text($0.text).font(.callout).lineLimit(2).multilineTextAlignment(.leading) }
+        if !others.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                if others.contains(.fileLink) { Image(systemName: "paperclip").accessibilityHidden(true) }
+                Text(others.map(\.text).joined(separator: " · ")).lineLimit(2).multilineTextAlignment(.leading)
+            }.font(tasks.isEmpty ? .callout : .caption)
+        }
     }
 }

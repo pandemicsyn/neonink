@@ -30,7 +30,23 @@ final class TagInteractionTests: XCTestCase {
         XCTAssertEqual(input.replacing(in: query, with: nil).0, #"tag:travel "-HaS:a" blue"#)
         XCTAssertNil(TagInput(#""has:""#))
         XCTAssertNil(TagInput("has:", anyToken: true))
-        XCTAssertEqual(TagInput("modified:")?.filterChoices.map(\.name), ["modified:today", "modified:yesterday", "modified:7d"])
+        let choices = try XCTUnwrap(TagInput("has:")?.filterChoices)
+        XCTAssertEqual(choices.map(\.name), ["has:task", "has:attachment", "-has:task", "-has:attachment"])
+        XCTAssertEqual(choices.map(\.title), ["Unfinished tasks", "Links to local files", "No unfinished tasks", "No links to local files"])
+        XCTAssertEqual(choices.map(\.detail), choices.map(\.name))
+        XCTAssertEqual(TagInput("-has:t")?.filterChoices.map(\.title), ["No unfinished tasks"])
+        let dates = try XCTUnwrap(TagInput("modified:")?.filterChoices)
+        XCTAssertEqual(dates.map(\.title), ["Today", "Yesterday", "Last 7 days", "Choose Dates…"])
+        XCTAssertEqual(dates.map(\.opensDates), [false, false, false, true])
+        XCTAssertEqual(TagInput("-modified:")?.filterChoices.map(\.title), ["Not today", "Not yesterday", "Not in the last 7 days", "Exclude Dates…"])
+        XCTAssertEqual(TagInput("modified:2026-12")?.filterChoices.map(\.title), ["Choose Dates…"])
+        XCTAssertEqual(TagInput("has:task")?.filterChoices.count, 0)
+        XCTAssertEqual(TagInput("modified:7d")?.filterChoices.count, 0)
+        // A filter left unfinished behind the caret still needs an answer.
+        XCTAssertEqual(TagInput("has: film")?.token, "has:")
+        XCTAssertEqual(TagInput("has: modified:")?.token, "modified:")
+        XCTAssertEqual(TagInput("has: has:task")?.token, "has:")
+        XCTAssertNil(TagInput(#""has:" film"#))
         XCTAssertEqual(TagInput("modified:today")?.filterChoices.count, 0)
         XCTAssertEqual(TagInput("has:foo")?.filterChoices.count, 0)
         XCTAssertTrue(FullTextSearchView.queryAccessibilityHint(completing: true, input: input, hasChoices: true).contains("Control Return"))
@@ -150,8 +166,8 @@ final class TagInteractionTests: XCTestCase {
         let bareGuidance = TagSuggestions.guidance(for: bare, hasMatches: false)
         XCTAssertEqual(bareGuidance.heading, "Try tag:travel")
         XCTAssertEqual(bareGuidance.example, "Find notes tagged #travel, including #travel/iceland.")
-        XCTAssertEqual(bareGuidance.literalActionTitle, "Search for “tag:” as text")
-        XCTAssertEqual(bareGuidance.literalAccessibilityHint, "Control Return searches for tag: as text")
+        XCTAssertEqual(TagSuggestions.literalTitle(bare), "Find “tag:” as text")
+        XCTAssertEqual(TagSuggestions.literalHint(bare), "Control Return searches for tag: as text")
         XCTAssertEqual(
             FullTextSearchView.queryAccessibilityHint(completing: true, input: bare, hasChoices: false),
             "Try tag:travel to find a tag. Control Return searches for tag: as text."
@@ -161,7 +177,7 @@ final class TagInteractionTests: XCTestCase {
         let negativeGuidance = TagSuggestions.guidance(for: negative, hasMatches: false)
         XCTAssertEqual(negativeGuidance.heading, "Try -tag:archived")
         XCTAssertEqual(negativeGuidance.example, "Exclude notes tagged #archived, including nested tags.")
-        XCTAssertEqual(negativeGuidance.literalActionTitle, "Search for “-tag:” as text")
+        XCTAssertEqual(TagSuggestions.literalTitle(negative), "Find “-tag:” as text")
         XCTAssertEqual(
             FullTextSearchView.queryAccessibilityHint(completing: true, input: negative, hasChoices: false),
             "Try -tag:archived to exclude a tag. Control Return searches for -tag: as text."
@@ -171,7 +187,7 @@ final class TagInteractionTests: XCTestCase {
         let missingGuidance = TagSuggestions.guidance(for: missing, hasMatches: false)
         XCTAssertEqual(missingGuidance.heading, "No tags match “unknown”")
         XCTAssertEqual(missingGuidance.example, "Try tag:travel to find notes tagged #travel, including #travel/iceland.")
-        XCTAssertEqual(missingGuidance.literalActionTitle, "Search for “tag:unknown” as text")
+        XCTAssertEqual(TagSuggestions.literalTitle(missing), "Find “tag:unknown” as text")
 
         let nestedMissing = try XCTUnwrap(TagInput("tag:travel/"))
         let nestedGuidance = TagSuggestions.guidance(for: nestedMissing, hasMatches: false)

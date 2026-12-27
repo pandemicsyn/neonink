@@ -73,6 +73,11 @@ struct SearchFilterTests {
         let matches = try #require(found)
         #expect(matches.count == 1028)
         #expect(matches == Set(rows.map(\.result.documentID)))
+        for query in [query, "has:task"] {
+            let total = try await coordinator.matchCount(query, in: [library], allowedLibraryIDs: [library.id], time: clock)
+            #expect(total == 1028)
+        }
+        #expect(try await coordinator.matchCount("has:task", in: [library], allowedLibraryIDs: [], time: clock) == 0)
     }
 
     @Test func `task source lines`() {
@@ -107,6 +112,52 @@ struct SearchFilterTests {
                         "modified:2026-01-01...", "tag:one//two", #""has:task""#, #""a modified:today has:task b""#] {
             #expect(DocumentSearchQuery(parsing: literal) == DocumentSearchQuery(text: literal))
         }
+    }
+
+    @Test func `unfinished filters need a choice`() {
+        for token in ["has:", "-HAS:ta", "has:attach", "modified:", "-modified:yes", "modified:7", "modified:2026-12", "modified:..",
+                      "modified:2026-12-26..2026-12-01", "tag:", "-tag:#", "tag:travel/"] {
+            #expect(DocumentSearchQuery.isUnfinishedFilter(token), "\(token)")
+            #expect(DocumentSearchQuery.unfinishedFilter(in: "film \(token) tag:sky") == token)
+            #expect(DocumentSearchQuery.unfinishedFilter(in: "film \"\(token)\" tag:sky") == nil)
+            #expect(DocumentSearchQuery.unfinishedFilter(in: "\"blue \(token) hour\"") == nil)
+        }
+        for token in ["has:task", "-has:attachment", "has:foo", "modified:7d", "modified:2026-12-01..", "modified:soon", "tag:travel", "film"] {
+            #expect(!DocumentSearchQuery.isUnfinishedFilter(token), "\(token)")
+        }
+    }
+
+    @Test func `plain language rules`() throws {
+        let locale = Locale(identifier: "en_US")
+        func rules(_ query: String, at now: String = "2026-12-26T18:00:00Z") throws -> [String] {
+            try DocumentSearchQuery(parsing: query).summary(time: time(now), locale: locale)
+        }
+        #expect(try rules(#"has:task -has:attachment tag:travel -tag:old is:untagged "has:""#)
+            == ["“has:”", "#travel", "Without #old", "Untagged", "Unfinished tasks", "No links to local files"])
+        for now in ["2026-12-27T05:59:00Z", "2026-12-27T06:01:00Z"] { #expect(try rules("modified:7d", at: now) == ["Last 7 days"]) }
+        #expect(try rules("modified:today -modified:yesterday") == ["Today", "Not yesterday"])
+        #expect(try rules("modified:2026-12-26") == ["Dec 26, 2026"])
+        #expect(try rules("modified:2026-12-01..") == ["Since Dec 1, 2026"])
+        #expect(try rules("modified:..2026-12-26") == ["Through Dec 26, 2026"])
+        #expect(try rules("-modified:2026-12-01..") == ["Before Dec 1, 2026"])
+        #expect(try rules("-modified:..2026-12-26") == ["After Dec 26, 2026"])
+        let range = try #require(rules("modified:2026-12-01..2026-12-26").first)
+        #expect(range.hasPrefix("Dec 1") && range.hasSuffix("26, 2026"))
+    }
+
+    @Test func `picked days become query text`() throws {
+        let clock = try time("2026-12-26T05:30:00Z")
+        let first = try time("2026-12-01T18:00:00Z").now
+        func value(_ from: Date?, _ through: Date?) -> String? {
+            SearchModification.filterValue(from: from, through: through, calendar: clock.calendar)
+        }
+        // 05:30 GMT is still December 25 in Chicago.
+        #expect(value(first, clock.now) == "2026-12-01..2026-12-25")
+        #expect(value(first, nil) == "2026-12-01..")
+        #expect(value(nil, clock.now) == "..2026-12-25")
+        #expect(value(first, first) == "2026-12-01")
+        #expect(value(clock.now, first) == nil)
+        #expect(value(nil, nil) == nil)
     }
 
     @Test func `local days`() throws {
@@ -198,7 +249,15 @@ struct SearchFilterTests {
         library.exclusions = ["Archive"]
         let query = "tag:travel -tag:old has:task has:attachment modified:today -modified:yesterday"
         let rows = try await index.searchWithSnippets(query, in: [library, other], allowedLibraryIDs: [library.id], limit: 1, time: clock)
-        #expect(rows.map(\.tagReason) == ["Pack film"])
+        #expect(rows.map(\.evidence) == [[.task("Pack film"), .fileLink, .tags("#travel/photos"), .detail("Modified " + clock.now.formatted(
+            Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: clock.calendar, timeZone: clock.calendar.timeZone)
+        ))]])
+        #expect(rows.first?.evidence.prefix(2).map(\.text) == ["Unfinished task: Pack film", "Links to a local file"])
+        // map.png was never created. The evidence names the link, not a file.
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("map.png").path))
+        let without = try await index.searchWithSnippets("-has:task -tag:old", in: [library], time: clock)
+        #expect(without.map(\.evidence) == [[.detail("Without #old"), .detail("No unfinished tasks")]])
+        #expect(try await index.searchWithSnippets("has:task blue hour", in: [library], time: clock).map(\.evidence) == [[]])
         #expect(try await index.search(query + " blue hour", in: [library], time: clock).map(\.relativePath) == ["Plan.md"])
         #expect(try await index.search("is:untagged -has:task has:attachment", in: [library], time: clock).map(\.relativePath) == ["View.html"])
         #expect(try await index.search("modified:2026-03-08.. modified:..2026-03-08", in: [library], time: clock).count == 2)

@@ -196,6 +196,7 @@ public final class AppStore {
         }
     }
 
+    private(set) var searchTotal: Int?
     public var isRebuildingSearchIndex: Bool = false
     public var backlinksState: BacklinksPanelState = .noDocumentSelected
     public var selectedInspectorTab: ReaderInspectorTab = .outline
@@ -1320,6 +1321,9 @@ public final class AppStore {
         }
         searchSession.onSearchStateChange = { [weak self] state in
             self?.searchState = state
+        }
+        searchSession.onSearchTotalChange = { [weak self] total in
+            self?.searchTotal = total
         }
         searchSession.onBacklinksStateChange = { [weak self] state in
             self?.backlinksState = state
