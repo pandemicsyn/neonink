@@ -52,6 +52,14 @@ When indexing takes longer than half a second, the library’s sidebar row shows
 
 Quick Open keeps the latest results while the sheet is open. The cache key includes the query, scope, current library and document catalog revision. It also includes the IDs and names of connected libraries in sidebar order. Moving the highlight reuses the results. Return checks that the highlighted file still appears in the current results before opening it.
 
+## Tag renames
+
+`TagRenamePreview` scans one pinned library with iCloud materialization disabled. It keeps revisions, file identities and short excerpts. `TagRename` checks Yams scalar marks against the original UTF-8 bytes. A disposable Markdown parse labels literal candidates so repeated prose tags can be distinguished from identical text in code and links without relying on parser columns. The original and marked occurrence sequences must agree. After splicing only verified ranges, it checks the resulting tags, aliases and ordered inline occurrences again.
+
+The coordinator shares link repair’s editor checks, monitor barrier and open-note receipt. It rejects a stale preview before the first write. Each note then goes through `HumanMarkdownSaveService` with its expected revision and fresh registration, identity and draft checks. Once a save succeeds, later failures are reported per note. A retry considers only unfinished paths. Rolling back could overwrite newer edits, so there’s no automatic undo.
+
+The preview snapshots each affected collection’s query and scope. It rewrites only tag tokens and flags newly contradictory filters, including excluded ancestors. All-library queries require a single connected library and complete coverage. Retries retain earlier skips and restrict writes to unfinished paths. After every planned note succeeds, the main actor checks live scopes and exact query bytes and calls `updateSavedSearchQueries` without suspending. The batch persists before publication and refreshes the active collection. A conflict or persistence failure leaves saved notes intact and allows a collection-only retry.
+
 ## Opening and refreshing documents
 
 The Mac app authorizes the library root and passes its record and document ID to `WorkspaceDocument.read`. On refresh it also supplies the previous revision, source and any comparison after reconciling renames. Kit checks library membership, calls Core’s `DocumentLoader` once off the main actor and reads the existing review store without advancing read state. Core calls NeonInkDocuments, which resolves the path and binds the revision to the same file bytes used for parsing or bounded source fallback. Kit keeps no second document cache.
