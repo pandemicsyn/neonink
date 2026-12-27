@@ -2203,7 +2203,7 @@ public final class AppStore {
 
     public var visibleDocuments: [DocumentItem] {
         WorkspaceDocumentList.documents(
-            in: documentScope, filter: listFilterQuery, libraries: libraries, documentsByLibrary: documentsByLibrary,
+            in: documentScope, filter: listFilterQuery, libraries: libraries, documentsByLibrary: connectedDocuments,
             favorites: documentScope == .favorites ? Set(favorites.keys.filter(isFavorite)) : [],
             collection: collectionIDs,
             libraryLabels: (documentScope == .favorites || activeCollection != nil) && !listFilterQuery.isEmpty
