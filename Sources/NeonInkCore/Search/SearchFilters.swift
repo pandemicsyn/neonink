@@ -139,8 +139,8 @@ struct SearchContentFacts: Equatable, Sendable {
     /// .com and .app are deliberately absent. A bare .zip is an archive.
     private static let attachmentExtensions: Set<String> = [
         "avif", "bmp", "gif", "heic", "heif", "ico", "jpeg", "jpg", "jxl", "png", "psd", "svg", "tif", "tiff", "webp",
-        "3mf", "gltf", "glb", "obj", "ply", "step", "stl", "usdz",
-        "csv", "doc", "docx", "epub", "key", "numbers", "ods", "odt", "pages", "pdf", "ppt", "pptx", "rtf", "txt", "xls", "xlsx",
+        "3mf", "gltf", "glb", "obj", "ply", "step", "stl", "stp", "usdz",
+        "csv", "doc", "docx", "epub", "key", "numbers", "odp", "ods", "odt", "pages", "pdf", "ppt", "pptx", "rtf", "rtfd", "tsv", "txt", "xls", "xlsx",
         "aac", "aiff", "flac", "m4a", "mp3", "ogg", "wav", "avi", "m4v", "mkv", "mov", "mp4", "webm",
         "7z", "bz2", "dmg", "gz", "rar", "tar", "tgz", "xz", "zip", "json", "xml", "yaml", "yml"
     ]

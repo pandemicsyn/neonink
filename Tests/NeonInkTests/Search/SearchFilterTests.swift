@@ -9,6 +9,13 @@ struct SearchFilterTests {
                        timeZone: #require(TimeZone(identifier: zone)))
     }
 
+    @Test(arguments: ["data:image/png;%ZZ,foo.png", "custom+v1://%ZZ/file.pdf"])
+    func `rejects malformed schemes`(_ href: String) {
+        var facts = SearchContentFacts()
+        facts.inspect(href)
+        #expect(!facts.attachment)
+    }
+
     @Test func `attachment classification agrees with pinned reads`() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -17,7 +24,10 @@ struct SearchFilterTests {
         let clock = try time("2026-03-08T18:00:00Z")
         let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
         let positives = ["![[Part.STL]]", "[[archive.zip]]", "[file](assets/x:y.pdf)", "[file](file:///tmp/a.pdf)",
-                         "[image](./images/frame.png)", "[data](./results.csv)"]
+                         "[image](./images/frame.png)", "[data](./results.csv)",
+                         "[Guide](guide.pdf#section:1)", "[Video](clip.mp4?t=01:23)", "[Photo](12:30.png)",
+                         "![Photo](2026-12-26_12:30.png)", "[Slides](talk.odp)", "[Data](data.tsv)",
+                         "[Draft](draft.rtfd)", "[Part](part.stp)"]
         let negatives = ["[[2026.12.26]]", "[[v1.2 plan]]", "[Site](example.com)", "[Site](example.app)",
                          "[Site](https://example.com/%ZZ/report.pdf)", "![x](data:image/png;%ZZ,foo.png)",
                          "[Site](custom+v1://%ZZ/file.pdf)", "[file](file://other/tmp/a.pdf)",

@@ -49,6 +49,7 @@ struct TagSearchTests {
         "PRAGMA user_version = 4",
         "PRAGMA user_version = 5",
         "PRAGMA user_version = 6",
+        "PRAGMA user_version = 7",
         "ALTER TABLE documents RENAME COLUMN task TO old_task",
         "PRAGMA user_version = 999"
     ])

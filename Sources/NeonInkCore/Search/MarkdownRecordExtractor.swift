@@ -223,13 +223,17 @@ enum MarkdownRecordExtractor {
 
         visitBlock(documentNode)
 
-        // MarkdownKit strips even a colon after a path separator. Consult
-        // swift-markdown only for the presence flag, never to open a link.
-        if missingDestination, !facts.attachment, source.utf8.contains(58), source.utf8.contains(47) {
+        // MarkdownKit can strip relative paths containing a colon, even in
+        // a fragment. Only revisit a parser-accepted (at most 2 MiB) source
+        // once, when an unresolved destination could have an extension.
+        // A dot can also appear as a percent escape or an HTML entity.
+        if missingDestination, !facts.attachment, source.utf8.contains(58),
+           source.utf8.contains(46) || source.utf8.contains(37) || source.utf8.contains(38) {
             func inspectPaths(_ node: any Markup, depth: Int) {
                 guard depth < 128, !facts.attachment else { return }
                 if let href = (node as? Markdown.Link)?.destination ?? (node as? Markdown.Image)?.source,
-                   let colon = href.firstIndex(of: ":"), href[..<colon].contains("/") {
+                   href.utf8.contains(58) {
+                    // Presence only. Never open or record unsanitized destinations.
                     facts.inspect(href)
                 }
                 for child in node.children { inspectPaths(child, depth: depth + 1) }
