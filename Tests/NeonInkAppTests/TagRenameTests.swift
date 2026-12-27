@@ -147,11 +147,17 @@ final class TagRenameTests: XCTestCase {
                 XCTAssertTrue(passage.before.hasSuffix("%% #a %% end") && passage.after.hasSuffix("%% #b %% end"), text)
             }
         }
+        // Move the start of the passage across each character in the list.
         for tags in ["[\"\u{3000}a\"]", "[b, 海, a]"] {
-            let text = "---\ntags: \(tags)\n---\n%% #a %% end"
-            guard let change = try? merge.rewrite(text, metadata: .extract(from: text), hidesComments: true) else { continue }
-            XCTAssertEqual(change.hidden.passages.map(\.before), [text])
-            XCTAssertEqual(change.hidden.passages.map(\.after), [String(decoding: change.data, as: UTF8.self)])
+            for padding in 25..<65 {
+                let text = "---\ntags: \(tags)\n---\n" + String(repeating: "x", count: padding) + "%% #a %% end"
+                let change = try XCTUnwrap(merge.rewrite(text, metadata: .extract(from: text), hidesComments: true))
+                let passage = try XCTUnwrap(change.hidden.passages.first)
+                let updated = String(decoding: change.data, as: UTF8.self)
+                XCTAssertTrue(text.hasSuffix(passage.before) && passage.before.hasSuffix("#a %% end"), text)
+                XCTAssertTrue(updated.hasSuffix(passage.after) && passage.after.hasSuffix("#b %% end"), text)
+                XCTAssertFalse((passage.before + passage.after).contains("\u{fffd}"), text)
+            }
         }
     }
 
