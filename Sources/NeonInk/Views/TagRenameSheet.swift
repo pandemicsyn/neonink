@@ -22,7 +22,8 @@ extension AppStore {
 
     func applyTagRename(_ preview: TagRenamePreview) async throws -> LinkImpact.MoveResult {
         guard !organizingItem, creation == nil, pendingMove == nil else { throw ItemOperationError.changed }
-        try checkReady(preview.library, skipping: Set(preview.skipped.keys))
+        let skipped = preview.blocked.union(preview.skipped.keys)
+        try checkReady(preview.library, skipping: skipped)
         organizingItem = true
         defer { organizingItem = false }
         saveImmediately()
@@ -34,7 +35,8 @@ extension AppStore {
             } catch {
                 throw TagDraftWarning()
             }
-            try self.checkReady(preview.library, skipping: Set(preview.skipped.keys))
+            try self.checkReady(preview.library, skipping: skipped)
+            // Once saving starts, finish every note even if the caller goes away.
             return try await Task.detached(priority: .userInitiated) {
                 try preview.apply(stateURL: state, openNote: open)
             }.value

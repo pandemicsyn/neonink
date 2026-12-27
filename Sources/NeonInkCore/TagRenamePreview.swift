@@ -16,7 +16,9 @@ package struct TagRenamePreview: Sendable {
     package private(set) var rows = [Row]()
     package private(set) var skipped = [String: String]()
     package private(set) var merge = false
-    private let blocked: Set<String>
+    /// Notes left alone because of an open edit. A retry can omit these from
+    /// `skipped`, but applying it must still allow for them.
+    package let blocked: Set<String>
     package struct Retry: Sendable {
         let paths: Set<String>
         let merge: Bool

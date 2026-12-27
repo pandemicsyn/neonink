@@ -236,6 +236,7 @@ final class TagRenameTests: XCTestCase {
         defer { f.cleanup() }
         try f.write("Open.md", "#travel")
         try f.write("Other.md", "#travel")
+        try f.write("Retry.md", "#travel")
         let store = AppStore(persistence: PersistenceStore(fileURL: f.state), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
@@ -259,6 +260,16 @@ final class TagRenameTests: XCTestCase {
         await store.loadTask?.value
         for _ in 0..<200 where !store.sourceEditor.session.hasActiveConflict { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(store.sourceEditor.session.hasActiveConflict)
+        let first = try await store.previewTagRename(rename, in: f.library)
+        var partial = LinkImpact.MoveResult()
+        partial.remaining = ["Retry.md"]
+        let retry = try await store.previewTagRename(rename, in: f.library, retry: first.retry(partial))
+        XCTAssertNil(retry.skipped["Open.md"])
+        XCTAssertEqual(retry.rows.map(\.id), ["Retry.md"])
+        let retried = try await store.applyTagRename(retry)
+        XCTAssertTrue(retried.remaining.isEmpty)
+        XCTAssertEqual(try f.read("Retry.md"), "#trips")
+        await store.lastMonitoringTask?.value
         let preview = try await store.previewTagRename(rename, in: f.library)
         XCTAssertNotNil(preview.skipped["Open.md"])
         XCTAssertEqual(preview.rows.map(\.id), ["Other.md"])
