@@ -92,6 +92,17 @@ final class WelcomeFlowTests: XCTestCase {
         XCTAssertNil(recovery)
         let matches = try await store.searchCoordinator.collectionMatches("tag:example", in: [added])
         XCTAssertEqual(matches, [fresh])
+        store.shutdownMonitoring()
+
+        let next = launch(PersistenceStore(fileURL: persistence.fileURL))
+        defer { next.shutdownMonitoring() }
+        next.restoreOnLaunch()
+        await next.restoreOnLaunchTask?.value
+        try await waitFor { next.documentsByLibrary[added.id]?.count == 2 && !next.isPublishingSnapshot(for: added.id) }
+        await next.lastSearchSyncTask?.value
+        XCTAssertEqual(next.libraries.map(\.id), [added.id])
+        XCTAssertTrue(next.welcomeFlow.isComplete)
+        XCTAssertEqual(try next.mcpAccessStore.accessLevel(for: added.id), .off)
         XCTAssertEqual(try directorySnapshot(at: folder), files)
         let after = try directorySnapshot(at: legacy)
         XCTAssertGreaterThanOrEqual(before.count, 3)
