@@ -27,6 +27,161 @@ public struct EditorCommandRequest: Equatable, Sendable {
 /// (which would force AppKit to fall back to TextKit 1).
 @MainActor
 public final class MarkdownSourceTextView: NSTextView {
+    var foldFilter: LiveFoldFilter?
+
+    override public func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        if let foldFilter {
+            for range in ranges { foldFilter.reveal(range.rangeValue) }
+        }
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+    }
+
+    override public func scrollRangeToVisible(_ range: NSRange) {
+        foldFilter?.reveal(range)
+        super.scrollRangeToVisible(range)
+    }
+
+    override public func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        if foldFilter?.reveal(affectedCharRange, editing: true) == true, affectedCharRange.length > 0 { return false }
+        return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
+    }
+
+    private var projection: LiveFoldMap? {
+        guard let map = foldFilter?.map, !map.hidden.isEmpty else { return nil }
+        return map
+    }
+
+    override public func accessibilityValue() -> String? {
+        guard let map = projection, let storage = textStorage else { return super.accessibilityValue() }
+        return map.text(storage, NSRange(location: 0, length: map.visible(storage.length)))?.string
+    }
+
+    override public func setAccessibilityValue(_ value: Any?) {
+        if projection == nil { super.setAccessibilityValue(value) }
+    }
+
+    override public func setAccessibilitySelectedText(_ text: String?) {
+        if projection == nil { super.setAccessibilitySelectedText(text) }
+    }
+
+    override public func accessibilityNumberOfCharacters() -> Int {
+        guard let map = projection else { return super.accessibilityNumberOfCharacters() }
+        return map.visible(textStorage?.length ?? 0)
+    }
+
+    override public func accessibilityString(for range: NSRange) -> String? {
+        guard let map = projection, let storage = textStorage else { return super.accessibilityString(for: range) }
+        return map.text(storage, range)?.string
+    }
+
+    override public func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
+        guard let map = projection, let storage = textStorage else { return super.accessibilityAttributedString(for: range) }
+        return map.text(storage, range)
+    }
+
+    override public func accessibilityRTF(for range: NSRange) -> Data? {
+        guard projection != nil else { return super.accessibilityRTF(for: range) }
+        guard let text = accessibilityAttributedString(for: range) else { return nil }
+        return text.rtf(from: NSRange(location: 0, length: text.length), documentAttributes: [:])
+    }
+
+    override public func accessibilityInsertionPointLineNumber() -> Int {
+        guard projection != nil else { return super.accessibilityInsertionPointLineNumber() }
+        return accessibilityLine(for: accessibilitySelectedTextRange().location)
+    }
+
+    override public func accessibilityLine(for index: Int) -> Int {
+        guard projection != nil else { return super.accessibilityLine(for: index) }
+        guard let s = accessibilityValue() as NSString?, index >= 0, index <= s.length else { return NSNotFound }
+        return s.substring(to: index).utf16.count(where: { $0 == 10 })
+    }
+
+    override public func accessibilityRange(forLine line: Int) -> NSRange {
+        guard projection != nil else { return super.accessibilityRange(forLine: line) }
+        let missing = NSRange(location: NSNotFound, length: 0)
+        guard let s = accessibilityValue() as NSString?, line >= 0 else { return missing }
+        var p = 0
+        for _ in 0..<line {
+            guard p < s.length else { return missing }
+            p = NSMaxRange(s.lineRange(for: NSRange(location: p, length: 0)))
+            if p == s.length && s.character(at: p - 1) != 10 { return missing }
+        }
+        return s.lineRange(for: NSRange(location: p, length: 0))
+    }
+
+    override public func accessibilityFrame(for range: NSRange) -> NSRect {
+        guard let map = projection else { return super.accessibilityFrame(for: range) }
+        guard let r = map.full(range, length: textStorage?.length ?? 0) else { return .zero }
+        return super.accessibilityFrame(for: r)
+    }
+
+    override public func accessibilityRange(for point: NSPoint) -> NSRange {
+        let r = super.accessibilityRange(for: point)
+        return projection?.visible(r) ?? r
+    }
+
+    override public func accessibilityRange(for index: Int) -> NSRange {
+        guard projection != nil else { return super.accessibilityRange(for: index) }
+        guard let s = accessibilityValue() as NSString?, index >= 0, index < s.length else { return NSRange(location: NSNotFound, length: 0) }
+        return s.rangeOfComposedCharacterSequence(at: index)
+    }
+
+    override public func accessibilityStyleRange(for index: Int) -> NSRange {
+        guard let map = projection else { return super.accessibilityStyleRange(for: index) }
+        var range = NSRange(location: NSNotFound, length: 0)
+        guard let storage = textStorage, index >= 0, index < map.visible(storage.length) else { return range }
+        _ = storage.attributes(at: map.full(index), effectiveRange: &range)
+        return map.visible(range)
+    }
+
+    override public func accessibilitySelectedText() -> String? {
+        guard projection != nil else { return super.accessibilitySelectedText() }
+        return accessibilityString(for: accessibilitySelectedTextRange())
+    }
+
+    override public func accessibilitySelectedTextRange() -> NSRange {
+        guard let map = projection else { return super.accessibilitySelectedTextRange() }
+        return map.visible(selectedRange())
+    }
+
+    override public func accessibilitySelectedTextRanges() -> [NSValue]? {
+        guard let map = projection else { return super.accessibilitySelectedTextRanges() }
+        return selectedRanges.map { NSValue(range: map.visible($0.rangeValue)) }
+    }
+
+    override public func setAccessibilitySelectedTextRange(_ range: NSRange) {
+        guard let map = projection else { return super.setAccessibilitySelectedTextRange(range) }
+        if let full = map.full(range, length: textStorage?.length ?? 0) { setSelectedRange(full) }
+    }
+
+    override public func setAccessibilitySelectedTextRanges(_ ranges: [NSValue]?) {
+        guard let map = projection else { return super.setAccessibilitySelectedTextRanges(ranges) }
+        guard let ranges, !ranges.isEmpty else { return }
+        let full = ranges.compactMap { map.full($0.rangeValue, length: textStorage?.length ?? 0) }
+        if full.count == ranges.count { selectedRanges = full.map { NSValue(range: $0) } }
+    }
+
+    override public func accessibilityVisibleCharacterRange() -> NSRange {
+        guard let map = projection, let layout = textLayoutManager, let content = textContentStorage else {
+            return super.accessibilityVisibleCharacterRange()
+        }
+        let rect = visibleRect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y)
+        let start = layout.textLayoutFragment(for: NSPoint(x: 0, y: max(0, rect.minY)))?.rangeInElement.location
+        var visible = NSRange(location: NSNotFound, length: 0)
+        layout.enumerateTextLayoutFragments(from: start, options: []) { fragment in
+            let frame = fragment.layoutFragmentFrame
+            if frame.minY >= rect.maxY { return false }
+            if frame.maxY > rect.minY {
+                let range = fragment.rangeInElement
+                let lower = content.offset(from: content.documentRange.location, to: range.location)
+                let upper = content.offset(from: content.documentRange.location, to: range.endLocation)
+                visible = NSUnionRange(visible, NSRange(lower..<upper))
+            }
+            return true
+        }
+        return map.visible(visible)
+    }
+
     /// Dedicated fallback undo manager when not attached to a window or delegate.
     public var fallbackUndoManager: UndoManager?
 
