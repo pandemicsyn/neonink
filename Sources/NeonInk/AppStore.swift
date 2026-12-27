@@ -1064,6 +1064,12 @@ public final class AppStore {
                     workspaceMoves[libraryID, default: WorkspaceMoveReceipt(generation: saved)].record(moves)
                 }
                 publishCatalog(publication, moves: moves)
+                // A restored collection can use its existing index as soon as
+                // discovery verifies this folder, even if the next sync fails.
+                // A replacement folder must wait for its own index.
+                if !publication.cleanReplacement, collectionResults.awaitingCatalog.contains(libraryID) {
+                    refreshCollection()
+                }
                 let namingOpenNote = newNoteTitle?.submitting == true && newNoteTitle?.id == currentDocumentID
                 let activeDocumentRenamedTo = applySnapshotRenames(moves, in: snapshot)
                 scheduleSave()

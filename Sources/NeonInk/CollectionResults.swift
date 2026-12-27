@@ -24,6 +24,9 @@ final class CollectionResults {
     @ObservationIgnored private(set) var task: Task<Void, Never>?
     @ObservationIgnored private(set) var token = 0
     @ObservationIgnored var registrations: [SearchLibraryScope] = []
+    /// Registrations left out of the last query because discovery had not yet
+    /// verified their root. Publication can retry them independently of indexing.
+    @ObservationIgnored var awaitingCatalog: Set<UUID> = []
     @ObservationIgnored private var day: Date?
     @ObservationIgnored private var zone: TimeZone?
     private(set) var calendarRevision = 0
@@ -134,6 +137,7 @@ final class CollectionResults {
         if reset || rebuilding || search == nil { finished = nil }
         guard let search else { return }
         guard search.needsIndex else { phase = .ready; return }
+        if !awaitingCatalog.isEmpty { phase = .loading }
         guard !rebuilding else { return }
         let request = token
         let awaiting = rewritten
@@ -150,7 +154,7 @@ final class CollectionResults {
                 // Publish both together so the list never flashes an empty state between them.
                 matches = ids
                 finished = done
-                phase = .ready
+                phase = awaitingCatalog.isEmpty ? .ready : .loading
             } catch {
                 guard let self, request == token, !Task.isCancelled else { return }
                 endRewrite()
@@ -266,10 +270,13 @@ extension AppStore {
         let search = middlePane == .documents ? activeCollection : nil
         guard search != nil || collectionResults.task != nil || reset else { return }
         collectionResults.registrations = search?.connected(libraries, offline: []).map(SearchLibraryScope.init) ?? []
-        let connected = (search.map(collectionLibraries) ?? []).filter { library in
+        let librariesInScope = search.map(collectionLibraries) ?? []
+        let connected = librariesInScope.filter { library in
             guard let snapshot = latestSnapshotsByLibrary[library.id] else { return false }
             return SearchLibraryScope(library).accepts(snapshot)
         }
+        collectionResults.awaitingCatalog = search?.needsIndex == true
+            ? Set(librariesInScope.map(\.id)).subtracting(connected.map(\.id)) : []
         let clock = time ?? .live
         let open = reset ? nil : search.flatMap(openTaskNote)
         collectionResults.refresh(reset: reset, search: search, rebuilding: isRebuildingSearchIndex, finishing: { [weak self] matches in

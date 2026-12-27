@@ -31,6 +31,39 @@ final class CollectionTests: XCTestCase {
         await store.collectionResults.task?.value
     }
 
+    func testRestoredCollectionQueriesEachVerifiedCatalogEvenIfIndexWritesFail() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let first = try library()
+        let second = try library("Second")
+        let search = SavedSearch(name: "Blue", query: "tag:travel blue")
+        var state = AppStateSnapshot(libraries: [first, second], selectedSidebar: .collection(search.id))
+        state.savedSearches = [search]
+        try persistence.save(state)
+        let index = try SearchIndex(databaseURL: persistence.searchDatabaseURL)
+        let libraries = [first, second]
+        for library in libraries {
+            let snapshot = try await scanSnapshot(for: library)
+            _ = try await index.syncLibrary(library, snapshot: snapshot)
+            try Data("Another note".utf8).write(to: library.rootURL.appending(path: "Else.md"))
+        }
+        let store = AppStore(persistence: persistence, searchIndex: index, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        await store.collectionResults.task?.value
+        XCTAssertEqual(store.collectionResults.phase, .loading)
+        // Simulate a non-corruption write failure. The last good index remains readable.
+        try await index.blockCollectionTestWrites()
+        let completions = Mutex(0)
+        await store.searchCoordinator.setHooks(onLibrarySyncCompleted: { _ in completions.withLock { $0 += 1 } })
+        var expected = Set<DocumentID>()
+        for library in libraries {
+            try await scan(library, in: store)
+            expected.insert(DocumentID(libraryID: library.id, relativePath: "0.md"))
+            XCTAssertEqual(store.collectionIDs, expected)
+            XCTAssertEqual(store.collectionResults.phase, library.id == first.id ? .loading : .ready)
+            XCTAssertEqual(completions.withLock { $0 }, 0)
+        }
+    }
+
     func testOpenCollectionFollowsTaskAttachmentAndDateOnlyChanges() async throws {
         defer { try? FileManager.default.removeItem(at: base) }
         let lib = try library()
@@ -628,5 +661,11 @@ extension CollectionTests {
         XCTAssertTrue(store.collectionResults.rewritten.isEmpty)
         XCTAssertEqual(store.collectionIDs, [id])
         await assertCount(.ready(1), for: renamed, in: store)
+    }
+}
+
+private extension SearchIndex {
+    func blockCollectionTestWrites() throws {
+        try database.run("PRAGMA query_only = ON")
     }
 }
