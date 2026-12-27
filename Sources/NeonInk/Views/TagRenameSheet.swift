@@ -179,6 +179,7 @@ struct TagRenameSheet: View {
     @State private var comparison: FullNote?
     @State private var comparing: Task<Void, Never>?
     @FocusState private var notesFocused: Bool
+    @FocusState private var nameFocused: Bool
 
     private struct Step {
         let note: String
@@ -283,9 +284,16 @@ struct TagRenameSheet: View {
                 Text("Unavailable Library").tag(Optional(scope))
             }
         }.disabled(task != nil)
-        TextField("New tag name", text: $name)
-            .background(NameFieldFocus().accessibilityHidden(true))
-            .disabled(task != nil)
+        TextField("New tag name", text: $name).disabled(task != nil)
+            .focused($nameFocused)
+            .task {
+                // Give AppKit a chance to move focus off Back before asking for the field.
+                guard task == nil else { return }
+                await Task.yield()
+                guard !Task.isCancelled, task == nil, preview == nil, error == nil else { return }
+                nameFocused = true
+            }
+            .onDisappear { nameFocused = false }
         if !name.isEmpty, rename == nil { Text("Use letters, numbers, hyphens or underscores. Separate nested tags with a slash.").fixedSize(horizontal: false, vertical: true) }
     }
 
@@ -643,40 +651,5 @@ private struct TabLeavesList: ViewModifier {
         let view: NSView
         func makeNSView(context: Context) -> NSView { view }
         func updateNSView(_: NSView, context: Context) {}
-    }
-}
-
-/// Starts the form in the name field. When Back leaves the window, AppKit can hand its focus to Cancel, and
-/// SwiftUI then drops a FocusState request made in the same update.
-private struct NameFieldFocus: NSViewRepresentable {
-    func makeNSView(context: Context) -> NameFieldFocusView { NameFieldFocusView() }
-    func updateNSView(_ view: NameFieldFocusView, context: Context) { view.isEnabled = context.environment.isEnabled }
-}
-
-private final class NameFieldFocusView: NSView {
-    /// The field can’t keep focus while notes are checked. Restore it afterwards unless something else has focus.
-    var isEnabled = true {
-        didSet { if isEnabled, !oldValue { focusName(onlyIfUnfocused: true) } }
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window != nil { focusName(onlyIfUnfocused: false) }
-    }
-
-    private func focusName(onlyIfUnfocused: Bool) {
-        // Wait for SwiftUI to finish this update.
-        Task {
-            guard isEnabled, let window, let content = window.contentView, let field = Self.field(in: content) else { return }
-            if field.currentEditor() != nil { return }
-            if onlyIfUnfocused, window.firstResponder !== window, window.firstResponder !== content { return }
-            window.makeFirstResponder(field)
-        }
-    }
-
-    /// The sheet has one text field to type in.
-    private static func field(in view: NSView) -> NSTextField? {
-        if let field = view as? NSTextField, field.isEditable { return field }
-        return view.subviews.lazy.compactMap { field(in: $0) }.first
     }
 }
