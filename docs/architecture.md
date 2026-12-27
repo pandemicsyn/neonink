@@ -38,7 +38,7 @@ Give new stores the values or callbacks they need. Keep the workspace reference 
 
 ## Library scans and backlinks
 
-`LibraryChangeMonitor` watches the library root as well as its contents. Moving the folder or a parent retires the old watcher. The monitor verifies the registered directory identity before scanning and again when it attaches a watcher. If a drive disappears or a scan encounters an unreadable subtree, the monitor retains the last complete inventory and retries with fresh hashes. A different directory at the old path goes through the app’s replacement checks.
+`LibraryChangeMonitor` watches the library root as well as its contents. Moving the folder or a parent retires the old watcher. The monitor verifies the registered directory identity before scanning and again when it attaches a watcher. If a drive disappears or a scan encounters an unreadable subtree, the monitor retains the last complete inventory. It retries with a delay that grows to 30 seconds. An inaccessible file can be checked on its own before repeating discovery. Once access returns, the scanner verifies the library with fresh hashes. A different directory at the old path goes through the app’s replacement checks.
 
 Each library has a monitoring session and numbered updates. Each subscriber has a bounded queue and keeps the latest snapshot or status for each library that overflowed. A pending wake lets the subscriber catch up even if the folder never changes again. When the last published snapshot differs from the expected predecessor, the subscriber recomputes changes from its own inventory. This keeps a delayed rename from moving a draft or annotation that belongs to a newer file.
 
@@ -48,9 +48,13 @@ On launch, Neon Ink walks each connected library to find additions, removals and
 
 For edits to known local files, Neon Ink can open just the affected notes. The scanner checks the library root, parent directories and the identity of each open file before accepting a batch. It checks the saved bytes again when the folder watcher reports the same path, so an intervening edit from another app still counts. Additions, deletions, uncertain moves and iCloud libraries require discovery. Neon Ink also scans network folders on save because another computer’s edits may go unreported. When the root is unchanged and the watcher identifies the affected paths, the scan reuses revisions for unchanged files. A root replacement or a gap in watcher history requires fresh hashes.
 
-The watcher tracks moves of the library root and its ancestors. An unavailable root or failed scan preserves the last verified inventory. If a subscriber misses an update, Neon Ink reconciles from a complete snapshot before applying more incremental changes. An unavailable folder never counts as an empty folder.
+The monitor treats a disconnected library and an empty library differently. A remounted drive can receive a different device number. A matching volume UUID, directory identity and exclusion list let Neon Ink use the previous checkpoint to recognize moves. A cloud placeholder retains a last known revision when one is available. An offloaded file’s own identity takes precedence over the old location of its parent folder.
 
 A verified edit at the same path can update the document row and its review state without resorting paths or rebuilding folders. A batch may include timestamp changes that affect date filters even when the text stays the same. The Inbox distinguishes a partial update from a full scan so an omitted note keeps its state.
+
+Search tracks the last verified inventory separately from the number of successfully indexed notes. A file that cannot be decoded can therefore stay visible in the library without forcing a complete index pass on every edit. A batch that changes membership needs a matching predecessor. A rebuild, a missed update or an ambiguous move can require discovery to verify the names again.
+
+For eligible changes, search considers the share of the library that changed. With a fresh snapshot, a full sync can reuse most of the scanner’s work, so search updates individual rows for changes up to 10% of the library. When a full sync would require discovery on disk, the cutoff rises to 50%. A failed transaction keeps the previous rows and their verified scope together.
 
 Search checks each open file against the scan before reusing its indexed revision. A verified match skips reading the contents. Edits since discovery, missing index rows and outdated link excerpts trigger another read. For oversized files, the index tracks the full file revision separately from the excerpt revision.
 
@@ -58,7 +62,7 @@ Up to four workers prepare documents in bounded batches. A single writer updates
 
 When indexing takes longer than half a second, the library’s sidebar row shows progress. **Search text** and **Backlinks** show how many documents have been processed when the library is in scope. The count includes files that were already up to date. Results refresh after the transaction commits.
 
-Smart collections ask the index for matching document IDs. They skip ranking, snippets and pagination, apply current library exclusions and availability, then check private filters such as unread status. Changing a read receipt can reuse the same search matches. Interactive search still ranks results and supplies snippets.
+Smart collections ask the index for matching document IDs. They skip ranking, snippets and pagination, apply current library exclusions and availability, then check private filters such as unread status. Changing a read receipt can reuse the same search matches. Interactive search still ranks results and supplies snippets. An approved replacement folder contributes indexed matches and counts only after its own index commits. The workspace records this requirement across launches. Collections that depend only on reading state can use the verified catalog immediately.
 
 Quick Open keeps the latest results while the sheet is open. The cache key includes the query, scope, current library and document catalog revision. It also includes the IDs and names of connected libraries in sidebar order. Moving the highlight reuses the results. Return checks that the highlighted file still appears in the current results before opening it.
 
@@ -137,6 +141,8 @@ The first beta with this workspace starts fresh. Previous beta data stays in its
 | `Drafts/` | Per-document recoverable Markdown drafts (`EditorDraftStore`) using a `0o700` directory, `0o600` files, `O_NOFOLLOW`, `fsync`-backed atomic replacement and monotonic version gating |
 
 A move can update several stores. The registry saves the paths that have already moved along with favorites and navigation. If the app closes before the scan checkpoint commits, the next scan uses that record to avoid repeating a swap. The Inbox tracks a separate operation until the stores for drafts, annotations, approvals and reading positions have each acknowledged it.
+
+Before publishing a move to the Inbox, the registry saves the same operation ID used for reading positions. If the Inbox cannot commit, the registry temporarily records observed revisions and path changes for that directory. This lets a later scan distinguish an edit followed by a revert from an unchanged document. Recovery applies the changes in order. Paths involved in an unfinished move stay protected if a later scan reuses a filename. The Inbox and the private approval store reconcile revision numbers before accepting more incremental changes. Replacing the directory discards the old handoff.
 
 Launch validates the whole workspace before restoring it. A missing registry starts a new workspace only when no durable library data remains. If the registry is missing alongside existing records, unreadable, unsupported or contains duplicate library IDs, Neon Ink leaves it untouched through quit. Quit the app before restoring a consistent backup of the workspace. Keep the database files and their companion files together.
 
