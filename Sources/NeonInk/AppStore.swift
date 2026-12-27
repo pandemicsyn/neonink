@@ -1213,7 +1213,7 @@ public final class AppStore {
         return sourceEditor.resumeMode
     }
 
-    func commitSavedSearches(_ next: [SavedSearch], renamingTags: Bool = false) throws {
+    func commitSavedSearches(_ next: [SavedSearch], renamingTags replaced: [DocumentID: String]? = nil) throws {
         let previous = activeCollection
         let removing = previous.map { search in !next.contains { $0.id == search.id } } ?? false
         try persistStateSnapshot(libraries: libraries, selectedSidebar: removing ? .allLibraries : selectedSidebar, currentDocument: currentDocumentID,
@@ -1225,7 +1225,10 @@ public final class AppStore {
                 !previous.query.utf8.elementsEqual(current.query.utf8) {
             // A tag rename asks for the same notes by another name. Keep the open
             // row and the list until the index has read the rewritten notes.
-            refreshCollection(reset: !renamingTags)
+            if let replaced {
+                collectionResults.awaitRewrite(replaced, scan: lastMonitoringTask) { [weak self] in self?.refreshCollection() }
+            }
+            refreshCollection(reset: replaced == nil)
         }
     }
 

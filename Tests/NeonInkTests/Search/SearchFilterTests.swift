@@ -69,7 +69,8 @@ struct SearchFilterTests {
         try await index.upsert(records)
         let query = "tag:travel has:task has:attachment modified:today blue hour"
         let rows = try await coordinator.searchWithSnippets(query, in: [library], limit: .max, time: clock)
-        let matches = try await coordinator.collectionMatches(query, in: [library], time: clock)
+        let found = try await coordinator.collectionMatches(query, in: [library], time: clock)
+        let matches = try #require(found)
         #expect(matches.count == 1028)
         #expect(matches == Set(rows.map(\.result.documentID)))
     }
