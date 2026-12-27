@@ -274,6 +274,8 @@ public struct FullTextSearchView: View {
             return .handled
         }
         .onKeyPress(.escape) {
+            // SwiftUI also sends a sheet's keys here. Let its Cancel button act.
+            if (store?.itemReaderWindow ?? NSApp.keyWindow)?.attachedSheet != nil { return .ignored }
             if !query.isEmpty {
                 clearQuery()
                 return .handled
