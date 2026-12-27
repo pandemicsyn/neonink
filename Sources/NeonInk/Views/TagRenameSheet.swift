@@ -6,11 +6,16 @@ private struct TagDraftWarning: LocalizedError {
 }
 
 extension AppStore {
-    func previewTagRename(_ rename: TagRename, in library: LibraryRecord, remaining: Set<String>? = nil) async throws -> TagRenamePreview {
+    func previewTagRename(_ rename: TagRename, in library: LibraryRecord, retry: TagRenamePreview.Retry? = nil) async throws -> TagRenamePreview {
         let state = persistence.fileURL
-        let blocked = libraryRemovalBlocker(for: library.id)?.documentID.relativePath
+        var skipped = Set<String>()
+        if case .activeUnsavedEdits(let note) = libraryRemovalBlocker(for: library.id) {
+            skipped.insert(note.relativePath)
+        }
+        try checkReady(library, skipping: skipped)
+        let blocked = skipped
         let task = Task.detached(priority: .userInitiated) {
-            try TagRenamePreview(library: library, rename: rename, stateURL: state, blocked: Set([blocked].compactMap { $0 }), remaining: remaining)
+            try TagRenamePreview(library: library, rename: rename, stateURL: state, blocked: blocked, retry: retry)
         }
         return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
@@ -53,11 +58,14 @@ struct TagRenameSheet: View {
     @State private var error: String?
     @State private var result: LinkImpact.MoveResult?
     @State private var task: Task<Void, Never>?
-    @State private var remaining: Set<String>?
+    @State private var retry: TagRenamePreview.Retry?
     @State private var applying = false
 
     private var rename: TagRename? { TagRename(from: tag, to: name) }
-    private var library: LibraryRecord? { scope.flatMap { store.library(for: $0) } }
+    private var library: LibraryRecord? {
+        guard let scope, !store.offlineLibraryIDs.contains(scope) else { return nil }
+        return store.library(for: scope)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -68,6 +76,9 @@ struct TagRenameSheet: View {
                 ForEach(store.libraries) { item in
                     Text(store.libraryLabel(for: item.id)).tag(Optional(item.id))
                         .disabled(store.offlineLibraryIDs.contains(item.id))
+                }
+                if let scope, store.library(for: scope) == nil {
+                    Text("Unavailable Library").tag(Optional(scope))
                 }
             }.disabled(task != nil || preview != nil)
             TextField("New tag name", text: $name).disabled(task != nil || preview != nil)
@@ -85,18 +96,18 @@ struct TagRenameSheet: View {
                     Text("Saving notes…")
                 } else {
                     if preview != nil, result == nil {
-                        Button("Back") { preview = nil; error = nil; remaining = nil }
+                        Button("Back") { preview = nil; error = nil; retry = nil }
                     }
                     Spacer()
                     Button(result == nil ? "Cancel" : "Done") { task?.cancel(); dismiss() }
                         .keyboardShortcut(.cancelAction)
                     if let preview, result == nil, error == nil, !preview.rows.isEmpty {
-                        Button(preview.merge ? "Merge Tags" : "Rename Tag") { apply(preview) }
+                        Button(preview.merge ? "Merge Tags" : "Rename Tag") { apply(preview) }.disabled(library == nil)
                     } else if result == nil {
                         Button(preview == nil ? "Preview Changes" : "Preview Again") { review() }
                             .keyboardShortcut(.defaultAction).disabled(library == nil || rename == nil || task != nil)
                     } else if result?.remaining.isEmpty == false {
-                        Button("Preview Remaining") { review() }
+                        Button("Preview Remaining") { review() }.disabled(library == nil)
                     }
                 }
             }
@@ -150,14 +161,14 @@ struct TagRenameSheet: View {
 
     private func review() {
         guard let library, let rename else { return }
-        if let result { remaining = Set(result.remaining) }
+        if let result, let preview { retry = preview.retry(result) }
         error = nil
         preview = nil
         result = nil
         task = Task {
             defer { task = nil }
             do {
-                let plan = try await store.previewTagRename(rename, in: library, remaining: remaining)
+                let plan = try await store.previewTagRename(rename, in: library, retry: retry)
                 try Task.checkCancellation()
                 selected = plan.rows.first?.id
                 preview = plan

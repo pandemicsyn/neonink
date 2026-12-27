@@ -16,6 +16,8 @@ package extension TagRename {
     /// Keep the raw token boundaries, including whitespace on both sides of
     /// a removed filter. Reuse the search parser for individual filter tokens.
     func rewriteQuery(_ raw: String) throws -> (query: String, contradictions: Set<String>) {
+        var originalExclusions = Set<String>()
+        var requirements = [(original: String, renamed: String)]()
         var quoted = false
         var result = ""
         var cursor = raw.startIndex
@@ -31,6 +33,7 @@ package extension TagRename {
             guard MarkdownMetadata.validTag(next) != nil else { throw Unsafe.syntax }
             let original = MarkdownMetadata.key(tag)
             let key = MarkdownMetadata.key(next)
+            if negative { originalExclusions.insert(original) } else { requirements.append((original, key)) }
             let seen = negative ? excluded[key] : required[key]
             result += raw[cursor..<word.startIndex]
             cursor = word.endIndex
@@ -39,6 +42,18 @@ package extension TagRename {
             result += word.dropLast(tag.count) + next
         }
         result += raw[cursor...]
-        return (result, Set(required.keys).intersection(excluded.keys))
+        func blocked(_ tag: String, by exclusions: Set<String>) -> Bool {
+            var path = tag
+            while !exclusions.contains(path) {
+                guard let slash = path.lastIndex(of: "/") else { return false }
+                path.removeSubrange(slash...)
+            }
+            return true
+        }
+        let exclusions = Set(excluded.keys)
+        let conflicts = requirements.filter {
+            !blocked($0.original, by: originalExclusions) && blocked($0.renamed, by: exclusions)
+        }
+        return (result, Set(conflicts.map(\.renamed)))
     }
 }

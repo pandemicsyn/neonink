@@ -446,14 +446,16 @@ package struct LinkImpact: Sendable {
 }
 
 package extension EditorDraftStore {
-    internal nonisolated func checkBetaRepairs(_ paths: [String], in library: UUID) throws {
+    fileprivate nonisolated func checkBetaRepairs(_ paths: [String], in library: UUID) throws {
+        if let path = try betaRepairPaths(paths, in: library).first { throw RepairDraft(path: path) }
+    }
+
+    internal nonisolated func betaRepairPaths(_ paths: [String], in library: UUID) throws -> [String] {
         guard paths.contains(where: { !$0.utf8.allSatisfy { $0 < 128 } }),
-              case .opened(let fd) = Self.openSafeDirectory(atPath: draftsDirectoryURL.path) else { return }
+              case .opened(let fd) = Self.openSafeDirectory(atPath: draftsDirectoryURL.path) else { return [] }
         defer { close(fd) }
         let index = try betaSlotIndex(for: library, inDirectoryFD: fd)
-        for path in paths where index[DocumentID(libraryID: library, relativePath: path)] != nil {
-            throw RepairDraft(path: path)
-        }
+        return paths.filter { index[DocumentID(libraryID: library, relativePath: $0)] != nil }
     }
 
     internal nonisolated func requireNoDraft(_ id: DocumentID) throws {

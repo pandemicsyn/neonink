@@ -62,7 +62,19 @@ package struct TagRename: Sendable {
         let header = MarkdownMetadata.frontmatter(source)
         let first = source.prefix { !$0.isNewline }
         if header == nil, first.drop(while: { $0 == "\u{FEFF}" }).trimmingCharacters(in: .whitespaces) == "---" {
-            throw Unsafe.syntax
+            // A thematic break can open a note too. Look for a properties
+            // key even in unfinished headers, and for the name inside a
+            // delimited but unparseable header (including oversized ones).
+            let rest = source.dropFirst(first.count).dropFirst()
+            let candidate = rest.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            let end = candidate.firstIndex { line in
+                ["---", "..."].contains(line.trimmingCharacters(in: .whitespaces))
+            }
+            let payload = candidate[..<(end ?? candidate.endIndex)].joined(separator: "\n")
+            if payload.range(of: #"(?i)\btags\b["']?\s*:"#, options: .regularExpression) != nil
+                || (end != nil && MarkdownMetadata.key(payload).contains(old)) {
+                throw Unsafe.syntax
+            }
         }
         guard metadata.tagPaths.contains(old) else { return nil }
         let start = header?.range.upperBound ?? source.startIndex
@@ -81,11 +93,13 @@ package struct TagRename: Sendable {
               parsed.metadata.aliases == metadata.aliases,
               (header == nil) == (MarkdownMetadata.frontmatterRange(in: updated) == nil),
               Self.occurrences(parsed.body).map({ Data($0.utf8) }) == inline.expected else { throw Unsafe.syntax }
-        func excerpt(_ bytes: Data) -> String {
-            let index = firstEdit.range.lowerBound
-            return String(decoding: bytes[max(0, index - 70)..<min(bytes.count, index + 300)], as: UTF8.self)
+        func excerpt(_ text: String) -> String {
+            let pivot = text.utf8.index(text.startIndex, offsetBy: firstEdit.range.lowerBound)
+            let start = text.index(pivot, offsetBy: -70, limitedBy: text.startIndex) ?? text.startIndex
+            let end = text.index(pivot, offsetBy: 300, limitedBy: text.endIndex) ?? text.endIndex
+            return String(text[start..<end])
         }
-        return Change(data: data, count: edits.count, before: excerpt(Data(source.utf8)), after: excerpt(data))
+        return Change(data: data, count: edits.count, before: excerpt(source), after: excerpt(updated))
     }
 
     private static func occurrences(_ body: String) -> [String] {

@@ -305,6 +305,7 @@ struct TagBrowser: View {
                     Text((model.tree.documents[name]?.count ?? 0).formatted()).monospacedDigit().font(.callout)
                 }.frame(height: 30).contentShape(Rectangle())
             }.accessibilityLabel(name)
+                .accessibilityAction(named: "Rename Tag") { renaming = RenameRequest(id: name) }
                 .accessibilityValue(SidebarView.documentCountLabel(model.tree.documents[name]?.count ?? 0))
                 .accessibilityAddTraits(selected ? .isSelected : [])
         }
@@ -321,7 +322,6 @@ struct TagBrowser: View {
         .contextMenu {
             Button("Rename Tag…") { renaming = RenameRequest(id: name) }
         }
-        .accessibilityAction(named: "Rename Tag") { renaming = RenameRequest(id: name) }
         .help("#\(name) · Rename Tag (⌥Return)")
     }
 

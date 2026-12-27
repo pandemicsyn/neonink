@@ -17,14 +17,24 @@ package struct TagRenamePreview: Sendable {
     package private(set) var skipped = [String: String]()
     package private(set) var merge = false
     private let blocked: Set<String>
-    private let remaining: Set<String>?
+    package struct Retry: Sendable {
+        let paths: Set<String>
+        let merge: Bool
+    }
+
+    package func retry(_ result: LinkImpact.MoveResult) -> Retry {
+        Retry(paths: Set(result.remaining), merge: merge)
+    }
+
+    private let retryScope: Retry?
     private var revisions = [String: String]()
 
-    package init(library: LibraryRecord, rename: TagRename, stateURL: URL, blocked: Set<String> = [], remaining: Set<String>? = nil) throws {
+    package init(library: LibraryRecord, rename: TagRename, stateURL: URL, blocked: Set<String> = [], retry: Retry? = nil) throws {
         self.library = library
         self.rename = rename
         self.blocked = blocked
-        self.remaining = remaining
+        retryScope = retry
+        merge = retry?.merge ?? false
         try Task.checkCancellation()
         try ICloudDrive.withoutMaterializing {
             let root = try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
@@ -32,7 +42,7 @@ package struct TagRenamePreview: Sendable {
             guard library.rootIdentity != nil, ICloudDrive.current.metadata(at: library.rootURL).isLocal else { throw ItemOperationError.unavailable }
             let drafts = EditorDraftStore(stateURL: stateURL)
             var skipped = [String: String]()
-            let items = try LibraryFileSystem.scanLibrary(library) { url, path, info, excluded in
+            let listing = LibraryFileSystem.scanLibrary(library) { url, path, info, excluded in
                 guard info.isDirectory == true || DocumentFormat.from(fileExtension: (path as NSString).pathExtension) == .markdown else { return false }
                 if excluded {
                     skipped[path] = "Excluded from this library"
@@ -48,7 +58,9 @@ package struct TagRenamePreview: Sendable {
                     return false
                 }
                 return true
-            }.get()
+            }
+            try Task.checkCancellation()
+            let items = try listing.get()
             let target = MarkdownMetadata.key(rename.new)
             for item in items where item.format == .markdown {
                 try Task.checkCancellation()
@@ -57,8 +69,8 @@ package struct TagRenamePreview: Sendable {
                     let file = try Self.read(path, library: library, root: root)
                     revisions[path] = file.revision
                     let metadata = MarkdownMetadata.extract(from: file.text)
-                    if target != rename.old, metadata.tagPaths.contains(target) { merge = true }
-                    if let remaining, !remaining.contains(path) { continue }
+                    if retry == nil, target != rename.old, metadata.tagPaths.contains(target) { merge = true }
+                    if let retry, !retry.paths.contains(path) { continue }
                     if blocked.contains(path) {
                         skipped[path] = "Unsaved changes or an edit in progress"
                         continue
@@ -68,7 +80,6 @@ package struct TagRenamePreview: Sendable {
                         skipped[path] = "Read-only file or folder"
                         continue
                     }
-                    try drafts.checkBetaRepairs([path], in: library.id)
                     try drafts.requireNoDraft(item.id)
                     rows.append(Row(id: path, count: change.count, before: change.before, after: change.after, revision: file.revision, inode: file.inode))
                 } catch is EditorDraftStore.RepairDraft {
@@ -81,6 +92,10 @@ package struct TagRenamePreview: Sendable {
                     skipped[path] = "Couldn’t read a complete UTF-8 note safely"
                 }
             }
+            try Task.checkCancellation()
+            let beta = Set(try drafts.betaRepairPaths(rows.map(\.id), in: library.id))
+            for path in beta { skipped[path] = "Unsaved changes" }
+            rows.removeAll { beta.contains($0.id) }
             self.skipped = skipped
             rows.sort { $0.id < $1.id }
         }
@@ -115,7 +130,7 @@ package struct TagRenamePreview: Sendable {
 
     package func apply(stateURL: URL, openNote: String?, beforeWrite: (String) throws -> Void = { _ in }) throws -> LinkImpact.MoveResult {
         try ICloudDrive.withoutMaterializing {
-            let fresh = try Self(library: library, rename: rename, stateURL: stateURL, blocked: blocked, remaining: remaining)
+            let fresh = try Self(library: library, rename: rename, stateURL: stateURL, blocked: blocked, retry: retryScope)
             guard revisions == fresh.revisions, rows == fresh.rows, skipped == fresh.skipped else {
                 let path = Set(revisions.keys).union(fresh.revisions.keys).sorted().first { revisions[$0] != fresh.revisions[$0] }
                 throw Stale(path: path ?? rows.first { !fresh.rows.contains($0) }?.id)
@@ -125,15 +140,17 @@ package struct TagRenamePreview: Sendable {
             let drafts = EditorDraftStore(stateURL: stateURL)
             let authorize = HumanMarkdownReadService.makeStateReauthorizer(libraryID: library.id, stateURL: stateURL)
             var result = LinkImpact.MoveResult()
-            for row in rows {
+            for (index, row) in rows.enumerated() {
                 do {
                     try Task.checkCancellation()
                     try beforeWrite(row.id)
+                    try Task.checkCancellation()
                     let file = try Self.read(row.id, library: library, root: root)
                     guard file.revision == row.revision, file.inode == row.inode, file.writable,
                           let change = try rename.rewrite(file.text, metadata: .extract(from: file.text)) else { throw ItemOperationError.changed }
                     let write = try HumanMarkdownSaveService.save(library: library, path: row.id, expectedRevision: row.revision,
                                                                   data: change.data, stateURL: stateURL) {
+                        try Task.checkCancellation()
                         let live = try authorize()
                         guard live.rootIdentity == library.rootIdentity, live.rootPath == library.rootPath,
                               live.exclusions == library.exclusions, live.pendingReviewReset == nil else { throw ItemOperationError.changed }
@@ -145,7 +162,15 @@ package struct TagRenamePreview: Sendable {
                     }
                     if row.id == openNote { result.openNote = (write, change.data) }
                 } catch {
-                    if row.id == rows.first?.id { throw Stale(path: row.id, reason: LinkImpact.remainingReason(for: error)) }
+                    if error is CancellationError || Task.isCancelled {
+                        guard index > 0 else { throw CancellationError() }
+                        for pending in rows[index...] {
+                            result.remaining.append(pending.id)
+                            result.failureReasons[pending.id] = "Cancelled before saving"
+                        }
+                        break
+                    }
+                    if index == 0 { throw Stale(path: row.id, reason: LinkImpact.remainingReason(for: error)) }
                     result.remaining.append(row.id)
                     result.failureReasons[row.id] = LinkImpact.remainingReason(for: error)
                 }

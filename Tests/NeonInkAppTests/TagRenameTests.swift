@@ -54,7 +54,7 @@ final class TagRenameTests: XCTestCase {
     }
 
     func testUnsafeHeadersAndAmbiguousSource() {
-        for input in ["tags: &a travel\naliases: *a", "tags: [", "tags: \"tra\\u0076el\"", String(repeating: "x", count: 65537)] {
+        for input in ["tags: &a travel\naliases: *a", "tags: [", "tags: \"tra\\u0076el\"", "tags: travel\n" + String(repeating: "x", count: 65537)] {
             let source = "---\n\(input)\n---\n#travel"
             XCTAssertThrowsError(try rename.rewrite(source, metadata: .extract(from: source)))
         }
@@ -77,6 +77,10 @@ final class TagRenameTests: XCTestCase {
             ("\"text tag:travel\" tag:travel", "\"text tag:travel\" tag:trips", []),
             ("tag:trips tag:travel  -tag:travel", "tag:trips   -tag:trips", ["trips"]),
             ("tag:travel -tag:TRIPS", "tag:trips -tag:TRIPS", ["trips"]),
+            ("tag:travel/japan -tag:trips", "tag:trips/japan -tag:trips", ["trips/japan"]),
+            ("tag:trips/japan -tag:travel", "tag:trips/japan -tag:trips", ["trips/japan"]),
+            ("tag:travel/japan -tag:travel", "tag:trips/japan -tag:trips", []),
+            ("tag:a -tag:a tag:travel", "tag:a -tag:a tag:trips", []),
             ("tag:other tag:other \" tag:travel", "tag:other tag:other \" tag:travel", [])
         ] {
             let output = try rename.rewriteQuery(input)
@@ -150,6 +154,11 @@ final class TagRenameTests: XCTestCase {
         XCTAssertTrue(saved.remaining.isEmpty)
         XCTAssertEqual(store.sourceEditor.text, "#trips")
         XCTAssertFalse(store.sourceEditor.session.hasActiveConflict)
+        await store.lastMonitoringTask?.value
+        for _ in 0..<300 {
+            if store.pendingEditorSaves.isEmpty, store.applyingItemScans[f.library.id, default: 0] == 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         let reverse = try await store.previewTagRename(XCTUnwrap(TagRename(from: "trips", to: "travel")), in: f.library)
         XCTAssertEqual(reverse.rows.map(\.id), ["Note.md"])
         store.sourceEditor.text = "Keep this"
@@ -163,5 +172,113 @@ final class TagRenameTests: XCTestCase {
         let task = Task { try await store.previewTagRename(rename, in: f.library) }
         task.cancel()
         do { _ = try await task.value; XCTFail("Expected cancellation") } catch {}
+    }
+
+    func testBreaksHeadersAndExcerpts() throws {
+        try check("---\nJust prose", "---\nJust prose")
+        try check("---\nGo #travel", "---\nGo #trips")
+        try check("---\ntags: travel\nTags: [Travel/japan]\n---\n#travel", "---\ntags: trips\nTags: [trips/japan]\n---\n#trips")
+        for source in ["---\nTags: [travel", "---\ninvalid: [TRAVEL\n...\nBody"] {
+            XCTAssertThrowsError(try rename.rewrite(source, metadata: .extract(from: source)))
+        }
+        let text = String(repeating: "🌍", count: 80) + " #travel " + String(repeating: "🌏", count: 320)
+        let change = try XCTUnwrap(rename.rewrite(text, metadata: .extract(from: text)))
+        XCTAssertTrue(change.before.contains("#travel"))
+        XCTAssertTrue(change.after.contains("#trips"))
+        XCTAssertFalse((change.before + change.after).contains("\u{fffd}"))
+    }
+
+    func testCancellationAndRetryKeepOriginalDecision() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        for name in ["A.md", "B.md", "C.md"] { try f.write(name, "#travel") }
+        let plan = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state)
+        XCTAssertFalse(plan.merge)
+        XCTAssertThrowsError(try plan.apply(stateURL: f.state, openNote: nil) { _ in throw CancellationError() }) {
+            XCTAssertTrue($0 is CancellationError)
+        }
+        XCTAssertEqual(try f.read("A.md"), "#travel")
+        var attempts = [String]()
+        let result = try plan.apply(stateURL: f.state, openNote: nil) { path in
+            attempts.append(path)
+            if path == "B.md" { throw CancellationError() }
+        }
+        XCTAssertEqual(attempts, ["A.md", "B.md"])
+        XCTAssertEqual(result.remaining, ["B.md", "C.md"])
+        XCTAssertEqual(Set(result.failureReasons.values), ["Cancelled before saving"])
+        XCTAssertEqual(try f.read("A.md"), "#trips")
+        try f.write("New.md", "#travel")
+        let retry = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state, retry: plan.retry(result))
+        XCTAssertFalse(retry.merge)
+        XCTAssertEqual(retry.rows.map(\.id), ["B.md", "C.md"])
+        XCTAssertTrue(try retry.apply(stateURL: f.state, openNote: nil).remaining.isEmpty)
+        XCTAssertEqual(try f.read("New.md"), "#travel")
+        XCTAssertEqual(try f.read("C.md"), "#trips")
+    }
+
+    func testRemovedRegistrationDuringApply() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        for name in ["A.md", "B.md"] { try f.write(name, "#travel") }
+        let plan = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state)
+        let result = try plan.apply(stateURL: f.state, openNote: nil) { path in
+            if path == "B.md" {
+                try PersistenceStore(fileURL: f.state).save(AppStateSnapshot(libraries: [], selectedSidebar: .allLibraries, currentDocument: nil, appearance: .default, libraryBaselines: [:]))
+            }
+        }
+        XCTAssertEqual(result.remaining, ["B.md"])
+        XCTAssertEqual(try f.read("A.md"), "#trips")
+        XCTAssertEqual(try f.read("B.md"), "#travel")
+    }
+
+    func testConflictSkippedAndApprovalClearedWithoutSubmission() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("Open.md", "#travel")
+        try f.write("Other.md", "#travel")
+        let store = AppStore(persistence: PersistenceStore(fileURL: f.state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        let open = DocumentID(libraryID: f.library.id, relativePath: "Open.md")
+        let other = DocumentID(libraryID: f.library.id, relativePath: "Other.md")
+        let inbox = try XCTUnwrap(store.reviewInboxStore)
+        let revisions = try XCTUnwrap(store.revisionReviewStore)
+        let original = await inbox.documentState(for: other)
+        let review = try XCTUnwrap(original)
+        _ = try await revisions.approveByHuman(for: review, expected: DocumentRevisionAuthority(reviewState: review))
+        let approved = await revisions.isRevisionApproved(for: review)
+        XCTAssertTrue(approved)
+        store.openDocument(open)
+        await store.loadTask?.value
+        store.sourceEditor.beginEditing()
+        for _ in 0..<200 where !store.sourceEditor.isEditing { try await Task.sleep(for: .milliseconds(10)) }
+        store.sourceEditor.text = "My edit"
+        try f.write("Open.md", "#travel external")
+        store.reloadCurrentDocumentPreservingAnchor(for: open)
+        await store.loadTask?.value
+        for _ in 0..<200 where !store.sourceEditor.session.hasActiveConflict { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(store.sourceEditor.session.hasActiveConflict)
+        let preview = try await store.previewTagRename(rename, in: f.library)
+        XCTAssertNotNil(preview.skipped["Open.md"])
+        XCTAssertEqual(preview.rows.map(\.id), ["Other.md"])
+        _ = try await store.applyTagRename(preview)
+        await store.lastMonitoringTask?.value
+        XCTAssertEqual(store.sourceEditor.text, "My edit")
+        XCTAssertTrue(store.sourceEditor.session.hasActiveConflict)
+        XCTAssertEqual(try f.read("Open.md"), "#travel external")
+        XCTAssertEqual(try f.read("Other.md"), "#trips")
+        // The monitor posts the scan before the review store consumes it.
+        for _ in 0..<300 {
+            if let state = await inbox.documentState(for: other), state.currentRevision != review.currentRevision { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let updated = await inbox.documentState(for: other)
+        let current = try XCTUnwrap(updated)
+        XCTAssertNotEqual(review.currentRevision, current.currentRevision)
+        let stillApproved = await revisions.isRevisionApproved(for: current)
+        XCTAssertFalse(stillApproved)
+        let submissions = await inbox.inboxCandidates()
+        XCTAssertFalse(submissions.contains(where: \.isPendingInInbox))
     }
 }
