@@ -69,6 +69,9 @@ public struct AgentEditStore: Sendable {
     }
 
     public func removeLibrary(_ id: UUID) throws {
+        // Without this folder there are no grants or edits, so there is nothing to clear.
+        guard let directory = try AppStateFileStorage.openBaseDirectory(at: fileURL.deletingLastPathComponent(), createIfMissing: false) else { return }
+        close(directory)
         try update { records in
             let count = records.count
             records.removeAll { $0.libraryID == id }

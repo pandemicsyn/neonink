@@ -145,6 +145,13 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertEqual(retained.last?.path, "Plans/Latest.md")
     }
 
+    func testRemovingLibraryWithoutAgentAccessCreatesNoFiles() throws {
+        let state = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("state.json")
+        let edits = AgentEditStore(stateURL: state)
+        try edits.removeLibrary(UUID())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: edits.fileURL.deletingLastPathComponent().path))
+    }
+
     func testDelayedWriterCannotRecordAfterFolderReplacementOrRemoval() throws {
         // Older registrations have no saved folder identity.
         for savesIdentity in [true, false] {

@@ -238,7 +238,22 @@ extension AppStore {
                 return .blocked
             }
             if didReplaceRoot {
+                // Save the new folder first. Until then a delayed agent write still matches the old
+                // registration and could be recorded again after its history was cleared.
+                let previous = libraries[liveIndex]
                 libraries[liveIndex].rootIdentity = candidateIdentity
+                libraries[liveIndex].pendingReviewReset = .queueAndInbox
+                do {
+                    try persistCurrentState()
+                } catch {
+                    libraries[liveIndex].rootIdentity = previous.rootIdentity
+                    libraries[liveIndex].pendingReviewReset = previous.pendingReviewReset
+                    showBanner(
+                        "Could not open the replacement folder for “\(previous.displayName)” because library state could not be saved: \(error.localizedDescription)",
+                        kind: .warning
+                    )
+                    return .blocked
+                }
                 clearStaleStateAfterCleanRootReplacement(for: libraryID, restartMonitor: restartMonitorOnCleanReplacement)
                 saveImmediately()
                 await cleanReplacementResetTasks[libraryID]?.value
