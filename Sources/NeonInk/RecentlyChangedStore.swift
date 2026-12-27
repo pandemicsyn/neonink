@@ -3,7 +3,14 @@ import NeonInkCore
 import Observation
 
 @MainActor @Observable final class RecentlyChangedStore {
-    struct Catalog {
+    struct Catalog: Sendable {
+        var snapshots: [UUID: LibrarySnapshot] = [:]
+
+        func agentRows(_ records: [AgentEdit]) -> [RecentlyChangedRowItem] {
+            let names = Dictionary(uniqueKeysWithValues: libraries.filter { !offlineLibraryIDs.contains($0.id) }.map { ($0.id, $0.displayName) })
+            return RecentlyChangedPresentation.agentRows(records, names: names, snapshots: snapshots)
+        }
+
         var libraries: [LibraryRecord] = []
         var documentsByLibrary: [UUID: [DocumentItem]] = [:]
         var offlineLibraryIDs: Set<UUID> = []
@@ -14,7 +21,7 @@ import Observation
     @ObservationIgnored var libraryOptions: () -> [SearchLibraryOption] = { [] }
     @ObservationIgnored var isVisible: () -> Bool = { false }
 
-    // MARK: - Recently Changed UI State
+    // MARK: - Changes UI State
 
     var scope: FullTextSearchScope = .allLibraries {
         didSet {
@@ -38,6 +45,84 @@ import Observation
     @ObservationIgnored var burstCoalesceDuration: Duration = .milliseconds(50)
     @ObservationIgnored var asyncBuilder: (@Sendable ([RecentlyChangedLibraryInput]) async -> RecentlyChangedSnapshot?)?
 
+    @ObservationIgnored var activity: AgentEditStore?
+    @ObservationIgnored var readHistory: @Sendable (AgentEditStore) async -> [AgentEdit] = { activity in
+        await Task.detached { (try? activity.records()) ?? [] }.value
+    }
+
+    @ObservationIgnored private var records: [AgentEdit] = []
+    @ObservationIgnored private var historyTask: Task<Void, Never>?
+    var expanded: Set<ChangeSession> = [] {
+        didSet { expandedItems = expand(visibleItems) }
+    }
+
+    private var expandedItems: [RecentlyChangedRowItem] = []
+
+    /// The server records every agent and command-line save in this process and posts
+    /// a change. Also reload on publication and pane entry in case one was missed.
+    func reloadHistory() {
+        guard isVisible(), let activity else { return }
+        let delay = historyTask == nil ? Duration.zero : burstCoalesceDuration
+        historyTask?.cancel()
+        historyTask = Task { [weak self, readHistory] in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled else { return }
+            let edits = await readHistory(activity)
+            guard !Task.isCancelled, let self, self.isVisible() else { return }
+            self.historyTask = nil
+            guard edits != self.records else { return }
+            self.records = edits
+            self.dataVersion &+= 1
+            self.needsRebuild = true
+            self.refresh(coalesceIfBusy: true)
+        }
+    }
+
+    func feed(changed: Set<DocumentID>?) -> [RecentlyChangedRowItem] {
+        guard let changed else { return expandedItems }
+        // Filtering can change a session’s newest visible date. Merge just
+        // those summaries back into the already sorted stream of files.
+        var files: [RecentlyChangedRowItem] = []
+        var sessions: [RecentlyChangedRowItem] = []
+        for row in visibleItems {
+            if row.files.isEmpty {
+                if row.available && changed.contains(row.documentID) { files.append(row) }
+            } else {
+                let matches = row.files.filter { $0.available && changed.contains($0.documentID) }
+                guard var header = matches.first else { continue }
+                header.files = matches
+                sessions.append(header)
+            }
+        }
+        guard !sessions.isEmpty else { return files }
+        sessions.sort { RecentlyChangedPresentation.areInNewestFirstOrder($1, $0) }
+        var merged: [RecentlyChangedRowItem] = []
+        for file in files {
+            while let session = sessions.last, RecentlyChangedPresentation.areInNewestFirstOrder(session, file) {
+                merged.append(sessions.removeLast())
+            }
+            merged.append(file)
+        }
+        merged.append(contentsOf: sessions.reversed())
+        return expand(merged)
+    }
+
+    private func expand(_ rows: [RecentlyChangedRowItem]) -> [RecentlyChangedRowItem] {
+        guard !expanded.isEmpty else { return rows }
+        var result: [RecentlyChangedRowItem] = []
+        result.reserveCapacity(rows.count)
+        for row in rows {
+            result.append(row)
+            if let session = row.session, expanded.contains(session) {
+                for var file in row.files {
+                    file.sessionDate = row.modifiedAt
+                    result.append(file)
+                }
+            }
+        }
+        return result
+    }
+
     private func documentCount(in catalog: Catalog) -> Int {
         var total = 0
         for library in catalog.libraries where !catalog.offlineLibraryIDs.contains(library.id) {
@@ -50,14 +135,29 @@ import Observation
         snapshot = .empty
         items = []
         visibleItems = []
+        expandedItems = []
         duplicateFileNames = []
     }
 
     func cancelRefresh() {
+        historyTask?.cancel()
+        historyTask = nil
+        cancelBuild()
+    }
+
+    private func cancelBuild() {
         refreshToken &+= 1
         refreshTask?.cancel()
         refreshTask = nil
         isLoading = false
+    }
+
+    /// A replacement folder keeps its library ID, so filtering by library can't drop the old edits.
+    /// Call this once they're gone from disk. It also drops a read that began before then.
+    func forgetEdits(in libraryID: UUID) {
+        historyTask?.cancel()
+        records.removeAll { $0.libraryID == libraryID }
+        invalidate(purgeStaleCache: false)
     }
 
     func removeLibrary(_ id: UUID) {
@@ -71,6 +171,7 @@ import Observation
         needsRebuild = true
 
         if purgeStaleCache {
+            // Rows for offline libraries are filtered out. Keep the others labeled while history reloads.
             clearCache()
         }
 
@@ -79,11 +180,13 @@ import Observation
             return
         }
 
+        reloadHistory()
         refresh(coalesceIfBusy: true)
     }
 
     func ensureFresh() {
         guard isVisible() else { return }
+        reloadHistory()
         if needsRebuild {
             refresh(coalesceIfBusy: false)
         } else {
@@ -96,8 +199,8 @@ import Observation
 
         let catalog = currentCatalog()
         let totalCount = documentCount(in: catalog)
-        if totalCount == 0 || totalCount <= syncBuildThreshold {
-            cancelRefresh()
+        if records.isEmpty && (totalCount == 0 || totalCount <= syncBuildThreshold) {
+            cancelBuild()
             let snapshot = RecentlyChangedPresentation.buildSnapshot(
                 libraries: catalog.libraries,
                 documentsByLibrary: catalog.documentsByLibrary,
@@ -115,6 +218,7 @@ import Observation
 
         let coalesceDelay: Duration = (coalesceIfBusy && wasBusy) ? burstCoalesceDuration : .zero
         let customBuilder = asyncBuilder
+        let records = records
 
         refreshTask = Task { [weak self] in
             if coalesceDelay > .zero {
@@ -122,7 +226,7 @@ import Observation
             }
             guard !Task.isCancelled else { return }
 
-            let prepared: (targetVersion: UInt64, inputs: [RecentlyChangedLibraryInput])? = {
+            let prepared: (targetVersion: UInt64, inputs: [RecentlyChangedLibraryInput], catalog: Catalog)? = {
                 guard let self,
                       self.isVisible(),
                       self.refreshToken == token else {
@@ -136,14 +240,14 @@ import Observation
                     offlineLibraryIDs: catalog.offlineLibraryIDs
                 )
                 let currentTotal = inputs.reduce(0) { $0 + $1.items.count }
-                if currentTotal == 0 || currentTotal <= self.syncBuildThreshold {
+                if records.isEmpty && (currentTotal == 0 || currentTotal <= self.syncBuildThreshold) {
                     let snapshot = RecentlyChangedPresentation.buildSnapshot(from: inputs)
                     self.refreshTask = nil
                     self.isLoading = false
                     self.commit(snapshot)
                     return nil
                 }
-                return (targetVersion, inputs)
+                return (targetVersion, inputs, catalog)
             }()
 
             guard let prepared else { return }
@@ -156,7 +260,7 @@ import Observation
             } else {
                 builtSnapshot = await Task.detached(priority: .userInitiated) {
                     guard !Task.isCancelled else { return nil }
-                    let snapshot = RecentlyChangedPresentation.buildSnapshot(from: inputs)
+                    let snapshot = RecentlyChangedPresentation.buildSnapshot(from: inputs, agentRows: prepared.catalog.agentRows(records))
                     guard !Task.isCancelled else { return nil }
                     return snapshot
                 }.value
@@ -192,6 +296,7 @@ import Observation
             for: scope,
             availableLibraries: availableLibraries
         )
+        expandedItems = expand(visibleItems)
         duplicateFileNames = snapshot.duplicateFileNames(
             for: scope,
             availableLibraries: availableLibraries

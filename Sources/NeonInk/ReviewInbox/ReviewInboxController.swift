@@ -24,7 +24,16 @@ final class ReviewInboxController {
     private(set) var readingHistoryLoaded: Set<UUID> = []
     private(set) var readDocuments: Set<DocumentID> = []
     private(set) var changedSinceReading: Set<DocumentID> = []
+    private(set) var comparableRevisions: [DocumentID: String] = [:]
     var currentDocumentState: ReviewDocumentState?
+    // Launch restores durable requests before the first scan reconciles missing
+    // files. Keep them reachable in Inbox without briefly flashing a sidebar badge.
+    var awaitingInitialScan: Set<UUID> = []
+    var sidebarCounts: ReviewInboxPresentationCounts {
+        guard !awaitingInitialScan.isEmpty else { return counts }
+        return ReviewInboxPresentation.counts(for: entries.filter { !awaitingInitialScan.contains($0.documentID.libraryID) })
+    }
+
     var counts: ReviewInboxPresentationCounts { ReviewInboxPresentation.counts(for: entries) }
 
     init(store: ReviewInboxStore?, selection: @escaping () -> Selection) {
@@ -63,7 +72,9 @@ final class ReviewInboxController {
 
     func invalidate(libraryID: UUID) {
         refreshToken &+= 1
+        awaitingInitialScan.remove(libraryID)
         entries.removeAll { $0.documentID.libraryID == libraryID }
+        comparableRevisions = comparableRevisions.filter { $0.key.libraryID != libraryID }
         readingHistoryLoaded.remove(libraryID)
         readDocuments = readDocuments.filter { $0.libraryID != libraryID }
         changedSinceReading = changedSinceReading.filter { $0.libraryID != libraryID }
@@ -76,6 +87,7 @@ final class ReviewInboxController {
 
         guard let reviewInboxStore else {
             entries = []
+            comparableRevisions = [:]
             readDocuments = []
             changedSinceReading = []
             reviewBaselineEstablished = false
@@ -91,6 +103,11 @@ final class ReviewInboxController {
         let connectedDocs = presentDocs.filter { connectedIDs.contains($0.id.libraryID) }
         readDocuments = Set(connectedDocs.lazy.filter(\.isCurrentRevisionRead).map(\.id))
         changedSinceReading = Set(connectedDocs.lazy.filter(\.hasChangesSinceLastRead).map(\.id))
+        comparableRevisions = Dictionary(uniqueKeysWithValues: connectedDocs.compactMap { doc in
+            guard doc.hasChangesSinceLastRead, let retained = doc.retainedReadSource,
+                  retained.revision == doc.lastReadRevision, retained.revision != doc.currentRevision else { return nil }
+            return (doc.id, doc.currentRevision)
+        })
         readingHistoryLoaded = connectedIDs
         let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
         entries = ReviewInboxPresentationAdapter.makeRowItems(

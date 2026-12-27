@@ -207,7 +207,7 @@ public final class AppStore {
     }
 
     var recentFeed: [RecentlyChangedRowItem] {
-        showOnlyChangesSinceReading ? recentChanges.visibleItems.filter { changedSinceReading.contains($0.id) } : recentChanges.visibleItems
+        recentChanges.feed(changed: showOnlyChangesSinceReading ? changedSinceReading : nil)
     }
 
     var renamingLibrary: LibraryRecord?
@@ -647,11 +647,12 @@ public final class AppStore {
         themes.systemColorScheme = Self.detectSystemAppearance()
         themes.saveImmediately = { [weak self] in self?.saveImmediately() }
         themes.reRenderPreservingAnchor = { [weak self] in self?.reRenderPreservingAnchor() }
+        recentChanges.activity = AgentEditStore(stateURL: resolvedAccessStore.stateURL)
         recentChanges.isVisible = { [weak self] in self?.middlePane == .recentlyChanged }
         recentChanges.libraryOptions = { [weak self] in self?.searchLibraryOptions ?? [] }
         recentChanges.currentCatalog = { [weak self] in
             guard let self else { return .init() }
-            return .init(libraries: self.libraries, documentsByLibrary: self.documentsByLibrary, offlineLibraryIDs: self.offlineLibraryIDs)
+            return .init(snapshots: self.latestSnapshotsByLibrary, libraries: self.libraries, documentsByLibrary: self.documentsByLibrary, offlineLibraryIDs: self.offlineLibraryIDs)
         }
         find.searchableText = { [weak self] in self?.searchableReaderText() }
         welcomeFlow.onComplete = { [weak self] in self?.saveImmediately() }
@@ -727,6 +728,7 @@ public final class AppStore {
 
         let libsToMonitor = libraries
         let savedBaselines = libraryBaselines
+        inbox.awaitingInitialScan = Set(libsToMonitor.map(\.id))
         for lib in libsToMonitor {
             scanningLibraryIDs.insert(lib.id)
         }
@@ -1051,7 +1053,10 @@ public final class AppStore {
                         scheduleSearchSync(for: library, snapshot: snapshot, reconciliation: publication.reconciliation,
                                            initialBaseline: publication.isInitialBaseline)
                     },
-                    refreshInbox: { await refreshReviewInboxFromStore() },
+                    refreshInbox: {
+                        await refreshReviewInboxFromStore()
+                        inbox.awaitingInitialScan.remove(libraryID)
+                    },
                     activeDocument: { currentDocumentID },
                     refreshReview: { await refreshCurrentDocumentReviewState(for: $0) },
                     updateReader: { id, mutated in
@@ -1462,7 +1467,7 @@ public final class AppStore {
         )
     }
 
-    // MARK: - Recently Changed Queries & Selection
+    // MARK: - Changes Queries & Selection
 
     public func selectRecentlyChanged(scope: FullTextSearchScope? = nil) {
         if let scope {
@@ -1476,11 +1481,35 @@ public final class AppStore {
     }
 
     public func openRecentlyChangedItem(_ item: RecentlyChangedRowItem) {
-        openDocument(
-            item.documentID,
-            recordHistory: true,
-            keepMiddlePane: true
-        )
+        if let session = item.session, !item.files.isEmpty {
+            if !recentChanges.expanded.insert(session).inserted { recentChanges.expanded.remove(session) }
+            return
+        }
+        guard canOpenChange(item) else { return }
+        startDocumentOpen(DocumentOpenRequest(id: item.documentID, keepMiddlePane: true))
+    }
+
+    func canOpenChange(_ item: RecentlyChangedRowItem) -> Bool {
+        guard item.files.isEmpty, !offlineLibraryIDs.contains(item.documentID.libraryID),
+              library(for: item.documentID.libraryID) != nil else { return false }
+        // An edit opens the file as it is now, even if it changed again after the row appeared.
+        return item.editID == nil || latestSnapshotsByLibrary[item.documentID.libraryID]?.documents[item.documentID] != nil
+    }
+
+    func canCompareChange(_ item: RecentlyChangedRowItem) -> Bool {
+        guard item.available, canOpenChange(item) else { return false }
+        if currentDocumentID == item.documentID, canCompareCurrentDocumentChanges { return true }
+        guard let revision = inbox.comparableRevisions[item.documentID] else { return false }
+        return revision == latestSnapshotsByLibrary[item.documentID.libraryID]?.documents[item.documentID]?.revision
+    }
+
+    func compareChange(_ item: RecentlyChangedRowItem) {
+        guard canCompareChange(item) else { return }
+        if currentDocumentID == item.documentID, canCompareCurrentDocumentChanges {
+            isDocumentChangesPresented = true
+        } else {
+            startDocumentOpen(DocumentOpenRequest(id: item.documentID, keepMiddlePane: true, compareLastRead: true))
+        }
     }
 
     func invalidateRecentlyChangedItems(purgeStaleCache: Bool) {
@@ -2340,14 +2369,7 @@ public final class AppStore {
             self.navigationDestination = request.navigation
             self.passageSelection.returningSelection = request.navigation?.mode == .read ? request.navigation : nil
             self.searchDestination = request.passage
-            self.beginDocumentLoad(
-                docID,
-                recordHistory: request.recordHistory,
-                targetAnchor: request.targetAnchor,
-                targetSlug: request.targetSlug,
-                keepMiddlePane: request.keepMiddlePane,
-                userInitiated: request.userInitiated
-            )
+            self.beginDocumentLoad(request)
             await self.documentLoadTask?.value
         }
     }
@@ -2369,14 +2391,14 @@ public final class AppStore {
         return !Task.isCancelled && monitoringGeneration == generation
     }
 
-    private func beginDocumentLoad(
-        _ docID: DocumentID,
-        recordHistory: Bool,
-        targetAnchor: ReadingAnchor?,
-        targetSlug: String?,
-        keepMiddlePane: Bool,
-        userInitiated: Bool
-    ) {
+    private func beginDocumentLoad(_ request: DocumentOpenRequest) {
+        let docID = request.id
+        let recordHistory = request.recordHistory
+        let targetAnchor = request.targetAnchor
+        let targetSlug = request.targetSlug
+        let keepMiddlePane = request.keepMiddlePane
+        let userInitiated = request.userInitiated
+        let compareLastRead = request.compareLastRead
         guard let libIndex = libraries.firstIndex(where: { $0.id == docID.libraryID }) else { return }
         // Save current anchor before switching away (only when that document is actually loaded,
         // so launch restore or failed loads never overwrite a persisted anchor with an empty default).
@@ -2394,7 +2416,7 @@ public final class AppStore {
         }
         // Search passages, links to a specific heading and Inbox reviews target
         // the full reader. Launch may supply a saved mode. Ordinary opens start in Live.
-        let targetsReader = navigationDestination?.mode == .read || searchDestination != nil || targetSlug?.isEmpty == false
+        let targetsReader = compareLastRead || navigationDestination?.mode == .read || searchDestination != nil || targetSlug?.isEmpty == false
             || (keepMiddlePane && isReviewInboxSelected)
         openingInEditorID = nil
         pendingLivePreviewID = !targetsReader && (isSwitchingDocument || loadedDocument == nil || navigationDestination?.mode != nil) ? docID : nil
@@ -2469,6 +2491,9 @@ public final class AppStore {
             self.currentDocumentReviewState = result.reviewState
             self.currentDocumentComparison = result.comparison
             await self.presentDocument(loaded, token: loadToken, reloading: false, priorRemap: nil)
+            if compareLastRead, self.activeLoadToken == loadToken, self.canCompareCurrentDocumentChanges {
+                self.isDocumentChangesPresented = true
+            }
         }
         pendingLinkHeading = navigationDestination?.linkHeading.map { (activeLoadToken, $0) }
         if let targetSlug, !targetSlug.isEmpty { pendingHeadingCheck = (activeLoadToken, targetSlug) }
@@ -3061,7 +3086,8 @@ public final class AppStore {
         let attempted = pendingOpen ?? documentDownload?.request
         let cursor = attempted?.adjacent == true ? attempted?.id : pendingOpenID ?? currentDocumentID
         let recent = middlePane == .recentlyChanged
-        let ids = recent ? recentFeed.map(\.documentID) : visibleDocuments.map(\.id)
+        let changes = recent ? recentFeed.filter { $0.files.isEmpty && $0.available } : []
+        let ids = recent ? changes.map(\.documentID) : visibleDocuments.map(\.id)
         let index = cursor.flatMap { ids.firstIndex(of: $0) }.map { $0 + offset } ?? 0
         guard ids.indices.contains(index) else { return }
         startDocumentOpen(DocumentOpenRequest(id: ids[index], keepMiddlePane: recent, adjacent: true))

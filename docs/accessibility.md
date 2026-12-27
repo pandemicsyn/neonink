@@ -49,7 +49,7 @@ Use **Undo Move to Trash** on the receipt, or press **⌘Z** while its parent ro
 | --- | --- |
 | Open a Markdown file | ⌘O |
 | Focus the document filter | ⇧⌘L |
-| Open the Inbox or Recently Changed | ⇧⌘I or ⇧⌘R |
+| Open the Inbox or Changes | ⇧⌘I or ⇧⌘R |
 | Search inside library documents | ⌥⌘F |
 | Go to the previous or next document | ⌥⌘↑ or ⌥⌘↓ |
 | Go back or forward in reading history | ⌘[ or ⌘] |
@@ -74,7 +74,7 @@ In Documents, type part of a name or path. Use **↑** and **↓** to move the h
 
 Press **⌥⌘F** while filtering names or choose **Search text** when no filenames match. The phrase is selected so you can replace it. **Close** returns to the prior pane with your filter intact. Escape clears the query first, then returns to your previous pane. Open the document title to jump to a heading or reveal the file in Finder. Choose **Navigate → Show Outline** to keep the headings beside the document.
 
-In Inbox and Recently Changed, use **↑** and **↓** to select a row and **Return** to open it. When a button or menu has focus, press **⇧⌘I** or **⇧⌘R** again to return to the list. The outline shows where Return will go. The **Open** label stays with the file you’re reading. **Changed since I read it** filters Recently Changed to files with a known earlier read. A first scan creates no review requests.
+In Inbox and Changes, use **↑** and **↓** to select a row and **Return** to open a file or expand or collapse a session. When a button or menu has focus, press **⇧⌘I** or **⇧⌘R** again to return to the list. The outline shows where Return will go. The **Open** label stays with the file you’re reading. **Changed since I read it** filters Changes to files with a known earlier read. A first scan creates no review requests.
 
 **Mark Reviewed** keeps the current document open. Use **Undo** in the reader to return it to the queue, or open the named next request. If you mark an unopened submission reviewed from its context menu or VoiceOver actions, **Undo** appears at the bottom of the Inbox. VoiceOver names the reviewed file. If Return would open another request, VoiceOver names it too. Tab to **Undo** and press Space to restore the submission. It stays unread, and keyboard focus returns to the Inbox list.
 

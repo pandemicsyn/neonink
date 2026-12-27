@@ -59,7 +59,9 @@ struct SidebarView: View {
                             .padding(.vertical, 6)
                         }
 
-                        reviewInboxRow(colors: colors)
+                        if store.showsInboxRow {
+                            reviewInboxRow(colors: colors)
+                        }
 
                         recentlyChangedRow(colors: colors)
 
@@ -410,7 +412,7 @@ struct SidebarView: View {
 
     private func reviewInboxRow(colors: ThemePaletteColors) -> some View {
         let isSelected = store.isReviewInboxSelected
-        let counts = store.reviewInboxCounts
+        let counts = store.inbox.sidebarCounts
         let pendingCount = counts.needsReview
 
         return SidebarSelectableRow(
@@ -462,7 +464,7 @@ struct SidebarView: View {
                     .frame(width: 16)
                     .accessibilityHidden(true)
 
-                Text("Recently Changed")
+                Text("Changes")
                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .lineLimit(1)
@@ -472,8 +474,8 @@ struct SidebarView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
         }
-        .accessibilityLabel("Recently Changed")
-        .accessibilityHint("Browse Markdown and HTML documents sorted by modification date")
+        .accessibilityLabel("Changes")
+        .accessibilityHint("Browse file changes and agent edits, newest first")
     }
 
     private func sectionHeader(_ title: String, colors: ThemePaletteColors) -> some View {

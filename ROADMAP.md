@@ -183,11 +183,14 @@ Ask Codex to tidy a folder of notes. See what changed when you’re ready. If th
 
 ### Changes and optional review
 
-- [ ] Turn **Recently Changed** into **Changes**, a chronological record of edits. Group agent edits by session when a session reference is available. Show direct file edits without guessing who made them. Offer comparisons when an earlier version is available.
-- [ ] Send routine agent saves to Changes. By default, only an explicit review request goes to **Inbox**. Let people opt into automatic requests for each writable library. Keep preview, conflict and permission checks in both modes.
-  - Quiet saves, explicit requests and the choice for each library pass automated tests, including 100 quiet saves with two requests and repeated automatic saves. Showing agent saves in Changes is still to come.
-- [ ] Hide the Inbox sidebar entry when there’s nothing pending. Keep reviewed items accessible from the menu and keyboard. Preserve existing requests through upgrades and flag later edits to a requested revision.
-- [ ] Keep comments, comparisons and optional approval available on demand. Only a person can approve a specific revision. A later edit clears that approval. Saving, reading and clearing a request never imply approval.
+- [x] Turn **Recently Changed** into **Changes**, a chronological record of edits. Group agent edits by session when a session reference is available. Show direct file edits without guessing who made them. Offer comparisons when an earlier version is available.
+  - Tested with agent sessions across files, repeated identical saves, later direct edits, moves and offline libraries. **Compare with Last Read Version** appears only when that version is still available.
+- [x] Send routine agent saves to Changes. By default, only an explicit review request goes to **Inbox**. Let people opt into automatic requests for each writable library. Keep preview, conflict and permission checks in both modes.
+  - Tested with 100 agent saves in one session, two explicit requests, repeated saves with automatic requests on, access downgrades and storage failures.
+- [x] Hide the Inbox sidebar entry when there’s nothing pending. Keep reviewed items accessible from the menu and keyboard. Preserve existing requests through upgrades and flag later edits to a requested revision.
+  - Tested through launch, upgrade, pending and reviewed requests, and later edits. Inbox stays available from the menu and with ⇧⌘I.
+- [x] Keep comments, comparisons and optional approval available on demand. Only a person can approve a specific revision. A later edit clears that approval. Saving, reading and clearing a request never imply approval.
+  - Tested through reads, saves, cleared requests, later edits, reverts and attempts to change approval from outside the app.
 
 ### Connect an agent
 

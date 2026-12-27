@@ -649,7 +649,7 @@ extension WorkspaceMiddlePane {
         switch self {
         case .documents: "Documents"
         case .search: "Search"
-        case .recentlyChanged: "Recently Changed"
+        case .recentlyChanged: "Changes"
         case .reviewInbox: "Inbox"
         }
     }
