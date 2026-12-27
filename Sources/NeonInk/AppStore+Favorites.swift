@@ -3,16 +3,22 @@ import NeonInkCore
 import NeonInkKit
 
 extension AppStore {
-    private func favoriteIdentity(_ id: DocumentID) -> DocumentFavorite? {
+    private func favoriteIdentity(_ id: DocumentID, among eligible: Set<DocumentID>? = nil) -> DocumentFavorite? {
         guard let library = library(for: id.libraryID), !offlineLibraryIDs.contains(id.libraryID),
               blockedMismatchedRootByLibrary[id.libraryID] == nil,
-              !LibraryFileSystem.isPathExcluded(relativePath: id.relativePath, exclusions: library.exclusions),
+              eligible?.contains(id) ?? !LibraryFileSystem.isPathExcluded(relativePath: id.relativePath, exclusions: library.exclusions),
               let snapshot = latestSnapshotsByLibrary[id.libraryID] else { return nil }
         return DocumentFavorite(id, library: library, snapshot: snapshot)
     }
 
     func isFavorite(_ id: DocumentID) -> Bool {
-        guard let favorite = favorites[id], let identity = favoriteIdentity(id) else { return false }
+        isFavorite(id, among: nil)
+    }
+
+    /// A collection has already applied exclusions to its eligible documents.
+    /// A star must still refer to the same file in the current snapshot.
+    func isFavorite(_ id: DocumentID, among eligible: Set<DocumentID>?) -> Bool {
+        guard let favorite = favorites[id], let identity = favoriteIdentity(id, among: eligible) else { return false }
         return favorite.matches(identity)
     }
 

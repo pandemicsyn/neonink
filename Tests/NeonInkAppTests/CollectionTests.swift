@@ -1,6 +1,7 @@
 import Foundation
 @testable import NeonInk
 @testable import NeonInkCore
+import Synchronization
 import XCTest
 
 @MainActor
@@ -88,16 +89,19 @@ final class CollectionTests: XCTestCase {
             calendar.timeZone = .gmt
             store.checkCollectionDay(now: before, calendar: calendar)
             store.refreshCollection(reset: true, time: SearchTime(now: before, calendar: calendar, timeZone: .gmt))
-            func assertRows(_ expected: [Int]) async {
+            func assertRows(_ expected: [Int], at date: Date) async {
                 await store.collectionResults.task?.value
                 XCTAssertEqual(Set(store.visibleDocuments.map(\.relativePath)), Set(expected.map { "\($0).md" }), filter)
+                let time = SearchTime(now: date, calendar: calendar, timeZone: calendar.timeZone)
+                let count = await store.countMatches(search, time: time)
+                XCTAssertEqual(count, .ready(expected.count), filter)
             }
-            await assertRows(initial)
+            await assertRows(initial, at: before)
             store.checkCollectionDay(now: after, calendar: calendar)
-            await assertRows(midnight)
+            await assertRows(midnight, at: after)
             calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: -7200))
             store.checkCollectionDay(now: after, calendar: calendar)
-            await assertRows(shifted)
+            await assertRows(shifted, at: after)
         }
     }
 
@@ -143,10 +147,12 @@ final class CollectionTests: XCTestCase {
         await store.collectionResults.task?.value
         let a = DocumentID(libraryID: lib.id, relativePath: "99.md")
         let b = DocumentID(libraryID: lib.id, relativePath: "98.md")
+        let eligible = SearchLibraryScope.eligible(in: store.collectionScope(for: search).connected,
+                                                   documents: store.documentsByLibrary, snapshots: store.latestSnapshotsByLibrary, indexed: true)
+        XCTAssertEqual(eligible, all)
         func filtered(_ status: ReadingFilter.Status, starred: Bool = false) -> Set<DocumentID> {
             search.reading = .init(status: status, favoritesOnly: starred)
-            return search.members(libraries: store.libraries, offline: [], documents: store.documentsByLibrary,
-                                  matches: all, read: [a], changed: [b], favorites: [b], retained: nil)
+            return search.members(eligible: eligible, matches: all, read: [a], changed: [b], favorites: [b], retained: nil)
         }
         XCTAssertEqual(filtered(.any), all)
         XCTAssertEqual(filtered(.read), [a])
@@ -417,5 +423,210 @@ final class CollectionTests: XCTestCase {
         store.selectSidebar(.collection(search.id))
         await store.collectionResults.task?.value
         XCTAssertEqual(store.visibleDocuments.map(\.id), [ids[3]])
+    }
+}
+
+extension CollectionTests {
+    private func assertCount(_ expected: CollectionCount, for search: SavedSearch, in store: AppStore,
+                             file: StaticString = #filePath, line: UInt = #line) async {
+        let count = await store.countMatches(search)
+        XCTAssertEqual(count, expected, file: file, line: line)
+    }
+
+    func testReadingAndStarsReuseBothMembershipAndEligibilityForListAndCount() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let lib = try library(count: 2)
+        try persistence.save(AppStateSnapshot(libraries: [lib]))
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        try await scan(lib, in: store)
+        let index = try await store.searchCoordinator.openIndex().index
+        let queries = Mutex(0)
+        await index.observeStatementsForTesting { sql in
+            if sql.contains("content_fts MATCH") { queries.withLock { $0 += 1 } }
+        }
+
+        let a = DocumentID(libraryID: lib.id, relativePath: "0.md")
+        let b = DocumentID(libraryID: lib.id, relativePath: "1.md")
+        let search = SavedSearch(name: "Unread", query: "tag:travel blue hour", reading: .init(status: .unread))
+        try store.saveCollection(search)
+        store.selectSidebar(.collection(search.id))
+        await store.collectionResults.task?.value
+        XCTAssertEqual(store.collectionIDs, [a, b])
+        await assertCount(.ready(2), for: search, in: store)
+        let scopes = store.collectionResults.scopeEvaluations
+        XCTAssertEqual(scopes, 1)
+        XCTAssertEqual(queries.withLock { $0 }, 1)
+
+        store.openDocument(a)
+        await flushDocumentWork(store)
+        XCTAssertTrue(store.inbox.readDocuments.contains(a))
+        XCTAssertEqual(store.collectionResults.retained, a)
+        XCTAssertEqual(store.collectionIDs, [a, b])
+        await assertCount(.ready(1), for: search, in: store)
+        store.collectionResults.retained = nil
+        XCTAssertEqual(store.collectionIDs, [b])
+
+        var starred = search
+        starred.reading = .init(status: .read, favoritesOnly: true)
+        try store.saveCollection(starred, replacing: search)
+        XCTAssertTrue(store.collectionIDs.isEmpty)
+        await assertCount(.ready(0), for: starred, in: store)
+        store.toggleFavorite(a)
+        store.toggleFavorite(b)
+        XCTAssertEqual(store.collectionIDs, [a])
+        await assertCount(.ready(1), for: starred, in: store)
+        store.toggleFavorite(a)
+        XCTAssertTrue(store.collectionIDs.isEmpty)
+        await assertCount(.ready(0), for: starred, in: store)
+
+        let token = store.collectionResults.token
+        store.libraries[0].readingPositions[a.relativePath] = ReadingAnchor(scrollFraction: 0.25)
+        XCTAssertEqual(store.collectionResults.token, token)
+        XCTAssertEqual(store.collectionResults.scopeEvaluations, scopes)
+        XCTAssertEqual(queries.withLock { $0 }, 1)
+        await index.observeStatementsForTesting(nil)
+        let anotherQuery = SavedSearch(name: "Trips", query: "tag:travel")
+        await assertCount(.ready(2), for: anotherQuery, in: store)
+        XCTAssertEqual(store.collectionResults.scopeEvaluations, scopes)
+    }
+
+    func testEligibilityFollowsScopeAndAvailabilityAheadOfTheIndex() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let lib = try library(count: 3)
+        let other = try library("Second")
+        try persistence.save(AppStateSnapshot(libraries: [lib, other]))
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        try await scan(lib, in: store)
+        try await scan(other, in: store)
+        let search = SavedSearch(name: "All", query: "blue")
+        try store.saveCollection(search)
+        store.selectSidebar(.collection(search.id))
+        await store.collectionResults.task?.value
+        let a = DocumentID(libraryID: lib.id, relativePath: "0.md")
+        let b = DocumentID(libraryID: lib.id, relativePath: "1.md")
+        let c = DocumentID(libraryID: lib.id, relativePath: "2.md")
+        let d = DocumentID(libraryID: other.id, relativePath: "0.md")
+        XCTAssertEqual(store.collectionIDs, [a, b, c, d])
+        let scopes = store.collectionResults.scopeEvaluations
+        store.collectionResults.retained = a
+        store.libraries[0].exclusions = ["0.md"]
+        XCTAssertEqual(store.collectionIDs, [b, c, d])
+        XCTAssertEqual(store.collectionResults.scopeEvaluations, scopes + 1)
+        await store.collectionResults.task?.value
+        await assertCount(.ready(3), for: search, in: store)
+        store.libraries[0].exclusions = []
+        await store.collectionResults.task?.value
+        XCTAssertEqual(store.collectionIDs, [a, b, c, d])
+        await assertCount(.ready(4), for: search, in: store)
+
+        let items = try XCTUnwrap(store.documentsByLibrary[lib.id])
+        let cloud = try XCTUnwrap(items.first { $0.id == a }).cloudListing
+        store.documentsByLibrary[lib.id] = [cloud] + items.filter { $0.id == b }
+        XCTAssertEqual(store.collectionIDs, [b, d])
+        await assertCount(.ready(2), for: search, in: store)
+        let libraryOnly = SavedSearch(name: "Everything", query: "", scope: .library(lib.id))
+        await assertCount(.ready(2), for: libraryOnly, in: store)
+        // The file may still have its ordinary listing while its content is
+        // unavailable. A snapshot change alone must retire cached eligibility.
+        let snapshot = try XCTUnwrap(store.latestSnapshotsByLibrary[lib.id])
+        var pending = LibrarySnapshot(libraryID: lib.id, rootPath: lib.rootPath, documents: [:],
+                                      scannedRootIdentity: snapshot.scannedRootIdentity)
+        pending.pendingPaths[b.relativePath] = .init()
+        store.latestSnapshotsByLibrary[lib.id] = pending
+        XCTAssertEqual(store.collectionIDs, [d])
+        await assertCount(.ready(1), for: search, in: store)
+        await assertCount(.ready(2), for: libraryOnly, in: store)
+        store.latestSnapshotsByLibrary[lib.id] = nil
+        XCTAssertEqual(store.collectionIDs, [d])
+        await assertCount(.preparing, for: search, in: store)
+        store.latestSnapshotsByLibrary[lib.id] = snapshot
+        XCTAssertEqual(store.collectionIDs, [b, d])
+        store.offlineLibraryIDs.insert(other.id)
+        XCTAssertEqual(store.collectionIDs, [b])
+        await assertCount(.offline, for: search, in: store)
+        store.offlineLibraryIDs.remove(other.id)
+        await store.collectionResults.task?.value
+        XCTAssertEqual(store.collectionIDs, [b, d])
+        await assertCount(.ready(2), for: search, in: store)
+
+        // A stale catalog under the same library UUID can't authorize matches
+        // for an entirely different folder with the same filenames.
+        let replacement = try library("Replacement", count: 3)
+        store.libraries[0].rootPath = replacement.rootPath
+        store.libraries[0].rootIdentity = replacement.rootIdentity
+        await store.collectionResults.task?.value
+        XCTAssertEqual(store.collectionIDs, [d])
+        XCTAssertTrue(store.members(of: libraryOnly, matches: []).isEmpty)
+        store.libraries[0] = lib
+        await store.collectionResults.task?.value
+        XCTAssertEqual(store.collectionIDs, [b, d])
+
+        try FileManager.default.moveItem(at: other.rootURL, to: base.appendingPathComponent("Moved"))
+        try FileManager.default.createDirectory(at: other.rootURL, withIntermediateDirectories: false)
+        await assertCount(.offline, for: search, in: store)
+        store.refreshCollection()
+        await store.collectionResults.task?.value
+        XCTAssertEqual(store.collectionIDs, [b])
+    }
+
+    func testCountDiscardsAnAnswerFromAnOlderScope() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let lib = try library(count: 2)
+        try persistence.save(AppStateSnapshot(libraries: [lib]))
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        try await scan(lib, in: store)
+        let search = SavedSearch(name: "Blue", query: "blue")
+        let index = try await store.searchCoordinator.openIndex().index
+        let (started, start) = AsyncStream.makeStream(of: Void.self)
+        let release = DispatchSemaphore(value: 0)
+        await index.observeStatementsForTesting { sql in
+            guard sql.contains("content_fts MATCH") else { return }
+            start.yield()
+            _ = release.wait(timeout: .now() + 10)
+        }
+        let task = Task {
+            defer { start.finish() }
+            return await store.countMatches(search)
+        }
+        var iterator = started.makeAsyncIterator()
+        let paused: Void? = await iterator.next()
+        XCTAssertNotNil(paused)
+        store.libraries[0].exclusions = ["0.md"]
+        release.signal()
+        let stale = await task.value
+        await index.observeStatementsForTesting(nil)
+        XCTAssertEqual(stale, .preparing)
+        await assertCount(.ready(1), for: search, in: store)
+    }
+
+    func testCollectionCountWaitsForPendingTagRewriteEvenWithACachedQuery() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let lib = try library()
+        try persistence.save(AppStateSnapshot(libraries: [lib]))
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        try await scan(lib, in: store)
+        let search = SavedSearch(name: "Travel", query: "tag:travel")
+        try store.saveCollection(search)
+        store.selectSidebar(.collection(search.id))
+        await store.collectionResults.task?.value
+        let id = try XCTUnwrap(store.collectionIDs.first)
+        let old = try XCTUnwrap(store.latestSnapshotsByLibrary[lib.id]?.documents[id]?.revision)
+        var renamed = search
+        renamed.query = "tag:trips"
+        await assertCount(.ready(0), for: renamed, in: store)
+        try store.updateSavedSearchQueries([.init(id: search.id, expectedQuery: search.query, newQuery: renamed.query)],
+                                           replacing: [id: .init(replaced: [old], written: "new")])
+        await store.collectionResults.task?.value
+        XCTAssertEqual(store.collectionIDs, [id])
+        await assertCount(.preparing, for: renamed, in: store)
+        try Data("#trips".utf8).write(to: lib.rootURL.appendingPathComponent(id.relativePath))
+        try await scan(lib, in: store)
+        XCTAssertTrue(store.collectionResults.rewritten.isEmpty)
+        XCTAssertEqual(store.collectionIDs, [id])
+        await assertCount(.ready(1), for: renamed, in: store)
     }
 }

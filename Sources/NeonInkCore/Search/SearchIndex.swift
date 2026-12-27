@@ -102,6 +102,7 @@ public actor SearchIndex {
 
     let database: SearchDatabase
     private var pendingRecoveryID: UUID?
+    var lastMembership: Membership?
 
     enum SyncActivity: Equatable, Sendable {
         case read(String)
@@ -112,6 +113,10 @@ public actor SearchIndex {
 
     func observeSyncForTesting(_ observer: @escaping @Sendable (SyncActivity) -> Void) {
         onSyncActivity = observer
+    }
+
+    func observeStatementsForTesting(_ observer: (@Sendable (String) -> Void)?) {
+        database.onStatementForTesting = observer
     }
 
     public static func deleteDatabase(at databaseURL: URL) throws {
@@ -484,19 +489,37 @@ public actor SearchIndex {
 
     /// Whether any note in a connected library is still at one of the given revisions.
     /// One actor call. A large set reads each library's revisions once.
-    func stillHolds(_ revisions: [DocumentID: Set<String>], in libraries: [LibraryRecord]) throws -> Bool {
+    func stillHolds(_ revisions: [DocumentID: Set<String>], in scope: MatchScope) throws -> Bool {
         try Task.checkCancellation()
-        let connected = Set(libraries.map(\.id))
-        let current = revisions.filter { connected.contains($0.key.libraryID) }
-        if current.count <= 32 {
-            return try current.contains { note, old in
-                try indexedRevision(libraryID: note.libraryID, relativePath: note.relativePath).map(old.contains) ?? false
-            }
-        }
-        for (library, notes) in Dictionary(grouping: current, by: \.key.libraryID) {
+        let current = try revisions.filter { id, _ in
             try Task.checkCancellation()
-            let indexed = try indexedRevisions(for: library)
-            if notes.contains(where: { note, old in indexed[note.relativePath].map(old.contains) ?? false }) { return true }
+            return scope.document(library: id.libraryID.uuidString, path: id.relativePath) != nil
+        }
+        var scan = Set<UUID>()
+        if current.count <= 32 {
+            for (note, old) in current {
+                try Task.checkCancellation()
+                if let revision = try indexedRevision(libraryID: note.libraryID, relativePath: note.relativePath) {
+                    if old.contains(revision) { return true }
+                } else if !note.relativePath.utf8.allSatisfy({ $0 < 128 }) {
+                    // SQLite compares path bytes. Fall back to DocumentID
+                    // equality for different Unicode spellings of a path.
+                    scan.insert(note.libraryID)
+                }
+            }
+        } else {
+            scan = Set(current.keys.map(\.libraryID))
+        }
+        // Stream just the two needed columns. A large rename shouldn't build
+        // a second copy of the entire library's revision inventory.
+        for library in scan {
+            var waiting = false
+            try database.readCancellable("SELECT path, revision FROM documents WHERE library = ?", bindings: [.text(library.uuidString)]) { row in
+                guard !waiting else { return }
+                let id = DocumentID(libraryID: library, relativePath: SearchDatabase.text(row, 0))
+                waiting = current[id]?.contains(SearchDatabase.text(row, 1)) == true
+            }
+            if waiting { return true }
         }
         return false
     }

@@ -58,7 +58,14 @@ public final class AppStore {
     public var revisionReviewStoreErrorMessage: String?
 
     let welcomeFlow: WelcomeFlow
-    public var libraries: [LibraryRecord] = [] { didSet { creation?.validate(libraries); validateNoteLocations() } }
+    public var libraries: [LibraryRecord] = [] {
+        didSet {
+            creation?.validate(libraries)
+            validateNoteLocations()
+            collectionRegistrationChanged()
+        }
+    }
+
     private(set) var documentLocations = DocumentLocations()
     private(set) var documentCatalogRevision: UInt64 = 0
     public var documentsByLibrary: [UUID: [DocumentItem]] = [:] {
@@ -1274,6 +1281,14 @@ public final class AppStore {
         else if let previous, let current = activeCollection,
                 previous.scope != current.scope || previous.reading != current.reading ||
                 !previous.query.utf8.elementsEqual(current.query.utf8) {
+            if previous.scope == current.scope, previous.query.utf8.elementsEqual(current.query.utf8),
+               collectionResults.phase == .ready {
+                // Only private filters changed. Keep the index answer, including
+                // any in-flight refresh, but start over with no retained row.
+                collectionResults.retained = nil
+                collectionResults.finished = nil
+                return
+            }
             // A tag rename asks for the same notes by another name. Keep the open
             // row and the list until the index has read the rewritten notes.
             if let replaced {

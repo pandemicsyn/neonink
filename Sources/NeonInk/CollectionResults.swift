@@ -23,32 +23,45 @@ final class CollectionResults {
     @ObservationIgnored var rewriteGrace = Duration.seconds(10)
     @ObservationIgnored private(set) var task: Task<Void, Never>?
     @ObservationIgnored private(set) var token = 0
+    @ObservationIgnored var registrations: [SearchLibraryScope] = []
     @ObservationIgnored private var day: Date?
     @ObservationIgnored private var zone: TimeZone?
+    private(set) var calendarRevision = 0
 
     func calendarChanged(now: Date, calendar: Calendar) -> Bool {
         let start = calendar.startOfDay(for: now)
         let changed = day != nil && (day != start || zone != calendar.timeZone)
         day = start
         zone = calendar.timeZone
+        if changed { calendarRevision &+= 1 }
         return changed
+    }
+
+    struct Scope: Equatable {
+        let connected: [SearchLibraryScope]
+        let catalog: UInt64
+        let snapshots: UInt64
+        let indexed: Bool
+    }
+
+    /// Eligibility is shared by the open list and the editor's count. A read,
+    /// a star or a new search within this scope doesn't change the inventory.
+    @ObservationIgnored private var eligibleCache: (Scope, Set<DocumentID>)?
+    @ObservationIgnored private(set) var scopeEvaluations = 0
+
+    func eligible(for scope: Scope, evaluate: () -> Set<DocumentID>) -> Set<DocumentID> {
+        if let eligibleCache, eligibleCache.0 == scope { return eligibleCache.1 }
+        scopeEvaluations += 1
+        let ids = evaluate()
+        eligibleCache = (scope, ids)
+        return ids
     }
 
     /// Read every dependency before consulting the cache so SwiftUI also
     /// observes them on a hit. Sets and dictionaries share copy-on-write storage.
     struct Membership: Equatable {
-        struct Library: Equatable {
-            let id: UUID
-            let root: LibraryRootIdentity?
-            let path: String
-            let exclusions: [String]
-        }
-
         let search: SavedSearch
-        let connected: [Library]
-        let catalog: UInt64
-        let snapshots: UInt64
-        let blocked: Set<UUID>
+        let scope: Scope
         let favorites: [DocumentID: DocumentFavorite]
         let matches: Set<DocumentID>
         let read: Set<DocumentID>
@@ -155,29 +168,58 @@ extension AppStore {
         return savedSearches.first { $0.id == id }
     }
 
+    func collectionLibraries(for search: SavedSearch) -> [LibraryRecord] {
+        search.connected(libraries, offline: offlineLibraryIDs.union(blockedMismatchedRootByLibrary.keys))
+    }
+
+    /// Retire an in-flight query on a scope change, without reacting to
+    /// ordinary registration writes such as saving a reading position.
+    func collectionRegistrationChanged() {
+        guard middlePane == .documents, let search = activeCollection, search.needsIndex else { return }
+        let before = collectionResults.registrations
+        let after = search.connected(libraries, offline: []).map(SearchLibraryScope.init)
+        guard before != after else { return }
+        let replaced = after.contains { library in
+            before.contains { $0.id == library.id && !$0.sameRoot(as: library) }
+        }
+        refreshCollection(reset: replaced)
+    }
+
+    func collectionScope(for search: SavedSearch) -> CollectionResults.Scope {
+        .init(connected: collectionLibraries(for: search).map(SearchLibraryScope.init), catalog: documentCatalogRevision,
+              snapshots: snapshotRevision, indexed: search.needsIndex)
+    }
+
+    private func eligibleDocuments(in scope: CollectionResults.Scope) -> Set<DocumentID> {
+        collectionResults.eligible(for: scope) {
+            SearchLibraryScope.eligible(in: scope.connected, documents: documentsByLibrary,
+                                        snapshots: latestSnapshotsByLibrary, indexed: scope.indexed)
+        }
+    }
+
     func waitingForHistory(_ search: SavedSearch) -> Bool {
         guard search.reading.status != .any, reviewInboxStore != nil else { return false }
-        return search.connected(libraries, offline: offlineLibraryIDs).contains { !inbox.readingHistoryLoaded.contains($0.id) }
+        return collectionLibraries(for: search).contains { !inbox.readingHistoryLoaded.contains($0.id) }
     }
 
     var collectionIDs: Set<DocumentID> {
         guard case .collection = documentScope, let search = activeCollection,
               search.reading.status == .any || (reviewInboxStore != nil && !waitingForHistory(search)) else { return [] }
-        let starred = search.reading.favoritesOnly
+        return members(of: search, matches: collectionResults.matches, retained: collectionResults.retained)
+    }
+
+    func members(of search: SavedSearch, matches: Set<DocumentID>, retained: DocumentID? = nil) -> Set<DocumentID> {
+        guard !search.needsIndex || !matches.isEmpty else { return [] }
         let key = CollectionResults.Membership(
-            search: search, connected: search.connected(libraries, offline: offlineLibraryIDs).map {
-                .init(id: $0.id, root: $0.rootIdentity, path: $0.rootPath, exclusions: $0.exclusions)
-            },
-            catalog: documentCatalogRevision, snapshots: starred ? snapshotRevision : 0,
-            blocked: starred ? Set(blockedMismatchedRootByLibrary.keys) : [], favorites: starred ? favorites : [:],
-            matches: collectionResults.matches, read: search.reading.status == .any ? [] : inbox.readDocuments,
-            changed: search.reading.status == .changedSinceLastRead ? changedSinceReading : [],
-            retained: collectionResults.retained
+            search: search, scope: collectionScope(for: search), favorites: search.reading.favoritesOnly ? favorites : [:],
+            matches: matches, read: search.reading.status == .unread || search.reading.status == .read ? inbox.readDocuments : [],
+            changed: search.reading.status == .changedSinceLastRead ? changedSinceReading : [], retained: retained
         )
         return collectionResults.members(for: key) {
-            search.members(libraries: libraries, offline: offlineLibraryIDs, documents: documentsByLibrary,
-                           matches: key.matches, read: key.read, changed: key.changed,
-                           favorites: Set(key.favorites.keys.filter(isFavorite)), retained: key.retained)
+            let eligible = eligibleDocuments(in: key.scope)
+            let starred = key.favorites.keys.filter { (!key.scope.indexed || matches.contains($0)) && isFavorite($0, among: eligible) }
+            return search.members(eligible: eligible, matches: matches, read: key.read, changed: key.changed,
+                                  favorites: Set(starred), retained: retained)
         }
     }
 
@@ -201,9 +243,8 @@ extension AppStore {
     var finishedCollectionNote: DocumentID? {
         guard let id = collectionResults.finished, id == currentDocumentID, case .collection = documentScope, let search = activeCollection,
               !collectionResults.matches.contains(id), listFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let item = documentsByLibrary[id.libraryID]?.first(where: { $0.id == id }) else { return nil }
-        let members = search.members(libraries: libraries, offline: offlineLibraryIDs, documents: [id.libraryID: [item]], matches: [id],
-                                     read: inbox.readDocuments, changed: changedSinceReading,
+              eligibleDocuments(in: collectionScope(for: search)).contains(id) else { return nil }
+        let members = search.members(eligible: [id], matches: [id], read: inbox.readDocuments, changed: changedSinceReading,
                                      favorites: isFavorite(id) ? [id] : [], retained: id)
         return members.contains(id) ? id : nil
     }
@@ -224,17 +265,22 @@ extension AppStore {
     func refreshCollection(reset: Bool = false, time: SearchTime? = nil) {
         let search = middlePane == .documents ? activeCollection : nil
         guard search != nil || collectionResults.task != nil || reset else { return }
-        let connected = search?.connected(libraries, offline: offlineLibraryIDs) ?? []
+        collectionResults.registrations = search?.connected(libraries, offline: []).map(SearchLibraryScope.init) ?? []
+        let connected = (search.map(collectionLibraries) ?? []).filter { library in
+            guard let snapshot = latestSnapshotsByLibrary[library.id] else { return false }
+            return SearchLibraryScope(library).accepts(snapshot)
+        }
+        let clock = time ?? .live
         let open = reset ? nil : search.flatMap(openTaskNote)
         collectionResults.refresh(reset: reset, search: search, rebuilding: isRebuildingSearchIndex, finishing: { [weak self] matches in
             guard let open, let search, !matches.contains(open), let library = connected.first(where: { $0.id == open.libraryID }),
                   let coordinator = self?.searchCoordinator,
-                  await (try? coordinator.finishedTasks(search.query, document: open, in: library, time: time ?? .live)) == true,
+                  await (try? coordinator.finishedTasks(search.query, document: open, in: library, time: clock)) == true,
                   self?.currentDocumentID == open else { return nil }
             return open
         }) { [searchCoordinator] replaced in
             guard let search, !connected.isEmpty else { return [] }
-            return try await searchCoordinator.collectionMatches(search.query, in: connected, replacing: replaced, time: time ?? .live)
+            return try await searchCoordinator.collectionMatches(search.query, in: connected, replacing: replaced, time: clock)
         }
     }
 }

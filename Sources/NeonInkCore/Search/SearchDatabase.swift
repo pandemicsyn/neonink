@@ -47,6 +47,20 @@ typealias SearchDatabase = SQLiteConnection
 /// Each connection has one owner. Statements never escape a synchronous operation.
 final class SQLiteConnection {
     private let handle: OpaquePointer
+    var onStatementForTesting: (@Sendable (String) -> Void)?
+
+    /// SQLite counts writes on this connection separately from commits made
+    /// through another handle (for example, a second workspace window).
+    struct Version: Equatable {
+        let local: Int64
+        let external: Int64
+    }
+
+    func version() throws -> Version {
+        var external: Int64 = 0
+        try run("PRAGMA data_version") { external = Self.int64($0, 0) }
+        return Version(local: sqlite3_total_changes64(handle), external: external)
+    }
 
     init(url: URL) throws {
         let parentDirectory = url.deletingLastPathComponent()
@@ -105,6 +119,20 @@ final class SQLiteConnection {
         try run(sql, bindings: bindings.map(SQLiteBinding.text), row: row)
     }
 
+    /// Unbounded reads can spend a long time in a single step, even with no
+    /// matches. The owning index actor runs one synchronous statement at a time.
+    func readCancellable(_ sql: String, bindings: [SQLiteBinding], row: @escaping (OpaquePointer) -> Void) throws {
+        try Task.checkCancellation()
+        sqlite3_progress_handler(handle, 1000, { _ in Task.isCancelled ? 1 : 0 }, nil)
+        defer { sqlite3_progress_handler(handle, 0, nil, nil) }
+        do {
+            try run(sql, bindings: bindings, row: row)
+        } catch let error as SearchDatabaseError where error.code == SQLITE_INTERRUPT && Task.isCancelled {
+            throw CancellationError()
+        }
+        try Task.checkCancellation()
+    }
+
     func run(_ sql: String, bindings: [SQLiteBinding], row: ((OpaquePointer) throws -> Void)? = nil) throws {
         try prepared(sql) { statement in
             try execute(statement, bindings: bindings, row: row)
@@ -123,6 +151,7 @@ final class SQLiteConnection {
     }
 
     private func prepared(_ sql: String, operation: (OpaquePointer) throws -> Void) throws {
+        onStatementForTesting?(sql)
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK,
               let statement else {

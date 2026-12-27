@@ -923,24 +923,45 @@ public actor SearchIndexCoordinator {
         }
     }
 
+    /// Short syncs may never publish progress. Check every relevant worker
+    /// and the rebuild flag in one actor turn before trusting a count.
+    package func isUpdatingCollections(in libraryIDs: [UUID]) -> Bool {
+        isRebuilding || libraryIDs.contains { hasPendingWork(for: $0) }
+    }
+
     /// Returns nil while the index still holds a revision in `replacing`.
     package func collectionMatches(_ query: String, in libraries: [LibraryRecord], replacing: [DocumentID: Set<String>] = [:],
                                    time: SearchTime = .live) async throws -> Set<DocumentID>? {
+        try Task.checkCancellation()
+        let activeIndex = try loadIndex()
+        guard !requiresRebuildAfterRecovery else { throw SearchDatabaseError.recoveryRequired }
         do {
-            let activeIndex = try loadIndex()
-            guard !requiresRebuildAfterRecovery else { throw SearchDatabaseError.recoveryRequired }
-            if !replacing.isEmpty, try await activeIndex.stillHolds(replacing, in: libraries) { return nil }
+            let matches = try await Self.collectionMatches(on: activeIndex, query: query, libraries: libraries,
+                                                           replacing: replacing, time: time)
             try Task.checkCancellation()
-            let rows = try await activeIndex.search(query, in: libraries, limit: .max, time: time)
-            return Set(rows.map(\.documentID))
+            guard activeIndex === index, !requiresRebuildAfterRecovery else { throw SearchDatabaseError.recoveryRequired }
+            return matches
         } catch let error as SearchDatabaseError where error.isCorruption {
-            if !requiresRebuildAfterRecovery { invalidateOpenIndex() }
+            if activeIndex === index, !requiresRebuildAfterRecovery { invalidateOpenIndex() }
             throw error
         }
     }
 
+    /// Check replaced revisions and read membership in the same index turn.
+    /// A queued sync must not change the answer in between.
+    private static func collectionMatches(on index: isolated SearchIndex, query: String, libraries: [LibraryRecord],
+                                          replacing: [DocumentID: Set<String>], time: SearchTime) throws -> Set<DocumentID>? {
+        try Task.checkCancellation()
+        let scope = SearchIndex.MatchScope(libraries)
+        if !replacing.isEmpty, try index.stillHolds(replacing, in: scope) { return nil }
+        return try index.matchingIDs(query, in: scope, time: time)
+    }
+
     /// Whether a note left a collection because someone checked its last task.
     package func finishedTasks(_ query: String, document: DocumentID, in library: LibraryRecord, time: SearchTime = .live) async throws -> Bool {
+        try Task.checkCancellation()
+        guard library.id == document.libraryID, SearchLibraryScope(library).isReachable,
+              !SearchExclusions.isExcluded(relativePath: document.relativePath, in: library) else { return false }
         let activeIndex = try loadIndex()
         guard !requiresRebuildAfterRecovery else { return false }
         return try await activeIndex.finishedTasks(query, document: document, in: library, time: time)

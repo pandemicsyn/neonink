@@ -116,7 +116,7 @@ extension SearchIndex {
                             visit: @escaping (String, DocumentID) -> Void) throws {
         var scope = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
         for library in libraries where scope.remove(library.id) != nil {
-            let rules = LibraryFileSystem.normalizedExclusions(library.exclusions)
+            let rules = LibraryFileSystem.ExclusionRules(library.exclusions)
             // All memberships for a note are adjacent. Resolve its path once,
             // including when exclusions hide the entire group.
             var lastRow: Int64?
@@ -129,7 +129,7 @@ extension SearchIndex {
                 if id != lastRow {
                     lastRow = id
                     let path = SearchDatabase.text(row, 1)
-                    current = LibraryFileSystem.isPathExcluded(relativePath: path, normalizedExclusions: rules)
+                    current = rules.excludes(path)
                         ? nil : DocumentID(libraryID: library.id, relativePath: path)
                 }
                 if let current { visit(SearchDatabase.text(row, 2), current) }
@@ -137,33 +137,97 @@ extension SearchIndex {
         }
     }
 
-    struct Selection {
-        /// Everything before the order and page, whose two bindings come last.
+    /// Shared by ranked pages, counts, collection IDs and the last-task check.
+    private struct Match {
         let source: String
-        let order: String
+        let bindings: [SQLiteBinding]
+        let hasText: Bool
+    }
+
+    struct Selection {
+        let sql: String
         let bindings: [SQLiteBinding]
         let query: DocumentSearchQuery
         let hasText: Bool
         let time: SearchTime
-
-        var sql: String { source + " ORDER BY \(order) LIMIT ? OFFSET ?" }
     }
 
-    /// Every match, for a list that only shows the first page. Skip the ranking
-    /// and stream the paths because exclusions can be newer than the index.
+    /// SQLite stores UUID strings. Resolve each library once, including its
+    /// current exclusions, so a stale row can never authorize its own path.
+    struct MatchScope {
+        let ids: Set<UUID>
+        let libraries: [SearchLibraryScope]
+        private var rules: [String: (UUID, LibraryFileSystem.ExclusionRules)] = [:]
+
+        init(_ libraries: [LibraryRecord], allowedLibraryIDs: Set<UUID>? = nil) {
+            let connected = libraries.filter {
+                (allowedLibraryIDs?.contains($0.id) ?? true) && SearchLibraryScope($0).isReachable
+            }
+            self.libraries = connected.map(SearchLibraryScope.init)
+            ids = Set(connected.map(\.id))
+            for library in connected {
+                rules[library.id.uuidString] = (library.id, .init(library.exclusions))
+            }
+        }
+
+        func document(library: String, path: String) -> DocumentID? {
+            guard let (id, exclusions) = rules[library], !exclusions.excludes(path) else { return nil }
+            return DocumentID(libraryID: id, relativePath: path)
+        }
+    }
+
+    /// The documents table is unique by library and path. Neither the FTS
+    /// rowid join nor the filter subqueries multiply rows.
+    private func forEachMatch(_ query: DocumentSearchQuery, in scope: MatchScope, time: SearchTime,
+                              visit: @escaping (DocumentID) -> Void) throws {
+        try Task.checkCancellation()
+        guard let plan = Self.match(query, scope: scope.ids, time: time) else { return }
+        try database.readCancellable("SELECT d.library, d.path " + plan.source, bindings: plan.bindings) { row in
+            if let id = scope.document(library: SearchDatabase.text(row, 0), path: SearchDatabase.text(row, 1)) {
+                visit(id)
+            }
+        }
+    }
+
+    /// Share the latest raw index answer between the list and the collection
+    /// editor. Neither reading history nor favorites are inputs to this query.
+    struct Membership {
+        struct Key: Equatable {
+            let version: SearchDatabase.Version
+            let libraries: [SearchLibraryScope]
+            let query: [UInt8]
+            let day: Date?
+            let zone: TimeZone?
+        }
+
+        let key: Key
+        let ids: Set<DocumentID>
+    }
+
+    func matchingIDs(_ input: String, in scope: MatchScope, time: SearchTime) throws -> Set<DocumentID> {
+        try Task.checkCancellation()
+        guard !scope.ids.isEmpty else { return [] }
+        let query = DocumentSearchQuery(parsing: input)
+        let key = try Membership.Key(version: database.version(), libraries: scope.libraries, query: Array(input.utf8),
+                                     day: query.dependsOnCurrentDay ? time.calendar.startOfDay(for: time.now) : nil,
+                                     zone: query.hasDateFilter ? time.calendar.timeZone : nil)
+        if let lastMembership, lastMembership.key == key { return lastMembership.ids }
+        var ids = Set<DocumentID>()
+        try forEachMatch(query, in: scope, time: time) { ids.insert($0) }
+        // The monitor may not have reported a disconnect during a long read.
+        // Don't cache a partial answer under the original set of roots.
+        let lost = Set(scope.libraries.lazy.filter { !$0.isReachable }.map(\.id))
+        try Task.checkCancellation()
+        if !lost.isEmpty { return ids.filter { !lost.contains($0.libraryID) } }
+        lastMembership = Membership(key: key, ids: ids)
+        return ids
+    }
+
+    /// Every match, for a list that only shows the first page.
     func matchCount(_ input: String, in libraries: [LibraryRecord], allowedLibraryIDs: Set<UUID>, time: SearchTime = .live) throws -> Int {
-        let scope = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
-        guard let plan = Self.selection(DocumentSearchQuery(parsing: input), scope: scope, limit: 1, time: time) else { return 0 }
-        var rules: [String: [String]] = [:]
-        for library in libraries where scope.contains(library.id) {
-            rules[library.id.uuidString] = LibraryFileSystem.normalizedExclusions(library.exclusions)
-        }
+        let scope = MatchScope(libraries, allowedLibraryIDs: allowedLibraryIDs)
         var count = 0
-        try database.run("SELECT d.library, d.path " + plan.source, bindings: Array(plan.bindings.dropLast(2))) { row in
-            guard let exclusions = rules[SearchDatabase.text(row, 0)],
-                  !LibraryFileSystem.isPathExcluded(relativePath: SearchDatabase.text(row, 1), normalizedExclusions: exclusions) else { return }
-            count += 1
-        }
+        try forEachMatch(DocumentSearchQuery(parsing: input), in: scope, time: time) { _ in count += 1 }
         return count
     }
 
@@ -173,10 +237,10 @@ extension SearchIndex {
         var query = DocumentSearchQuery(parsing: input)
         guard query.predicates.contains(.task(true)) else { return false }
         query.predicates = query.predicates.map { $0 == .task(true) ? .task(false) : $0 }
-        guard let plan = Self.selection(query, scope: [document.libraryID], limit: 1, time: time) else { return false }
+        guard let plan = Self.match(query, scope: [document.libraryID], time: time) else { return false }
         var found = false
         try database.run("SELECT 1 " + plan.source + " AND d.path = ?",
-                         bindings: plan.bindings.dropLast(2) + [.text(document.relativePath)]) { _ in found = true }
+                         bindings: plan.bindings + [.text(document.relativePath)]) { _ in found = true }
         return found
     }
 
@@ -188,9 +252,9 @@ extension SearchIndex {
         result: (Row) -> SearchResult, fetch: (Selection) throws -> [Row]
     ) throws -> [Row] {
         let query = DocumentSearchQuery(parsing: input)
-        var rules: [UUID: [String]] = [:]
+        var rules: [UUID: LibraryFileSystem.ExclusionRules] = [:]
         for library in libraries where scope.contains(library.id) {
-            rules[library.id] = LibraryFileSystem.normalizedExclusions(library.exclusions)
+            rules[library.id] = .init(library.exclusions)
         }
         var matches: [Row] = []
         var offset = 0
@@ -200,7 +264,7 @@ extension SearchIndex {
             for row in page {
                 let item = result(row)
                 guard let exclusions = rules[item.libraryID],
-                      !LibraryFileSystem.isPathExcluded(relativePath: item.relativePath, normalizedExclusions: exclusions) else { continue }
+                      !exclusions.excludes(item.relativePath) else { continue }
                 matches.append(row)
                 if matches.count == limit { return matches }
             }
@@ -212,20 +276,26 @@ extension SearchIndex {
     }
 
     static func selection(_ query: DocumentSearchQuery, scope: Set<UUID>, limit: Int, offset: Int = 0, time: SearchTime = .live) -> Selection? {
+        guard limit > 0, let plan = match(query, scope: scope, time: time) else { return nil }
+        let rank = plan.hasText ? "bm25(content_fts, 8, 4, 1), " : ""
+        return Selection(sql: plan.source + " ORDER BY " + rank + "d.library, d.path LIMIT ? OFFSET ?",
+                         bindings: plan.bindings + [.int64(Int64(limit)), .int64(Int64(offset))],
+                         query: query, hasText: plan.hasText, time: time)
+    }
+
+    private static func match(_ query: DocumentSearchQuery, scope: Set<UUID>, time: SearchTime) -> Match? {
         let phrase = prefixPhrase(for: query.text)
         let count = query.requiredTags.count + query.excludedTags.count + query.predicates.count
-        guard !scope.isEmpty, limit > 0, count <= 64, !query.text.utf8.contains(0),
+        guard !scope.isEmpty, count <= 64, !query.text.utf8.contains(0),
               phrase != nil || count > 0 || query.untagged else { return nil }
         let placeholders = Array(repeating: "?", count: scope.count).joined(separator: ",")
         var clauses = ["d.library IN (\(placeholders))"]
         var bindings = scope.map { SQLiteBinding.text($0.uuidString) }
         var from = "documents d"
-        var order = "d.library, d.path"
         if let phrase {
             from = "content_fts JOIN documents d ON d.id = content_fts.rowid"
             clauses.append("content_fts MATCH ?")
             bindings.append(.text(phrase))
-            order = "bm25(content_fts, 8, 4, 1), " + order
         }
         if query.untagged {
             clauses.append("NOT EXISTS (SELECT 1 FROM document_tags t WHERE t.source = d.id)")
@@ -259,7 +329,7 @@ extension SearchIndex {
             }
         }
         let source = "FROM \(from) WHERE \(clauses.joined(separator: " AND "))"
-        return Selection(source: source, order: order, bindings: bindings + [.int64(Int64(limit)), .int64(Int64(offset))], query: query, hasText: phrase != nil, time: time)
+        return Match(source: source, bindings: bindings, hasText: phrase != nil)
     }
 
     public func search(_ query: DocumentSearchQuery, allowedLibraryIDs: Set<UUID>, limit: Int = 100, time: SearchTime = .live) throws -> [SearchResult] {

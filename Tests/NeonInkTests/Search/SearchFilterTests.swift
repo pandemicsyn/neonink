@@ -52,7 +52,9 @@ struct SearchFilterTests {
     @Test func `uncapped collection matches scoped snippets`() async throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let library = LibraryRecord(displayName: "Notes", rootPath: root.path, exclusions: ["Hidden"])
+        let notes = root.appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: notes.path, exclusions: ["Hidden"])
         let coordinator = SearchIndexCoordinator(databaseURL: root.appendingPathComponent("index.sqlite"))
         let index = try await coordinator.openIndex().index
         let clock = try time("2026-03-08T18:00:00Z")
@@ -69,7 +71,17 @@ struct SearchFilterTests {
         try await index.upsert(records)
         let query = "tag:travel has:task has:attachment modified:today blue hour"
         let rows = try await coordinator.searchWithSnippets(query, in: [library], limit: .max, time: clock)
+        let statements = Mutex<[String]>([])
+        await index.observeStatementsForTesting { sql in statements.withLock { $0.append(sql) } }
         let found = try await coordinator.collectionMatches(query, in: [library], time: clock)
+        await index.observeStatementsForTesting(nil)
+        let reads = statements.withLock { $0.filter { $0.hasPrefix("SELECT") } }
+        #expect(reads.count == 1)
+        let sql = try #require(reads.first)
+        #expect(sql.hasPrefix("SELECT d.library, d.path FROM "))
+        for forbidden in ["ORDER BY", "LIMIT", "OFFSET", "bm25", "snippet(", "d.title", "d.revision"] {
+            #expect(!sql.contains(forbidden))
+        }
         let matches = try #require(found)
         #expect(matches.count == 1028)
         #expect(matches == Set(rows.map(\.result.documentID)))
@@ -295,5 +307,214 @@ struct SearchFilterTests {
             #expect(try await index.search(filter, in: [library], time: clock).isEmpty)
         }
         #expect(try await index.search("modified:today", in: [library], time: clock).count == 2)
+    }
+}
+
+extension SearchFilterTests {
+    @Test func `scope distinguishes replacements from remounts and preserves glob bytes`() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var library = LibraryRecord(displayName: "Notes", rootPath: root.path,
+                                    rootIdentity: .init(systemNumber: 1, fileNumber: 7, volumeUUID: "volume"))
+        library.exclusions = ["Café*"]
+        let scope = SearchLibraryScope(library)
+        let remounted = LibrarySnapshot(libraryID: library.id, rootPath: root.path, documents: [:],
+                                        scannedRootIdentity: .init(systemNumber: 2, fileNumber: 7))
+        #expect(scope.accepts(remounted))
+        #expect(!scope.accepts(LibrarySnapshot(libraryID: library.id, rootPath: root.path, documents: [:],
+                                               scannedRootIdentity: .init(systemNumber: 1, fileNumber: 8))))
+        #expect(!scope.accepts(LibrarySnapshot(libraryID: UUID(), rootPath: root.path, documents: [:])))
+        library.exclusions = ["Cafe\u{301}*"]
+        #expect(SearchLibraryScope(library) != scope)
+        library.rootIdentity = .init(systemNumber: 1, fileNumber: 7)
+        #expect(!SearchLibraryScope(library).accepts(remounted))
+    }
+
+    @Test func `compiled exclusions preserve scanner semantics`() {
+        let literal = [" ./drafts/ ", "vendor", "café", "\u{301}notes", "Résumé.md", "part*️⃣", "a?️⃣"]
+        let paths = ["", "/", "Top.md", "notvendor/Note.md", "drafts/Note.md", "DRAFTS/Note.md",
+                     "2026/vendor/Top.md", "photos/.private/file.md", "foo/.hidden.md", "//.hidden//",
+                     "x/cafe\u{301}/note.md", "y/Re\u{301}sume\u{301}.md", "x/\u{301}notes/Note.md",
+                     "x/\u{301}notesX/Note.md", "folder/part*️⃣", "x/a?️⃣", "attachments/red.png",
+                     "Work/Images/sub/file.md", "Work/Images2/file.md", "Deep/Archive/Jan/01.md",
+                     "Archive/a/more/File.md", "Archive/b/File.md", "docs/WIP-5/Plans/Day.md", "tmp/notes/Today.md"]
+        for exclusions in [[], literal, LibraryRecord.defaultExclusions,
+                           literal + ["*.png", "Work/Images", "Archive/[ab]", "Deep/Archive/**", "docs/WIP-?", "tmp/*/Today.md"]] {
+            let rules = LibraryFileSystem.ExclusionRules(exclusions)
+            for path in paths {
+                #expect(rules.excludes(path) == LibraryFileSystem.isPathExcluded(relativePath: path, exclusions: exclusions),
+                        "path \(path), rules \(exclusions)")
+            }
+        }
+    }
+
+    @Test func `membership agrees with ranked search across scopes dates and exclusions`() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        func library(_ name: String) throws -> LibraryRecord {
+            let root = workspace.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            return LibraryRecord(displayName: name, rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
+        }
+        var first = try library("First")
+        let second = try library("Second")
+        let url = workspace.appendingPathComponent("search.sqlite")
+        let coordinator = SearchIndexCoordinator(databaseURL: url)
+        let index = try await coordinator.openIndex().index
+        let clock = try time("2026-03-08T18:00:00Z")
+        let yesterday = try time("2026-03-07T18:00:00Z")
+        func record(_ library: LibraryRecord, _ path: String, _ tags: String = "#travel", body: String = "Blue hour",
+                    task: String = "", attachment: Bool = false, date: Date? = nil) -> SearchRecord {
+            var row = SearchRecord(libraryID: library.id, relativePath: path, revision: "old",
+                                   title: path, headings: [], body: body, outboundLinks: [])
+            row.metadata = MarkdownMetadata.extract(from: tags)
+            row.facts = SearchContentFacts(task: task, attachment: attachment)
+            row.modifiedAt = date ?? clock.now
+            return row
+        }
+        var unknown = record(first, "Excerpt.md", "")
+        unknown.modifiedAt = nil
+        unknown.facts = nil
+        let records = [
+            record(first, "Café/🍵.md", "#travel/film/35mm #travel/sea #café", task: "Pack", attachment: true),
+            record(first, "Shared.md", "#travel/film #old", task: "Book", date: yesterday.now),
+            record(first, "Title.md", "#travel/film/35mm", body: "Golden light", attachment: true),
+            record(first, "Plain.md", "", date: yesterday.now),
+            record(first, "Other/Private/Note.md"), record(first, "Discard/Only/Note.md"),
+            record(first, "tmp-42/Deep.md"), record(first, ".hidden/Plan.md"), unknown,
+            record(second, "Shared.md", "#rare #travel/sea", body: "Blue hour at dusk", task: "Sail"),
+            record(second, "Other/Private/Note.md", "#travel #art", attachment: true)
+        ]
+        try await index.upsert(records)
+        let all = try await coordinator.collectionMatches("tag:travel", in: [first, second], time: clock)
+        #expect(all?.count == 8)
+        let pendingUnicode = DocumentID(libraryID: first.id, relativePath: "Cafe\u{301}/🍵.md")
+        let waiting = try await coordinator.collectionMatches("tag:travel", in: [first, second], replacing: [pendingUnicode: ["old"]], time: clock)
+        #expect(waiting == nil)
+        first.exclusions = ["Private", "Discard/Only", "tmp-*"]
+        let queries = ["tag:rare", "tag:travel", "tag:travel/film", "tag:travel/film/35mm -tag:old", "tag:CAFÉ",
+                       "-tag:travel", "-tag:old tag:travel", "is:untagged", "is:untagged tag:travel", "blue hou",
+                       "has:task", "-has:task", "has:attachment", "-has:attachment", "has:task -has:task",
+                       "modified:today", "modified:yesterday", "modified:7d", "modified:2026-03-07..2026-03-08",
+                       "modified:..2026-03-07", "-modified:2026-03-08..", "has:task tag:travel has:attachment modified:today blue",
+                       "", "blue\u{0}hour", Array(repeating: "tag:travel", count: 65).joined(separator: " ")]
+        for libraries in [[first], [second], [first, second], []] {
+            for query in queries {
+                let ranked = try await index.search(query, in: libraries, limit: .max, time: clock)
+                let actual = try await coordinator.collectionMatches(query, in: libraries, time: clock)
+                let count = try await coordinator.matchCount(query, in: libraries, allowedLibraryIDs: Set(libraries.map(\.id)), time: clock)
+                #expect(actual == Set(ranked.map(\.documentID)), "\(query) in \(libraries.map(\.displayName))")
+                #expect(count == actual?.count)
+            }
+        }
+        let id = DocumentID(libraryID: first.id, relativePath: "Other/Private/Note.md")
+        let hidden = try await coordinator.collectionMatches("tag:travel", in: [first, second], replacing: [id: ["old"]], time: clock)
+        #expect(hidden?.count == 5)
+        #expect(hidden?.contains(id) == false)
+        #expect(hidden?.contains(DocumentID(libraryID: second.id, relativePath: id.relativePath)) == true)
+        let moved = workspace.appendingPathComponent("Moved")
+        await index.observeStatementsForTesting { sql in
+            if sql.hasPrefix("SELECT d.library, d.path ") {
+                try? FileManager.default.moveItem(at: second.rootURL, to: moved)
+            }
+        }
+        let interrupted = try await coordinator.collectionMatches("tag:rare", in: [first, second], time: clock)
+        await index.observeStatementsForTesting(nil)
+        #expect(FileManager.default.fileExists(atPath: moved.path))
+        #expect(interrupted == [])
+        try FileManager.default.moveItem(at: moved, to: second.rootURL)
+        #expect(try await coordinator.collectionMatches("tag:rare", in: [first, second], time: clock)?.count == 1)
+        try FileManager.default.moveItem(at: second.rootURL, to: moved)
+        let pending = DocumentID(libraryID: second.id, relativePath: "Shared.md")
+        for replacement in [false, true] {
+            // A readable replacement at the old path isn't the registered root.
+            if replacement { try FileManager.default.createDirectory(at: second.rootURL, withIntermediateDirectories: false) }
+            let online = try await coordinator.collectionMatches("tag:travel", in: [first, second], replacing: [pending: ["old"]], time: clock)
+            #expect(online?.count == 3)
+            #expect(online?.allSatisfy { $0.libraryID == first.id } == true)
+        }
+        let reopened = SearchIndexCoordinator(databaseURL: url)
+        #expect(try await reopened.collectionMatches("tag:travel", in: [first, second], time: clock)?.count == 3)
+    }
+
+    @Test func `cached membership follows writes from either connection and local day boundaries`() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let file = try writeUTF8("Blue hour", to: "Café.md", in: root)
+        let before = try time("2026-03-09T04:59:59Z")
+        let after = try time("2026-03-09T05:00:00Z")
+        let tokyo = try time("2026-03-09T04:59:59Z", zone: "Asia/Tokyo")
+        let modified = try time("2026-03-08T07:00:00Z")
+        try FileManager.default.setAttributes([.modificationDate: modified.now], ofItemAtPath: file.path)
+        let url = workspace.appendingPathComponent("search.sqlite")
+        let coordinator = SearchIndexCoordinator(databaseURL: url)
+        let index = try await coordinator.openIndex().index
+        _ = try await index.syncLibrary(library)
+        func count(_ query: String, _ clock: SearchTime) async throws -> Int? {
+            try await coordinator.collectionMatches(query, in: [library], time: clock)?.count
+        }
+        #expect(try await count("blue modified:today", before) == 1)
+        #expect(try await count("blue modified:today", after) == 0)
+        #expect(try await count("blue modified:2026-03-08", before) == 1)
+        let shifted = try time("2026-03-09T04:59:59Z", zone: "Pacific/Honolulu")
+        #expect(try await count("blue modified:2026-03-08", shifted) == 0)
+        #expect(try await count("blue modified:today", tokyo) == 0)
+        #expect(try await count("blue", before) == 1)
+        // Discovery can return a decomposed filename. SQLite uses the exact
+        // bytes it received from discovery for its path key.
+        let paths = try await index.indexedRevisions(for: library.id).keys
+        let path = try #require(paths.first)
+        #expect(path == "Café.md")
+        try await index.delete(libraryID: library.id, relativePath: path)
+        #expect(try await index.documentCount() == 0)
+        #expect(try await count("blue", before) == 0)
+        let writer = try SearchIndex(databaseURL: url)
+        _ = try await writer.syncLibrary(library)
+        #expect(try await count("blue", before) == 1)
+        try await writer.reset()
+        #expect(try await count("blue", before) == 0)
+    }
+
+    @Test func `cancelling during a broad query never publishes partial membership`() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let coordinator = SearchIndexCoordinator(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let index = try await coordinator.openIndex().index
+        let records = (0..<1025).map {
+            SearchRecord(libraryID: library.id, relativePath: "\($0).md", revision: "1", title: "Plan", headings: [],
+                         body: "Blue hour", outboundLinks: [])
+        }
+        try await index.upsert(records)
+        await index.observeStatementsForTesting { sql in
+            if sql.contains("content_fts MATCH") { withUnsafeCurrentTask { $0?.cancel() } }
+        }
+        let cancelled = Task { try await coordinator.collectionMatches("blue", in: [library]) }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        await index.observeStatementsForTesting(nil)
+        #expect(try await coordinator.collectionMatches("blue", in: [library])?.count == records.count)
+        #expect(try await index.searchWithSnippets("blue", in: [library], limit: 1).first?.highlights.isEmpty == false)
+    }
+
+    @Test func `membership waits for recovery without consuming the launch notification`() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("Blue hour", to: "Note.md", in: root)
+        let url = workspace.appendingPathComponent("search.sqlite")
+        try Data("Damaged search cache".utf8).write(to: url)
+        let coordinator = SearchIndexCoordinator(databaseURL: url)
+        await #expect(throws: SearchDatabaseError.recoveryRequired) {
+            try await coordinator.collectionMatches("blue", in: [library])
+        }
+        #expect(await coordinator.awaitsRecoveryRebuild)
+        #expect(try await coordinator.openIndex().didRecoverFromCorruption)
+        _ = try await coordinator.rebuild(libraries: [library])
+        #expect(try await coordinator.collectionMatches("blue", in: [library]) == [DocumentID(libraryID: library.id, relativePath: "Note.md")])
     }
 }
