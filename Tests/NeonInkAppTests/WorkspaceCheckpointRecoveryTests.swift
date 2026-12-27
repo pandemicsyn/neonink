@@ -646,8 +646,10 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         let state = await store.reviewInboxStore?.documentState(for: id)
         XCTAssertEqual(state?.presence, .excluded)
         let scoped = try await scanSnapshot(for: store.libraries[0])
-        store.libraries[0].exclusions = []
+        store.libraries[0].exclusions = sample.library.exclusions
         _ = try await publish(sample, in: store, after: scoped)
+        let returned = await store.reviewInboxStore?.documentState(for: id)
+        XCTAssertEqual(returned?.presence, .present)
         try await assertCanApproveCurrent(id, in: store)
     }
 
