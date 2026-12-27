@@ -205,6 +205,49 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         }
     }
 
+    func testNextSaveWaitsUntilThePreviousSaveIsRecorded() async throws {
+        let fixture = try makeFixture(automaticReview: nil)
+        defer { fixture.cleanup() }
+        let handler = fixture.handler
+        let id = fixture.readWriteLibrary.id
+        let file = fixture.readWriteRoot.appendingPathComponent("report.html")
+        try Data("Start".utf8).write(to: file)
+        let activity = AgentEditStore(stateURL: fixture.stateURL)
+        let revisions = ["Start", "First", "Second"].map { sha256($0) }
+
+        // Another process is writing activity, so the first save commits before it can be recorded.
+        let lockPath = activity.fileURL.deletingLastPathComponent().appendingPathComponent("activity.lock").path
+        let lock = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC | O_EXLOCK, 0o600)
+        XCTAssertGreaterThanOrEqual(lock, 0)
+        var locked = true
+        defer { if locked { close(lock) } }
+        let first = Task.detached {
+            try await handler.replaceReport(.init(libraryID: id, path: "report.html", expectedRevision: revisions[0], content: "First", preview: false))
+        }
+        func contents(become text: String, within limit: Duration) async throws -> Bool {
+            let deadline = ContinuousClock.now + limit
+            while ContinuousClock.now < deadline {
+                if try Data(contentsOf: file) == Data(text.utf8) { return true }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            return false
+        }
+        let firstSaved = try await contents(become: "First", within: .seconds(5))
+        let second = Task.detached {
+            try await handler.replaceReport(.init(libraryID: id, path: "report.html", expectedRevision: revisions[1], content: "Second", preview: false))
+        }
+        // A second save that commits here could be recorded before the first.
+        let overtook = try await contents(become: "Second", within: .milliseconds(500))
+        close(lock)
+        locked = false
+        XCTAssertTrue(firstSaved)
+        XCTAssertFalse(overtook)
+        _ = try await first.value
+        _ = try await second.value
+        XCTAssertEqual(try activity.records().map(\.previousRevision), [revisions[0], revisions[1]])
+        XCTAssertEqual(try activity.records().map(\.resultingRevision), [revisions[1], revisions[2]])
+    }
+
     func testConcurrentActivityWritersRecoverFromCorruptSnapshot() async throws {
         let fixture = try makeFixture(automaticReview: nil)
         defer { fixture.cleanup() }
