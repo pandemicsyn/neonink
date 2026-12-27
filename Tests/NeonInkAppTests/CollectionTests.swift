@@ -565,6 +565,96 @@ extension CollectionTests: BoolWaitUntilTestSupport {
         XCTAssertNil(try XCTUnwrap(persistence.load().libraries.first).pendingCollectionIndex)
     }
 
+    func testReplacementQueuedBehindFailedRebuildBecomesReadyAfterRetryWithoutAnotherScan() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let original = try library()
+        let search = SavedSearch(name: "Coast", query: "tag:coast sunset")
+        let store = try await openCollection(search, in: [original])
+        defer { store.shutdownMonitoring() }
+        let index = try await store.searchCoordinator.openIndex().index
+        let started = expectation(description: "Rebuild started with the original folder")
+        let committed = expectation(description: "Queued replacement committed")
+        let rebuild = AsyncStream<Void>.makeStream()
+        let retry = AsyncStream<Void>.makeStream()
+        defer { rebuild.continuation.finish(); retry.continuation.finish() }
+        await store.searchCoordinator.setHooks(onLibrarySyncCompleted: { _ in committed.fulfill() }, onRebuildDidStart: {
+            started.fulfill()
+            for await _ in rebuild.stream {}
+        })
+        await store.searchCoordinator.beforeRetryForTesting {
+            for await _ in retry.stream {}
+        }
+        try await index.blockCollectionTestWrites()
+        store.rebuildSearchIndex()
+        await fulfillment(of: [started], timeout: 5)
+        let replacement = try await replaceFolder(original, in: store)
+        let token = try XCTUnwrap(replacement.pendingCollectionIndex)
+        rebuild.continuation.finish()
+        let failed = await waitUntil { !store.isRebuildingSearchIndex }
+        XCTAssertTrue(failed)
+        guard case .error = store.searchState else { return XCTFail("Expected the rebuild to fail") }
+        XCTAssertEqual(store.library(for: original.id)?.pendingCollectionIndex, token)
+        XCTAssertEqual(store.collectionResults.phase, .loading)
+        await assertCount(.preparing, for: search, in: store)
+
+        try await index.allowCollectionTestWrites()
+        retry.continuation.finish()
+        await fulfillment(of: [committed], timeout: 5)
+        let indexed = await index.hasIndexedReplacement(replacement)
+        XCTAssertTrue(indexed)
+        let ready = await waitUntil { store.collectionResults.phase == .ready }
+        XCTAssertTrue(ready)
+        XCTAssertNil(store.library(for: original.id)?.pendingCollectionIndex)
+        XCTAssertEqual(store.collectionIDs, [DocumentID(libraryID: original.id, relativePath: "0.md")])
+        await assertCount(.ready(1), for: search, in: store)
+    }
+
+    func testReplacementQueuedBehindFailedSyncOfOriginalFolderRecoversWithoutAnotherScan() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let original = try library()
+        let search = SavedSearch(name: "Coast", query: "sunset")
+        let store = try await openCollection(search, in: [original])
+        defer { store.shutdownMonitoring() }
+        let index = try await store.searchCoordinator.openIndex().index
+        let started = expectation(description: "Reading from the original folder")
+        let release = DispatchSemaphore(value: 0)
+        let retry = AsyncStream<Void>.makeStream()
+        defer { release.signal(); retry.continuation.finish() }
+        await store.searchCoordinator.beforeRetryForTesting {
+            for await _ in retry.stream {}
+        }
+        let firstRead = Mutex(true)
+        await index.observeSyncForTesting { event in
+            guard event == .read("0.md"), firstRead.withLock({ first in defer { first = false }; return first }) else { return }
+            started.fulfill()
+            XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+        }
+        let worker = Task {
+            try await store.searchCoordinator.enqueueSync(for: original, reconciliation: nil, forceFullSync: true)
+        }
+        await fulfillment(of: [started], timeout: 5)
+        let version = store.searchIndexRevision
+        let replacement = Task { try await replaceFolder(original, in: store) }
+        // The enqueue publishes its changes before the check for coverage waits on the busy index.
+        let queued = await waitUntil { store.searchIndexRevision != version }
+        XCTAssertTrue(queued)
+        release.signal()
+        do {
+            try await worker.value
+            XCTFail("The original root changed before commit")
+        } catch LibraryScanError.folderUnavailable {}
+        let pending = try await replacement.value
+        XCTAssertNotNil(pending.pendingCollectionIndex)
+        await assertCount(.preparing, for: search, in: store)
+
+        retry.continuation.finish()
+        let ready = await waitUntil { store.collectionResults.phase == .ready }
+        XCTAssertTrue(ready)
+        XCTAssertNil(store.library(for: original.id)?.pendingCollectionIndex)
+        XCTAssertEqual(store.collectionIDs, [DocumentID(libraryID: original.id, relativePath: "0.md")])
+        await assertCount(.ready(1), for: search, in: store)
+    }
+
     func testReplacementWhileCollectionIsHiddenRetiresThePreviousMatches() async throws {
         defer { try? FileManager.default.removeItem(at: base) }
         let original = try library()

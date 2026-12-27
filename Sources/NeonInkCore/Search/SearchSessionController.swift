@@ -305,6 +305,7 @@ public final class SearchSessionController {
         reconciliation: LibraryReconciliation?,
         forceFullSync: Bool,
         snapshot: LibrarySnapshot? = nil,
+        onQueuedSyncCompleted: (@Sendable () async -> Void)? = nil,
         isLibraryPresent: @escaping @MainActor () -> Bool,
         onSynced: @escaping @MainActor () -> Void,
         onCorruption: @escaping @MainActor () -> Void
@@ -316,7 +317,8 @@ public final class SearchSessionController {
                     for: library,
                     reconciliation: reconciliation,
                     forceFullSync: forceFullSync,
-                    snapshot: snapshot
+                    snapshot: snapshot,
+                    onQueuedSyncCompleted: onQueuedSyncCompleted
                 )
                 guard isLibraryPresent() else { return }
                 onSynced()

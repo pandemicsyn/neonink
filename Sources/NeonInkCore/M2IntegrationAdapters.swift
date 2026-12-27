@@ -501,6 +501,7 @@ public actor SearchIndexCoordinator {
         var expectedRoot: FilesystemIdentity?
         /// A caller has already returned, so the next worker cannot cancel this work.
         var includesQueuedRequest: Bool
+        var onQueuedSyncCompleted: (@Sendable () async -> Void)?
     }
 
     private struct PendingRebuildRequest {
@@ -608,11 +609,13 @@ public actor SearchIndexCoordinator {
     /// Enqueues an incremental or full sync for `library`.
     /// Keep the union of dirty paths and the latest scan for verifying individual files.
     /// A queued scan alone cannot authorize deleting rows from a newer inventory.
+    /// The latest completion supplied for coalesced work follows it through retries and runs only after commit.
     public func enqueueSync(
         for library: LibraryRecord,
         reconciliation: LibraryReconciliation?,
         forceFullSync: Bool,
-        snapshot: LibrarySnapshot? = nil
+        snapshot: LibrarySnapshot? = nil,
+        onQueuedSyncCompleted: (@Sendable () async -> Void)? = nil
     ) async throws {
         guard !removedLibraryIDs.contains(library.id) else { return }
 
@@ -639,11 +642,12 @@ public actor SearchIndexCoordinator {
             existing.snapshot = snapshot ?? (sameScope ? existing.snapshot : nil)
             existing.expectedRoot = root ?? (sameRoot ? existing.expectedRoot : nil)
             existing.includesQueuedRequest = true
+            existing.onQueuedSyncCompleted = onQueuedSyncCompleted ?? existing.onQueuedSyncCompleted
             pendingWorkByLibrary[library.id] = existing
         } else {
             pendingWorkByLibrary[library.id] = PendingLibraryWork(
                 library: library, delta: delta, snapshot: snapshot, expectedRoot: root,
-                includesQueuedRequest: queued
+                includesQueuedRequest: queued, onQueuedSyncCompleted: queued ? onQueuedSyncCompleted : nil
             )
         }
 
@@ -1158,6 +1162,9 @@ public actor SearchIndexCoordinator {
                     break
                 }
                 failedLibrarySyncs.remove(libraryID)
+                if let completed = work.onQueuedSyncCompleted {
+                    Task { await completed() }
+                }
                 onLibrarySyncCompleted?(libraryID)
             }
         } catch {

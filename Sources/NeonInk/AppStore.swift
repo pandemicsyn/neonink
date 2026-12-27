@@ -1685,7 +1685,15 @@ public final class AppStore {
         let libraryID = library.id
         let updates = pendingIndexUpdates[libraryID] ?? LibraryIndexUpdates()
         pendingIndexUpdates[libraryID] = updates
-        if library.pendingCollectionIndex != nil { pendingFullSearchResyncLibraryIDs.insert(libraryID) }
+        let confirmReplacement: (@Sendable () async -> Void)?
+        if library.pendingCollectionIndex != nil {
+            pendingFullSearchResyncLibraryIDs.insert(libraryID)
+            confirmReplacement = { [weak self, generation = monitoringGeneration] in
+                await self?.confirmCollectionIndex(for: library, generation: generation)
+            }
+        } else {
+            confirmReplacement = nil
+        }
         let previous = pendingFullSearchResyncLibraryIDs.contains(libraryID) ? nil : replacements?.previousRevisions
         let datesChanged = replacements?.previousItems.contains {
             snapshot.documents[$0.key]?.item.modifiedAt != $0.value.modifiedAt
@@ -1701,6 +1709,7 @@ public final class AppStore {
                 guard let self, present() else { return nil }
                 return searchSession.indexSnapshot(
                     for: library, snapshot: snapshot, reconciliation: reconciliation, initialBaseline: initialBaseline,
+                    onQueuedSyncCompleted: confirmReplacement,
                     pendingFullSync: &pendingFullSearchResyncLibraryIDs, isLibraryPresent: present, onSynced: onSynced
                 )
             },
@@ -1715,13 +1724,13 @@ public final class AppStore {
                 publishSearchChanges(changes, in: libraryID)
             }
         )
-        guard library.pendingCollectionIndex != nil else {
+        guard let confirmReplacement else {
             lastSearchSyncTask = sync
             return
         }
-        lastSearchSyncTask = Task { [weak self, generation = monitoringGeneration] in
+        lastSearchSyncTask = Task {
             await sync.value
-            await self?.confirmCollectionIndex(for: library, generation: generation)
+            await confirmReplacement()
         }
     }
 
