@@ -238,7 +238,28 @@ extension AppStore {
                 return .blocked
             }
             if didReplaceRoot {
+                // Save the new folder first. Until then a delayed agent write still matches the old
+                // registration and could be recorded again after its history was cleared.
+                let previous = libraries[liveIndex]
                 libraries[liveIndex].rootIdentity = candidateIdentity
+                libraries[liveIndex].pendingReviewReset = .queueAndInbox
+                do {
+                    try persistCurrentState()
+                } catch {
+                    libraries[liveIndex].rootIdentity = previous.rootIdentity
+                    libraries[liveIndex].pendingReviewReset = previous.pendingReviewReset
+                    // The monitor already holds the replacement's files, so Refresh would see no change.
+                    // Stopping it makes the next Refresh start over and come back here. Stop before offering
+                    // Refresh, and leave the library alone if it was reconnected or removed meanwhile.
+                    await changeMonitor.stopMonitoring(libraryID: libraryID)
+                    guard monitoringGeneration == generation, let current = library(for: libraryID),
+                          current.rootPath == previous.rootPath, current.rootIdentity == previous.rootIdentity else { return .blocked }
+                    await markLibraryOfflineForMissingRoot(
+                        libraryID: libraryID,
+                        message: "Couldn’t open the new folder for “\(previous.displayName)” because Neon Ink couldn’t save your library settings: \(error.localizedDescription) Choose Refresh to try again."
+                    )
+                    return .blocked
+                }
                 clearStaleStateAfterCleanRootReplacement(for: libraryID, restartMonitor: restartMonitorOnCleanReplacement)
                 saveImmediately()
                 await cleanReplacementResetTasks[libraryID]?.value
