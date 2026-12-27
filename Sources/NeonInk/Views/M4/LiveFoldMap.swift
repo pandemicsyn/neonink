@@ -43,6 +43,9 @@ struct LiveFoldMap {
 
     func full(_ r: NSRange, length: Int) -> NSRange? {
         guard r.location >= 0, r.length >= 0, r.location <= visible(length), r.length <= visible(length) - r.location else { return nil }
+        if r.length == 0, r.location == visible(length), let last = hidden.last, last.upperBound == length {
+            return NSRange(location: max(0, last.lowerBound - 1), length: 0)
+        }
         let start = full(r.location)
         return NSRange(start..<(r.length == 0 ? start : full(NSMaxRange(r) - 1) + 1))
     }

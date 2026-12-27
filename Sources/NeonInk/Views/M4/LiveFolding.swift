@@ -4,6 +4,10 @@ import NeonInkRendering
 
 @MainActor
 final class LiveFolding {
+    private static var limitMessage: String {
+        "These folds hide more than \(LiveFoldFilter.limit.formatted()) lines, which is Live’s limit. Switch to Read to see them."
+    }
+
     private weak var view: MarkdownSourceTextView?
     let state: MarkdownFoldState
     let documentID: DocumentID
@@ -15,6 +19,11 @@ final class LiveFolding {
     private var pendingOpen = Set<MarkdownFoldID>()
     private var pendingSync = false
     private var didRestore = false
+    private var editObserver: NSObjectProtocol?
+    // While reparsing, only visible control offsets need to follow edits.
+    private var visibleLabels: [Int: MarkdownFoldID] = [:]
+    private var trackingEdits = false
+    private var replacing = false
     private var scrollObserver: NSObjectProtocol?
 
     init(view: MarkdownSourceTextView, state: MarkdownFoldState, documentID: DocumentID, message: @escaping (String) -> Void) {
@@ -22,6 +31,9 @@ final class LiveFolding {
         self.state = state
         self.documentID = documentID
         self.message = message
+        editObserver = NotificationCenter.default.addObserver(forName: NSTextStorage.willProcessEditingNotification, object: view.textStorage, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.shiftLabels() }
+        }
         if let clip = view.enclosingScrollView?.contentView {
             clip.postsBoundsChangedNotifications = true
             scrollObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
@@ -32,9 +44,37 @@ final class LiveFolding {
 
     isolated deinit {
         if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
+        if let editObserver { NotificationCenter.default.removeObserver(editObserver) }
+    }
+
+    private func shiftLabels() {
+        guard !replacing, let storage = view?.textStorage, storage.editedMask.contains(.editedCharacters) else { return }
+        didRestore = true
+        let edit = storage.editedRange
+        let delta = storage.changeInLength
+        let oldEnd = NSMaxRange(edit) - delta
+        let paragraph = storage.mutableString.paragraphRange(for: NSRange(location: edit.location, length: 0))
+        var shifted: [Int: MarkdownFoldID] = [:]
+        for (offset, id) in visibleLabels {
+            if offset < paragraph.location {
+                shifted[offset] = id
+            } else if offset >= oldEnd, offset + delta > 0, offset + delta < storage.length, storage.mutableString.character(at: offset + delta - 1) == 10 {
+                shifted[offset + delta] = id
+            }
+        }
+        visibleLabels = shifted
+        trackingEdits = true
+        schedule()
+    }
+
+    func finishReplacement() {
+        replacing = false
     }
 
     func resetForReplacement() {
+        replacing = true
+        visibleLabels.removeAll()
+        trackingEdits = false
         pendingOpen.removeAll()
         didRestore = false
         labels.removeAll()
@@ -52,8 +92,12 @@ final class LiveFolding {
         view = nil
     }
 
+    private var current: Bool {
+        state.documentID == documentID && state.isUsingEditor && view?.livePreview != nil
+    }
+
     private var active: Bool {
-        state.documentID == documentID && state.isUsingEditor && view?.livePreview != nil && view?.researchCovered == false
+        current && view?.researchCovered == false
     }
 
     func resumeSync() {
@@ -71,10 +115,14 @@ final class LiveFolding {
             return
         }
         pendingSync = false
-        defer { schedule() }
+        defer {
+            state.hasLiveFolds = view.foldFilter?.hidden.isEmpty == false
+            schedule()
+        }
+        guard let model = state.model, let text = view.textStorage?.mutableString else { return }
         labels.removeAll(keepingCapacity: true)
         regions.removeAll(keepingCapacity: true)
-        guard let model = state.model, let text = view.textStorage?.mutableString else { return }
+        trackingEdits = false
         for region in model.regions {
             var body = LiveFoldFilter.Body(region)
             guard body.range.lowerBound > 0, body.range.upperBound <= text.length else { continue }
@@ -105,7 +153,7 @@ final class LiveFolding {
         guard !state.closed.isEmpty else { return }
         let saved = regions.filter { $0.id.map(state.closed.contains) == true }
         guard LiveFoldFilter(view).fits(saved) else {
-            message("Some sections are too long to fold in Live. Switch to Read to see your saved folds.")
+            message(Self.limitMessage)
             return
         }
         let selected = saved.filter { body in
@@ -131,6 +179,7 @@ final class LiveFolding {
         }
         view.foldFilter = bodies.isEmpty ? nil : filter
         filter.install(bodies)
+        state.hasLiveFolds = !filter.hidden.isEmpty
         if var position {
             if let span = filter.hidden.first(where: { $0.contains(position.offset) }) {
                 position.offset = max(0, span.lowerBound - 1)
@@ -141,10 +190,11 @@ final class LiveFolding {
     }
 
     private func publishPendingOpen() {
-        guard active, let view, !pendingOpen.isEmpty else { return }
+        guard current, let view, !pendingOpen.isEmpty else { return }
         let ids = pendingOpen
         pendingOpen.removeAll()
         state.open(ids)
+        state.hasLiveFolds = view.foldFilter?.hidden.isEmpty == false
         if view.foldFilter?.hidden.isEmpty == true { view.foldFilter = nil }
     }
 
@@ -186,7 +236,7 @@ final class LiveFolding {
     private func close(_ bodies: [LiveFoldFilter.Body]) {
         guard let view, let length = view.textStorage?.length else { return }
         guard LiveFoldFilter(view).fits(bodies) else {
-            message("Live can hide up to 3,000 lines at once. Switch to Read to fold more.")
+            message(Self.limitMessage)
             return
         }
         for body in bodies where view.selectedRanges.contains(where: { body.range.intersectsSelection($0.rangeValue, length: length) }) {
@@ -211,6 +261,7 @@ final class LiveFolding {
         let origin = view.textContainerOrigin
         let visible = view.visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
         let first = layout.textLayoutFragment(for: NSPoint(x: 0, y: max(0, visible.minY)))?.rangeInElement.location
+        var displayed: [Int: MarkdownFoldID] = [:]
         var previous = buttons
         buttons.removeAll(keepingCapacity: true)
         if !visible.isEmpty, !labels.isEmpty || view.foldFilter?.hidden.isEmpty == false {
@@ -220,20 +271,20 @@ final class LiveFolding {
                 guard frame.maxY > visible.minY else { return true }
                 let offset = storage.offset(from: storage.documentRange.location, to: fragment.rangeInElement.location)
                 let anchor = view.foldFilter?.bodies.first { $0.label == offset }
-                guard let id = anchor?.id ?? labels[offset]?.id, offset < text.length else { return true }
+                guard let id = anchor?.id ?? (trackingEdits ? visibleLabels[offset] : labels[offset]?.id), offset < text.length else { return true }
+                displayed[offset] = id
                 let collapsed = anchor != nil
                 let button = previous.removeValue(forKey: id) ?? FoldButton()
                 button.onPress = { [weak self] in self?.toggle(id) }
                 let length = min(80, text.paragraphRange(for: NSRange(location: offset, length: 0)).length)
                 let title = UTF16TextUtilities.safeSubstring(in: text, range: NSRange(location: offset, length: length)).trimmingCharacters(in: .whitespacesAndNewlines)
-                button.configure(title: title, collapsed: collapsed)
                 let line = fragment.textLineFragments.first
                 let y = frame.minY + (line?.typographicBounds.midY ?? frame.height / 2)
-                // TextKit 2 measures the upstream edge from the line origin.
-                // For RTL the first logical character starts on the right.
+                // A leading number can itself run left-to-right within an RTL line.
                 var x = max(0, origin.x - 24)
-                if let line, line.characterRange.length > 0,
-                   line.locationForCharacter(at: 0).x > line.typographicBounds.width / 2 {
+                let rtl = layout.baseWritingDirection(at: fragment.rangeInElement.location) == .rightToLeft
+                button.configure(title: title, collapsed: collapsed, rtl: rtl, colors: view.foldColors)
+                if rtl, let line {
                     x = origin.x + frame.minX + line.typographicBounds.maxX + 4
                 }
                 let buttonFrame = NSRect(x: x, y: round(origin.y + y - 10), width: 20, height: 20)
@@ -243,6 +294,7 @@ final class LiveFolding {
                 return true
             }
         }
+        if !trackingEdits { visibleLabels = displayed }
         previous.values.forEach { $0.removeFromSuperview() }
     }
 }
@@ -256,17 +308,27 @@ private extension Range<Int> {
 
 final class FoldButton: NSButton {
     var onPress: (() -> Void)?
-    func configure(title: String, collapsed: Bool) {
+    private var previousTitle: String?
+    private var previousSymbol: String?
+
+    func configure(title: String, collapsed: Bool, rtl: Bool, colors: ThemePaletteColors?) {
+        let symbol = collapsed ? (rtl ? "chevron.left.circle.fill" : "chevron.right.circle.fill") : "chevron.down"
+        let tint = collapsed ? colors?.accent.nsColor : colors?.mutedText.nsColor
+        if contentTintColor != tint { contentTintColor = tint }
+        guard previousTitle != title || previousSymbol != symbol else { return }
+        previousTitle = title
+        previousSymbol = symbol
         let action = collapsed ? "Unfold" : "Fold"
-        guard toolTip != "\(action) \(title)" else { return }
-        toolTip = "\(action) \(title)"
+        let label = title.replacingOccurrences(of: #"^(?:>\s*)*(?:#{1,6}(?:\s+|$)|(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s*)?)"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"!?\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        toolTip = "\(action) \(label.isEmpty ? "section" : label)"
         setAccessibilityLabel(toolTip)
         setAccessibilityValue(collapsed ? "Collapsed" : "Expanded")
         setAccessibilityExpanded(!collapsed)
         isBordered = false
         imagePosition = .imageOnly
-        image = NSImage(systemSymbolName: collapsed ? "chevron.right.circle.fill" : "chevron.down", accessibilityDescription: action)
-        contentTintColor = collapsed ? .controlAccentColor : .secondaryLabelColor
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: action)
         target = self
         self.action = #selector(activate)
     }

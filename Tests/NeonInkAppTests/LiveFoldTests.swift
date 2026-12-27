@@ -120,7 +120,7 @@ extension LiveFoldTests {
             let frame = view.accessibilityFrame(for: apple)
             let point = view.accessibilityRange(for: NSPoint(x: frame.midX, y: frame.midY))
             XCTAssertEqual(point, apple)
-            XCTAssertTrue(NSLocationInRange(apple.location, view.accessibilityVisibleCharacterRange()))
+            XCTAssertEqual(view.accessibilityVisibleCharacterRange(), all)
             XCTAssertTrue(view.accessibilityChildren()?.isEmpty != false)
             XCTAssertEqual(view.accessibilityInsertionPointLineNumber(), view.accessibilityLine(for: expected.range(of: "End").location))
             let rtf = try XCTUnwrap(view.accessibilityRTF(for: all))

@@ -41,6 +41,26 @@ final class EditorAttachmentTests: XCTestCase {
         XCTAssertTrue(EditorAttachmentController.accepts(image))
     }
 
+    func testLiveFoldDropRevealsLastParagraph() async throws {
+        let view = MarkdownSourceTextView.makeTextKit2Editor()
+        view.string = "# A\nlast"
+        let filter = LiveFoldFilter(view)
+        view.foldFilter = filter
+        filter.install([.init(range: 4..<8)])
+        let board = board([item(file: "A.png")])
+        defer { board.releaseGlobally() }
+        let markdown = "![A](A.png)"
+        view.attachments = EditorAttachmentController(message: { text, warning in
+            if warning { XCTFail(text) }
+        }) {
+            .init(copy: { _ in AttachmentResult(markdown: markdown, copies: []) }, current: { true })
+        }
+        view.attachments?.receive(board, in: view, at: 8)
+        try await wait { view.string.contains("A.png") }
+        XCTAssertTrue(filter.hidden.isEmpty)
+        XCTAssertEqual(view.accessibilityValue(), "# A\nlast" + markdown)
+    }
+
     func testTypingDuringDropMovesAnchorAndBatchUndoesOnce() async throws {
         let view = MarkdownSourceTextView.makeTextKit2Editor()
         let undo = UndoManager()

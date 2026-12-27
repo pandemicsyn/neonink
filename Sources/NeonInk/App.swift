@@ -777,7 +777,7 @@ struct NeonInkCommands: Commands {
                 Button("Fold All") { store.sourceEditor.readingPosition.view?.folding?.performFold(.all) }
                     .disabled(covered)
                 Button("Unfold All") { store.sourceEditor.readingPosition.view?.folding?.performFold(.none) }
-                    .disabled(covered || folds.closed.isEmpty)
+                    .disabled(covered || !folds.hasLiveFolds)
                 Divider()
             } else if let model = folds.model, !model.regions.isEmpty, folds.reader != nil {
                 Button("Fold or Unfold Section") { folds.reader?.performFold(.current) }

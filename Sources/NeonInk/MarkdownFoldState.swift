@@ -9,6 +9,7 @@ import Observation
 final class MarkdownFoldState {
     private(set) var documentID: DocumentID?
     private(set) var model: MarkdownFolds?
+    var hasLiveFolds = false
     private(set) var closed: Set<MarkdownFoldID> = []
     @ObservationIgnored private(set) var isUsingEditor = false
 
@@ -59,6 +60,8 @@ final class MarkdownFoldState {
         let generation = modelRevision
         deferredRevision = nil
         pending?.cancel()
+        let debounce = editing && isUsingEditor && id == documentID
+        if !debounce, hasLiveFolds { hasLiveFolds = false }
         isUsingEditor = editing
         // Never offer controls against stale offsets while typing or reloading.
         if model != nil { model = nil }
@@ -76,7 +79,7 @@ final class MarkdownFoldState {
         }
         pending = Task(priority: .utility) { [weak self] in
             do {
-                if editing { try await Task.sleep(for: .milliseconds(180)) }
+                if debounce { try await Task.sleep(for: .milliseconds(180)) }
                 let parsed = try await MarkdownFolds.parse(source, dialect: dialect)
                 try Task.checkCancellation()
                 guard let self, modelRevision == generation else { return }

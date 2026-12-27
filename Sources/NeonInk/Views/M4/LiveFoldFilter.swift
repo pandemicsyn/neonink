@@ -112,7 +112,11 @@ final class LiveFoldFilter: NSObject, @MainActor NSTextContentStorageDelegate {
 
     @discardableResult
     func reveal(_ range: NSRange, editing: Bool = false) -> Bool {
-        guard let last = hidden.last, range.location < last.upperBound else { return false }
+        guard let last = hidden.last else { return false }
+        if editing, range.length == 0, range.location == last.upperBound, range.location == view?.textStorage?.length {
+            return reveal(NSRange(location: last.upperBound - 1, length: 1))
+        }
+        guard range.location < last.upperBound else { return false }
         if range.length == 0, !map.contains(range.location), !(editing && map.contains(range.location + 1)) { return false }
         var opened = Set<MarkdownFoldID>()
         let kept = bodies.filter { body in
@@ -138,6 +142,12 @@ final class LiveFoldFilter: NSObject, @MainActor NSTextContentStorageDelegate {
         bodies = bodies.compactMap { body in
             if edit.location >= body.range.upperBound { return body }
             guard oldEnd < body.range.lowerBound else {
+                // Native Undo can mutate storage without an edit preflight.
+                // Wait for NSTextView to finish the transaction before
+                // invalidating the untouched paragraphs on either side.
+                let start = max(0, min(edit.location, body.range.lowerBound) - 1)
+                let end = min(storage.length, max(NSMaxRange(edit), body.range.upperBound + delta) + 1)
+                view?.invalidateReopenedBodyAfterEdit(start..<end)
                 if let id = body.id { opened.insert(id) }
                 return nil
             }

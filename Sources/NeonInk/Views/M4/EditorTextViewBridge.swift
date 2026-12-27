@@ -27,12 +27,34 @@ public struct EditorCommandRequest: Equatable, Sendable {
 /// (which would force AppKit to fall back to TextKit 1).
 @MainActor
 public final class MarkdownSourceTextView: NSTextView {
+    var foldColors: ThemePaletteColors? { cachedPreview?.theme.colors }
     var folding: LiveFolding?
     var foldFilter: LiveFoldFilter?
 
     override public func layout() {
         super.layout()
         folding?.schedule()
+    }
+
+    private var reopenedBody: NSRange?
+
+    func invalidateReopenedBodyAfterEdit(_ range: Range<Int>) {
+        let span = NSRange(range)
+        reopenedBody = reopenedBody.map { NSUnionRange($0, span) } ?? span
+    }
+
+    override public func didChangeText() {
+        if let span = reopenedBody {
+            reopenedBody = nil
+            if let content = textContentStorage,
+               let start = content.location(content.documentRange.location, offsetBy: span.location),
+               let end = content.location(content.documentRange.location, offsetBy: min(NSMaxRange(span), textStorage?.length ?? 0)),
+               let range = NSTextRange(location: start, end: end) {
+                textLayoutManager?.invalidateLayout(for: range)
+                needsDisplay = true
+            }
+        }
+        super.didChangeText()
     }
 
     private var movingDown = false
@@ -240,7 +262,12 @@ public final class MarkdownSourceTextView: NSTextView {
     override public func accessibilityLine(for index: Int) -> Int {
         guard projection != nil else { return super.accessibilityLine(for: index) }
         guard let s = accessibilityValue() as NSString?, index >= 0, index <= s.length else { return NSNotFound }
-        return s.substring(to: index).utf16.count(where: { $0 == 10 })
+        var line = 0, start = 0
+        while start < index {
+            start = NSMaxRange(s.lineRange(for: NSRange(location: start, length: 0)))
+            if start <= index, start < s.length || (CharacterSet.newlines as NSCharacterSet).characterIsMember(s.character(at: start - 1)) { line += 1 }
+        }
+        return line
     }
 
     override public func accessibilityRange(forLine line: Int) -> NSRange {
@@ -251,7 +278,7 @@ public final class MarkdownSourceTextView: NSTextView {
         for _ in 0..<line {
             guard p < s.length else { return missing }
             p = NSMaxRange(s.lineRange(for: NSRange(location: p, length: 0)))
-            if p == s.length && s.character(at: p - 1) != 10 { return missing }
+            if p == s.length && !(CharacterSet.newlines as NSCharacterSet).characterIsMember(s.character(at: p - 1)) { return missing }
         }
         return s.lineRange(for: NSRange(location: p, length: 0))
     }
@@ -322,11 +349,12 @@ public final class MarkdownSourceTextView: NSTextView {
                 let range = fragment.rangeInElement
                 let lower = content.offset(from: content.documentRange.location, to: range.location)
                 let upper = content.offset(from: content.documentRange.location, to: range.endLocation)
-                visible = NSUnionRange(visible, NSRange(lower..<upper))
+                let span = NSRange(lower..<upper)
+                visible = visible.location == NSNotFound ? span : NSUnionRange(visible, span)
             }
             return true
         }
-        return map.visible(visible)
+        return visible.location == NSNotFound ? NSRange(location: 0, length: 0) : map.visible(visible)
     }
 
     /// Dedicated fallback undo manager when not attached to a window or delegate.
@@ -567,6 +595,7 @@ public final class MarkdownSourceTextView: NSTextView {
         }
         defer { position?.restore(in: self) }
         folding?.resetForReplacement()
+        defer { folding?.finishReplacement() }
         let attributed = NSAttributedString(string: normalized, attributes: editorTypingAttributes)
 
         if let storage = textStorage {

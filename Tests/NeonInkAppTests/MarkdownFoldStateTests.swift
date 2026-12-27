@@ -54,6 +54,25 @@ final class MarkdownFoldStateTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(id.relativePath)), Data(disk.utf8))
     }
 
+    func testStandaloneCRLFReturnsToDiskFoldCoordinates() async throws {
+        let base = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let disk = "# A\r\nfirst\r\n# B\r\nlast"
+        let url = try writeUTF8(disk, to: "A.md", in: base)
+        let target = try MarkdownTarget.standalone(url)
+        let (store, _, _) = try makeStore(appSupportDir: base.appendingPathComponent("Profile"))
+        defer { store.shutdownMonitoring() }
+        let window = MarkdownWindow(target: target, document: try target.load(), store: store, owner: MarkdownWindows())
+        await window.edit()
+        await window.folds.pending?.value
+        window.folds.foldAll()
+        await window.read()
+        await window.folds.pending?.value
+        XCTAssertFalse(window.folds.isUsingEditor)
+        XCTAssertEqual(window.folds.model?.regions.last?.body.utf16.upperBound, disk.utf16.count)
+        XCTAssertEqual(window.folds.closed.count, 2)
+    }
+
     func testStandaloneWindowUsesSessionChangesWithoutPersisting() async throws {
         let base = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: base) }

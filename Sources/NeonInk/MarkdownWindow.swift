@@ -254,7 +254,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         do {
             try await reload()
             hasPrivateDraft = session.hasRecoverableDraft
-            _ = await session.close()
+            if await session.close() { folds.refresh(document) }
         } catch { notice = error.localizedDescription }
     }
 

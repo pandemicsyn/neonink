@@ -114,6 +114,162 @@ final class LiveFoldingInteractionTests: XCTestCase {
         }
     }
 
+    func testVisibleLineQueriesAgreeAcrossUnicodeSeparators() async throws {
+        let view = try await editor("# A\nbody\n# B\na\u{2028}b\u{2029}c\n")
+        view.folding?.performFold(.current)
+        let visible = try XCTUnwrap(view.accessibilityValue()) as NSString
+        for i in 0...visible.length {
+            let line = view.accessibilityLine(for: i)
+            XCTAssertEqual(view.accessibilityRange(forLine: line), visible.lineRange(for: NSRange(location: i, length: 0)))
+        }
+    }
+
+    func testEndInsertionAndAccessibleEndStayVisible() async throws {
+        for action in 0..<4 {
+            let view = try await editor(source)
+            let last = try XCTUnwrap(view.folding?.state.model?.regions.last)
+            view.folding?.toggle(last.id)
+            let end = NSRange(location: source.utf16.count, length: 0)
+            switch action {
+            case 0:
+                view.insertText("!", replacementRange: end)
+            case 1:
+                XCTAssertTrue(view.applyUndoableEdit(EditorTextEdit(replacementRange: end, replacementText: "!", resultingSelection: NSRange(location: end.location + 1, length: 0), actionName: "Add Attachments")))
+            case 2:
+                view.setSelectedRange(end)
+                let board = NSPasteboard.withUniqueName()
+                defer { board.releaseGlobally() }
+                board.setString("!", forType: .string)
+                view.paste(from: board)
+            default:
+                view.setAccessibilitySelectedTextRange(NSRange(location: view.accessibilityNumberOfCharacters(), length: 0))
+                XCTAssertEqual(view.selectedRange().location, last.body.utf16.lowerBound - 1)
+                XCTAssertEqual(view.foldFilter?.hidden, [last.body.utf16])
+                continue
+            }
+            XCTAssertEqual(view.accessibilityValue(), source + "!")
+            XCTAssertTrue(view.foldFilter?.hidden.isEmpty != false)
+        }
+    }
+
+    func testUndoReopensEveryParagraphInTheBody() async throws {
+        let text = "# A\nfirst\nmiddle\nlast\n# B\nend"
+        let view = try await editor(text)
+        let layout = try XCTUnwrap(view.textLayoutManager)
+        let content = try XCTUnwrap(view.textContentStorage)
+        func offsets() -> [Int] {
+            layout.ensureLayout(for: layout.documentRange)
+            var result = [Int]()
+            layout.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) {
+                result.append(content.offset(from: content.documentRange.location, to: $0.rangeInElement.location))
+                return true
+            }
+            return result
+        }
+        let initial = offsets()
+        let height = layout.usageBoundsForTextContainer.height
+        view.insertText("MIDDLE", replacementRange: (text as NSString).range(of: "middle"))
+        view.breakUndoCoalescing()
+        for redo in [false, true] {
+            view.setSelectedRange(NSRange(location: 0, length: 0))
+            view.folding?.performFold(.current)
+            XCTAssertEqual(offsets().count, 3)
+            if redo { view.undoManager?.redo() } else { view.undoManager?.undo() }
+            XCTAssertEqual(offsets(), initial)
+            XCTAssertEqual(layout.usageBoundsForTextContainer.height, height, accuracy: 1)
+        }
+    }
+
+    func testExpandedButtonsShiftUntilParsingAndDoNotCollapseAfterTyping() async throws {
+        let view = try await editor(source)
+        let folding = try XCTUnwrap(view.folding)
+        let last = try XCTUnwrap(folding.state.model?.regions.last)
+        view.insertText("!", replacementRange: NSRange(location: 2, length: 0))
+        folding.state.update(id, source: view.string, dialect: .init(), editing: true)
+        folding.sync()
+        view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        folding.updateButtons()
+        XCTAssertEqual(folding.buttons.count, 2)
+        XCTAssertEqual(folding.buttons[last.id]?.toolTip, "Fold C")
+        await folding.state.pending?.value
+        folding.sync()
+        folding.updateButtons()
+        XCTAssertEqual(folding.buttons.count, 3)
+
+        folding.state.foldAll()
+        let replacement = LiveFolding(view: view, state: folding.state, documentID: id) { _ in }
+        view.folding = replacement
+        view.insertText("!", replacementRange: NSRange(location: 1, length: 0))
+        folding.state.update(id, source: view.string, dialect: .init(), editing: true)
+        await folding.state.pending?.value
+        replacement.sync()
+        XCTAssertNil(view.foldFilter)
+    }
+
+    func testControlLabelsAndCoveredReveals() async throws {
+        let text = "## [Chapter](url)\n- [ ] Task\n  - child\n##\nend"
+        let view = try await editor(text)
+        let folding = try XCTUnwrap(view.folding)
+        let titles = Set(folding.buttons.values.compactMap(\.toolTip))
+        XCTAssertEqual(titles, ["Fold Chapter", "Fold Task", "Fold section"])
+        folding.performFold(.all)
+        view.researchCovered = true
+        view.scrollRangeToVisible((text as NSString).range(of: "child"))
+        await Task.yield()
+        view.researchCovered = false
+        await Task.yield()
+        XCTAssertEqual(folding.state.closed.count, 1)
+    }
+
+    func testDigitLeadingRTLHeadingAndNestedList() async throws {
+        let view = try await editor("# 2026 مرحبا\n- 2026 مرحبا\n  - child")
+        let layout = try XCTUnwrap(view.textLayoutManager)
+        let content = try XCTUnwrap(view.textContentStorage)
+        let folding = try XCTUnwrap(view.folding)
+        let regions = try XCTUnwrap(folding.state.model?.regions)
+        XCTAssertEqual(regions.count, 2)
+        for region in regions {
+            let button = try XCTUnwrap(folding.buttons[region.id])
+            let location = try XCTUnwrap(content.location(content.documentRange.location, offsetBy: region.label.utf16.lowerBound))
+            let fragment = try XCTUnwrap(layout.textLayoutFragment(for: location))
+            let line = try XCTUnwrap(fragment.textLineFragments.first)
+            XCTAssertGreaterThanOrEqual(button.frame.minX, view.textContainerOrigin.x + fragment.layoutFragmentFrame.minX + line.typographicBounds.maxX)
+            XCTAssertLessThanOrEqual(button.frame.maxX, view.bounds.maxX)
+        }
+    }
+
+    func testMovementAndMarkedTextBesideCollapsedRichBlocks() async throws {
+        let text = "# Intro\n| a | b |\n| - | - |\n| c | d |\n\n![x](missing.png)\n\n" + String(repeating: "    code\n", count: 20) + "# Later\nend"
+        let view = try await editor(text)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 110))
+        scroll.documentView = view
+        let window = NSWindow(contentRect: scroll.bounds, styleMask: .borderless, backing: .buffered, defer: true)
+        window.contentView = scroll
+        defer { window.contentView = nil }
+        let regions = try XCTUnwrap(view.folding?.state.model?.regions)
+        view.folding?.performFold(.all)
+        let target = (text as NSString).range(of: "Later").location
+        view.setSelectedRange(NSRange(location: target, length: 0))
+        view.moveUp(nil)
+        XCTAssertLessThan(view.selectedRange().location, regions[0].body.utf16.lowerBound)
+        view.moveDown(nil)
+        XCTAssertGreaterThanOrEqual(view.selectedRange().location, regions[0].body.utf16.upperBound)
+        view.pageUp(nil)
+        view.pageDown(nil)
+        XCTAssertFalse(regions.contains { $0.body.utf16.contains(view.selectedRange().location) })
+        XCTAssertEqual(view.foldFilter?.hidden.count, 2)
+        let insertion = NSRange(location: target, length: 0)
+        view.setSelectedRange(insertion)
+        view.scrollRangeToVisible(insertion)
+        let before = view.firstRect(forCharacterRange: insertion, actualRange: nil)
+        XCTAssertGreaterThan(before.height, 0)
+        view.setMarkedText("字", selectedRange: NSRange(location: 1, length: 0), replacementRange: insertion)
+        let after = view.firstRect(forCharacterRange: view.markedRange(), actualRange: nil)
+        XCTAssertEqual(after.midY, before.midY, accuracy: 3)
+        XCTAssertEqual(view.foldFilter?.hidden.count, 2)
+        view.unmarkText()
+    }
+
     func testControlsAndKeyboardProtectTheFoldEdges() async throws {
         let view = try await editor(source)
         let folding = try XCTUnwrap(view.folding)
@@ -288,13 +444,16 @@ final class LiveFoldingInteractionTests: XCTestCase {
         let folding = try XCTUnwrap(view.folding)
         let regions = try XCTUnwrap(folding.state.model?.regions)
         XCTAssertNil(view.foldFilter)
+        XCTAssertFalse(folding.state.hasLiveFolds)
         XCTAssertEqual(folding.state.wanted.count, 2)
         XCTAssertEqual(notices.count, 1)
         folding.toggle(regions[1].id)
         folding.toggle(regions[0].id)
         XCTAssertEqual(view.foldFilter?.hidden, [regions[1].body.utf16])
         XCTAssertEqual(notices.count, 2)
+        XCTAssertTrue(folding.state.hasLiveFolds)
         folding.performFold(.none)
+        XCTAssertFalse(folding.state.hasLiveFolds)
         XCTAssertEqual(folding.state.wanted, [regions[0].id])
         XCTAssertNil(view.foldFilter)
     }
