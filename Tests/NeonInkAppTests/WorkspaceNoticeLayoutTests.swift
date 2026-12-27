@@ -61,7 +61,7 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
     }
 
     private func expectNotice(_ step: String, in window: NSWindow, columns: [NSRect], editor: MarkdownSourceTextView, top: CGFloat, line: UInt = #line) async throws -> CGFloat {
-        let appeared = await waitUntil {
+        let appeared = await waitUntil(timeout: 3) {
             window.contentView?.layoutSubtreeIfNeeded()
             return self.top(of: editor) != top
         }
@@ -107,8 +107,6 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         let root = base.appendingPathComponent("Notes", isDirectory: true)
         _ = try writeUTF8(source, to: "Over the limit.md", in: root)
         let store = AppStore(persistence: PersistenceStore(fileURL: base.appendingPathComponent("Profile/state.json")), autoLaunchRestore: false)
-        defer { store.shutdownMonitoring() }
-        let library = try XCTUnwrap(store.addLibrary(url: root))
         let host = NSHostingView(rootView: MainContentView(
             store: store, coordinator: AppSceneCoordinator(), initialSettingsTab: nil,
             reviewDraftSession: ReviewInspectorDraftSession(), onEnsureDelegateConfigured: {}
@@ -117,17 +115,37 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         let bounds = NSRect(x: -4_000, y: -4_000, width: width, height: 800)
         let window = NSWindow(contentRect: bounds, styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        defer { window.close() }
-        window.contentView = host
-        store.openDocument(DocumentID(libraryID: library.id, relativePath: "Over the limit.md"))
-        await flushDocumentWork(store)
-        guard await waitUntil(condition: {
-            host.layoutSubtreeIfNeeded()
-            return store.folds.liveCount == 0 && self.editor(in: window)?.folding != nil
-        }) else { return XCTFail("Live did not open") }
-        try await check(store, window)
-        store.sourceEditor.selectMode(.read)
-        _ = await store.sourceEditor.flushPendingDraft()
-        await store.changeMonitor.shutdown()
+
+        func closeWorkspace() async {
+            store.banners.dismissBanner()
+            window.contentView = nil
+            window.close()
+            store.sourceEditor.selectMode(.read)
+            _ = await store.sourceEditor.flushPendingDraft()
+            await shutdownAppStore(store)
+        }
+
+        do {
+            let library = try XCTUnwrap(store.addLibrary(url: root))
+            window.contentView = host
+            store.openDocument(DocumentID(libraryID: library.id, relativePath: "Over the limit.md"))
+            await flushDocumentWork(store)
+            let ready = await waitUntil {
+                host.layoutSubtreeIfNeeded()
+                return store.folds.liveCount == 0 && self.editor(in: window)?.folding != nil
+            }
+            if ready {
+                // Measure the baseline with the same layout pass as the notices.
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                try await check(store, window)
+            } else {
+                XCTFail("Live did not open")
+            }
+        } catch {
+            await closeWorkspace()
+            throw error
+        }
+        await closeWorkspace()
     }
 }
