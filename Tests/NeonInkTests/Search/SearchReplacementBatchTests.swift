@@ -152,8 +152,9 @@ struct SearchReplacementBatchTests {
                                               forceFullSync: false, snapshot: current)
             previous = current
         }
-        // Only editing the previously skipped file finds a missing row and verifies the inventory.
-        #expect(rows.withLock { $0 } == [1, 1, 0, 30, 1])
+        // An independent rebuild must first rejoin the scanner's inventory. After that,
+        // only editing the previously skipped file finds a missing row and requires discovery.
+        #expect(rows.withLock { $0 } == [rebuild ? 30 : 1, 1, 0, 30, 1])
         #expect(try await index.documentCount() == 31)
         try await checkAgainstRebuild(index, library: library, targets: ["0.md", "A.md"])
     }
@@ -203,6 +204,127 @@ struct SearchReplacementBatchTests {
         // A direct full sync with the same stale membership must be safe too.
         _ = try await index.syncLibrary(library, snapshot: current)
         try await checkAgainstRebuild(index, library: library, targets: ["A.md", "B.md", "X.md"])
+    }
+
+    @Test(arguments: [false, true])
+    func `an edit after a rebuild verifies names even when the scanner saw no rename`(pathOnlyFirst: Bool) async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let library = try seed(workspace)
+        let scanner = LibrarySnapshotScanner()
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
+        let before = try await scanner.scanSnapshot(for: library).get()
+        _ = try await index.syncLibrary(library, snapshot: before)
+        let original = library.rootURL.appendingPathComponent("0.md")
+        let temporary = library.rootURL.appendingPathComponent("Temporary.md")
+        try FileManager.default.moveItem(at: original, to: temporary)
+        _ = try await coordinator.rebuild(libraries: [library])
+        try FileManager.default.moveItem(at: temporary, to: original)
+        try writeUTF8("Revised #after [report](0.md)", to: "A.md", in: library.rootURL)
+        let edited = try await scanner.scanSnapshot(for: library).get()
+        let diff = LibraryReconciler.reconcile(previous: before, current: edited)
+        let unbound = LibraryReconciliation(libraryID: library.id, modified: [DocumentID(libraryID: library.id, relativePath: "A.md")])
+        try #require(diff == unbound)
+        let rows = Mutex<[Int]>([])
+        await index.observeSyncMetadataForTesting { count in rows.withLock { $0.append(count) } }
+        if pathOnlyFirst {
+            try await coordinator.enqueueSync(for: library, reconciliation: unbound, forceFullSync: false, snapshot: edited)
+            #expect(rows.withLock { $0 } == [1])
+            #expect(await index.synchronizedLibraries[library.id]?.generation == nil)
+        }
+        try await coordinator.enqueueSync(for: library, reconciliation: diff, forceFullSync: false, snapshot: edited)
+        #expect(rows.withLock { $0 } == (pathOnlyFirst ? [1, 30] : [30]))
+        let targets = ["0.md", "Temporary.md", "A.md", "B.md"]
+        try await checkAgainstRebuild(index, library: library, targets: targets)
+
+        try writeUTF8("Revised B [report](0.md)", to: "B.md", in: library.rootURL)
+        let next = try await scanner.scanSnapshot(for: library, reusing: .replacement(edited, path: "B.md")).get()
+        let patch = LibraryReconciler.reconcile(previous: edited, current: next)
+        try #require(patch.isReplacement)
+        try await coordinator.enqueueSync(for: library, reconciliation: patch, forceFullSync: false, snapshot: next)
+        #expect(rows.withLock { $0 } == (pathOnlyFirst ? [1, 30, 1] : [30, 1]))
+        try await checkAgainstRebuild(index, library: library, targets: targets)
+    }
+
+    @Test(arguments: [false, true])
+    func `an empty folder advances only a continuous scanner generation without indexing documents`(skipEdit: Bool) async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let library = try seed(workspace)
+        let scanner = LibrarySnapshotScanner()
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
+        let before = try await scanner.scanSnapshot(for: library).get()
+        _ = try await index.syncLibrary(library, snapshot: before)
+        let rows = Mutex<[Int]>([])
+        await index.observeSyncMetadataForTesting { count in rows.withLock { $0.append(count) } }
+        var previous = before
+        if skipEdit {
+            try writeUTF8("Missed #after [B](B.md)", to: "A.md", in: library.rootURL)
+            previous = try await scanner.scanSnapshot(for: library).get()
+        }
+        try FileManager.default.createDirectory(at: library.rootURL.appendingPathComponent("Empty"), withIntermediateDirectories: false)
+        var folder = try await scanner.scanSnapshot(for: library).get()
+        let diff = LibraryReconciler.reconcile(previous: previous, current: folder)
+        try #require(diff.isEmpty)
+        let published = folder.prepareForPublication(after: previous, changes: diff)
+        try #require(published)
+        try await coordinator.enqueueSync(for: library, reconciliation: diff, forceFullSync: false, snapshot: folder)
+        #expect(rows.withLock { $0.isEmpty })
+        let generation = await index.synchronizedLibraries[library.id]?.generation
+        #expect(generation === (skipEdit ? before : folder).inventoryGeneration)
+
+        try writeUTF8("Revised B [A](A.md)", to: "B.md", in: library.rootURL)
+        let next = try await scanner.scanSnapshot(for: library, reusing: .replacement(folder, path: "B.md")).get()
+        let patch = LibraryReconciler.reconcile(previous: folder, current: next)
+        try #require(patch.isReplacement)
+        try await coordinator.enqueueSync(for: library, reconciliation: patch, forceFullSync: false, snapshot: next)
+        #expect(rows.withLock { $0 } == [skipEdit ? 30 : 1])
+        try await checkAgainstRebuild(index, library: library, targets: ["A.md", "B.md"])
+    }
+
+    @Test func `an empty scan cannot certify a replacement or another scope`() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let library = try seed(workspace)
+        let scanner = LibrarySnapshotScanner()
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
+        let before = try await scanner.scanSnapshot(for: library).get()
+        _ = try await index.syncLibrary(library, snapshot: before)
+        let rows = Mutex<[Int]>([])
+        await index.observeSyncMetadataForTesting { count in rows.withLock { $0.append(count) } }
+        let current = try await scanner.scanSnapshot(for: library).get()
+        let diff = LibraryReconciler.reconcile(previous: before, current: current)
+        var replacement = library
+        replacement.pendingCollectionIndex = UUID()
+        try await coordinator.enqueueSync(for: replacement, reconciliation: diff, forceFullSync: false, snapshot: current)
+        #expect(await !index.hasIndexedReplacement(replacement))
+        var excluded = library
+        excluded.exclusions.append("A.md")
+        try await coordinator.enqueueSync(for: excluded, reconciliation: diff, forceFullSync: false, snapshot: current)
+        var otherRoot = library
+        otherRoot.rootPath = workspace.path
+        try await coordinator.enqueueSync(for: otherRoot, reconciliation: diff, forceFullSync: false, snapshot: current)
+        try await coordinator.enqueueSync(for: library, reconciliation: diff, forceFullSync: false, snapshot: before)
+
+        // Cancellation must not promote a queued folder notification to a full
+        // sync that could certify the replacement after the rebuild was aborted.
+        await coordinator.setHooks(onRebuildDidStart: { [replacement] in
+            do {
+                try await coordinator.enqueueSync(for: replacement, reconciliation: diff, forceFullSync: false, snapshot: current)
+            } catch { Issue.record(error) }
+            withUnsafeCurrentTask { $0?.cancel() }
+        })
+        let rebuild = Task { try await coordinator.rebuild(libraries: [library]) }
+        await #expect(throws: CancellationError.self) { try await rebuild.value }
+        await coordinator.setHooks()
+        #expect(await !coordinator.hasPendingWork())
+        #expect(await !index.hasIndexedReplacement(replacement))
+        #expect(rows.withLock { $0.isEmpty })
+        let generation = await index.synchronizedLibraries[library.id]?.generation
+        #expect(generation === before.inventoryGeneration)
     }
 
     @Test func `verified addition rename and removal repair unchanged referrers with targeted transactions`() async throws {

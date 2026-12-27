@@ -11,7 +11,7 @@ struct SearchLibraryCoverage: Sendable {
     /// A discovered file can be absent from SQLite, for example if it isn't UTF-8.
     let discoveredCount: Int
     let indexedCount: Int
-    let generation: LibrarySnapshot.Generation?
+    var generation: LibrarySnapshot.Generation?
     let synchronizedAt = Date()
 
     init(library: LibraryRecord, root: FilesystemIdentity, discoveredCount: Int, indexedCount: Int,
@@ -34,7 +34,7 @@ struct SearchLibraryCoverage: Sendable {
         return current.filesystemIdentity
     }
 
-    func canBatch(_ delta: SearchIndexDelta, snapshot: LibrarySnapshot?, queued: Bool, limit: Int) -> Bool {
+    func canApply(_ delta: SearchIndexDelta, snapshot: LibrarySnapshot?, queued: Bool, limit: Int) -> Bool {
         if delta.changesMembership {
             guard !queued, let snapshot, snapshot.scanGeneration != nil, snapshot.scanStartedAt >= synchronizedAt else {
                 return false
@@ -44,6 +44,7 @@ struct SearchLibraryCoverage: Sendable {
             guard snapshot.documents.count == discoveredCount + delta.countChange,
                   !snapshot.isICloudDrive, snapshot.pendingPaths.isEmpty, snapshot.unlistedFolders.isEmpty else { return false }
         }
+        if delta.paths.isEmpty { return snapshot != nil && delta.generation != nil }
         let fresh = !queued && snapshot.map { $0.capturedAt >= synchronizedAt } == true
         return Self.prefersBatch(changes: delta.paths.count, documents: discoveredCount, hasSnapshot: fresh, limit: limit)
     }
@@ -75,7 +76,6 @@ struct SearchIndexDelta: Sendable {
     let additions: Set<String>
     let removals: Set<String>
     private let predecessor: LibrarySnapshot.Generation?
-    private var requiresPredecessor: Bool
     private(set) var generation: LibrarySnapshot.Generation?
 
     var changesMembership: Bool { !additions.isEmpty || !removals.isEmpty }
@@ -93,7 +93,6 @@ struct SearchIndexDelta: Sendable {
             if let generations = changes.generations, snapshot.scanGeneration !== generations.current { return nil }
         }
         predecessor = changes.generations?.previous
-        requiresPredecessor = changes.isReplacement || !added.isEmpty || !removed.isEmpty
         generation = changes.generations.map { snapshot?.inventoryGeneration ?? $0.current }
         dirty.formUnion(added)
         dirty.formUnion(removed)
@@ -104,17 +103,15 @@ struct SearchIndexDelta: Sendable {
     }
 
     func follows(_ generation: LibrarySnapshot.Generation?) -> Bool {
-        // A verified existing row can follow an independent disk rebuild. An
-        // inherited inventory or membership change needs its exact predecessor.
-        guard let predecessor else { return !requiresPredecessor }
-        guard let generation else { return !requiresPredecessor }
+        // Only an unbound edit can verify a row in isolation. A scanner diff
+        // says nothing about unchanged names in an independent disk rebuild.
+        guard let predecessor else { return !changesMembership }
         return generation === predecessor
     }
 
     mutating func append(_ next: Self?) -> Bool {
         guard let next, !changesMembership, !next.changesMembership, next.follows(generation) else { return false }
         paths.formUnion(next.paths)
-        requiresPredecessor = requiresPredecessor || next.requiresPredecessor
         generation = next.generation
         return true
     }

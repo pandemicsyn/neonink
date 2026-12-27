@@ -390,7 +390,13 @@ public extension SearchIndex {
         if Task.isCancelled { throw LibraryScanError.cancelled }
         let previous = synchronizedLibraries[library.id]
         let priorRoot = library.rootIdentity == nil && previous?.rootPath == library.rootPath ? previous?.root : nil
-        let root = try SearchLibraryCoverage.verifiedRoot(of: library, expecting: expectedRoot ?? priorRoot)
+        let root: FilesystemIdentity
+        do {
+            root = try SearchLibraryCoverage.verifiedRoot(of: library, expecting: expectedRoot ?? priorRoot)
+        } catch LibraryScanError.folderUnavailable where delta?.paths.isEmpty == true {
+            // A stale folder notification has no document work to retry.
+            return
+        }
         var boundLibrary = library
         if boundLibrary.rootIdentity == nil { boundLibrary.rootIdentity = LibraryRootIdentity(filesystemIdentity: root) }
         let scoped = snapshot.flatMap { scan -> LibrarySnapshot? in
@@ -402,10 +408,19 @@ public extension SearchIndex {
         let follows = delta?.follows(previous?.generation) ?? true
         guard let delta, let coverage = previous, follows, coverage.root == root,
               coverage.rootPath == library.rootPath, coverage.exclusions == library.exclusions,
+              library.pendingCollectionIndex == nil || coverage.collectionReplacementID == library.pendingCollectionIndex,
               snapshot == nil || scoped != nil,
-              coverage.canBatch(delta, snapshot: scoped, queued: verifyMembership, limit: batchLimit) else {
+              coverage.canApply(delta, snapshot: scoped, queued: verifyMembership, limit: batchLimit) else {
+            if delta?.paths.isEmpty == true { return }
             let discover = verifyMembership || !follows || delta?.changesMembership == true
             _ = try synchronizeLibrary(boundLibrary, snapshot: scoped, verifyMembership: discover, onProgress: onProgress)
+            return
+        }
+
+        // A folder-only publication advances the scanner token without writing
+        // SQLite or establishing coverage for a new collection replacement.
+        if delta.paths.isEmpty {
+            synchronizedLibraries[library.id]?.generation = delta.generation
             return
         }
 

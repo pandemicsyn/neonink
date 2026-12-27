@@ -82,6 +82,8 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
         let ids = (0..<120).map { DocumentID(libraryID: library.id, relativePath: "\($0).md") }
         for id in ids { try writeUTF8("Original", to: id.relativePath, in: root, atomic: false) }
+        let scanner = LibrarySnapshotScanner()
+        let before = try await scanner.scanSnapshot(for: library).get()
         let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
         let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
         let metadata = Mutex<[Int]>([])
@@ -92,8 +94,16 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
                 await index.observeSyncForTesting { event in
                     if case .read(let path) = event { reads.withLock { $0.append(path) } }
                 }
+                // Repeated empty updates cannot give a rebuild the scanner's generation
+                // or turn the following path-only requests into a full sync.
+                try FileManager.default.createDirectory(at: root.appendingPathComponent("Empty"), withIntermediateDirectories: false)
+                let folder = try await scanner.scanSnapshot(for: library).get()
+                let empty = LibraryReconciler.reconcile(previous: before, current: folder)
+                for _ in 0..<2 {
+                    try await coordinator.enqueueSync(for: library, reconciliation: empty, forceFullSync: false, snapshot: folder)
+                }
                 for id in ids.prefix(21) { try writeUTF8("Scanned", to: id.relativePath, in: root) }
-                let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+                let snapshot = try await scanner.scanSnapshot(for: library).get()
                 for range in [0..<15, 10..<21] {
                     let diff = LibraryReconciliation(libraryID: library.id, modified: Array(ids[range]))
                     try await coordinator.enqueueSync(for: library, reconciliation: diff, forceFullSync: false, snapshot: snapshot)
@@ -106,6 +116,8 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         await coordinator.setHooks()
         XCTAssertEqual(result.totalIndexedDocuments, 120)
         XCTAssertEqual(metadata.withLock { $0 }, [0, 21])
+        let generation = await index.synchronizedLibraries[library.id]?.generation
+        XCTAssertNil(generation)
         XCTAssertEqual(reads.withLock { $0.sorted() }, ids.prefix(21).map(\.relativePath).sorted())
         let current = try await index.indexedRevisions(for: library.id)
         for id in ids.prefix(21) {
@@ -180,6 +192,7 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
             let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
             let before = try await scanner.scanSnapshot(for: library).get()
             _ = try await index.syncLibrary(library, snapshot: before)
+            let stale = try await scanner.scanSnapshot(for: library).get()
             let rows = Mutex<[Int]>([])
             let started = expectation(description: "First patch is in flight")
             let release = DispatchSemaphore(value: 0)
@@ -198,6 +211,10 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
                                                   forceFullSync: false, snapshot: first)
             }
             await fulfillment(of: [started], timeout: 10)
+            // This empty scan predates the active worker. A later edit can still
+            // follow the worker directly, without picking up the stale predecessor.
+            let late = LibraryReconciler.reconcile(previous: before, current: stale)
+            try await coordinator.enqueueSync(for: library, reconciliation: late, forceFullSync: false, snapshot: stale)
             var previous = first
             for n in 1...3 {
                 var echo = try await scanner.scanSnapshot(for: library, reusing: .replacement(previous, path: "0.md")).get()
@@ -210,11 +227,21 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
                 if n != 2 || !skipMiddle {
                     try await coordinator.enqueueSync(for: library, reconciliation: changes, forceFullSync: false, snapshot: next)
                 }
-                previous = next
+                // A published folder-only scan belongs in the same chain as the queued
+                // edits. It cannot repair a missing patch or force discovery on its own.
+                try FileManager.default.createDirectory(at: root.appendingPathComponent("Empty\(n)"), withIntermediateDirectories: false)
+                var folder = try await scanner.scanSnapshot(for: library).get()
+                let diff = LibraryReconciler.reconcile(previous: next, current: folder)
+                XCTAssertTrue(diff.isEmpty)
+                XCTAssertTrue(folder.prepareForPublication(after: next, changes: diff))
+                try await coordinator.enqueueSync(for: library, reconciliation: diff, forceFullSync: false, snapshot: folder)
+                previous = folder
             }
             release.signal()
             try await worker.value
             XCTAssertEqual(rows.withLock { $0 }, skipMiddle ? [1, 40] : [1, 3])
+            let generation = await index.synchronizedLibraries[library.id]?.generation
+            XCTAssertTrue(generation === previous.inventoryGeneration)
             let revisions = try await index.indexedRevisions(for: library.id)
             for n in 0...3 { XCTAssertEqual(revisions["\(n).md"], sha256("Edit \(n)")) }
         }

@@ -502,6 +502,32 @@ public actor SearchIndexCoordinator {
         /// A caller has already returned, so the next worker cannot cancel this work.
         var includesQueuedRequest: Bool
         var onQueuedSyncCompleted: (@Sendable () async -> Void)?
+
+        var advancesGenerationOnly: Bool { delta?.paths.isEmpty == true }
+
+        mutating func append(_ next: Self) {
+            let sameRoot = library.rootPath == next.library.rootPath && library.rootIdentity == next.library.rootIdentity
+            let sameScope = sameRoot && library.exclusions == next.library.exclusions &&
+                library.pendingCollectionIndex == next.library.pendingCollectionIndex &&
+                (expectedRoot == nil || next.expectedRoot == nil || expectedRoot == next.expectedRoot)
+            if advancesGenerationOnly || next.advancesGenerationOnly {
+                // Only join a folder-only scan to a continuous chain. Otherwise keep
+                // the request with actual work. A full sync will verify its snapshot on disk.
+                let pending = delta == nil ? snapshot?.inventoryGeneration : delta?.generation
+                guard sameScope, let incoming = next.delta, incoming.generation != nil, incoming.follows(pending) else {
+                    if !next.advancesGenerationOnly { self = next }
+                    return
+                }
+            }
+            if !sameScope || delta?.append(next.delta) != true { delta = nil }
+            library = next.library
+            // A path-only request can still use the preceding scan's per-file
+            // evidence. Queued work always confirms full membership on disk.
+            snapshot = next.snapshot ?? (sameScope ? snapshot : nil)
+            expectedRoot = next.expectedRoot ?? (sameRoot ? expectedRoot : nil)
+            onQueuedSyncCompleted = next.onQueuedSyncCompleted ?? (sameScope ? onQueuedSyncCompleted : nil)
+            includesQueuedRequest = true
+        }
     }
 
     private struct PendingRebuildRequest {
@@ -621,34 +647,30 @@ public actor SearchIndexCoordinator {
 
         let retry = failedLibrarySyncs.contains(library.id)
         var delta: SearchIndexDelta?
-        if !forceFullSync, !retry, let reconciliation, reconciliation.libraryID == library.id,
-           snapshot.map({ $0.libraryID == library.id && $0.scannedExclusions == library.exclusions }) ?? true {
-            delta = SearchIndexDelta(reconciliation, snapshot: snapshot)
-            if delta?.paths.isEmpty == true { return }
+        if !forceFullSync, let reconciliation {
+            if !retry, reconciliation.libraryID == library.id,
+               snapshot.map({ $0.libraryID == library.id && $0.scannedExclusions == library.exclusions }) ?? true {
+                delta = SearchIndexDelta(reconciliation, snapshot: snapshot)
+            }
+            // A folder-only update still connects two published inventories. Ignore
+            // unproven transitions instead of turning them into a full sync.
+            if reconciliation.isEmpty, !reconciliation.isReplacement,
+               reconciliation.modificationDateChanged.isEmpty, reconciliation.availabilityChanged.isEmpty {
+                guard delta?.generation != nil, snapshot != nil, index != nil || pendingWorkByLibrary[library.id] != nil else { return }
+            }
         }
 
         let queued = isRebuilding || activeLibraryWorkers.contains(library.id)
         let root = snapshot?.libraryID == library.id ? snapshot?.scannedRootIdentity : nil
-        if var existing = pendingWorkByLibrary.removeValue(forKey: library.id) {
-            let sameRoot = existing.library.rootPath == library.rootPath && existing.library.rootIdentity == library.rootIdentity
-            let sameScope = sameRoot && existing.library.exclusions == library.exclusions &&
-                (existing.expectedRoot == nil || root == nil || existing.expectedRoot == root)
-            if !sameScope || existing.delta?.append(delta) != true {
-                existing.delta = nil
-            }
-            existing.library = library
-            // A path-only request can still use the preceding scan's per-file
-            // evidence. Queued work always confirms full membership on disk.
-            existing.snapshot = snapshot ?? (sameScope ? existing.snapshot : nil)
-            existing.expectedRoot = root ?? (sameRoot ? existing.expectedRoot : nil)
-            existing.includesQueuedRequest = true
-            existing.onQueuedSyncCompleted = onQueuedSyncCompleted ?? existing.onQueuedSyncCompleted
-            pendingWorkByLibrary[library.id] = existing
+        let hasPending = pendingWorkByLibrary[library.id] != nil
+        let work = PendingLibraryWork(
+            library: library, delta: delta, snapshot: snapshot, expectedRoot: root,
+            includesQueuedRequest: queued, onQueuedSyncCompleted: queued || hasPending ? onQueuedSyncCompleted : nil
+        )
+        if hasPending {
+            pendingWorkByLibrary[library.id]?.append(work)
         } else {
-            pendingWorkByLibrary[library.id] = PendingLibraryWork(
-                library: library, delta: delta, snapshot: snapshot, expectedRoot: root,
-                includesQueuedRequest: queued, onQueuedSyncCompleted: queued ? onQueuedSyncCompleted : nil
-            )
+            pendingWorkByLibrary[library.id] = work
         }
 
         // If a rebuild or another drain worker for this library is running, the queued work
@@ -1184,7 +1206,13 @@ public actor SearchIndexCoordinator {
     private func resumePendingSyncAfterFailure(_ libraryID: UUID) {
         guard !removedLibraryIDs.contains(libraryID) else { return }
         failedLibrarySyncs.insert(libraryID)
-        guard pendingWorkByLibrary[libraryID] != nil else { return }
+        guard let pending = pendingWorkByLibrary[libraryID] else { return }
+        // A folder-only publication has no dirty paths to recover after a failed
+        // predecessor. Leave recovery pending for the next document update.
+        if pending.advancesGenerationOnly {
+            pendingWorkByLibrary[libraryID] = nil
+            return
+        }
         // A failed pass invalidates the base of the following patch. Only retry if another
         // request actually arrived. Its worker must not inherit the first caller's cancellation.
         pendingWorkByLibrary[libraryID]?.delta = nil
