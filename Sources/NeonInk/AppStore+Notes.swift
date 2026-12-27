@@ -175,8 +175,10 @@ extension AppStore {
 
     func hasNoteHistory(_ target: DocumentID, library: LibraryRecord) async throws -> Bool {
         await waitForNoteHistory()
-        guard let revisionReviewStore, let reviewInboxStore else { throw ItemOperationError.unavailable }
-        if library.readingPositions[target.relativePath] != nil || currentDocumentID == target { return true }
+        guard library.id == target.libraryID, library.pendingReviewReset == nil,
+              let revisionReviewStore, let reviewInboxStore else { throw ItemOperationError.unavailable }
+        if currentDocumentID == target { return true }
+        if try await hasReadingPosition(target) { return true }
         switch await editorDraftStore.loadResult(for: target) {
         case .missing: break
         case .invalid(.unreadableFile): throw ItemOperationError.unavailable

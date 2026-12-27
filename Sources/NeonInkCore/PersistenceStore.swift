@@ -236,7 +236,7 @@ public final class PersistenceStore: Sendable {
         let result = loadResult()
         guard result == .missing else { return result }
         let base = fileURL.deletingLastPathComponent()
-        let databases = ["Review/review.sqlite", checkpointURL.lastPathComponent]
+        let databases = ["Review/review.sqlite", checkpointURL.lastPathComponent, positionsDatabaseURL.lastPathComponent]
         let records = databases.flatMap { name in ["", "-wal", "-shm", "-journal"].map { name + $0 } }
         for path in records + ["Review/state.json", "RevisionReview/state.json", "Annotations/Private/notes.json",
                                "Annotations/Shared/threads.json", "MCP/access.json"] {

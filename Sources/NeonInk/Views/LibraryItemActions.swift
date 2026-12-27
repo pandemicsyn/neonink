@@ -949,7 +949,7 @@ extension AppStore {
             let tracked = await revisionReviewStore.hasTrackedRecord(for: target)
             let review = await reviewInboxStore.documentState(for: target)
             guard !notes.contains(target), !threads.contains(target), tracked == false, review == nil,
-                  plan.library.readingPositions[path] == nil else {
+                  try await !hasReadingPosition(target) else {
                 throw ItemHistoryConflict(path: path, destination: destination, isExistingDocument: false)
             }
         }

@@ -147,22 +147,23 @@ final class CorpusWalkthroughTests: XCTestCase {
         let ridgeAnchor = ridgeRendered.makeReadingAnchor(atCharacterOffset: round38.range.location, scrollFraction: 0.76)
 
         harbor.lastDocumentPath = harborGuideID.relativePath
-        harbor.readingPositions[harborGuideID.relativePath] = harborAnchor
         ridge.lastDocumentPath = ridgeGuideID.relativePath
-        ridge.readingPositions[ridgeGuideID.relativePath] = ridgeAnchor
 
-        let tempStateFile = FileManager.default.temporaryDirectory
-            .appendingPathComponent("neonink-corpus-state-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: tempStateFile) }
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: support) }
 
-        let store = PersistenceStore(fileURL: tempStateFile)
+        let store = PersistenceStore(fileURL: support.appendingPathComponent("state.json"))
         try store.save(AppStateSnapshot(libraries: [harbor, ridge], selectedSidebar: .library(harbor.id), currentDocument: harborGuideID))
+        try await ReadingPositionStore(databaseURL: store.positionsDatabaseURL).save([harborGuideID: harborAnchor, ridgeGuideID: ridgeAnchor])
 
         let reloaded = store.load()
         let restoredHarbor = try XCTUnwrap(reloaded.libraries.first { $0.id == harbor.id })
         let restoredRidge = try XCTUnwrap(reloaded.libraries.first { $0.id == ridge.id })
-        let restoredHarborOffset = harborRendered.resolveCharacterOffset(for: try XCTUnwrap(restoredHarbor.readingPositions["survey/Guide.md"]))
-        let restoredRidgeOffset = ridgeRendered.resolveCharacterOffset(for: try XCTUnwrap(restoredRidge.readingPositions["survey/Guide.md"]))
+        let positions = ReadingPositionStore(databaseURL: store.positionsDatabaseURL)
+        let harborPosition = try await positions.anchor(for: XCTUnwrap(restoredHarbor.lastDocumentID))
+        let ridgePosition = try await positions.anchor(for: XCTUnwrap(restoredRidge.lastDocumentID))
+        let restoredHarborOffset = harborRendered.resolveCharacterOffset(for: try XCTUnwrap(harborPosition))
+        let restoredRidgeOffset = ridgeRendered.resolveCharacterOffset(for: try XCTUnwrap(ridgePosition))
         XCTAssertEqual(harborRendered.activeHeading(atCharacterOffset: restoredHarborOffset)?.outline.title, "Round 24")
         XCTAssertEqual(ridgeRendered.activeHeading(atCharacterOffset: restoredRidgeOffset)?.outline.title, "Round 38")
 

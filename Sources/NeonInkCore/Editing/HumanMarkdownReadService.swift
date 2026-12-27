@@ -341,7 +341,6 @@ public enum HumanMarkdownReadService {
                 bookmarkData: nil,
                 exclusions: exclusions,
                 lastDocumentPath: nil,
-                readingPositions: [:],
                 rootIdentity: rootIdentity
             )
         }

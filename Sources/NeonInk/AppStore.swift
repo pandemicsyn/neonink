@@ -512,7 +512,7 @@ public final class AppStore {
         set { snapshots.latest = newValue }
     }
 
-    private var activeLoadToken: UInt64 { pipeline.token }
+    var activeLoadToken: UInt64 { pipeline.token }
     private var pendingLinkHeading: (token: UInt64, heading: NoteLink.Heading)?
     private var pendingHeadingCheck: (loadToken: UInt64, slug: String)?
     var inboxReads: InboxReadState { pipeline.inboxReads }
@@ -573,6 +573,7 @@ public final class AppStore {
     var loadTask: Task<Void, Never>? { openPreflightTask ?? documentLoadTask }
     var renderTask: Task<Void, Never>? { pipeline.rendering.task }
     private var persistTask: Task<Void, Never>?
+    let readingPositions: ReadingPositions
     var currentLiveAnchor: ReadingAnchor = ReadingAnchor()
 
     public init(
@@ -591,6 +592,7 @@ public final class AppStore {
         noteDrafts = NoteDrafts(state: persistence.fileURL)
         self.persistence = persistence
         checkpoints = LibraryCheckpointStore(persistence: persistence)
+        readingPositions = ReadingPositions(persistence: persistence)
         self.changeMonitor = changeMonitor
         let resolvedAccessStore = mcpAccessStore ?? MCPAccessStore(stateURL: persistence.fileURL)
         self.mcpAccessStore = resolvedAccessStore
@@ -677,6 +679,10 @@ public final class AppStore {
             folds.readerReady(loadedDocument)
         }
         themes.systemColorScheme = Self.detectSystemAppearance()
+        readingPositions.onWriteError = { [weak self] error in
+            CrashReporting.record(error, operation: "reading_positions.save")
+            self?.showBanner("Neon Ink couldn’t save your place. It’ll try again the next time you scroll or switch notes.", kind: .warning)
+        }
         themes.saveImmediately = { [weak self] in self?.saveImmediately() }
         themes.reRenderPreservingAnchor = { [weak self] in self?.reRenderPreservingAnchor() }
         recentChanges.activity = AgentEditStore(stateURL: resolvedAccessStore.stateURL)
@@ -838,6 +844,8 @@ public final class AppStore {
     }
 
     public func shutdownMonitoring() {
+        flushReadingPositions()
+        readingPositions.finishWriting()
         noteDrafts.flush()
         monitoringGeneration &+= 1
         cancelPendingOpen()
@@ -1009,9 +1017,7 @@ public final class AppStore {
             resumeDestination = NavigationEntry(documentID: id, anchor: nil, mode: mode)
             navigationDestination = nil
         }
-        if let existing = currentDocumentID, loadedDocument?.id == existing {
-            persistCurrentAnchor(for: existing)
-        }
+        flushReadingPositions(leavingDocument: true)
         sourceEditor.documentWillChange()
         documentReview.reset()
         pipeline.reset()
@@ -1079,14 +1085,22 @@ public final class AppStore {
                     refreshCollection()
                 }
                 let namingOpenNote = newNoteTitle?.submitting == true && newNoteTitle?.id == currentDocumentID
+                let positionMoves = (publication.reconciliation?.renamed ?? [:]).merging(moves) { original, _ in original }
+                if !positionMoves.isEmpty {
+                    if let currentDocumentID, moves[currentDocumentID] != nil { flushReadingPositions() }
+                    readingPositions.beginMove(positionMoves, in: libraryID)
+                }
                 let activeDocumentRenamedTo = applySnapshotRenames(moves, in: snapshot)
                 scheduleSave()
                 refreshMCPAccessState()
-                return (naming: namingOpenNote, renamedTo: activeDocumentRenamedTo, prior: prior)
+                return (naming: namingOpenNote, renamedTo: activeDocumentRenamedTo, prior: prior, positionMoves: positionMoves)
             },
             reconcile: { publication, reader, currentRoot in
                 let snapshot = publication.snapshot
                 var reviewSucceeded = false
+                defer {
+                    if !reader.positionMoves.isEmpty { readingPositions.endMove(in: libraryID) }
+                }
                 await publication.synchronize(
                     currentRoot: currentRoot,
                     review: { await reconcileSnapshotReview(publication, currentRoot: currentRoot) },
@@ -1097,6 +1111,7 @@ public final class AppStore {
                             sourceEditor.documentWillChange()
                             showBanner("Editing paused after the file moved. Neon Ink will check for the recovery copy when Inbox is available.", kind: .warning)
                         }
+                        if summary == nil { readingPositions.holdChanges(reader.positionMoves, in: libraryID) }
                         guard summary != nil || reviewInboxStore == nil else { return false }
                         reviewSucceeded = summary != nil
                         return await reconcileM4Stores(for: snapshot, reconciliation: publication.reconciliation, reviewSummary: summary,
@@ -1237,14 +1252,12 @@ public final class AppStore {
         guard !renamed.isEmpty, let libIndex = libraries.firstIndex(where: { $0.id == snapshot.libraryID }) else { return nil }
         let libraryID = snapshot.libraryID
         let carryover = LibraryRenameAnchorCarryover.carryOver(
-            readingPositions: libraries[libIndex].readingPositions,
             documentFolds: libraries[libIndex].documentFolds,
             lastDocumentPath: libraries[libIndex].lastDocumentPath,
             renamed: renamed,
             libraryID: libraryID
         )
         if carryover.changed {
-            libraries[libIndex].readingPositions = carryover.readingPositions
             libraries[libIndex].documentFolds = carryover.documentFolds
             libraries[libIndex].lastDocumentPath = carryover.lastDocumentPath
         }
@@ -1354,8 +1367,7 @@ public final class AppStore {
 
     public func saveImmediately() {
         noteDrafts.flush()
-        passageSelection.flushReadingPosition()
-        sourceEditor.readingPosition.flush()
+        flushReadingPositions()
         do {
             try persistCurrentState()
         } catch {
@@ -1864,7 +1876,6 @@ public final class AppStore {
         let previousReset = libraries[index].pendingReviewReset
         let previousRootIdentity = libraries[index].rootIdentity
         let previousLastDocumentPath = libraries[index].lastDocumentPath
-        let previousReadingPositions = libraries[index].readingPositions
         let previousDocumentFolds = libraries[index].documentFolds
         let previousBaseline = libraryBaselines[id]
         libraries[index].rootPath = canonical.path
@@ -1873,7 +1884,6 @@ public final class AppStore {
         if didReplaceRoot {
             libraries[index].pendingReviewReset = .queueAndInbox
             libraries[index].lastDocumentPath = nil
-            libraries[index].readingPositions = [:]
             libraries[index].documentFolds = nil
             libraryBaselines[id] = nil
         }
@@ -1885,7 +1895,6 @@ public final class AppStore {
             libraries[index].pendingReviewReset = previousReset
             libraries[index].rootIdentity = previousRootIdentity
             libraries[index].lastDocumentPath = previousLastDocumentPath
-            libraries[index].readingPositions = previousReadingPositions
             libraries[index].documentFolds = previousDocumentFolds
             libraryBaselines[id] = previousBaseline
             refreshMCPAccessState()
@@ -2111,6 +2120,7 @@ public final class AppStore {
         }
 
         discardFavorites(in: id)
+        readingPositions.discard(in: id)
         try? researchService.revokeFolderGrant(for: id)
         libraries = candidateLibraries
         documentsByLibrary[id] = nil
@@ -2329,6 +2339,7 @@ public final class AppStore {
     }
 
     public func clearActiveDocument() {
+        flushReadingPositions(leavingDocument: true)
         cancelPendingOpen()
         resumeDestination = nil
         sourceEditor.documentWillChange()
@@ -2536,11 +2547,7 @@ public final class AppStore {
         let userInitiated = request.userInitiated
         let compareLastRead = request.compareLastRead
         guard let libIndex = libraries.firstIndex(where: { $0.id == docID.libraryID }) else { return }
-        // Save current anchor before switching away (only when that document is actually loaded,
-        // so launch restore or failed loads never overwrite a persisted anchor with an empty default).
-        if let existing = currentDocumentID, loadedDocument?.id == existing {
-            persistCurrentAnchor(for: existing)
-        }
+        flushReadingPositions(leavingDocument: true)
 
         let isSwitchingDocument = (currentDocumentID != docID)
         // Web content can't be drawn into a picture, so HTML pages skip the handoff.
@@ -2601,22 +2608,25 @@ public final class AppStore {
         refreshBacklinksForCurrentDocument()
 
         let library = libraries[libIndex]
-        let savedAnchor = targetAnchor ?? library.readingPositions[docID.relativePath]
         pendingHeadingCheck = nil
         if let targetSlug, !targetSlug.isEmpty {
             pendingScrollTarget = .headingSlug(targetSlug)
-        } else if let savedAnchor {
-            pendingScrollTarget = .anchor(savedAnchor)
+        } else if let targetAnchor {
+            pendingScrollTarget = .anchor(targetAnchor)
         } else {
             pendingScrollTarget = .characterOffset(0)
         }
-        currentLiveAnchor = savedAnchor ?? ReadingAnchor()
+        currentLiveAnchor = targetAnchor ?? ReadingAnchor()
         activeHeadingID = nil
 
         pipeline.load(
             docID, in: library, intent: .open(userInitiated: userInitiated), reviewStore: reviewInboxStore,
             selection: { [weak self] in self?.currentDocumentID },
-            prepare: { [weak self] token in await self?.canLoadAfterRootReset(docID, token: token) == true },
+            prepare: { [weak self] token in
+                guard let self, await self.canLoadAfterRootReset(docID, token: token) else { return false }
+                return await self.prepareReadingPosition(for: docID, token: token, explicitAnchor: targetAnchor != nil,
+                                                         heading: targetSlug?.isEmpty == false)
+            },
             validate: { [weak self] in await self?.validateRead(docID, showMissingBanner: userInitiated) == true },
             failed: { [weak self] error in
                 self?.showBanner("Could not open \(docID.fileName): \(error.localizedDescription)", kind: .warning)
@@ -2670,14 +2680,8 @@ public final class AppStore {
         }()
 
         if !hadLoadedDocument {
-            let savedAnchor = library.readingPositions[docID.relativePath]
-            if let savedAnchor {
-                pendingScrollTarget = .anchor(savedAnchor)
-                currentLiveAnchor = savedAnchor
-            } else {
-                pendingScrollTarget = .characterOffset(0)
-                currentLiveAnchor = ReadingAnchor()
-            }
+            pendingScrollTarget = .characterOffset(0)
+            currentLiveAnchor = ReadingAnchor()
         }
 
         // Reconciliation can acknowledge a save while this load is still in flight.
@@ -2692,7 +2696,9 @@ public final class AppStore {
                           self.activeLoadToken == token, self.currentDocumentID == docID,
                           await self.authorizeDocumentLoad(library, generation: generation, showMissingBanner: false) else { return false }
                 }
-                return await self?.canLoadAfterRootReset(docID, token: token) == true
+                guard let self, await self.canLoadAfterRootReset(docID, token: token) else { return false }
+                if hadLoadedDocument { return true }
+                return await self.prepareReadingPosition(for: docID, token: token)
             },
             validate: { [weak self] in await self?.validateRead(docID, showMissingBanner: false) == true }
         ) { [weak self] result, loadToken in
@@ -3033,7 +3039,7 @@ public final class AppStore {
     }
 
     public func reportReadingPosition(characterOffset: Int, scrollFraction: Double) {
-        guard let docID = currentDocumentID, !sourceEditor.isEditing, !isPresentingWhatsNew else { return }
+        guard let docID = currentDocumentID, loadedDocument?.id == docID, !sourceEditor.isEditing, !isPresentingWhatsNew else { return }
         if pendingLivePreviewID == docID, currentLiveAnchor.coordinateSpace == .editor { return }
         if presentationMode == .richMarkdown, let rendered = renderedDocument {
             var anchor = rendered.makeReadingAnchor(atCharacterOffset: characterOffset, scrollFraction: scrollFraction)
@@ -3073,14 +3079,6 @@ public final class AppStore {
         guard folds[document.relativePath] != previous else { return }
         libraries[index].documentFolds = folds
         scheduleSave()
-    }
-
-    private func persistCurrentAnchor(for docID: DocumentID) {
-        guard let idx = libraries.firstIndex(where: { $0.id == docID.libraryID }) else { return }
-        if libraries[idx].readingPositions[docID.relativePath] != currentLiveAnchor {
-            libraries[idx].readingPositions[docID.relativePath] = currentLiveAnchor
-            scheduleSave()
-        }
     }
 
     private func remapAnchorAcrossSourceModeToggle(enteringSourceMode: Bool) {

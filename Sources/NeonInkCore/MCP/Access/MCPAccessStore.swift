@@ -61,7 +61,7 @@ public struct MCPAccessStore: Sendable {
     // MARK: - MCP Server Authorization APIs
 
     /// Returns all currently authorized shared libraries in persisted library order,
-    /// with app-only state stripped (`bookmarkData`, `rootIdentity`, `lastDocumentPath`, `readingPositions`).
+    /// with app-only state stripped (`bookmarkData`, `rootIdentity`, `lastDocumentPath`, `documentFolds`).
     public func sharedLibraries() throws -> [LibraryRecord] {
         try sharedLibraryGrants().map(\.library)
     }
@@ -555,7 +555,6 @@ public struct MCPAccessStore: Sendable {
             bookmarkData: nil,
             exclusions: LibraryFileSystem.normalizedExclusions(persisted.exclusions),
             lastDocumentPath: nil,
-            readingPositions: [:],
             rootIdentity: includeVerifiedIdentity ? root.rootIdentity : nil
         )
     }

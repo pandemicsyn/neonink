@@ -382,8 +382,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         let library = LibraryRecord(
             displayName: "Projects",
             rootPath: libRoot.path,
-            lastDocumentPath: "plans/migration.md",
-            readingPositions: ["plans/migration.md": savedAnchor]
+            lastDocumentPath: "plans/migration.md"
         )
         let oldMDID = DocumentID(libraryID: library.id, relativePath: "plans/migration.md")
         let newMDID = DocumentID(libraryID: library.id, relativePath: "plans/migration-v2.md")
@@ -399,6 +398,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
                 currentDocument: oldMDID,
                 baselines: [library.id: baselineSnap.baseline]
             )
+            try await preQuitStore.readingPositions.database.save([oldMDID: savedAnchor])
             await preQuitStore.applySuccessfulSnapshot(baselineSnap, reconciliation: nil, isInitialBaseline: true)
             preQuitStore.shutdownMonitoring()
         }
@@ -441,7 +441,8 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         )
         XCTAssertNotNil(storeMD.renderedDocument)
         XCTAssertFalse(storeMD.isLoadingDocument)
-        XCTAssertEqual(storeMD.libraries.first?.readingPositions[newMDID.relativePath], savedAnchor)
+        let restoredAnchor = try await storeMD.readingPositions.database.anchor(for: newMDID)
+        XCTAssertEqual(restoredAnchor, savedAnchor)
         XCTAssertEqual(storeMD.currentLiveAnchor, savedAnchor)
 
         // Modified HTML must remain unread and out of Inbox under passive watcher reconciliation.
@@ -1248,11 +1249,9 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
             store.currentLiveAnchor.snippet.contains("Unique checkpoint verification"),
             "reportReadingPosition must capture source anchor while in source view."
         )
-        XCTAssertEqual(
-            store.libraries.first?.readingPositions[docID.relativePath],
-            store.currentLiveAnchor,
-            "Source reading position must persist in library readingPositions."
-        )
+        store.flushReadingPositions()
+        let saved = try await store.readingPositions.database.anchor(for: docID)
+        XCTAssertEqual(saved, store.currentLiveAnchor)
 
         // Insert a large section ABOVE `targetPassage` externally while STILL in source mode!
         let insertedPrefix = """

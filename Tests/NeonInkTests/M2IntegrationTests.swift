@@ -502,7 +502,7 @@ final class M2IntegrationTests: XCTestCase {
 
     // MARK: - Rename Anchor Carryover, Anchor Remap on Reload, and Legacy State Decoding
 
-    func testRenameAnchorCarryoverSwapAndReloadAnchorPreservation() throws {
+    func testRenameAnchorCarryoverSwapAndReloadAnchorPreservation() async throws {
         let libID = UUID()
         let docA = DocumentID(libraryID: libID, relativePath: "alpha.md")
         let docB = DocumentID(libraryID: libID, relativePath: "beta.md")
@@ -510,15 +510,21 @@ final class M2IntegrationTests: XCTestCase {
         let anchorB = ReadingAnchor(headingPath: ["Beta"], snippet: "Beta paragraph", characterOffset: 90, scrollFraction: 0.7)
 
         // Two-file swap preserves both anchors without clobbering
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let positions = ReadingPositionStore(databaseURL: root.appendingPathComponent("positions.sqlite"))
+        try await positions.save([docA: anchorA, docB: anchorB])
+        try await positions.applyRenames(.init([docA: docB, docB: docA], in: libID, operationID: UUID(), stagedAt: nil))
+        let swappedA = try await positions.anchor(for: docA)
+        let swappedB = try await positions.anchor(for: docB)
         let swapResult = LibraryRenameAnchorCarryover.carryOver(
-            readingPositions: ["alpha.md": anchorA, "beta.md": anchorB],
             lastDocumentPath: "alpha.md",
             renamed: [docA: docB, docB: docA],
             libraryID: libID
         )
         XCTAssertTrue(swapResult.changed)
-        XCTAssertEqual(swapResult.readingPositions["beta.md"], anchorA)
-        XCTAssertEqual(swapResult.readingPositions["alpha.md"], anchorB)
+        XCTAssertEqual(swappedB, anchorA)
+        XCTAssertEqual(swappedA, anchorB)
         XCTAssertEqual(swapResult.lastDocumentPath, "beta.md")
 
         // Reload anchor preservation when an external editor inserts a section above the current paragraph

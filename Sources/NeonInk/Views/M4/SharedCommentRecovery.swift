@@ -18,7 +18,6 @@ struct SharedCommentRecovery: View {
                   !store.offlineLibraryIDs.contains(loaded.id.libraryID),
                   var library = store.library(for: loaded.id.libraryID) else { return nil }
             // Scrolling and reading history must not restart the lookup or dismiss confirmation.
-            library.readingPositions = [:]
             library.documentFolds = nil
             library.lastDocumentPath = nil
             self.library = library

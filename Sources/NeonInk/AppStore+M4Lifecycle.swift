@@ -232,6 +232,19 @@ extension AppStore {
         // Other participants can still commit when one is unavailable. In particular
         // the editor must follow a live move even if an annotation write failed.
         var allCommitted = revisionReviewStore != nil
+        if !delta.renames.isEmpty {
+            do {
+                try await readingPositions.applyRenames(
+                    delta.renames, in: libraryID, operationID: operationID,
+                    stagedAt: recovering ? reviewSummary?.renameStagedAt : nil
+                )
+            } catch {
+                allCommitted = false
+                CrashReporting.record(error, operation: "reading_positions.move")
+                showBanner("Neon Ink couldn’t move your reading positions. Refresh the library to try again.", kind: .warning)
+            }
+            guard isCurrent() else { return didMutate }
+        }
         if let revisionReviewStore {
             let mutatedRevisionStore = await reconcileRevisionReviewStore(
                 revisionReviewStore,
@@ -331,6 +344,13 @@ extension AppStore {
     /// any user library folders on disk.
     func purgeM4Stores(forLibraryID libraryID: UUID) async -> Bool {
         var succeeded = revisionReviewStore != nil
+        do {
+            try await readingPositions.removeLibrary(libraryID)
+        } catch {
+            succeeded = false
+            CrashReporting.record(error, operation: "reading_positions.remove_library")
+            showBanner("Neon Ink couldn’t clear this library’s reading positions. Reopen Neon Ink to try again.", kind: .warning)
+        }
         do {
             _ = try await privateNoteStore.purgeLibrary(libraryID)
         } catch {

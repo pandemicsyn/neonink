@@ -209,6 +209,14 @@ final class LibraryCheckpointTests: XCTestCase {
         }
     }
 
+    func testMissingRegistryDoesNotAbandonReadingPositions() async throws {
+        let (store, library) = try fixture()
+        let id = DocumentID(libraryID: library.id, relativePath: "note.md")
+        try await ReadingPositionStore(databaseURL: store.positionsDatabaseURL).save([id: ReadingAnchor(characterOffset: 42)])
+        try FileManager.default.removeItem(at: store.fileURL)
+        XCTAssertEqual(store.launchState(), .invalid)
+    }
+
     func testMissingRegistryDoesNotAbandonCheckpoints() async throws {
         let (persistence, library) = try fixture()
         try await LibraryCheckpointStore(persistence: persistence).save(baseline(library, ["file.md": "one"]), for: library)

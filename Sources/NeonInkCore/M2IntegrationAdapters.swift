@@ -221,24 +221,21 @@ public enum ReviewInboxPresentationAdapter {
     }
 }
 
-// MARK: - Rename Anchor & Path Carryover
+// MARK: - Rename Path Carryover
 
-/// Pure carryover helpers for transferring reading anchors, last-document pointers,
-/// and navigation history across unambiguous document renames (including two-file swaps).
+/// Transfer folds and navigation across unambiguous document renames, including swaps.
+/// Reading anchors move separately, with the durable rename receipt.
 public enum LibraryRenameAnchorCarryover {
     public struct LibraryCarryoverResult: Equatable, Sendable {
-        public let readingPositions: [String: ReadingAnchor]
         public let documentFolds: DocumentFolds?
         public let lastDocumentPath: String?
         public let changed: Bool
 
         public init(
-            readingPositions: [String: ReadingAnchor],
             documentFolds: DocumentFolds? = nil,
             lastDocumentPath: String?,
             changed: Bool
         ) {
-            self.readingPositions = readingPositions
             self.documentFolds = documentFolds
             self.lastDocumentPath = lastDocumentPath
             self.changed = changed
@@ -246,7 +243,6 @@ public enum LibraryRenameAnchorCarryover {
     }
 
     public static func carryOver(
-        readingPositions: [String: ReadingAnchor],
         documentFolds: DocumentFolds? = nil,
         lastDocumentPath: String?,
         renamed: [DocumentID: DocumentID],
@@ -257,27 +253,10 @@ public enum LibraryRenameAnchorCarryover {
         }
         guard !libraryRenames.isEmpty else {
             return LibraryCarryoverResult(
-                readingPositions: readingPositions,
                 documentFolds: documentFolds,
                 lastDocumentPath: lastDocumentPath,
                 changed: false
             )
-        }
-
-        // Snapshot original positions so swaps (A <-> B) and chains (A -> B -> C) never clobber each other.
-        var nextPositions = readingPositions
-        let sourcePaths = Set(libraryRenames.keys.map(\.relativePath))
-        let destinationPaths = Set(libraryRenames.values.map(\.relativePath))
-
-        for oldPath in sourcePaths where !destinationPaths.contains(oldPath) {
-            nextPositions.removeValue(forKey: oldPath)
-        }
-        for (oldID, newID) in libraryRenames {
-            if let carriedAnchor = readingPositions[oldID.relativePath] {
-                nextPositions[newID.relativePath] = carriedAnchor
-            } else if sourcePaths.contains(newID.relativePath) {
-                nextPositions.removeValue(forKey: newID.relativePath)
-            }
         }
 
         let nextLastDocumentPath: String?
@@ -290,9 +269,8 @@ public enum LibraryRenameAnchorCarryover {
 
         var nextFolds = documentFolds
         nextFolds?.rename(Dictionary(uniqueKeysWithValues: libraryRenames.map { ($0.key.relativePath, $0.value.relativePath) }))
-        let changed = nextFolds != documentFolds || (nextPositions != readingPositions) || (nextLastDocumentPath != lastDocumentPath)
+        let changed = nextFolds != documentFolds || (nextLastDocumentPath != lastDocumentPath)
         return LibraryCarryoverResult(
-            readingPositions: nextPositions,
             documentFolds: nextFolds,
             lastDocumentPath: nextLastDocumentPath,
             changed: changed

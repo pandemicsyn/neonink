@@ -506,11 +506,11 @@ final class LibraryCreationTests: XCTestCase {
     }
 
     func testProtectedHistoryAndLiteralBody() async throws {
-        var library = try fixture()
-        library.readingPositions["Notes.md"] = .init()
+        let library = try fixture()
         let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         store.libraries = [library]
+        try await store.readingPositions.database.save([DocumentID(libraryID: library.id, relativePath: "Notes.md"): ReadingAnchor()])
         store.resumeTestDraft()
         let note = try XCTUnwrap(store.noteDrafts.active)
         note.buffer.text = "Notes"
@@ -905,13 +905,13 @@ final class LibraryCreationTests: XCTestCase {
     }
 
     func testDraftFolderHistoryAndAccessMessages() async throws {
-        var library = try fixture()
-        library.readingPositions["Earlier.md"] = .init()
+        let library = try fixture()
         let trips = root.appendingPathComponent("Trips")
         try FileManager.default.createDirectory(at: trips, withIntermediateDirectories: false)
         let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         store.libraries = [library]
+        try await store.readingPositions.database.save([DocumentID(libraryID: library.id, relativePath: "Earlier.md"): ReadingAnchor()])
 
         // Reading position history.
         store.resumeTestDraft(at: .library(library.id))

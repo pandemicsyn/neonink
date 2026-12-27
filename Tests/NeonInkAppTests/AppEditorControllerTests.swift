@@ -2302,7 +2302,8 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         await store.whatsNewRenderTask?.value
         store.closeWhatsNew()
         XCTAssertEqual(store.pendingScrollTarget, .anchor(expected))
-        XCTAssertEqual(store.libraries.first?.readingPositions[note.relativePath], expected)
+        let saved = try await store.readingPositions.database.anchor(for: note)
+        XCTAssertEqual(saved, expected)
         store.reRenderPreservingAnchor(contentWidth: 410)
         let heading = try XCTUnwrap(store.loadedDocument?.outline.last)
         store.jumpToHeading(heading)

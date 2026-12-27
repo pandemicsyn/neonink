@@ -7,15 +7,10 @@ import NeonInkRendering
 public extension AppStore {
     func openWhatsNew() {
         cancelPendingOpen()
-        passageSelection.flushReadingPosition()
+        flushReadingPositions(leavingDocument: true)
         noteDrafts.park()
         if whatsNewUpgradeState.markHandled() {
             saveImmediately()
-        }
-        if let docID = currentDocumentID, loadedDocument?.id == docID,
-           let idx = libraries.firstIndex(where: { $0.id == docID.libraryID }),
-           libraries[idx].readingPositions[docID.relativePath] != currentLiveAnchor {
-            libraries[idx].readingPositions[docID.relativePath] = currentLiveAnchor
         }
 
         if sourceEditor.isEditing, let id = currentDocumentID, !isPresentingWhatsNew {

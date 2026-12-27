@@ -650,7 +650,8 @@ final class LibraryAndNavigationTests: XCTestCase {
 
     // MARK: - PersistenceStore Round-Trip Strictly Outside Libraries
 
-    func testPersistenceStoreRoundTripStrictlyOutsideLibraries() throws {
+    @MainActor
+    func testPersistenceStoreRoundTripStrictlyOutsideLibraries() async throws {
         let workspace = try makeTempDirectory(prefix: "Persistence")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
@@ -682,14 +683,12 @@ final class LibraryAndNavigationTests: XCTestCase {
         let libA = LibraryRecord(
             displayName: "Library A",
             rootPath: libARoot.path,
-            lastDocumentPath: "Index.md",
-            readingPositions: ["Index.md": anchorA]
+            lastDocumentPath: "Index.md"
         )
         let libB = LibraryRecord(
             displayName: "Library B",
             rootPath: libBRoot.path,
-            lastDocumentPath: "survey/Guide.md",
-            readingPositions: ["survey/Guide.md": anchorB]
+            lastDocumentPath: "survey/Guide.md"
         )
 
         let customTheme = ThemeDefinition(
@@ -732,6 +731,9 @@ final class LibraryAndNavigationTests: XCTestCase {
 
         let writer = PersistenceStore(fileURL: stateFileURL)
         try writer.save(snapshot)
+        let idA = try XCTUnwrap(libA.lastDocumentID)
+        let idB = try XCTUnwrap(libB.lastDocumentID)
+        try await ReadingPositionStore(databaseURL: writer.positionsDatabaseURL).save([idA: anchorA, idB: anchorB])
 
         let reader = PersistenceStore(fileURL: stateFileURL)
         let loaded = reader.load()
@@ -740,8 +742,11 @@ final class LibraryAndNavigationTests: XCTestCase {
         XCTAssertEqual(loaded.libraries.count, 2)
         XCTAssertEqual(loaded.libraries[0].lastDocumentPath, "Index.md")
         XCTAssertEqual(loaded.libraries[1].lastDocumentPath, "survey/Guide.md")
-        XCTAssertEqual(loaded.libraries[0].readingPositions["Index.md"], anchorA)
-        XCTAssertEqual(loaded.libraries[1].readingPositions["survey/Guide.md"], anchorB)
+        let positions = ReadingPositionStore(databaseURL: reader.positionsDatabaseURL)
+        let restoredA = try await positions.anchor(for: idA)
+        let restoredB = try await positions.anchor(for: idB)
+        XCTAssertEqual(restoredA, anchorA)
+        XCTAssertEqual(restoredB, anchorB)
         XCTAssertEqual(loaded.appearance, appearance)
 
         // Confirm zero writes inside either library directory

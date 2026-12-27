@@ -50,7 +50,6 @@ public extension AppStore {
         var didReplaceRoot = false
         let previousRootIdentity = targetLibrary.rootIdentity
         let previousLastDocumentPath = targetLibrary.lastDocumentPath
-        let previousReadingPositions = targetLibrary.readingPositions
         let previousDocumentFolds = targetLibrary.documentFolds
         let previousBaseline = libraryBaselines[libraryID]
         var didMutateLibraryState = false
@@ -76,7 +75,6 @@ public extension AppStore {
                     libraries[targetIndex].rootIdentity = candidateIdentity
                     libraries[targetIndex].pendingReviewReset = .queueAndInbox
                     libraries[targetIndex].lastDocumentPath = nil
-                    libraries[targetIndex].readingPositions = [:]
                     libraries[targetIndex].documentFolds = nil
                     libraryBaselines[libraryID] = nil
                     didMutateLibraryState = true
@@ -110,7 +108,6 @@ public extension AppStore {
                     libraries[idx].pendingReviewReset = targetLibrary.pendingReviewReset
                     libraries[idx].rootIdentity = previousRootIdentity
                     libraries[idx].lastDocumentPath = previousLastDocumentPath
-                    libraries[idx].readingPositions = previousReadingPositions
                     libraries[idx].documentFolds = previousDocumentFolds
                     libraryBaselines[libraryID] = previousBaseline
                 }
@@ -163,7 +160,6 @@ public extension AppStore {
                 libraries[idx].pendingReviewReset = targetLibrary.pendingReviewReset
                 libraries[idx].rootIdentity = previousRootIdentity
                 libraries[idx].lastDocumentPath = previousLastDocumentPath
-                libraries[idx].readingPositions = previousReadingPositions
                 libraries[idx].documentFolds = previousDocumentFolds
                 libraryBaselines[libraryID] = previousBaseline
                 try? persistCurrentState()
