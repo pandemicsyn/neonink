@@ -1,6 +1,7 @@
 @testable import NeonInk
 @testable import NeonInkCore
 import NeonInkKit
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -114,8 +115,8 @@ final class TagRenameTests: XCTestCase {
         XCTAssertTrue(mixed.before.contains("Open #a end"))
         XCTAssertTrue(mixed.after.contains("Open #project/2026/q4/planning end"))
         XCTAssertFalse(mixed.before.contains("secret"))
-        XCTAssertEqual(mixed.hidden.passages, [.init(before: "%% secret #a %%\n\n" + String(repeating: "Sea. ", count: 24).prefix(115),
-                                                     after: "%% secret #project/2026/q4/planning %%\n\n" + String(repeating: "Sea. ", count: 24).prefix(115))])
+        XCTAssertEqual(mixed.hidden.passages, [.init(before: "%% secret #a %%\n\n" + String(repeating: "Sea. ", count: 22) + "Sea.…",
+                                                     after: "%% secret #project/2026/q4/planning %%\n\n" + String(repeating: "Sea. ", count: 22) + "Sea.…")])
         for text in ["%% #a #a #a #a #a #a %%", "🪐 #a x #a %% é #a #a/b " + String(repeating: "#a ", count: 80) + "%%"] {
             let result = try change(text)
             XCTAssertFalse(result.hidden.truncated)
@@ -142,8 +143,8 @@ final class TagRenameTests: XCTestCase {
                 let change = try XCTUnwrap(merge.rewrite(text, metadata: .extract(from: text), hidesComments: true))
                 let passage = try XCTUnwrap(change.hidden.passages.first)
                 XCTAssertEqual(change.hidden.passages.count, 1)
-                XCTAssertTrue(text.hasSuffix(passage.before), text)
-                XCTAssertTrue(String(decoding: change.data, as: UTF8.self).hasSuffix(passage.after), text)
+                XCTAssertTrue(text.hasSuffix(passage.before.trimmingPrefix("…")), text)
+                XCTAssertTrue(String(decoding: change.data, as: UTF8.self).hasSuffix(passage.after.trimmingPrefix("…")), text)
                 XCTAssertTrue(passage.before.hasSuffix("%% #a %% end") && passage.after.hasSuffix("%% #b %% end"), text)
             }
         }
@@ -154,11 +155,70 @@ final class TagRenameTests: XCTestCase {
                 let change = try XCTUnwrap(merge.rewrite(text, metadata: .extract(from: text), hidesComments: true))
                 let passage = try XCTUnwrap(change.hidden.passages.first)
                 let updated = String(decoding: change.data, as: UTF8.self)
-                XCTAssertTrue(text.hasSuffix(passage.before) && passage.before.hasSuffix("#a %% end"), text)
-                XCTAssertTrue(updated.hasSuffix(passage.after) && passage.after.hasSuffix("#b %% end"), text)
+                XCTAssertTrue(text.hasSuffix(passage.before.trimmingPrefix("…")) && passage.before.hasSuffix("#a %% end"), text)
+                XCTAssertTrue(updated.hasSuffix(passage.after.trimmingPrefix("…")) && passage.after.hasSuffix("#b %% end"), text)
                 XCTAssertFalse((passage.before + passage.after).contains("\u{fffd}"), text)
             }
         }
+    }
+
+    func testExcerptsStartAndEndAtWholeWords() throws {
+        func change(_ text: String) throws -> TagRename.Change {
+            try XCTUnwrap(rename.rewrite(text, metadata: .extract(from: text), hidesComments: true))
+        }
+        let words = "Load a fresh roll of film "
+        for shift in 0..<30 {
+            let lead = String(repeating: words, count: 5) + String(words.prefix(shift)) + " "
+            let text = lead + "#travel " + String(repeating: words, count: 20) + "\n\n%% " + lead + "#travel " + String(repeating: words, count: 10) + "%%"
+            let result = try change(text)
+            let hidden = try XCTUnwrap(result.hidden.passages.first)
+            for (before, after) in [(result.before, result.after), (hidden.before, hidden.after)] {
+                XCTAssertTrue(before.hasPrefix("…") && before.hasSuffix("…"), before)
+                XCTAssertEqual(before.replacingOccurrences(of: "#travel", with: "#trips"), after)
+                let shown = before.dropFirst().dropLast()
+                let place = try XCTUnwrap(text.range(of: shown))
+                XCTAssertTrue(text[..<place.lowerBound].last?.isWhitespace == true && text[place.upperBound...].first?.isWhitespace == true, before)
+                XCTAssertFalse(shown.first?.isWhitespace == true || shown.last?.isWhitespace == true, before)
+            }
+        }
+        // Nothing is left out here, so there's nothing to mark.
+        for text in ["#travel", "Before #travel after\n\n", "%% #travel %%"] {
+            let result = try change(text)
+            XCTAssertFalse((result.before + result.after + result.hidden.passages.map(\.before).joined()).contains("…"), text)
+        }
+        // Without a space to cut at, keep the text instead of dropping it all.
+        let solid = try change(String(repeating: "旅", count: 100) + " %% #travel %%" + String(repeating: "海", count: 200))
+        XCTAssertEqual(solid.hidden.passages.map(\.before), ["…" + String(repeating: "旅", count: 55) + " %% #travel %%" + String(repeating: "海", count: 117) + "…"])
+    }
+
+    /// The smallest library window leaves about 605 points for this sheet.
+    func testPreviewKeepsWarningsWholeInAShortWindow() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("Open.md", "#travel")
+        try f.write("Trips.md", "#trips")
+        let search = SavedSearch(name: "Trips", query: "tag:travel -tag:trips", scope: .library(f.library.id))
+        let store = try await workspace(f, searches: [search])
+        defer { store.shutdownMonitoring() }
+        func heights(_ plan: TagRenamePreview, error: String? = nil) -> (least: CGFloat, ideal: CGFloat) {
+            let sheet = TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan, selected: plan.rows.first?.id, error: error)
+            let host = NSHostingController(rootView: sheet)
+            return (host.sizeThatFits(in: CGSize(width: 580, height: 1)).height, host.sizeThatFits(in: CGSize(width: 580, height: 2000)).height)
+        }
+        let plain = try await heights(store.previewTagRename(rename, in: f.library))
+        try FileManager.default.createDirectory(at: f.file(".obsidian"), withIntermediateDirectories: false)
+        try f.write("Open.md", "%% #travel %%")
+        let plan = try await store.previewTagRename(rename, in: f.library)
+        XCTAssertTrue(plan.merge)
+        XCTAssertEqual(plan.rows.map(\.hidden.count), [1])
+        XCTAssertEqual(plan.collections.count, 1)
+        let hidden = heights(plan)
+        let failed = heights(plan, error: "Finish editing and wait for saves to complete before trying again.")
+        XCTAssertLessThanOrEqual(failed.least, 605)
+        // The lists give up space. Messages never do.
+        XCTAssertEqual(hidden.least - plain.least, hidden.ideal - plain.ideal - 50, accuracy: 1)
+        XCTAssertEqual(failed.least - hidden.least, failed.ideal - hidden.ideal, accuracy: 1)
+        XCTAssertLessThan(hidden.least, hidden.ideal)
     }
 
     func testPreviewRechecksAFolderThatBecomesAVault() throws {
