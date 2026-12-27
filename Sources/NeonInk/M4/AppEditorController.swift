@@ -1742,6 +1742,11 @@ public final class AppEditorController {
         }
     }
 
+    var canInsertAttachment: Bool {
+        isEditing && session.isEditable && !session.hasActiveConflict && session.draftRecovery == nil
+            && !isReturningToReader && !isDraftActionInFlight && pendingRenameTargetID == nil && !renameTask.isRunning
+    }
+
     var canInsertCitation: Bool {
         isEditing && session.isEditable && !session.hasActiveConflict && session.draftRecovery == nil
             && !isReturningToReader && !isDraftActionInFlight && !isSaveInFlight && !session.saveState.isSaving
