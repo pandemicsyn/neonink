@@ -7,7 +7,8 @@ import Observation
 @MainActor @Observable
 final class LibrarySnapshotCoordinator {
     private let queue = LibrarySnapshotQueue()
-    var latest: [UUID: LibrarySnapshot] = [:]
+    private(set) var revision: UInt64 = 0
+    var latest: [UUID: LibrarySnapshot] = [:] { didSet { revision &+= 1 } }
     var pending: [UUID: LibrarySnapshot] = [:]
     private(set) var applying: [UUID: Int] = [:]
 

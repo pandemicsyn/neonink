@@ -1,5 +1,6 @@
 import Accessibility
 import NeonInkCore
+import NeonInkKit
 import NeonInkRendering
 import SwiftUI
 
@@ -51,7 +52,7 @@ struct DocumentListView: View {
         let owner = target?.folder == false ? target?.id : nil
         let selectedID = isFilterFocused && target == nil ? Self.selection(in: documents, preferred: keyboardSelection) : owner
         let accessibilityID = Self.accessibilitySelection(highlighted: selectedID, open: store.noteDrafts.active == nil ? store.currentDocumentID : nil)
-        let duplicates = store.duplicateFileNamesInVisibleList
+        let duplicates = WorkspaceDocumentList.duplicateFileNames(in: documents)
         let isAllLibraries = (store.documentScope.libraryID == nil)
 
         return VStack(spacing: 0) {

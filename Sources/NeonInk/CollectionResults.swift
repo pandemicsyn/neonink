@@ -18,10 +18,49 @@ final class CollectionResults {
 
     func calendarChanged(now: Date, calendar: Calendar) -> Bool {
         let start = calendar.startOfDay(for: now)
-        guard day != start || zone != calendar.timeZone else { return false }
+        let changed = day != nil && (day != start || zone != calendar.timeZone)
         day = start
         zone = calendar.timeZone
-        return true
+        return changed
+    }
+
+    /// Read every dependency before consulting the cache so SwiftUI also
+    /// observes them on a hit. Sets and dictionaries share copy-on-write storage.
+    struct Membership: Equatable {
+        struct Library: Equatable {
+            let id: UUID
+            let root: LibraryRootIdentity?
+            let path: String
+            let exclusions: [String]
+        }
+
+        let search: SavedSearch
+        let connected: [Library]
+        let catalog: UInt64
+        let snapshots: UInt64
+        let blocked: Set<UUID>
+        let favorites: [DocumentID: DocumentFavorite]
+        let matches: Set<DocumentID>
+        let read: Set<DocumentID>
+        let changed: Set<DocumentID>
+        let retained: DocumentID?
+    }
+
+    @ObservationIgnored private var cache: (Membership, Set<DocumentID>)?
+    @ObservationIgnored private(set) var evaluations = 0
+
+    func members(for key: Membership, evaluate: () -> Set<DocumentID>) -> Set<DocumentID> {
+        if let cache, cache.0 == key { return cache.1 }
+        evaluations += 1
+        let ids = evaluate()
+        cache = (key, ids)
+        return ids
+    }
+
+    func moveRetainedRow(from source: DocumentID, to target: DocumentID) {
+        retained = target
+        // Keep the row through the gap between catalog publication and index sync.
+        if matches.remove(source) != nil { matches.insert(target) }
     }
 
     func cancel() {
@@ -37,7 +76,7 @@ final class CollectionResults {
             matches = []
             phase = .loading
         }
-        if reset { retained = nil }
+        if reset { retained = nil; cache = nil }
         guard let search else { return }
         guard search.needsIndex else { phase = .ready; return }
         guard !rebuilding else { return }
@@ -65,12 +104,30 @@ extension AppStore {
         return savedSearches.first { $0.id == id }
     }
 
+    func waitingForHistory(_ search: SavedSearch) -> Bool {
+        guard search.reading.status != .any, reviewInboxStore != nil else { return false }
+        return search.connected(libraries, offline: offlineLibraryIDs).contains { !inbox.readingHistoryLoaded.contains($0.id) }
+    }
+
     var collectionIDs: Set<DocumentID> {
-        guard let search = activeCollection, search.reading.status == .any || reviewInboxStore != nil else { return [] }
-        return search.members(libraries: libraries, offline: offlineLibraryIDs, documents: documentsByLibrary,
-                              matches: collectionResults.matches, read: inbox.readDocuments, changed: changedSinceReading,
-                              favorites: search.reading.favoritesOnly ? Set(favorites.keys.filter(isFavorite)) : [],
-                              retained: collectionResults.retained)
+        guard case .collection = documentScope, let search = activeCollection,
+              search.reading.status == .any || (reviewInboxStore != nil && !waitingForHistory(search)) else { return [] }
+        let starred = search.reading.favoritesOnly
+        let key = CollectionResults.Membership(
+            search: search, connected: search.connected(libraries, offline: offlineLibraryIDs).map {
+                .init(id: $0.id, root: $0.rootIdentity, path: $0.rootPath, exclusions: $0.exclusions)
+            },
+            catalog: documentCatalogRevision, snapshots: starred ? snapshotRevision : 0,
+            blocked: starred ? Set(blockedMismatchedRootByLibrary.keys) : [], favorites: starred ? favorites : [:],
+            matches: collectionResults.matches, read: search.reading.status == .any ? [] : inbox.readDocuments,
+            changed: search.reading.status == .changedSinceLastRead ? changedSinceReading : [],
+            retained: collectionResults.retained
+        )
+        return collectionResults.members(for: key) {
+            search.members(libraries: libraries, offline: offlineLibraryIDs, documents: documentsByLibrary,
+                           matches: key.matches, read: key.read, changed: key.changed,
+                           favorites: Set(key.favorites.keys.filter(isFavorite)), retained: key.retained)
+        }
     }
 
     func retainCollectionRow(_ id: DocumentID?) {

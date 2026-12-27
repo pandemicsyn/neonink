@@ -43,6 +43,10 @@ final class CollectionTests: XCTestCase {
         json.removeValue(forKey: "savedSearches")
         let restored = try JSONDecoder().decode(AppStateSnapshot.self, from: JSONSerialization.data(withJSONObject: json))
         XCTAssertEqual(restored.selectedSidebar, .allLibraries)
+        json.removeValue(forKey: "selectedCollection")
+        json["selectedSidebar"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(SidebarSelection.collection(search.id)))
+        let orphan = try JSONDecoder().decode(AppStateSnapshot.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(orphan.selectedSidebar, .allLibraries)
         XCTAssertEqual(CollectionRow.label(search.name), "Travel, collection")
         XCTAssertEqual(ReadingFilter.Status.changedSinceLastRead.title, "Changed Since Last Read")
     }
@@ -63,8 +67,9 @@ final class CollectionTests: XCTestCase {
         let all = Set(store.visibleDocuments.map(\.id))
         XCTAssertEqual(all.count, 160)
         let today = Date(timeIntervalSince1970: 3600)
-        store.checkCollectionDay(now: today)
         let token = store.collectionResults.token
+        store.checkCollectionDay(now: today)
+        XCTAssertEqual(store.collectionResults.token, token)
         store.checkCollectionDay(now: today)
         XCTAssertEqual(store.collectionResults.token, token)
         store.checkCollectionDay(now: today.addingTimeInterval(86400))
@@ -98,6 +103,9 @@ final class CollectionTests: XCTestCase {
         XCTAssertFalse(store.visibleDocuments.contains { $0.id == a })
         store.offlineLibraryIDs.insert(lib.id)
         XCTAssertTrue(store.visibleDocuments.isEmpty)
+        store.offlineLibraryIDs.remove(lib.id)
+        await store.collectionResults.task?.value
+        XCTAssertEqual(store.visibleDocuments.count, 159)
         store.removeLibrary(id: lib.id)
         await store.flushPendingLibraryRemovalCleanup()
         XCTAssertEqual(store.libraries.map(\.id), [other.id])
@@ -211,10 +219,98 @@ final class CollectionTests: XCTestCase {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
         let today = Date(timeIntervalSince1970: 3600)
-        XCTAssertTrue(results.calendarChanged(now: today, calendar: calendar))
+        XCTAssertFalse(results.calendarChanged(now: today, calendar: calendar))
         XCTAssertFalse(results.calendarChanged(now: today.addingTimeInterval(3600), calendar: calendar))
         XCTAssertTrue(results.calendarChanged(now: today.addingTimeInterval(86400), calendar: calendar))
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 7200))
         XCTAssertTrue(results.calendarChanged(now: today.addingTimeInterval(86400), calendar: calendar))
+    }
+
+    func testMembershipReuseAndReadingHistoryReadiness() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let lib = try library(count: 2)
+        let search = SavedSearch(name: "Unread", query: "", reading: .init(status: .unread))
+        var state = AppStateSnapshot(libraries: [lib], selectedSidebar: .collection(search.id))
+        state.savedSearches = [search]
+        try persistence.save(state)
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let a = DocumentID(libraryID: lib.id, relativePath: "0.md")
+        store.documentsByLibrary[lib.id] = [DocumentItem(id: a, title: "A", fileName: a.fileName, relativePath: a.relativePath,
+                                                         directoryPath: "", format: .markdown, fileSize: 0, modifiedAt: nil)]
+        XCTAssertTrue(store.waitingForHistory(search))
+        XCTAssertTrue(store.visibleDocuments.isEmpty)
+        try await scan(lib, in: store)
+        XCTAssertFalse(store.waitingForHistory(search))
+        XCTAssertEqual(store.visibleDocuments.count, 2)
+        let initial = store.collectionResults.evaluations
+        store.listFilterQuery = "  0.md "
+        XCTAssertEqual(store.visibleDocuments.map(\.id), [a])
+        store.listFilterQuery = "nothing"
+        XCTAssertTrue(store.visibleDocuments.isEmpty)
+        store.listFilterQuery = "  \n "
+        XCTAssertEqual(store.visibleDocuments.count, 2)
+        XCTAssertEqual(store.collectionResults.evaluations, initial)
+        store.documentsByLibrary[lib.id]?.removeAll { $0.id == a }
+        XCTAssertEqual(store.visibleDocuments.count, 1)
+        store.libraries = []
+        XCTAssertTrue(store.visibleDocuments.isEmpty)
+        store.libraries = [lib]
+        XCTAssertEqual(store.visibleDocuments.count, 1)
+        store.resumeTestDraft(at: .library(lib.id))
+        let beforeDraft = store.collectionResults.evaluations
+        store.documentsByLibrary[lib.id] = []
+        _ = store.visibleDocuments
+        XCTAssertEqual(store.collectionResults.evaluations, beforeDraft)
+        store.returnFromDraft()
+        try await scan(lib, in: store)
+        store.openDocument(a)
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.visibleDocuments.count, 2)
+        store.collectionResults.retained = nil
+        XCTAssertEqual(store.visibleDocuments.count, 1)
+        store.inbox.invalidate(libraryID: lib.id)
+        XCTAssertTrue(store.waitingForHistory(search))
+        XCTAssertTrue(store.visibleDocuments.isEmpty)
+        await store.refreshReviewInboxFromStore()
+        XCTAssertEqual(store.visibleDocuments.count, 1)
+        store.saveImmediately()
+        XCTAssertEqual(persistence.load().savedSearches, [search])
+    }
+
+    func testRetainedRowRenameAndAdjacentNavigation() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let lib = try library(count: 4)
+        try persistence.save(AppStateSnapshot(libraries: [lib]))
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        try await scan(lib, in: store)
+        let search = SavedSearch(name: "Trips", query: "tag:travel", reading: .init(status: .unread))
+        try store.saveCollection(search)
+        store.selectSidebar(.collection(search.id))
+        await store.collectionResults.task?.value
+        let ids = store.visibleDocuments.map(\.id)
+        guard ids.count == 4 else { return XCTFail("Expected four unread notes") }
+        store.openDocument(ids[1])
+        await flushDocumentWork(store)
+        store.selectAdjacentDocument(offset: 1)
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.currentDocumentID, ids[2])
+        XCTAssertEqual(store.visibleDocuments.map(\.id), [ids[0], ids[2], ids[3]])
+        store.selectAdjacentDocument(offset: -1)
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.currentDocumentID, ids[0])
+        let moved = DocumentID(libraryID: lib.id, relativePath: "Moved.md")
+        try FileManager.default.moveItem(at: lib.rootURL.appendingPathComponent(ids[0].relativePath),
+                                         to: lib.rootURL.appendingPathComponent(moved.relativePath))
+        try await scan(lib, in: store)
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.currentDocumentID, moved)
+        XCTAssertEqual(store.collectionResults.retained, moved)
+        XCTAssertTrue(store.visibleDocuments.contains { $0.id == moved })
+        store.selectSidebar(.allLibraries)
+        store.selectSidebar(.collection(search.id))
+        await store.collectionResults.task?.value
+        XCTAssertEqual(store.visibleDocuments.map(\.id), [ids[3]])
     }
 }

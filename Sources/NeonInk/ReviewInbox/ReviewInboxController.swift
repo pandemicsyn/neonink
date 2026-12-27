@@ -21,6 +21,7 @@ final class ReviewInboxController {
     var isRefreshing = false
     var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var refreshToken: UInt64 = 0
+    private(set) var readingHistoryLoaded: Set<UUID> = []
     private(set) var readDocuments: Set<DocumentID> = []
     private(set) var changedSinceReading: Set<DocumentID> = []
     var currentDocumentState: ReviewDocumentState?
@@ -63,6 +64,7 @@ final class ReviewInboxController {
     func invalidate(libraryID: UUID) {
         refreshToken &+= 1
         entries.removeAll { $0.documentID.libraryID == libraryID }
+        readingHistoryLoaded.remove(libraryID)
         readDocuments = readDocuments.filter { $0.libraryID != libraryID }
         changedSinceReading = changedSinceReading.filter { $0.libraryID != libraryID }
         if reviewedReceipt?.documentID.libraryID == libraryID { reviewedReceipt = nil }
@@ -89,6 +91,7 @@ final class ReviewInboxController {
         let connectedDocs = presentDocs.filter { connectedIDs.contains($0.id.libraryID) }
         readDocuments = Set(connectedDocs.lazy.filter(\.isCurrentRevisionRead).map(\.id))
         changedSinceReading = Set(connectedDocs.lazy.filter(\.hasChangesSinceLastRead).map(\.id))
+        readingHistoryLoaded = connectedIDs
         let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
         entries = ReviewInboxPresentationAdapter.makeRowItems(
             from: connectedDocs,

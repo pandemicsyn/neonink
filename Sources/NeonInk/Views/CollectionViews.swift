@@ -185,7 +185,7 @@ struct CollectionEmptyState: View {
             } else if search.needsIndex && store.collectionResults.phase == .failed {
                 Text("We couldn’t search your notes.").font(.headline)
                 Button("Rebuild Search") { store.rebuildSearchIndex() }
-            } else if store.collectionResults.phase == .loading ||
+            } else if store.waitingForHistory(search) || store.collectionResults.phase == .loading ||
                 connected.contains(where: { store.scanningLibraryIDs.contains($0.id) }) ||
                 (search.needsIndex && store.indexingProgress(for: search.scope.libraryID) != nil) {
                 ProgressView("Finding notes…")

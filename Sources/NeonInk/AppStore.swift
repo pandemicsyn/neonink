@@ -96,7 +96,13 @@ public final class AppStore {
 
     var creation: FolderCreationDraft?
     public var folderTreesByLibrary: [UUID: [FolderNode]] = [:]
-    public var offlineLibraryIDs: Set<UUID> = [] { didSet { validateNoteLocations() } }
+    public var offlineLibraryIDs: Set<UUID> = [] {
+        didSet {
+            validateNoteLocations()
+            if oldValue != offlineLibraryIDs { refreshCollection() }
+        }
+    }
+
     public var scanningLibraryIDs: Set<UUID> = []
 
     let collectionResults = CollectionResults()
@@ -479,6 +485,7 @@ public final class AppStore {
 
     var libraryBaselines: [UUID: LibraryBaseline] = [:]
     private let snapshots = LibrarySnapshotCoordinator()
+    var snapshotRevision: UInt64 { snapshots.revision }
     var latestSnapshotsByLibrary: [UUID: LibrarySnapshot] {
         get { snapshots.latest }
         set { snapshots.latest = newValue }
@@ -519,7 +526,7 @@ public final class AppStore {
     var mcpCatchUpRescanAttemptsByLibrary: [UUID: [String: Int]] = [:]
     var humanSaveRescanTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var humanSavePendingDirtyPaths: [UUID: Set<String>] = [:]
-    @ObservationIgnored var blockedMismatchedRootByLibrary: [UUID: M4BlockedRootState] = [:]
+    var blockedMismatchedRootByLibrary: [UUID: M4BlockedRootState] = [:]
     @ObservationIgnored var cleanReplacementResetState: [UUID: M4CleanReplacementResetStage] = [:]
     @ObservationIgnored var cleanReplacementResetTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var blockedStopMonitoringTasks: [UUID: Task<Void, Never>] = [:]
@@ -1163,7 +1170,9 @@ public final class AppStore {
         history.remap(renamed)
 
         guard let move = SnapshotDocumentRename(currentDocumentID, renamed: renamed, in: snapshot) else { return nil }
+        let retained = collectionResults.retained == move.source
         currentDocumentID = move.target
+        if retained { collectionResults.moveRetainedRow(from: move.source, to: move.target) }
         if let receipt = deferredReadReceipt, receipt.documentID == move.source {
             deferredReadReceipt = move.remap(receipt)
         }

@@ -43,6 +43,9 @@ final class SavedSearchTests: XCTestCase {
         XCTAssertThrowsError(try store.updateSavedSearchQueries([first, second, first])) {
             XCTAssertEqual($0 as? SavedSearchError, .conflicts([a.id]))
         }
+        XCTAssertThrowsError(try store.updateSavedSearchQueries([first, .init(id: b.id, expectedQuery: b.query, newQuery: "  ")])) {
+            XCTAssertEqual($0 as? SavedSearchError, .invalid)
+        }
         XCTAssertEqual(store.savedSearches, [a, b])
         XCTAssertEqual(persistence.load().savedSearches, [a, b])
         try store.updateSavedSearchQueries([second, first])

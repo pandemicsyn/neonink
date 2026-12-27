@@ -93,6 +93,9 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         if let id = try? container.decode(UUID.self, forKey: .selectedCollection), savedSearches.contains(where: { $0.id == id }) {
             selectedSidebar = .collection(id)
         }
+        if case .collection(let id) = selectedSidebar, !savedSearches.contains(where: { $0.id == id }) {
+            selectedSidebar = .allLibraries
+        }
         favorites = (try? container.decode([DocumentID: DocumentFavorite].self, forKey: .favorites)) ?? [:]
         self.currentDocument = try container.decodeIfPresent(DocumentID.self, forKey: .currentDocument)
         currentMarkdownMode = try? container.decode(String.self, forKey: .currentMarkdownMode)
