@@ -2,7 +2,9 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**[1.0 beta 11](docs/releases.md#10-beta-11)** adds [smart collections and vault improvements](#7-navigate-and-organize-your-workspace), [Changes and optional review requests](#85-working-with-agents) and [new writing tools](#9-writing-and-everyday-editing).
+**[1.0 beta 12](docs/releases.md#10-beta-12)** fixes a crash while editing and makes setup easier to follow.
+
+[1.0 beta 11](docs/releases.md#10-beta-11) added [smart collections and vault improvements](#7-navigate-and-organize-your-workspace), [Changes and optional review requests](#85-working-with-agents) and [new writing tools](#9-writing-and-everyday-editing).
 
 **Up next** we’ll check [Claude Desktop and Cursor setup](#connect-an-agent) and refine these workflows on the Mac. [PDF previews and text recognition](#10-extended-file-handling) follow.
 

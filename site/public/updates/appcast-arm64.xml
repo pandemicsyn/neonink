@@ -5,42 +5,26 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Neon Ink</title>
     <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
     <item>
-      <title>Neon Ink 1.0.0-beta.11</title>
-      <pubDate>Sun, 27 Dec 2026 18:09:18 GMT</pubDate>
-      <description sparkle:format="markdown">### Link notes as you write
+      <title>Neon Ink 1.0.0-beta.12</title>
+      <pubDate>Sun, 27 Dec 2026 19:34:55 GMT</pubDate>
+      <description sparkle:format="markdown">### Edit without the crash
 
-Type `[[` to find a note, `[[#` to link to a heading in the current note, or `#` to pick a tag. When two notes have the same name, the folder paths tell them apart.
+In beta 11, moving the pointer over a note in Live Preview or Source could crash Neon Ink. We fixed it.
 
-Paste a screenshot or drag an image or STL model into a note. Neon Ink reuses files in your library and makes a copy of anything you add from outside it.
+### Find your way through setup
 
-### Make room in long notes
+Setup buttons now respond when you point at them, and the northern lights keep moving while you choose a folder. Choose **Pause motion** to stop them. We removed the sample note because opening it could end setup early.
 
-Fold headings and nested lists in Read or Live Preview. Find and the outline open folded sections for you. Your Markdown stays the same.
-
-In Obsidian vaults, Read now follows your line break setting and hides `%% comments %%`. Those comments are still in the file and visible to agents with access.
-
-### Turn a search into a collection
-
-Try `has:task modified:7d` to find notes changed in the past week that still have unfinished tasks. Choose **Save Collection…** to keep the list in your sidebar. It updates as you check things off.
-
-You can also [rename or merge a tag](https://neonink.app/features/#tags-and-smart-collections) and see which notes and collections will change before you save.
-
-### Catch up on agent edits when you’re ready
-
-**Changes** replaces Recently Changed. Routine agent edits now appear there without filling your **Inbox**. Existing requests stay in Inbox. When Inbox is empty, it disappears from the sidebar. Press **⇧⌘I** to open it anytime.
-
-Prefer a request for every edit? In [Settings → Agents](https://neonink.app/mcp/#set-up-access), choose **Manage…** beside a writable library and turn on **Send every agent edit to Inbox**.
-
-[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.11</description>
-      <sparkle:version>1100.0.11</sparkle:version>
-      <sparkle:shortVersionString>1.0.0-beta.11</sparkle:shortVersionString>
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.12</description>
+      <sparkle:version>1100.0.12</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.12</sparkle:shortVersionString>
       <sparkle:channel>beta</sparkle:channel>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.11/NeonInk-1.0.0-beta.11-arm64.dmg" type="application/octet-stream" length="43564651" sparkle:edSignature="cLajZNQWO72xugqmROf7Di/h20n2ngbuD1A1K2VJb1DXK6F/WGcotUraE8YfszsR7PeE/BrKBbfxBP+9KBjQAw=="></enclosure>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.12/NeonInk-1.0.0-beta.12-arm64.dmg" type="application/octet-stream" length="43558837" sparkle:edSignature="h5Rwzj/ocNdogS7XU4ahSVJ5Aos+vQrYPsgAQ0Kr4mfXDUJJ8QAhuFjtElJuZ9I5INsIJ0TGKb9OkqgueygCAA=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: Gz/oZGCLa0DLwsIzCMEe5AzH/lwXn482USII4/49LK72TNW93UjAKe2QutN6tkcx98Z79OUj4YEFwGHe/5YfBg==
-length: 3010
+edSignature: EtQ+ZlPi+pJQAsHJ+s9ys+p+hzzTBKjCOLvzPxz+uqd/w076sEWyWLT3PJE/6aUNTPZsZKRSgvD7uSyporhWCg==
+length: 1842
 -->
