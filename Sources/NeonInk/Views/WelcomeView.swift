@@ -1,12 +1,8 @@
 import AppKit
-import MarkdownKit
-import NeonInkCore
-import NeonInkRendering
 import SwiftUI
 
 struct WelcomeView: View {
     let store: AppStore
-    @State private var showSample = false
     @State private var selection = 0
     @State private var paused = false
     @State private var music = WelcomeMusic()
@@ -20,7 +16,7 @@ struct WelcomeView: View {
 
     var body: some View {
         ZStack {
-            AuroraLandscape(paused: paused || store.showsBearImport || store.showsVaultImport || showSample || flow.isComplete)
+            AuroraLandscape(paused: paused || store.showsBearImport || store.showsVaultImport)
                 .opacity(opening ? 1 : 0.36)
             RadialGradient(colors: [.black.opacity(0.56), .clear], center: .center, startRadius: 24, endRadius: 370)
                 .allowsHitTesting(false)
@@ -78,14 +74,6 @@ struct WelcomeView: View {
                     .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.16)))
                 }
                 if let banner = store.statusBanner { Text(banner.message).frame(maxWidth: 440) }
-                Button("Explore a sample note") {
-                    music.stop(fade: true)
-                    if flow.step != .appearance { flow.complete() }
-                    showSample = true
-                }
-                .buttonStyle(.plain).underline()
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(.black.opacity(flow.step == .folder ? 0.65 : 0), in: Capsule())
             }
             .multilineTextAlignment(.center)
             .shadow(color: .black.opacity(0.5), radius: 6)
@@ -122,11 +110,10 @@ struct WelcomeView: View {
         }
         .onChange(of: flow.step) { primaryFocused = true }
         .onDisappear { music.stop(fade: active) }
-        .sheet(isPresented: $showSample) { SampleNote(theme: WelcomePaletteView.preview(selection, in: store)) }
     }
 
     private var controls: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 4) {
             if flow.canGoBack {
                 Button("Back", systemImage: "chevron.left") {
                     selection = 0
@@ -134,7 +121,7 @@ struct WelcomeView: View {
                 }
             }
             Spacer()
-            if !reduceMotion, !flow.isComplete {
+            if !reduceMotion {
                 Button(paused ? "Play motion" : "Pause motion", systemImage: paused ? "play" : "pause") {
                     paused.toggle()
                 }
@@ -157,7 +144,7 @@ struct WelcomeView: View {
                 }
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WelcomeControlStyle())
     }
 
     private func heading(_ title: LocalizedStringKey, size: CGFloat = 42) -> some View {
@@ -167,13 +154,9 @@ struct WelcomeView: View {
 
     private func primary(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.system(size: 17, weight: .semibold))
-                .padding(.horizontal, 30).frame(height: 46)
-                .foregroundStyle(Color(red: 0.12, green: 0.07, blue: 0.16))
-                .background(.white, in: Capsule())
-                .contentShape(Capsule())
+            Text(title)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WelcomePrimaryStyle())
         .keyboardShortcut(.defaultAction)
         .focused($primaryFocused)
         .background {
@@ -197,48 +180,39 @@ struct WelcomeView: View {
     }
 }
 
-/// In-memory Markdown with no library, search history or review side effects.
-private struct SampleNote: View {
-    let theme: ResolvedThemeSnapshot
-    @Environment(\.dismiss) private var dismiss
-    @State private var note: AttributedString?
+/// The main action on each step. It lifts and glows under the pointer.
+private struct WelcomePrimaryStyle: ButtonStyle {
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            if let note {
-                Text(note).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            } else {
-                ReaderAurora(accent: theme.colors.accent.swiftUIColor, label: "Loading sample note")
-                    .frame(height: 22)
-            }
-            Divider()
-            HStack {
-                Text("Sample note").foregroundStyle(.secondary)
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-        }
-        .padding(32).frame(width: 560, alignment: .leading)
-        .foregroundStyle(theme.colors.text.swiftUIColor)
-        .background(theme.colors.readerBackground.swiftUIColor)
-        .preferredColorScheme(theme.theme.appearance == .light ? .light : .dark)
-        .task {
-            let source = """
-            # Chasing the aurora
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        configuration.label
+            .font(.system(size: 17, weight: .semibold))
+            .padding(.horizontal, 30).frame(height: 46)
+            .foregroundStyle(Color(red: 0.12, green: 0.07, blue: 0.16))
+            .background(Color(white: pressed ? 0.8 : 1), in: Capsule())
+            .overlay(Capsule().inset(by: -4).stroke(.white.opacity(hovered ? 0.55 : 0), lineWidth: 2))
+            .shadow(color: .white.opacity(hovered && !pressed ? 0.45 : 0), radius: 16)
+            .scaleEffect(reduceMotion ? 1 : pressed ? 0.98 : hovered ? 1.03 : 1)
+            .contentShape(Capsule())
+            .onHover { hovered = $0 }
+            .pointerStyle(.link)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hovered)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: pressed)
+    }
+}
 
-            By midnight, a ribbon of **green light** curved over the ridge. We switched off our headlamps.
+/// Back, motion, music and skip. A quiet fill appears under the pointer.
+private struct WelcomeControlStyle: ButtonStyle {
+    @State private var hovered = false
 
-            ## Tomorrow night
-
-            - Pack the wide lens and a spare battery.
-            - Return to the lagoon before sunset.
-
-            > Let your eyes adjust. The faintest light comes first.
-            """
-            if case .parsed(let document, _) = MarkdownParser().parseOutcome(source) {
-                let rendered = await MarkdownDocumentRenderer.render(document: document, outline: [], snapshot: theme, contentWidth: 496)
-                note = AttributedString(rendered.attributedString)
-            } else { note = AttributedString(source) }
-        }
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(.white.opacity(configuration.isPressed ? 0.26 : hovered ? 0.16 : 0), in: Capsule())
+            .contentShape(Capsule())
+            .onHover { hovered = $0 }
+            .pointerStyle(.link)
     }
 }
