@@ -142,7 +142,7 @@ private struct FoldParser {
         let bom = bytes.starts(with: [239, 187, 191]) ? 3 : 0
         var removed = bom
         var normalized: [UInt8] = []
-        let normalize = bom != 0 || bytes.contains(13)
+        let normalize = bom != 0 || text.utf8.contains(13)
         if normalize {
             normalized.reserveCapacity(bytes.count)
             for j in bom..<i {

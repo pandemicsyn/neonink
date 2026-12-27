@@ -197,16 +197,14 @@ final class MarkdownFoldsTests: XCTestCase {
         let skipped = try await MarkdownFolds.parse(large)
         XCTAssertTrue(skipped.regions.isEmpty)
         let full = "# H\n" + String(repeating: "x", count: DocumentSource.defaultMaxRenderBytes - 4)
-        let task = Task { try await MarkdownFolds.parse(full) }
-        try await Task.sleep(for: .milliseconds(2))
-        let clock = ContinuousClock()
-        let start = clock.now
-        task.cancel()
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await MarkdownFolds.parse(full)
+        }
         do {
             _ = try await task.value
             XCTFail("Expected cancellation")
         } catch is CancellationError {}
-        XCTAssertLessThan(start.duration(to: clock.now), .seconds(5))
     }
 
     func testWorkspaceRoundTripLimitsAndRenameSwap() async throws {

@@ -34,7 +34,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
             guard let self else { return }
             self.folds.refresh(self.document, editor: self.session)
         }
-        folds.refresh(document)
+        folds.refresh(document, waitForRender: true)
         if store.sourceEditor.session.savesAutomatically { session.startAutosaving() }
     }
 
@@ -325,6 +325,7 @@ struct MarkdownFileView: View {
                     }.value
                     guard !Task.isCancelled else { return }
                     rendered = result
+                    file.folds.readerReady(document)
                     binding = AppStore.RenderedDocumentBinding(documentID: document.id, contentRevision: key.revision, attributedStringID: ObjectIdentifier(result.attributedString))
                 }
             }

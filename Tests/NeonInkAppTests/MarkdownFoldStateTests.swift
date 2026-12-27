@@ -22,6 +22,8 @@ final class MarkdownFoldStateTests: XCTestCase, AppStoreFactoryTestSupport {
         store.currentDocumentID = id
         store.loadedDocument = try DocumentLoader.load(documentID: id, in: library)
         let state = store.folds
+        XCTAssertNil(state.pending)
+        state.readerReady(try XCTUnwrap(store.loadedDocument))
         await state.pending?.value
         let regions = try XCTUnwrap(state.model?.regions)
         guard regions.count == 4 else { return XCTFail() }
@@ -33,7 +35,7 @@ final class MarkdownFoldStateTests: XCTestCase, AppStoreFactoryTestSupport {
         try store.persistCurrentState()
         XCTAssertEqual(persistence.load().libraries.first?.documentFolds?[id.relativePath], state.closed)
         let resumed = MarkdownFoldState(store: store)
-        resumed.refresh(store.loadedDocument)
+        resumed.refresh(store.loadedDocument, waitForRender: true)
         await resumed.pending?.value
         XCTAssertEqual(resumed.closed, state.closed)
         state.update(id, source: source, dialect: .init(), editing: true)
@@ -63,6 +65,8 @@ final class MarkdownFoldStateTests: XCTestCase, AppStoreFactoryTestSupport {
         let document = try target.load()
         let window = MarkdownWindow(target: target, document: document, store: store, owner: owner)
         let state = window.folds
+        XCTAssertNil(state.pending)
+        state.readerReady(document)
         await state.pending?.value
         state.foldAll()
         XCTAssertEqual(state.closed.count, 4)
@@ -79,6 +83,7 @@ final class MarkdownFoldStateTests: XCTestCase, AppStoreFactoryTestSupport {
         try store.persistCurrentState()
         XCTAssertTrue(persistence.load().libraries.isEmpty)
         let reopened = MarkdownWindow(target: target, document: document, store: store, owner: owner)
+        reopened.folds.readerReady(document)
         await reopened.folds.pending?.value
         XCTAssertTrue(reopened.folds.closed.isEmpty)
         _ = await window.session.close()

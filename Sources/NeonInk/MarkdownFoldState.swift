@@ -10,6 +10,7 @@ final class MarkdownFoldState {
     private(set) var documentID: DocumentID?
     private(set) var model: MarkdownFolds?
     private(set) var closed: Set<MarkdownFoldID> = []
+    @ObservationIgnored private var deferredRevision: String?
     @ObservationIgnored private weak var store: AppStore?
     @ObservationIgnored private(set) var pending: Task<Void, Never>?
 
@@ -19,7 +20,8 @@ final class MarkdownFoldState {
 
     isolated deinit { pending?.cancel() }
 
-    func refresh(_ document: LoadedDocument?, editor: MarkdownEditorSession? = nil) {
+    func refresh(_ document: LoadedDocument?, editor: MarkdownEditorSession? = nil, waitForRender: Bool = false) {
+        deferredRevision = nil
         guard let document, document.format == .markdown, !document.isTruncatedExcerpt, document.fallbackReason == nil else {
             pending?.cancel()
             pending = nil
@@ -30,16 +32,30 @@ final class MarkdownFoldState {
         }
         let editing = editor?.documentID == document.id
         update(document.id, source: editing ? editor?.text ?? document.sourceText : document.sourceText,
-               dialect: document.dialect, editing: editing)
+               dialect: document.dialect, editing: editing,
+               deferUntilRendered: waitForRender && !editing ? document.contentRevision : nil)
     }
 
-    func update(_ id: DocumentID, source: String, dialect: MarkdownDialect, editing: Bool) {
+    func readerReady(_ document: LoadedDocument) {
+        guard documentID == document.id, deferredRevision == document.contentRevision else { return }
+        refresh(document)
+    }
+
+    func update(_ id: DocumentID, source: String, dialect: MarkdownDialect, editing: Bool, deferUntilRendered revision: String? = nil) {
+        deferredRevision = nil
         pending?.cancel()
         // Never offer controls against stale offsets while typing or reloading.
         model = nil
         if id != documentID {
             documentID = id
             closed = store?.closedFolds(for: id) ?? []
+        }
+        // Avoid competing with the initial render for unfolded notes. Saved
+        // folds need their coordinates as soon as the reader is installed.
+        if closed.isEmpty, let revision {
+            pending = nil
+            deferredRevision = revision
+            return
         }
         pending = Task(priority: .utility) { [weak self] in
             do {
