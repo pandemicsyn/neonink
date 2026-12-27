@@ -273,15 +273,17 @@ def create_disk_image(stage, dmg):
 
     # The background alias must reference the file IDs on the actual volume.
     writable = dmg.parent / "writable.dmg"
-    mount = dmg.parent / "Neon Ink"
     run("hdiutil", "create", "-quiet", "-volname", "Neon Ink", "-fs", "HFS+",
         "-format", "UDRW", "-srcfolder", stage, writable)
-    run("hdiutil", "attach", "-nobrowse", "-noautoopen", "-quiet", "-mountpoint", mount, writable)
-    try:
-        run("SetFile", "-a", "C", mount)
-        finder_layout(mount)
-    finally:
-        run("hdiutil", "detach", "-quiet", mount)
+    # macOS can refuse to mount inside a checkout on an external drive.
+    with tempfile.TemporaryDirectory() as tmp:
+        mount = Path(tmp) / "Neon Ink"
+        run("hdiutil", "attach", "-nobrowse", "-noautoopen", "-quiet", "-mountpoint", mount, writable)
+        try:
+            run("SetFile", "-a", "C", mount)
+            finder_layout(mount)
+        finally:
+            run("hdiutil", "detach", "-quiet", mount)
     run("hdiutil", "convert", "-quiet", writable, "-format", "UDZO", "-o", dmg)
 
 
@@ -301,7 +303,7 @@ def verify_layout(mount):
 def verify_installer(dmg, dsym, version, build, commit, identity="-"):
     """Check the files a tester receives before handing off the image or symbols."""
     run("hdiutil", "verify", "-quiet", dmg)
-    with tempfile.TemporaryDirectory(dir=dmg.parent) as tmp:
+    with tempfile.TemporaryDirectory() as tmp:
         mount = Path(tmp)
         run("hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-quiet",
             "-mountpoint", mount, dmg)
