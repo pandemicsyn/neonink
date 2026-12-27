@@ -64,6 +64,8 @@ public final class MarkdownSourceTextView: NSTextView {
 
     override public func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        // AppKit can leave a mounted text view unregistered until its editable state changes.
+        if window != nil { updateDragTypeRegistration() }
         scheduleFocusIfAttached()
     }
 

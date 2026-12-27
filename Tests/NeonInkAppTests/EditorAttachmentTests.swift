@@ -1,6 +1,8 @@
 import AppKit
 @testable import NeonInk
 @testable import NeonInkCore
+import NeonInkRendering
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -232,7 +234,7 @@ final class EditorAttachmentTests: XCTestCase {
 private final class AttachmentDrag: NSObject, NSDraggingInfo {
     let draggingPasteboard: NSPasteboard
     init(_ board: NSPasteboard) { draggingPasteboard = board }
-    var draggingDestinationWindow: NSWindow? { nil }
+    weak var draggingDestinationWindow: NSWindow?
     var draggingSourceOperationMask: NSDragOperation = .copy
     var draggingLocation: NSPoint = .zero
     var draggedImageLocation: NSPoint { .zero }
@@ -271,5 +273,68 @@ extension EditorAttachmentTests {
         internalDrag.draggingSourceOperationMask = .move
         XCTAssertFalse(EditorAttachmentController.accepts(internalDrag.draggingPasteboard))
         XCTAssertNotEqual(view.dragOperation(for: internalDrag, type: .string), .copy)
+    }
+
+    /// Follow AppKit's path: find the registered destination under the pointer,
+    /// then negotiate, prepare, perform and conclude with window coordinates.
+    func testMountedEditorsNegotiateDropsAtThePointer() async throws {
+        let text = (0..<80).map { "Line \($0) for the drop 🌱 test" }.joined(separator: "\n")
+        let theme = AppearancePreferences.default.snapshot(for: .light)
+        let folder = URL(fileURLWithPath: "/private/tmp/neonink-drop")
+        let preview = LivePreviewDocument(fileURL: folder.appendingPathComponent("Note.md"), libraryRoot: folder)
+        for live in [false, true] {
+            for (line, image) in [(0, false), (2, true), (60, false)] {
+                var value = text
+                let host = NSHostingView(rootView: EditorTextViewBridge(
+                    text: Binding(get: { value }, set: { value = $0 }), selection: .constant(.init()),
+                    documentID: "drop", themeSnapshot: theme, previewDocument: live ? preview : nil
+                ))
+                let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 640, height: 400), styleMask: [.titled],
+                                      backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = host
+                defer { window.close() }
+                host.layoutSubtreeIfNeeded()
+                let view = try XCTUnwrap(descendant(of: host))
+                view.attachments = EditorAttachmentController(message: { text, warning in if warning { XCTFail(text) } }) {
+                    .init(copy: { _ in AttachmentResult(markdown: "![A](A.png)", copies: []) }, current: { true })
+                }
+                let offset = (text as NSString).range(of: "Line \(line) for").location + 9
+                view.scrollRangeToVisible(NSRange(location: offset, length: 1))
+                view.setSelectedRange(NSRange(location: 0, length: 0))
+                let character = window.convertFromScreen(view.firstRect(forCharacterRange: NSRange(location: offset, length: 1), actualRange: nil))
+                let point = NSPoint(x: character.minX + 1, y: character.midY)
+                let pasteboard = board([image ? item(image: true) : item(text: "A.png", file: "A.png")])
+                defer { pasteboard.releaseGlobally() }
+                let drag = AttachmentDrag(pasteboard)
+                drag.draggingDestinationWindow = window
+                drag.draggingSourceOperationMask = [.copy, .generic, .link]
+                drag.draggingLocation = NSPoint(x: point.x, y: point.y + 20)
+
+                var target = host.hitTest(host.superview?.convert(point, from: nil) ?? point)
+                while let candidate = target, pasteboard.availableType(from: candidate.registeredDraggedTypes) == nil { target = candidate.superview }
+                let destination = try XCTUnwrap(target)
+                XCTAssertTrue(destination === view, "Found \(destination)")
+                XCTAssertEqual(destination.draggingEntered(drag), .copy)
+                drag.draggingLocation = point
+                XCTAssertEqual(destination.draggingUpdated(drag), .copy)
+                XCTAssertEqual(view.string, text)
+                XCTAssertTrue(destination.prepareForDragOperation(drag))
+                XCTAssertTrue(destination.performDragOperation(drag))
+                destination.concludeDragOperation(drag)
+                destination.draggingEnded(drag)
+                try await wait { view.string != text }
+                let expected = (text as NSString).replacingCharacters(in: NSRange(location: offset, length: 0), with: "![A](A.png)")
+                XCTAssertEqual(view.string, expected, "live \(live), line \(line)")
+
+                view.isEditable = false
+                XCTAssertEqual(destination.draggingEntered(drag), [])
+                destination.draggingExited(drag)
+            }
+        }
+    }
+
+    private func descendant(of view: NSView) -> MarkdownSourceTextView? {
+        view as? MarkdownSourceTextView ?? view.subviews.lazy.compactMap { self.descendant(of: $0) }.first
     }
 }
