@@ -54,8 +54,8 @@ import Observation
 
     private var expandedItems: [RecentlyChangedRowItem] = []
 
-    /// The CLI writes from another process. Reload on publication and pane
-    /// entry as well as embedded writes, even if the catalog is unchanged.
+    /// The server records every agent and command-line save in this process and posts
+    /// a change. Also reload on publication and pane entry in case one was missed.
     func reloadHistory() {
         guard isVisible(), let activity else { return }
         let delay = historyTask == nil ? Duration.zero : burstCoalesceDuration
@@ -159,7 +159,7 @@ import Observation
         needsRebuild = true
 
         if purgeStaleCache {
-            records = []
+            // Rows for offline libraries are filtered out. Keep the others labeled while history reloads.
             clearCache()
         }
 

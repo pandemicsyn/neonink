@@ -10,8 +10,10 @@ public struct RecentlyChangedRowItem: Identifiable, Hashable, Sendable {
     var sessionDate: Date?
     var sectionDate: Date? { sessionDate ?? modifiedAt }
     var editCount = 1
+    /// The file on disk is this recorded edit, or the row is the file itself.
     var available = true
-    var matchedRevision: String?
+    /// The file is still here, but its contents no longer match this recorded edit.
+    var superseded = false
     public let documentID: DocumentID
     public let title: String
     public let fileName: String

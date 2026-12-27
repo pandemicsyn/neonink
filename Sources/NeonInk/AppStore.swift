@@ -1482,18 +1482,18 @@ public final class AppStore {
             return
         }
         guard canOpenChange(item) else { return }
-        startDocumentOpen(DocumentOpenRequest(id: item.documentID, keepMiddlePane: true, expectedChangeRevision: item.matchedRevision))
+        startDocumentOpen(DocumentOpenRequest(id: item.documentID, keepMiddlePane: true))
     }
 
     func canOpenChange(_ item: RecentlyChangedRowItem) -> Bool {
-        guard item.files.isEmpty, item.available, !offlineLibraryIDs.contains(item.documentID.libraryID),
+        guard item.files.isEmpty, !offlineLibraryIDs.contains(item.documentID.libraryID),
               library(for: item.documentID.libraryID) != nil else { return false }
-        guard let revision = item.matchedRevision else { return true }
-        return latestSnapshotsByLibrary[item.documentID.libraryID]?.documents[item.documentID]?.revision == revision
+        // An edit opens the file as it is now, even if it changed again after the row appeared.
+        return item.editID == nil || latestSnapshotsByLibrary[item.documentID.libraryID]?.documents[item.documentID] != nil
     }
 
     func canCompareChange(_ item: RecentlyChangedRowItem) -> Bool {
-        guard canOpenChange(item) else { return false }
+        guard item.available, canOpenChange(item) else { return false }
         if currentDocumentID == item.documentID, canCompareCurrentDocumentChanges { return true }
         guard let revision = inbox.comparableRevisions[item.documentID] else { return false }
         return revision == latestSnapshotsByLibrary[item.documentID.libraryID]?.documents[item.documentID]?.revision
@@ -1504,7 +1504,7 @@ public final class AppStore {
         if currentDocumentID == item.documentID, canCompareCurrentDocumentChanges {
             isDocumentChangesPresented = true
         } else {
-            startDocumentOpen(DocumentOpenRequest(id: item.documentID, keepMiddlePane: true, compareLastRead: true, expectedChangeRevision: item.matchedRevision))
+            startDocumentOpen(DocumentOpenRequest(id: item.documentID, keepMiddlePane: true, compareLastRead: true))
         }
     }
 
@@ -2474,16 +2474,10 @@ public final class AppStore {
 
         pipeline.load(
             docID, in: library, intent: .open(userInitiated: userInitiated), reviewStore: reviewInboxStore,
-            expectedRevision: request.expectedChangeRevision,
             selection: { [weak self] in self?.currentDocumentID },
             prepare: { [weak self] token in await self?.canLoadAfterRootReset(docID, token: token) == true },
             validate: { [weak self] in await self?.validateRead(docID, showMissingBanner: userInitiated) == true },
             failed: { [weak self] error in
-                if error is DocumentPipeline.OpenError {
-                    self?.showBanner("This version is no longer available. Check Changes for the latest file.", kind: .warning)
-                    self?.scanLibrary(id: docID.libraryID, forceFullHash: false)
-                    return
-                }
                 self?.showBanner("Could not open \(docID.fileName): \(error.localizedDescription)", kind: .warning)
             }
         ) { [weak self] result, loadToken in
@@ -3088,8 +3082,7 @@ public final class AppStore {
         let ids = recent ? changes.map(\.documentID) : visibleDocuments.map(\.id)
         let index = cursor.flatMap { ids.firstIndex(of: $0) }.map { $0 + offset } ?? 0
         guard ids.indices.contains(index) else { return }
-        startDocumentOpen(DocumentOpenRequest(id: ids[index], keepMiddlePane: recent,
-                                              expectedChangeRevision: recent ? changes[index].matchedRevision : nil, adjacent: true))
+        startDocumentOpen(DocumentOpenRequest(id: ids[index], keepMiddlePane: recent, adjacent: true))
     }
 
     // MARK: - Find in Document

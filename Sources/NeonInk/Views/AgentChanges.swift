@@ -60,7 +60,7 @@ extension RecentlyChangedPresentation {
             row.agentName = edit.metadata?.agent ?? "Agent"
             row.session = session
             row.available = latest && document?.revision == edit.resultingRevision
-            if row.available { row.matchedRevision = edit.resultingRevision }
+            row.superseded = !row.available && document != nil
             rows.append(row)
         }
         return rows

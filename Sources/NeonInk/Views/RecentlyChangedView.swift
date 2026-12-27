@@ -464,6 +464,11 @@ private struct RecentlyChangedRow: View {
         RecentlyChangedPresentation.fullTimestampDescription(for: item.modifiedAt)
     }
 
+    private var status: String? {
+        if item.available { return nil }
+        return item.superseded ? "Changed since this edit" : "Unavailable"
+    }
+
     private var accessibilitySummary: String {
         var parts: [String] = [
             item.title,
@@ -474,7 +479,7 @@ private struct RecentlyChangedRow: View {
         }
         if let name = item.agentName { parts.append(name) }
         if item.editCount > 1 { parts.append("\(item.editCount) edits") }
-        if !item.available { parts.append("Unavailable") }
+        if let status { parts.append(status) }
         parts.append("in \(libraryLabel)")
         parts.append("path \(item.relativePath)")
         return parts.joined(separator: ", ")
@@ -492,7 +497,7 @@ private struct RecentlyChangedRow: View {
                     if let date = item.modifiedAt {
                         Text(date, format: .dateTime.hour().minute()).monospacedDigit().fixedSize()
                     }
-                }.font(.callout).padding(8).contentShape(Rectangle())
+                }.font(.callout).foregroundStyle(colors.text.swiftUIColor).padding(8).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
@@ -501,7 +506,7 @@ private struct RecentlyChangedRow: View {
             .overlay { if isKeyboardSelected { RoundedRectangle(cornerRadius: 8).stroke(colors.accent.swiftUIColor) } }
         } else {
             VStack(alignment: .leading, spacing: 0) {
-                fileButton.disabled(!item.available)
+                fileButton.disabled(!item.available && !item.superseded)
                 if let store, store.canCompareChange(item) {
                     let revision = store.inbox.comparableRevisions[item.documentID]
                     let inReader = store.currentDocumentID == item.documentID && store.canCompareCurrentDocumentChanges
@@ -513,7 +518,7 @@ private struct RecentlyChangedRow: View {
                             Color.clear.frame(height: 0)
                         }
                     }
-                    .task(id: revision) {
+                    .task(id: inReader ? nil : revision) {
                         // Retention metadata may outlive the source file. Check only visible candidates.
                         guard !inReader, let revision, let review = store.reviewInboxStore else { return }
                         let source = await review.retainedLastReadSource(for: item.documentID)
@@ -533,7 +538,7 @@ private struct RecentlyChangedRow: View {
                     Text(item.fileName).font(.headline).lineLimit(1).truncationMode(.middle)
                     if let name = item.agentName, item.session == nil { Text(name).font(.callout).lineLimit(1) }
                     if item.editCount > 1 { Text("\(item.editCount) edits").font(.callout) }
-                    if !item.available { Text("Unavailable").font(.callout) }
+                    if let status { Text(status).font(.callout) }
                     Text(location).font(.callout).lineLimit(1)
                         .foregroundStyle(isOpenInReader ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
                 }

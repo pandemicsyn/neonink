@@ -392,7 +392,11 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         _ = await store.changeMonitor.rescan(libraryID: id, forceFullHash: true)
         let changed = await waitUntil { store.recentFeed.contains { $0.documentID == doc && $0.agentName == nil && store.canCompareChange($0) } }
         XCTAssertTrue(changed)
-        XCTAssertFalse(store.canOpenChange(row))
+        // The earlier edit still leads to the file, but only its current row offers a comparison.
+        let earlier = try XCTUnwrap(store.recentFeed.first { $0.documentID == doc && $0.agentName == "Tidy" })
+        XCTAssertTrue(earlier.superseded)
+        XCTAssertFalse(store.canCompareChange(earlier))
+        XCTAssertTrue(store.canOpenChange(earlier))
         store.showOnlyChangesSinceReading = true
         XCTAssertEqual(store.recentFeed.map(\.documentID), [doc])
         let direct = try XCTUnwrap(store.recentFeed.first)
@@ -402,6 +406,10 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertTrue(compared)
         XCTAssertEqual(store.currentDocumentComparison?.priorText, "First")
         store.showOnlyChangesSinceReading = false
+        store.openRecentlyChangedItem(earlier)
+        let reopened = await waitUntil { !store.isDocumentChangesPresented && store.currentDocumentID == doc && store.currentDocumentRevision != nil }
+        XCTAssertTrue(reopened)
+        XCTAssertNotEqual(store.currentDocumentRevision, saved.resultingRevision)
         try FileManager.default.moveItem(at: file, to: workspace.fixture.sharedRoot.appendingPathComponent("moved.md"))
         _ = await store.changeMonitor.rescan(libraryID: id, forceFullHash: true)
         let moved = await waitUntil {
@@ -410,7 +418,9 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         }
         XCTAssertTrue(moved)
         let missing = try XCTUnwrap(store.recentFeed.first { $0.documentID == doc })
+        XCTAssertFalse(missing.superseded)
         XCTAssertFalse(store.canOpenChange(missing))
+        XCTAssertFalse(store.canOpenChange(earlier))
         XCTAssertFalse(store.canCompareChange(missing))
     }
 
