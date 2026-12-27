@@ -198,11 +198,14 @@ extension AppStore {
             let pending = await reviewInboxStore?.pendingRenames(for: libraryID) ?? []
             let receipt = workspaceMoves[libraryID]
             var held = Set((receipt?.pendingReviewPaths ?? []).map { DocumentID(libraryID: libraryID, relativePath: $0) })
-            for batch in pending + (receipt?.deferred ?? []) {
-                for move in batch.renamedDocuments {
-                    held.insert(move.from)
-                    held.insert(move.to)
-                }
+            for batch in pending { held.formUnion(batch.pendingReviewDocuments) }
+            // Standalone deletions and returns can still be applied immediately
+            // offline. Once a move blocks the queue, later changes must wait
+            // for the original owner of each path to be reconciled first.
+            var blocked = !held.isEmpty || !pending.isEmpty
+            for batch in receipt?.deferred ?? [] {
+                blocked = blocked || !batch.renamedDocuments.isEmpty
+                if blocked { held.formUnion(batch.pendingReviewDocuments) }
             }
             held.formUnion(delta.renames.keys)
             held.formUnion(delta.renames.values)
@@ -661,7 +664,8 @@ extension AppStore {
                 guard isCurrent() else { return didMutate }
                 // Re-entering the scope can look like a new path. Until the
                 // Inbox confirms a recreation, preserve an existing review.
-                if (staged != nil && delta.added.contains(docID)) || existing.isDeleted {
+                let confirmedAddition = staged != nil && staged?.importedFromWorkspace != true && delta.added.contains(docID)
+                if confirmedAddition || existing.isDeleted {
                     _ = try await revisionReviewStore.handleDocumentRecreated(
                         docID,
                         authority: authority,

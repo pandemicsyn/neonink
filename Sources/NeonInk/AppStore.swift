@@ -1198,7 +1198,7 @@ public final class AppStore {
                         if let summary = result?.summary, summary.renameOperationID != nil, currentRoot() != nil {
                             hasReviewReceipt = true
                             if reader.operation != nil { workspaceMoves[libraryID]?.didStageDeferredMoves() }
-                            if !summary.renamedDocuments.isEmpty {
+                            if !summary.renamedDocuments.isEmpty || !summary.addedDocuments.isEmpty || !summary.deletedDocuments.isEmpty {
                                 workspaceMoves[libraryID, default: WorkspaceMoveReceipt(generation: checkpointGenerations[libraryID], root: publication.library.rootIdentity)]
                                     .protectReviewPaths(in: [summary])
                             }

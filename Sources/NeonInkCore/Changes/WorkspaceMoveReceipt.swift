@@ -150,10 +150,7 @@ package struct WorkspaceMoveReceipt: Equatable, Codable, Sendable {
 
     package mutating func protectReviewPaths(in pending: [ReviewReconcileSummary]) {
         for summary in pending {
-            for change in summary.renamedDocuments {
-                pendingReviewPaths.insert(change.from.relativePath)
-                pendingReviewPaths.insert(change.to.relativePath)
-            }
+            pendingReviewPaths.formUnion(summary.pendingReviewDocuments.map(\.relativePath))
         }
     }
 
@@ -204,5 +201,19 @@ package struct WorkspaceMoveReceipt: Equatable, Codable, Sendable {
         availability.pendingPaths = pending
         let adjusted = LibraryBaseline(libraryID: id, documents: records, availability: availability)
         return (LibraryReconciler.reconcile(baseline: adjusted, current: snapshot), adjusted)
+    }
+}
+
+package extension ReviewReconcileSummary {
+    /// A later deletion must not tombstone records belonging to a previous
+    /// occupant of the path. Edits alone never change that identity.
+    var pendingReviewDocuments: Set<DocumentID> {
+        var documents = Set(addedDocuments)
+        documents.formUnion(deletedDocuments)
+        for move in renamedDocuments {
+            documents.insert(move.from)
+            documents.insert(move.to)
+        }
+        return documents
     }
 }

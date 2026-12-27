@@ -538,11 +538,16 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         let moved = DocumentID(libraryID: source.libraryID, relativePath: "Moved.md")
         let folder = sample.library.rootURL
         let sourceURL = folder.appending(path: source.relativePath)
+        let other = sample.second
+        let otherURL = folder.appending(path: other.relativePath)
+        let original = "# Second\nBBB"
         let backup = try await pause(sample, withFeedback: true)
         do {
             let store = sample.open()
             defer { store.shutdownMonitoring() }
             await store.ensureMonitoringEventLoopStarted().value
+            let anchor = try captureAnchor(in: original, quote: "BBB", surface: .markdownSource, revision: sha256(original))
+            _ = try await store.privateNoteStore.createNote(documentID: other, anchor: anchor, body: "Original second")
             try FileManager.default.moveItem(at: sourceURL, to: folder.appending(path: moved.relativePath))
             _ = try await publish(sample, in: store, after: sample.initial)
             store.saveImmediately()
@@ -558,12 +563,17 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
             XCTAssertEqual(move?.renamedDocuments.first?.to, moved)
             let prior = try await scanSnapshot(for: sample.library)
             try writeUTF8("Replacement", to: source.relativePath, in: folder)
-            _ = try await publish(sample, in: store, after: prior)
+            let reused = try await publish(sample, in: store, after: prior)
+            // Deletion and recreation of an unrelated path queue behind the blocked move.
+            try FileManager.default.removeItem(at: otherURL)
+            let removed = try await publish(sample, in: store, after: reused)
+            try writeUTF8("Different second", to: other.relativePath, in: folder)
+            _ = try await publish(sample, in: store, after: removed)
             store.saveImmediately()
             let registry = sample.persistence.load()
             let receipt = try XCTUnwrap(registry.workspaceMoves[source.libraryID])
             XCTAssertTrue(receipt.deferred.isEmpty)
-            XCTAssertEqual(receipt.pendingReviewPaths, [source.relativePath, moved.relativePath])
+            XCTAssertEqual(receipt.pendingReviewPaths, [source.relativePath, moved.relativePath, other.relativePath])
         }
         // Now Shared Comments can be written, but even reading the Inbox fails.
         try originalThreads.write(to: threads, options: .atomic)
@@ -577,8 +587,11 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
             await store.ensureMonitoringEventLoopStarted().value
             let prior = try await scanSnapshot(for: sample.library)
             try FileManager.default.removeItem(at: sourceURL)
+            try FileManager.default.removeItem(at: otherURL)
             _ = try await publish(sample, in: store, after: prior)
             store.saveImmediately()
+            let protected = try await store.privateNoteStore.notes(for: other)
+            XCTAssertEqual(protected.map(\.body), ["Original second"])
             let waiting = try await store.sharedCommentStore.threads(for: source)
             XCTAssertEqual(waiting.count, 1)
         }
@@ -593,9 +606,19 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         XCTAssertNil(pending)
         store.saveImmediately()
         XCTAssertNil(sample.persistence.load().workspaceMoves[source.libraryID])
+        let prior = try await scanSnapshot(for: sample.library)
+        try writeUTF8(original, to: other.relativePath, in: folder)
+        _ = try await publish(sample, in: store, after: prior)
+        let returned = try await store.privateNoteStore.notes(for: other)
+        XCTAssertEqual(returned.map(\.body), ["Original second"])
     }
 
     func testUnchangedExclusionRoundTripPreservesApprovalAndThreadsWithoutInbox() async throws {
+        try await checkExclusionRoundTrip(freshInbox: false)
+        try await checkExclusionRoundTrip(freshInbox: true)
+    }
+
+    private func checkExclusionRoundTrip(freshInbox: Bool) async throws {
         let sample = try await fixture()
         let id = sample.first
         let backup = try await pause(sample, withFeedback: true)
@@ -614,7 +637,8 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
             }
             store.saveImmediately()
         }
-        try resume(sample, backup: backup)
+        if freshInbox { try FileManager.default.removeItem(at: sample.persistence.reviewStorageDirectoryURL) }
+        else { try resume(sample, backup: backup) }
         let store = await restore(sample)
         defer { store.shutdownMonitoring() }
         let state = await store.reviewInboxStore?.documentState(for: id)
