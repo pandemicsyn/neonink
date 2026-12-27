@@ -25,10 +25,12 @@ package struct TagRenamePreview: Sendable {
         let paths: Set<String>
         let merge: Bool
         let incompleteCoverage: Bool
+        let replaced: [DocumentID: Set<String>]
     }
 
     package func retry(_ result: LinkImpact.MoveResult) -> Retry {
-        Retry(paths: Set(result.remaining).union(unfinished), merge: merge, incompleteCoverage: incompleteCoverage)
+        Retry(paths: Set(result.remaining).union(unfinished), merge: merge, incompleteCoverage: incompleteCoverage,
+              replaced: replacedRevisions(result))
     }
 
     private let retryScope: Retry?
@@ -40,12 +42,12 @@ package struct TagRenamePreview: Sendable {
         revisions[path] == revision && !rows.contains { $0.id == path }
     }
 
-    /// The version each saved note had before this rename.
-    package func replacedRevisions(_ result: LinkImpact.MoveResult) -> [DocumentID: String] {
+    /// The versions each saved note had before this rename, including earlier tries.
+    package func replacedRevisions(_ result: LinkImpact.MoveResult) -> [DocumentID: Set<String>] {
         let remaining = Set(result.remaining)
-        return Dictionary(uniqueKeysWithValues: rows.filter { !remaining.contains($0.id) }.map {
-            (DocumentID(libraryID: library.id, relativePath: $0.id), $0.revision)
-        })
+        return rows.filter { !remaining.contains($0.id) }.reduce(into: retryScope?.replaced ?? [:]) {
+            $0[DocumentID(libraryID: library.id, relativePath: $1.id), default: []].insert($1.revision)
+        }
     }
 
     package init(library: LibraryRecord, rename: TagRename, stateURL: URL, blocked: Set<String> = [], retry: Retry? = nil,

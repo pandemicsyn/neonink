@@ -2,8 +2,8 @@ import AppKit
 import NeonInkCore
 
 extension AppStore {
-    /// `replacing` holds the revision each rewritten note had before the change.
-    package func updateSavedSearchQueries(_ changes: [SavedSearchQueryChange], replacing: [DocumentID: String] = [:]) throws {
+    /// `replacing` holds the revisions each rewritten note had before the change.
+    package func updateSavedSearchQueries(_ changes: [SavedSearchQueryChange], replacing: [DocumentID: Set<String>] = [:]) throws {
         guard !changes.isEmpty else { return }
         var next = savedSearches
         var seen = Set<UUID>()

@@ -11,9 +11,9 @@ final class CollectionResults {
     private(set) var phase = Phase.loading
     private(set) var matches = Set<DocumentID>()
     var retained: DocumentID?
-    /// Notes a tag rename wrote for this list, with the revision each replaced.
+    /// Notes tag renames wrote for this list, with the revisions they replaced.
     /// The index can't answer for the new tag until it has read past them.
-    @ObservationIgnored private(set) var rewritten: [DocumentID: String] = [:]
+    @ObservationIgnored private(set) var rewritten: [DocumentID: Set<String>] = [:]
     @ObservationIgnored private var rewriteDeadline: Task<Void, Never>?
     /// Time for a finished scan to reach the index.
     @ObservationIgnored var rewriteGrace = Duration.seconds(10)
@@ -77,10 +77,11 @@ final class CollectionResults {
 
     /// Undoing the rename or a failed sync can leave an old revision current, so
     /// the wait always ends soon after the rename's own scan.
-    func awaitRewrite(_ revisions: [DocumentID: String], scan: Task<Void, Never>?, expired: @escaping @MainActor () -> Void) {
-        endRewrite()
+    func awaitRewrite(_ revisions: [DocumentID: Set<String>], scan: Task<Void, Never>?, expired: @escaping @MainActor () -> Void) {
         guard !revisions.isEmpty else { return }
-        rewritten = revisions
+        // The index may still be behind an earlier rename too.
+        rewritten.merge(revisions) { $0.union($1) }
+        rewriteDeadline?.cancel()
         rewriteDeadline = Task { [weak self, rewriteGrace] in
             await scan?.value
             try? await Task.sleep(for: rewriteGrace)
@@ -90,7 +91,7 @@ final class CollectionResults {
         }
     }
 
-    private func endRewrite() {
+    func endRewrite() {
         rewriteDeadline?.cancel()
         rewriteDeadline = nil
         rewritten = [:]
@@ -99,7 +100,7 @@ final class CollectionResults {
     /// `fetch` gets the revisions the index must have passed and returns nil
     /// while it still holds one of them.
     func refresh(reset: Bool, search: SavedSearch?, rebuilding: Bool,
-                 fetch: @escaping @MainActor ([DocumentID: String]) async throws -> Set<DocumentID>?) {
+                 fetch: @escaping @MainActor ([DocumentID: Set<String>]) async throws -> Set<DocumentID>?) {
         cancel()
         if reset || rebuilding {
             matches = []
@@ -125,6 +126,7 @@ final class CollectionResults {
                 phase = .ready
             } catch {
                 guard let self, request == token, !Task.isCancelled else { return }
+                endRewrite()
                 phase = .failed
                 matches = []
             }

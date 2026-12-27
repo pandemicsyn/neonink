@@ -916,12 +916,12 @@ public actor SearchIndexCoordinator {
     }
 
     /// Returns nil while the index still holds a revision in `replacing`.
-    package func collectionMatches(_ query: String, in libraries: [LibraryRecord], replacing: [DocumentID: String] = [:],
+    package func collectionMatches(_ query: String, in libraries: [LibraryRecord], replacing: [DocumentID: Set<String>] = [:],
                                    time: SearchTime = .live) async throws -> Set<DocumentID>? {
         do {
             let activeIndex = try loadIndex()
             guard !requiresRebuildAfterRecovery else { throw SearchDatabaseError.recoveryRequired }
-            if try await activeIndex.stillHolds(replacing, in: libraries) { return nil }
+            if !replacing.isEmpty, try await activeIndex.stillHolds(replacing, in: libraries) { return nil }
             try Task.checkCancellation()
             let rows = try await activeIndex.search(query, in: libraries, limit: .max, time: time)
             return Set(rows.map(\.documentID))

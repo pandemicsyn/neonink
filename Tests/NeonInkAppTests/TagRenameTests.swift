@@ -417,6 +417,8 @@ final class TagRenameTests: XCTestCase {
         let finished = try await store.applyTagRename(retry)
         XCTAssertEqual(finished.collections, .updated)
         XCTAssertEqual(store.savedSearches.first?.query, "tag:trips")
+        // The index may not have read the first try's notes either.
+        XCTAssertEqual(Set(retry.replacedRevisions(finished.notes).keys.map(\.relativePath)), ["A.md", "B.md"])
     }
 
     private func syncIndex(_ store: AppStore, _ f: Fixture) async throws {
@@ -513,16 +515,18 @@ final class TagRenameTests: XCTestCase {
             await results.task?.value
         }
         // The index never leaves the old revision, as after an undone rename.
-        func startWaiting() async throws {
+        func startWaiting(refreshing: Bool = true) async throws {
             await select(search)
             XCTAssertEqual(rows(), ["A.md"])
-            try store.updateSavedSearchQueries([.init(id: search.id, expectedQuery: search.query, newQuery: "tag:trips")], replacing: [id: old])
+            try store.updateSavedSearchQueries([.init(id: search.id, expectedQuery: search.query, newQuery: "tag:trips")], replacing: [id: [old]])
             await results.task?.value
             XCTAssertEqual(rows(), ["A.md"])
-            store.refreshCollection()
-            await results.task?.value
-            XCTAssertEqual(rows(), ["A.md"])
-            XCTAssertEqual(results.rewritten, [id: old])
+            if refreshing {
+                store.refreshCollection()
+                await results.task?.value
+                XCTAssertEqual(rows(), ["A.md"])
+            }
+            XCTAssertEqual(results.rewritten, [id: [old]])
         }
         func restoreQuery() throws {
             var original = try XCTUnwrap(store.savedSearches.first { $0.id == search.id })
@@ -532,14 +536,14 @@ final class TagRenameTests: XCTestCase {
         }
 
         // Large renames, disconnected libraries and cancelled requests.
-        var many = Dictionary(uniqueKeysWithValues: (0..<2000).map { (DocumentID(libraryID: id.libraryID, relativePath: "\($0).md"), old) })
+        var many = Dictionary(uniqueKeysWithValues: (0..<2000).map { (DocumentID(libraryID: id.libraryID, relativePath: "\($0).md"), Set([old])) })
         let coordinator = store.searchCoordinator
         let passed = try await coordinator.collectionMatches("tag:trips", in: [f.library], replacing: many)
         XCTAssertEqual(passed?.map(\.relativePath), ["B.md"])
-        many[id] = old
+        many[id] = ["newer", old]
         let held = try await coordinator.collectionMatches("tag:trips", in: [f.library], replacing: many)
         XCTAssertNil(held)
-        let removed = [DocumentID(libraryID: UUID(), relativePath: "A.md"): old]
+        let removed = [DocumentID(libraryID: UUID(), relativePath: "A.md"): Set([old])]
         let connected = try await coordinator.collectionMatches("tag:trips", in: [f.library], replacing: removed)
         XCTAssertEqual(connected?.map(\.relativePath), ["B.md"])
         let cancelled = Task { [many, library = f.library] in
@@ -566,14 +570,28 @@ final class TagRenameTests: XCTestCase {
         await results.task?.value
         XCTAssertEqual(rows(), ["A.md"])
 
-        // Otherwise the current index answers shortly after the scan.
-        results.rewriteGrace = .milliseconds(600)
+        // A second rename before the index catches up still waits for the first.
         try await startWaiting()
+        try store.updateSavedSearchQueries([.init(id: search.id, expectedQuery: "tag:trips", newQuery: "tag:trips -tag:sea")], replacing: [id: ["newer"]])
+        await results.task?.value
+        XCTAssertEqual(rows(), ["A.md"])
+        XCTAssertEqual(results.rewritten, [id: [old, "newer"]])
+        try restoreQuery()
+        await results.task?.value
+
+        // Otherwise the current index answers shortly after the scan.
+        results.rewriteGrace = .seconds(2)
+        try await startWaiting(refreshing: false)
         for _ in 0..<500 where !results.rewritten.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         await results.task?.value
         XCTAssertTrue(results.rewritten.isEmpty)
         XCTAssertEqual(results.phase, .ready)
         XCTAssertEqual(rows(), ["B.md"])
+
+        try restoreQuery()
+        try await startWaiting(refreshing: false)
+        store.shutdownMonitoring()
+        XCTAssertTrue(results.rewritten.isEmpty)
     }
 
     func testCollectionPersistenceFailure() async throws {
