@@ -428,7 +428,7 @@ public final class MarkdownSourceTextView: NSTextView {
     }
 
     override public var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
-        super.readablePasteboardTypes + EditorAttachmentController.types
+        super.readablePasteboardTypes + (attachments == nil ? [] : EditorAttachmentController.types)
     }
 
     override public var acceptableDragTypes: [NSPasteboard.PasteboardType] {

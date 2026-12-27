@@ -4,10 +4,11 @@ import ImageIO
 import UniformTypeIdentifiers
 
 package enum AttachmentFailure: LocalizedError {
-    case unsupported, unavailable, tooLarge, tooMany, folder, changed, invalidImage
+    case unsupported, unavailable, empty, tooLarge, tooMany, folder, changed, invalidImage
 
     package var errorDescription: String? {
         switch self {
+        case .empty: "This file is empty. Choose an image or STL model with content."
         case .unsupported: "Choose an image or an STL model saved in Finder."
         case .unavailable: "We couldn’t read this file. Download it in Finder and choose the original file, outside any excluded folders."
         case .tooMany: "Add up to 100 files at a time."
@@ -19,25 +20,39 @@ package enum AttachmentFailure: LocalizedError {
     }
 }
 
+package struct AttachmentLimits: Sendable {
+    package static let standard = Self()
+    package var items = 100
+    package var batchBytes = 128 * 1024 * 1024
+    var imageBytes = 25 * 1024 * 1024
+    var modelBytes = STLMeshLimits.defaultMaxFileBytes
+    var dimension = 12_000
+    var pixels = 64_000_000
+}
+
 package enum AttachmentInput: Sendable {
+    case finderFile(String)
     case file(URL)
     case image(Data)
-
-    package static let batchLimit = 128 * 1024 * 1024
-    static let imageLimit = 25 * 1024 * 1024
 
     enum Plan {
         case reference(String)
         case copy(String, Data)
     }
 
-    func plan(in context: WikiLibrary, root: OpenedRootDirectory, now: Date) throws -> Plan {
+    func plan(in context: WikiLibrary, root: OpenedRootDirectory, now: Date, limits: AttachmentLimits) throws -> Plan {
         switch self {
         case .image(let bytes):
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-            return try .copy("Pasted image \(formatter.string(from: now)).png", Self.png(bytes))
+            return try .copy("Pasted image \(formatter.string(from: now)).png", Self.png(bytes, limits: limits))
+        case .finderFile(let string):
+            // Even parsing a Finder file-reference URL can resolve its ID. Do it
+            // here under the writer’s no-materialization policy, off the UI thread.
+            guard let reference = NSURL(string: string), reference.isFileURL,
+                  let path = reference.filePathURL else { throw AttachmentFailure.unavailable }
+            return try Self.file(path).plan(in: context, root: root, now: now, limits: limits)
         case .file(let url):
             guard url.isFileURL, [nil, "", "localhost"].contains(url.host), let requested = PinnedFileAccess.authorizedCanonicalRootComponents(for: url.path),
                   requested.canonicalPath.utf8.elementsEqual(url.path.utf8) || requested.canonicalPath == "/private" + url.path else {
@@ -47,7 +62,7 @@ package enum AttachmentInput: Sendable {
             guard model || UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true else {
                 throw AttachmentFailure.unsupported
             }
-            let limit = model ? STLMeshLimits.defaultMaxFileBytes : Self.imageLimit
+            let limit = model ? limits.modelBytes : limits.imageBytes
             // Ask the scoped metadata reader first. It handles case, Unicode and
             // legacy iCloud stubs without opening the file for content. Never retry
             // an inaccessible library item as an external copy.
@@ -58,6 +73,7 @@ package enum AttachmentInput: Sendable {
                 switch context.availability(canonical) {
                 case .local:
                     guard let asset = context.openLocalAsset(canonical) else { throw AttachmentFailure.unavailable }
+                    guard asset.length > 0 else { throw AttachmentFailure.empty }
                     guard asset.length <= limit else { throw AttachmentFailure.tooLarge }
                 case .cloudOnly, .downloading: break
                 default: throw AttachmentFailure.unavailable
@@ -73,6 +89,7 @@ package enum AttachmentInput: Sendable {
             var info = stat()
             guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_flags & UInt32(SF_DATALESS) == 0,
                   ICloudDrive.current.metadata(at: url).isLocal else { throw AttachmentFailure.unavailable }
+            guard info.st_size > 0 else { throw AttachmentFailure.empty }
             guard info.st_size <= limit else { throw AttachmentFailure.tooLarge }
             let input = LocalFileAccess.openat(AT_FDCWD, requested.canonicalPath, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
             guard input >= 0 else { throw AttachmentFailure.unavailable }
@@ -98,19 +115,24 @@ package enum AttachmentInput: Sendable {
         return (stem.isEmpty ? "Attachment" : stem) + "." + url.pathExtension
     }
 
-    private static func png(_ bytes: Data) throws -> Data {
-        guard bytes.count <= batchLimit else { throw AttachmentFailure.tooLarge }
+    private static func png(_ bytes: Data, limits: AttachmentLimits) throws -> Data {
+        guard bytes.count <= limits.batchBytes else { throw AttachmentFailure.tooLarge }
         guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              (1...12000).contains(width), (1...12000).contains(height), width * height <= 64_000_000,
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw AttachmentFailure.invalidImage }
+              (1...limits.dimension).contains(width), (1...limits.dimension).contains(height), width * height <= limits.pixels,
+              // Bake EXIF rotation and reflection into full-resolution PNG pixels.
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: max(width, height)
+              ] as CFDictionary) else { throw AttachmentFailure.invalidImage }
         let result = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(result, UTType.png.identifier as CFString, 1, nil) else { throw AttachmentFailure.invalidImage }
         CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination) else { throw AttachmentFailure.invalidImage }
-        guard result.length <= imageLimit else { throw AttachmentFailure.tooLarge }
+        guard result.length <= limits.imageBytes else { throw AttachmentFailure.tooLarge }
         return result as Data
     }
 }

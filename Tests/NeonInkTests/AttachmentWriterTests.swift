@@ -1,6 +1,8 @@
 import AppKit
+import ImageIO
 @testable import NeonInkCore
 @testable import NeonInkRendering
+import UniformTypeIdentifiers
 import XCTest
 
 @MainActor
@@ -22,8 +24,8 @@ final class AttachmentWriterTests: XCTestCase {
             writer = AttachmentWriter(context: context, stateURL: base.appendingPathComponent("state.json"))
         }
 
-        func write(_ inputs: [AttachmentInput], hooks: DocumentWriteHooks = .none) throws -> AttachmentResult {
-            try writer.write(inputs, hooks: hooks) { [library = context.library] in library }
+        func write(_ inputs: [AttachmentInput], hooks: DocumentWriteHooks = .none, limits: AttachmentLimits = .standard) throws -> AttachmentResult {
+            try writer.write(inputs, hooks: hooks, limits: limits) { [library = context.library] in library }
         }
 
         func remove() { try? FileManager.default.removeItem(at: base) }
@@ -210,6 +212,80 @@ final class AttachmentWriterTests: XCTestCase {
         try ICloudDrive.$current.withValue(drive) {
             XCTAssertEqual(try f.write([.file(inside)]).markdown, "![Sky](../Sky.png)")
             XCTAssertThrowsError(try f.write([.file(outside)]))
+        }
+    }
+
+    func testExclusiveLinkFallbackCollisionAndRollback() throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let source = f.base.appendingPathComponent("A.png")
+        try Data([1]).write(to: source)
+        let fallback = DocumentWriteHooks(exclusiveRenameError: ENOTSUP)
+        XCTAssertEqual(try f.write([.file(source)], hooks: fallback).copies.count, 1)
+        XCTAssertTrue(try f.write([.file(source)], hooks: fallback).copies.isEmpty)
+        try Data([2]).write(to: source)
+        let second = f.folder.appendingPathComponent("A 2.png")
+        let failure = DocumentWriteHooks(afterTempFileWriteBeforeSync: {
+            if FileManager.default.fileExists(atPath: second.path) { throw AttachmentFailure.folder }
+        }, exclusiveRenameError: ENOTSUP)
+        XCTAssertThrowsError(try f.write([.file(source), .file(source)], hooks: failure))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.folder.path), ["A.png"])
+        XCTAssertEqual(try Data(contentsOf: f.folder.appendingPathComponent("A.png")), Data([1]))
+        XCTAssertEqual(try f.write([.file(source)], hooks: fallback).copies, ["Notes/attachments/A 2.png"])
+        XCTAssertEqual(try Data(contentsOf: second), Data([2]))
+    }
+
+    func testLimitsAndEmptyFiles() throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let image = f.base.appendingPathComponent("A.png")
+        let model = f.base.appendingPathComponent("B.stl")
+        let local = f.root.appendingPathComponent("C.png")
+        for url in [image, model, local] {
+            try Data().write(to: url)
+            XCTAssertThrowsError(try f.write([.file(url)])) { XCTAssertEqual($0 as? AttachmentFailure, .empty) }
+        }
+        try Data([1, 2]).write(to: image)
+        try Data([1, 2, 3]).write(to: model)
+        let inputs: [AttachmentInput] = [.file(image), .file(model)]
+        let exact = AttachmentLimits(items: 2, batchBytes: 5, imageBytes: 2, modelBytes: 3)
+        XCTAssertEqual(try f.write(inputs, limits: exact).copies.count, 2)
+        for key in [\AttachmentLimits.items, \.batchBytes, \.imageBytes, \.modelBytes] {
+            var low = exact
+            low[keyPath: key] -= 1
+            XCTAssertThrowsError(try f.write(inputs, limits: low))
+        }
+        let png = try bitmap(.png)
+        let pasted: [AttachmentInput] = [.image(png)]
+        let result = try f.write(pasted, limits: .init(dimension: 4, pixels: 8))
+        let size = try Data(contentsOf: f.root.appendingPathComponent(XCTUnwrap(result.copies.first))).count
+        XCTAssertNoThrow(try f.write(pasted, limits: .init(imageBytes: size)))
+        XCTAssertThrowsError(try f.write(pasted, limits: .init(imageBytes: size - 1)))
+        XCTAssertThrowsError(try f.write(pasted, limits: .init(dimension: 3)))
+        XCTAssertThrowsError(try f.write(pasted, limits: .init(pixels: 7)))
+    }
+
+    func testTIFFOrientationBakedIntoPNG() throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        // Two opaque pixels, red then blue, in a known color space.
+        let pixels = Data([255, 0, 0, 255, 0, 0, 255, 255])
+        let bitmap = try XCTUnwrap(CGImage(width: 2, height: 1, bitsPerComponent: 8, bitsPerPixel: 32,
+                                           bytesPerRow: 8, space: CGColorSpaceCreateDeviceRGB(),
+                                           bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                                           provider: XCTUnwrap(CGDataProvider(data: pixels as CFData)), decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        for orientation in [6, 2] {
+            let data = NSMutableData()
+            let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data, UTType.tiff.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(destination, bitmap, [kCGImagePropertyOrientation: orientation] as CFDictionary)
+            XCTAssertTrue(CGImageDestinationFinalize(destination))
+            let result = try f.write([.image(data as Data)])
+            let output = try NSBitmapImageRep(data: Data(contentsOf: f.root.appendingPathComponent(XCTUnwrap(result.copies.first))))
+            let image = try XCTUnwrap(output)
+            XCTAssertEqual(image.pixelsWide, orientation == 6 ? 1 : 2)
+            XCTAssertEqual(image.pixelsHigh, orientation == 6 ? 2 : 1)
+            let first = try XCTUnwrap(image.colorAt(x: 0, y: 0)?.usingColorSpace(.deviceRGB))
+            XCTAssertGreaterThan(orientation == 6 ? first.redComponent : first.blueComponent, 0.8)
         }
     }
 }

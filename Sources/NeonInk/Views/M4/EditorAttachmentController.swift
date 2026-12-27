@@ -70,25 +70,28 @@ final class EditorAttachmentController {
 
     /// Finder exports real file URLs alongside display names. Browsers and office apps
     /// often supply an image of selected text. Keep the text unless every item is a
-    /// file or the only string is an empty/object-replacement fallback.
+    /// file or the string is an empty/object-replacement fallback or the
+    /// image’s own address. A URL alone without matching metadata may be text.
     static func accepts(_ board: NSPasteboard) -> Bool {
         guard board.availableType(from: types) != nil, let items = board.pasteboardItems, !items.isEmpty else { return false }
         if items.allSatisfy({ $0.types.contains(.fileURL) }) { return true }
         return !items.contains { item in
             guard !item.types.contains(.fileURL), let string = item.string(forType: .string) else { return false }
+            if item.availableType(from: images) != nil, let address = item.string(forType: .URL),
+               let url = URL(string: address), url.scheme != nil, URL(string: string) == url { return false }
             return !string.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FFFC}"))).isEmpty
         }
     }
 
-    static func inputs(_ board: NSPasteboard) throws -> [AttachmentInput] {
+    static func inputs(_ board: NSPasteboard, limits: AttachmentLimits = .standard) throws -> [AttachmentInput] {
         guard let items = board.pasteboardItems, !items.isEmpty else { throw AttachmentFailure.unsupported }
-        guard items.count <= 100 else { throw AttachmentFailure.tooMany }
+        guard items.count <= limits.items else { throw AttachmentFailure.tooMany }
         var total = 0
         return try items.map { item in
-            if let string = item.string(forType: .fileURL), let url = URL(string: string), url.isFileURL { return .file(url) }
+            if let string = item.string(forType: .fileURL) { return .finderFile(string) }
             guard let type = item.availableType(from: images), let data = item.data(forType: type) else { throw AttachmentFailure.unsupported }
             total += data.count
-            guard total <= AttachmentInput.batchLimit else { throw AttachmentFailure.tooLarge }
+            guard total <= limits.batchBytes else { throw AttachmentFailure.tooLarge }
             return .image(data)
         }
     }
@@ -105,14 +108,15 @@ final class EditorAttachmentController {
             var progressShown = false
             let progress = Task {
                 try await Task.sleep(for: .milliseconds(350))
+                try Task.checkCancellation()
                 if request.current() {
                     progressShown = true
                     message("Adding files…", false)
                 }
             }
-            defer { progress.cancel() }
             do {
                 let result = try await Task.detached(priority: .userInitiated) { try await request.copy(inputs) }.value
+                progress.cancel()
                 anchor.stop()
                 guard let view, view.attachments === self, view.isEditable, !view.hasMarkedText(), request.current(),
                       let range = anchor.range, view.applyUndoableEdit(EditorTextEdit(
@@ -120,13 +124,13 @@ final class EditorAttachmentController {
                           resultingSelection: NSRange(location: range.location + result.markdown.utf16.count, length: 0),
                           actionName: "Add Attachments"
                       )) else {
-                    let detail = result.copies.isEmpty ? "Check the note and try again." : "Find the copies in the original library at " + result.copies.joined(separator: ", ")
-                    return warn("The note changed before we could insert the links. " + detail)
+                    return warn(Self.interrupted(result.copies))
                 }
                 let success = inputs.count == 1 ? "Added an attachment." : "Added \(inputs.count) attachments."
                 if progressShown { message(success, false) }
                 announce(success)
             } catch {
+                progress.cancel()
                 if case DocumentWriteError.excludedPath = error {
                     warn("This location is excluded. Choose a file and a note outside excluded folders.")
                 } else {
@@ -134,6 +138,19 @@ final class EditorAttachmentController {
                 }
             }
         }
+    }
+
+    static func interrupted(_ copies: [String]) -> String {
+        let reason = "The note changed before we could insert the links."
+        guard let first = copies.first else { return reason + " Check the note and try again." }
+        func shortened(_ text: String, to count: Int) -> String {
+            text.unicodeScalars.count <= count ? text : "…" + String(text.unicodeScalars.suffix(count))
+        }
+        let folder = shortened((first as NSString).deletingLastPathComponent, to: 80)
+        let names = copies.prefix(3).map { shortened(($0 as NSString).lastPathComponent, to: 44) }.joined(separator: ", ")
+        let count = copies.count == 1 ? "one file" : "\(copies.count) files"
+        let more = copies.count > 3 ? " and \(copies.count - 3) more" : ""
+        return reason + " We copied \(count) to “\(folder)” in the original library (\(names)\(more))."
     }
 
     private func warn(_ text: String) {
@@ -153,8 +170,9 @@ final class EditorAttachmentController {
         private var observer: NSObjectProtocol?
 
         init(_ view: MarkdownSourceTextView, range: NSRange) {
+            guard let storage = view.textStorage else { return }
             self.range = range
-            observer = NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: view.textStorage, queue: nil) { [weak self, weak view] _ in
+            observer = NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: storage, queue: nil) { [weak self, weak view] _ in
                 MainActor.assumeIsolated {
                     guard let storage = view?.textStorage, storage.editedMask.contains(.editedCharacters) else { return }
                     self?.update(storage.editedRange, delta: storage.changeInLength)
@@ -181,10 +199,12 @@ final class EditorAttachmentController {
 extension MarkdownSourceTextView {
     func paste(from board: NSPasteboard, plain: Bool = false) {
         guard isEditable else { return NSSound.beep() }
-        if !plain, EditorAttachmentController.accepts(board) {
-            attachments?.receive(board, in: self)
+        if !plain, let attachments, EditorAttachmentController.accepts(board) {
+            attachments.receive(board, in: self)
         } else if let string = board.string(forType: .string) {
             _ = insertPlainLFText(string)
+        } else if !plain {
+            NSSound.beep()
         }
     }
 }

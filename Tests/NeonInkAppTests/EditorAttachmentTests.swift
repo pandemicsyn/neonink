@@ -1,6 +1,6 @@
 import AppKit
 @testable import NeonInk
-import NeonInkCore
+@testable import NeonInkCore
 import XCTest
 
 @MainActor
@@ -31,7 +31,7 @@ final class EditorAttachmentTests: XCTestCase {
         defer { files.releaseGlobally() }
         XCTAssertTrue(EditorAttachmentController.accepts(files))
         let inputs = try EditorAttachmentController.inputs(files)
-        XCTAssertEqual(inputs.compactMap { if case .file(let url) = $0 { return url.lastPathComponent }; return nil }, ["A.png", "B.stl"])
+        XCTAssertEqual(inputs.compactMap { if case .finderFile(let value) = $0 { return URL(string: value)?.lastPathComponent }; return nil }, ["A.png", "B.stl"])
         view.paste(from: files, plain: true)
         XCTAssertTrue(view.string.hasPrefix("A\nBA.png"))
         let image = board([item(text: "\u{FFFC}", image: true)])
@@ -88,8 +88,136 @@ final class EditorAttachmentTests: XCTestCase {
                 view.isEditable = false
             }
             try await wait { warning != nil }
-            XCTAssertTrue(warning?.contains("Notes/attachments/A.png") == true)
+            XCTAssertTrue(warning?.contains("Notes/attachments") == true)
             XCTAssertEqual(view.string, switched ? "Other note" : "")
+        }
+    }
+
+    func testFinderReferencesOnPrivateBoard() async throws {
+        let base = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+        let root = base.appendingPathComponent("Library")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let library = LibraryRecord(displayName: "Library", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "Test.md"))
+        let state = base.appendingPathComponent("state.json")
+        try PersistenceStore(fileURL: state).save(AppStateSnapshot(libraries: [library]))
+        try Data().write(to: root.appendingPathComponent("Test.md"))
+        let writer = AttachmentWriter(context: context, stateURL: state)
+        for url in [root.appendingPathComponent("Local.png"), base.appendingPathComponent("External.png")] {
+            try Data([5]).write(to: url)
+            let swift = try XCTUnwrap((url as NSURL).fileReferenceURL())
+            let reference = try XCTUnwrap(CFURLCreateFileReferenceURL(nil, url as CFURL, nil)?.takeRetainedValue())
+            let raw = CFURLGetString(reference)! as String
+            XCTAssertTrue(raw.contains("/.file/id="))
+            for value in [raw, swift.absoluteString] {
+                let entry = NSPasteboardItem()
+                entry.setString(value, forType: .fileURL)
+                let pasteboard = board([entry])
+                defer { pasteboard.releaseGlobally() }
+                let inputs = try EditorAttachmentController.inputs(pasteboard)
+                let result = try await Task.detached { try writer.insert(inputs) }.value
+                if url.lastPathComponent == "Local.png" {
+                    XCTAssertEqual(result.markdown, "![Local](Local.png)")
+                    XCTAssertTrue(result.copies.isEmpty)
+                } else {
+                    XCTAssertEqual(result.markdown, "![External](attachments/External.png)")
+                    XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("attachments/External.png")), Data([5]))
+                }
+            }
+        }
+    }
+
+    func testAddressFallbackLimitsAndMissingHandler() throws {
+        let view = MarkdownSourceTextView.makeTextKit2Editor()
+        let files = board([item(text: "A.png", file: "A.png")])
+        defer { files.releaseGlobally() }
+        view.paste(from: files)
+        XCTAssertEqual(view.string, "A.png")
+        view.isEditable = false
+        view.paste(from: files)
+        XCTAssertEqual(view.string, "A.png")
+        let address = "https://example.org/picture.png"
+        for value in [address, "Example", "https://example.org/other.png"] {
+            let entry = item(text: value, image: true)
+            entry.setString(address, forType: .URL)
+            let image = board([entry])
+            defer { image.releaseGlobally() }
+            XCTAssertEqual(EditorAttachmentController.accepts(image), value == address)
+        }
+        let text = board([item(text: "internal text")])
+        defer { text.releaseGlobally() }
+        XCTAssertFalse(EditorAttachmentController.accepts(text))
+        let images = board([item(image: true), item(image: true)])
+        defer { images.releaseGlobally() }
+        // Exercise the types AppKit uses to validate Edit > Paste without
+        // consulting the system pasteboard.
+        view.isEditable = true
+        XCTAssertNil(images.availableType(from: view.readablePasteboardTypes))
+        XCTAssertNotNil(files.availableType(from: view.readablePasteboardTypes))
+        view.attachments = .standalone(view)
+        XCTAssertNotNil(images.availableType(from: view.readablePasteboardTypes))
+        var limits = AttachmentLimits.standard
+        limits.items = 2
+        limits.batchBytes = 2
+        XCTAssertEqual(try EditorAttachmentController.inputs(images, limits: limits).count, 2)
+        limits.items = 1
+        XCTAssertThrowsError(try EditorAttachmentController.inputs(images, limits: limits))
+        limits.items = 2
+        limits.batchBytes = 1
+        XCTAssertThrowsError(try EditorAttachmentController.inputs(images, limits: limits))
+        let message = EditorAttachmentController.interrupted((0..<100).map { "Notes/attachments/\($0).png" })
+        XCTAssertTrue(message.contains("100 files"))
+        XCTAssertTrue(message.contains("Notes/attachments"))
+        XCTAssertTrue(message.hasSuffix("."))
+        XCTAssertLessThan(message.count, 300)
+    }
+
+    func testOverlapDeletionUndoAndCompositionWhileCopying() async throws {
+        let image = board([item(image: true)])
+        defer { image.releaseGlobally() }
+        enum Edit: CaseIterable { case replace, delete, undo, beforeIME, duringIME }
+        for edit in Edit.allCases {
+            let view = MarkdownSourceTextView.makeTextKit2Editor()
+            let undo = UndoManager()
+            view.fallbackUndoManager = undo
+            view.string = "ABCD"
+            var warning: String?
+            view.attachments = EditorAttachmentController(message: { text, failed in
+                if failed { warning = text }
+            }) {
+                .init(copy: { _ in AttachmentResult(markdown: "![X](X.png)", copies: []) }, current: { true })
+            }
+            view.setSelectedRange(NSRange(location: 1, length: 0))
+            if edit == .undo { XCTAssertTrue(view.insertPlainLFText("123")) }
+            if edit == .beforeIME { view.setMarkedText("字", selectedRange: NSRange(location: 1, length: 0), replacementRange: view.selectedRange()) }
+            if edit == .replace { view.setSelectedRange(NSRange(location: 1, length: 2)) }
+            if edit == .delete || edit == .undo {
+                view.attachments?.receive(image, in: view, at: 2)
+            } else {
+                view.paste(from: image)
+            }
+            switch edit {
+            case .replace:
+                view.setSelectedRange(NSRange(location: 2, length: 0))
+                XCTAssertTrue(view.insertPlainLFText("typed"))
+            case .delete:
+                view.setSelectedRange(NSRange(location: 1, length: 2))
+                XCTAssertTrue(view.insertPlainLFText(""))
+            case .undo: undo.undo()
+            case .beforeIME:
+                XCTAssertFalse(view.hasMarkedText())
+                try await wait { view.string.contains("![X]") }
+                XCTAssertTrue(view.string.contains("字"))
+                continue
+            case .duringIME:
+                view.setMarkedText("字", selectedRange: NSRange(location: 1, length: 0), replacementRange: view.selectedRange())
+            }
+            let expected = view.string
+            try await wait { warning != nil }
+            XCTAssertEqual(view.string, expected)
+            if edit == .duringIME { XCTAssertTrue(view.hasMarkedText()) }
+            if edit == .undo { XCTAssertEqual(expected, "ABCD") }
         }
     }
 
@@ -97,5 +225,51 @@ final class EditorAttachmentTests: XCTestCase {
         let deadline = ContinuousClock.now + .seconds(3)
         while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertTrue(condition())
+    }
+}
+
+@MainActor
+private final class AttachmentDrag: NSObject, NSDraggingInfo {
+    let draggingPasteboard: NSPasteboard
+    init(_ board: NSPasteboard) { draggingPasteboard = board }
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingSourceOperationMask: NSDragOperation = .copy
+    var draggingLocation: NSPoint = .zero
+    var draggedImageLocation: NSPoint { .zero }
+    nonisolated var draggedImage: NSImage? { nil }
+    var draggingSource: Any?
+    var draggingSequenceNumber: Int { 1 }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    override nonisolated func namesOfPromisedFilesDropped(atDestination dropDestination: URL) -> [String]? { nil }
+    var draggingFormation: NSDraggingFormation = .none
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any], using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+}
+
+extension EditorAttachmentTests {
+    func testDropHooksAndInternalText() async throws {
+        let view = MarkdownSourceTextView.makeTextKit2Editor()
+        view.frame = NSRect(x: 0, y: 0, width: 400, height: 200)
+        let pasteboard = board([item(file: "test.png")])
+        defer { pasteboard.releaseGlobally() }
+        let drag = AttachmentDrag(pasteboard)
+        view.attachments = EditorAttachmentController(message: { text, warning in
+            if warning { XCTFail(text) }
+        }) {
+            .init(copy: { _ in AttachmentResult(markdown: "![test](test.png)", copies: []) }, current: { true })
+        }
+        XCTAssertEqual(view.dragOperation(for: drag, type: .fileURL), .copy)
+        XCTAssertTrue(view.performDragOperation(drag))
+        try await wait { view.string == "![test](test.png)" }
+        let text = board([item(text: "text")])
+        defer { text.releaseGlobally() }
+        let internalDrag = AttachmentDrag(text)
+        internalDrag.draggingSource = view
+        internalDrag.draggingSourceOperationMask = .move
+        XCTAssertFalse(EditorAttachmentController.accepts(internalDrag.draggingPasteboard))
+        XCTAssertNotEqual(view.dragOperation(for: internalDrag, type: .string), .copy)
     }
 }

@@ -32,10 +32,11 @@ package struct AttachmentWriter: Sendable {
         try write(inputs, reauthorize: authorize)
     }
 
-    func write(_ inputs: [AttachmentInput], hooks: DocumentWriteHooks = .none,
+    func write(_ inputs: [AttachmentInput], hooks: DocumentWriteHooks = .none, limits: AttachmentLimits = .init(),
                reauthorize: @Sendable () throws -> LibraryRecord) throws -> AttachmentResult {
         try ICloudDrive.withoutMaterializing {
-            guard !inputs.isEmpty, inputs.count <= 100 else { throw AttachmentFailure.unsupported }
+            guard inputs.count <= limits.items else { throw AttachmentFailure.tooMany }
+            guard !inputs.isEmpty else { throw AttachmentFailure.unsupported }
             let authorized = try reauthorize()
             guard context.source.libraryID == library.id, authorized.id == library.id else { throw AttachmentFailure.changed }
             let root = try Guard.openPinnedRootDirectory(for: authorized)
@@ -45,9 +46,9 @@ package struct AttachmentWriter: Sendable {
             let now = Date()
             var total = 0
             let plans = try inputs.map { input in
-                let plan = try input.plan(in: context, root: root, now: now)
+                let plan = try input.plan(in: context, root: root, now: now, limits: limits)
                 if case .copy(_, let data) = plan { total += data.count }
-                guard total <= AttachmentInput.batchLimit else { throw AttachmentFailure.tooLarge }
+                guard total <= limits.batchBytes else { throw AttachmentFailure.tooLarge }
                 return plan
             }
             // Serialize publication and rollback with library moves and other attachment batches.
@@ -151,14 +152,14 @@ package struct AttachmentWriter: Sendable {
             guard temp >= 0 else { throw AttachmentFailure.changed }
             defer { close(temp) }
             guard Guard.regularFileIdentity(of: temp) == staged.identity else { throw AttachmentFailure.changed }
-            if renameatx_np(fd, staged.name, fd, leaf, UInt32(RENAME_EXCL)) == 0 {
+            do {
+                _ = try PinnedDocumentWriteTransaction.publishExclusive(parentFD: fd, tempName: staged.name, name: leaf, hooks: hooks)
                 created.append((leaf, staged.identity))
-                _ = fsync(fd)
                 return path
+            } catch DocumentWriteError.ioFailure(_, EEXIST) {
+                if let existing = context.file(path, readLimit: data.count), existing.data == data,
+                   let canonical = context.canonicalPath(path) { return canonical }
             }
-            guard errno == EEXIST else { throw AttachmentFailure.folder }
-            if let existing = context.file(path, readLimit: data.count), existing.data == data,
-               let canonical = context.canonicalPath(path) { return canonical }
         }
         throw AttachmentFailure.folder
     }
