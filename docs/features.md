@@ -317,7 +317,7 @@ Add up to 100 items at once. Images can be up to 25 MiB and STL files up to 64 M
 
 ## Agent tools
 
-Enable the [embedded MCP server](mcp.md) in **Settings → Agents**, then right-click a library in the sidebar and choose **Read Only** or **Read & Write** under **Agent Access…**. Closing the reader window leaves Neon Ink in the menu bar where you can pause access or quit to disconnect.
+In **Settings → Agents**, check each library’s access and [connect your agent](mcp.md#set-up-access). Choose **Manage…** to share a library with all clients as **Read Only** or **Read & Write**. New libraries stay private until you share them. Closing the reader window leaves Neon Ink in the menu bar where you can pause access or quit to disconnect.
 
 An agent can browse nested tags, narrow a search by tag or folder, check a file’s availability and follow wiki backlinks. It can give you a Markdown note link without opening the app or downloading a cloud-only file. Your favorites, unsaved changes and approval history stay private.
 

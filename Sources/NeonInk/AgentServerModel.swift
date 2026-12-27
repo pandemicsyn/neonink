@@ -63,6 +63,49 @@ final class AgentServerModel {
     private(set) var activity: [AgentActivity] = []
     let canLaunchAtLogin: Bool
 
+    enum SetupProblem { case token, version }
+
+    enum SetupCheck: Equatable {
+        case idle
+        case waiting(since: ContinuousClock.Instant, problem: SetupProblem?)
+        case confirmed(at: Date, reportedName: String?)
+    }
+
+    private(set) var setupCheck = SetupCheck.idle
+
+    var setupRequirement: String? {
+        if isBusy { return "Updating the server…" }
+        if revocationPending { return "Choose Revoke Again before starting the server." }
+        if !enabled { return "Turn on the server above. Neon Ink creates a token in Keychain if needed." }
+        if isPaused { return "Choose Resume above to restore access for all clients." }
+        if !hasToken { return "Unlock Keychain and retry, or create a token." }
+        if !isRunning { return "Check the server error above and try again." }
+        return nil
+    }
+
+    func beginSetupCheck() {
+        guard setupRequirement == nil else { return }
+        setupCheck = .waiting(since: .now, problem: nil)
+    }
+
+    /// Start watching when setup appears, but keep a result from earlier in this session.
+    func showSetupCheck() {
+        if setupCheck == .idle { beginSetupCheck() }
+    }
+
+    private func observeSetup(_ observation: MCPSetupObservation?, client: String?) {
+        guard case .waiting(let since, _) = setupCheck else { return }
+        switch observation {
+        case .rejected(let started) where started >= since:
+            setupCheck = .waiting(since: since, problem: .token)
+        case .unsupportedVersion(let started) where started >= since:
+            setupCheck = .waiting(since: since, problem: .version)
+        case .succeeded(let started, let date) where started >= since:
+            setupCheck = .confirmed(at: date, reportedName: client)
+        default: break
+        }
+    }
+
     var endpoint: String { "http://127.0.0.1:\(port)/mcp" }
     var statusText: String {
         if isBusy { return "Updating…" }
@@ -350,6 +393,7 @@ final class AgentServerModel {
     }
 
     private func stopListening() async {
+        setupCheck = .idle
         generation += 1
         if publishedDesktopEndpoint {
             try? FileManager.default.removeItem(at: endpointFile)
@@ -389,7 +433,8 @@ final class AgentServerModel {
         switch event {
         case .subscriptions(let count):
             activeSubscriptions = count
-        case .request(let method, let tool, let client, let status, let outcome):
+        case .request(let method, let tool, let client, let status, let outcome, let setup):
+            observeSetup(setup, client: client)
             activity.insert(AgentActivity(client: client, method: method, tool: tool, status: status, outcome: outcome), at: 0)
             if activity.count > 100 { activity.removeLast() }
         }

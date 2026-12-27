@@ -104,10 +104,13 @@ actor MCPHTTPRouter {
     }
 
     func handle(_ request: MCP.HTTPRequest, port: Int) async -> MCP.HTTPResponse {
+        let started = ContinuousClock.now
+        var usedGeneralToken = false
         let httpMethod = Self.normalizedHTTPMethod(request.method)
 
-        if let securityRejection = validateRequestSecurity(request, port: port) {
-            onEvent(.request(method: httpMethod, tool: nil, client: nil, status: securityRejection.statusCode))
+        if let securityRejection = validateRequestSecurity(request, port: port, usedGeneralToken: &usedGeneralToken) {
+            onEvent(.request(method: httpMethod, tool: nil, client: nil, status: securityRejection.statusCode,
+                             setup: securityRejection.statusCode == 401 ? .rejected(started) : nil))
             return securityRejection
         }
 
@@ -134,7 +137,9 @@ actor MCPHTTPRouter {
         let eventMethod = metadata.eventMethod ?? httpMethod
 
         if let protocolRejection = validateStrictStatelessProtocol(request, requestID: metadata.requestID) {
-            onEvent(.request(method: eventMethod, tool: metadata.toolName, client: metadata.clientName, status: protocolRejection.statusCode))
+            let unsupported = request.value(forHeader: HTTPHeaderName.protocolVersion) != Self.supportedProtocolVersion
+            onEvent(.request(method: eventMethod, tool: metadata.toolName, client: metadata.clientName, status: protocolRejection.statusCode,
+                             setup: usedGeneralToken && unsupported ? .unsupportedVersion(started) : nil))
             return protocolRejection
         }
 
@@ -207,15 +212,16 @@ actor MCPHTTPRouter {
             return trackedResponse
         }
 
-        let outcome: MCPToolOutcome?
-        if metadata.toolName != nil, response.statusCode == 200, case .data(let data) = response.body {
-            outcome = MCPToolOutcome.extract(from: data)
-        } else {
-            outcome = nil
+        var outcome: MCPToolOutcome?
+        var setup: MCPSetupObservation?
+        if response.statusCode == 200, case .data(let data) = response.body {
+            let receipt = MCPToolOutcome.inspect(data)
+            if metadata.toolName != nil { outcome = receipt.outcome }
+            if usedGeneralToken, receipt.success { setup = .succeeded(started, Date()) }
         }
         onEvent(.request(
             method: eventMethod, tool: metadata.toolName, client: metadata.clientName,
-            status: response.statusCode, outcome: outcome
+            status: response.statusCode, outcome: outcome, setup: setup
         ))
         return response
     }
@@ -315,7 +321,7 @@ actor MCPHTTPRouter {
 
     // MARK: - Security Validation
 
-    private func validateRequestSecurity(_ request: MCP.HTTPRequest, port: Int) -> MCP.HTTPResponse? {
+    private func validateRequestSecurity(_ request: MCP.HTTPRequest, port: Int, usedGeneralToken: inout Bool) -> MCP.HTTPResponse? {
         if let duplicateResponse = validateNoDuplicateHeaders(request) {
             return duplicateResponse
         }
@@ -346,7 +352,7 @@ actor MCPHTTPRouter {
             return .error(statusCode: 404, .invalidRequest("Not Found"))
         }
 
-        return validateBearerToken(request)
+        return validateBearerToken(request, usedGeneralToken: &usedGeneralToken)
     }
 
     private func validateNoDuplicateHeaders(_ request: MCP.HTTPRequest) -> MCP.HTTPResponse? {
@@ -405,7 +411,7 @@ actor MCPHTTPRouter {
         return nil
     }
 
-    private func validateBearerToken(_ request: MCP.HTTPRequest) -> MCP.HTTPResponse? {
+    private func validateBearerToken(_ request: MCP.HTTPRequest, usedGeneralToken: inout Bool) -> MCP.HTTPResponse? {
         guard !expectedToken.isEmpty, !expectedToken.contains(where: \.isWhitespace) else {
             return Self.unauthorizedResponse(error: nil)
         }
@@ -430,6 +436,7 @@ actor MCPHTTPRouter {
             return Self.unauthorizedResponse(error: "invalid_token")
         }
 
+        usedGeneralToken = general && !desktop
         return nil
     }
 

@@ -46,6 +46,16 @@ The test uses the same temporary PersistenceStore and private UserDefaults suite
 
 The test pairs through stdin, keeps one helper running over pipes, and checks both handshakes, the catalog, no grants, a read, refused write, exclusions, pause, resume, rotation, port change, restart, disconnect and revocation. Expect one passed test with no skips. Cleanup calls the same signed helper to delete only its test item, stops the server and removes the temporary directories and preferences suite. If the process is killed, discard the disposable account.
 
+## Other clients through the helper
+
+`neonink mcp` connects clients that still use the older handshake with the shared token. To test an installed Codex with the exact copied example, run the following command.
+
+```sh
+NEONINK_QA_CODEX="$(command -v codex)" script/check --filter 'MCPEmbeddedHTTPJourneyTests/testHelperServesClientsWithOlderHandshakes'
+```
+
+The test uses temporary libraries, an empty Codex home and a random token held in memory. It lists tools without a login, model call or Keychain access. Without `NEONINK_QA_CODEX`, it still runs the helper but leaves Codex out.
+
 ## Validate a synthetic extension
 
 To inspect the generated archive without Claude or Keychain, provide an empty temporary destination and a local MCPB CLI. The test uses the app icon and a placeholder helper. Neither the app nor the verification suite requires the CLI.

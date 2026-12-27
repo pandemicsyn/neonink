@@ -2,6 +2,7 @@ import Foundation
 @testable import NeonInk
 import NeonInkCore
 import NeonInkDesktop
+import NeonInkKit
 import NeonInkMCP
 import Security
 import Synchronization
@@ -109,6 +110,94 @@ final class AgentServerModelTests: XCTestCase {
         return (store, defaults, MemoryTokens())
     }
 
+    private actor ResearchKeys: ExaKeyStore {
+        var key: String?
+        func load() -> String? { key }
+        func replace(with key: String?) { self.key = key }
+    }
+
+    func testManualSetupOnlyConfirmsFreshSuccessAndPreservesSharingAndResearch() async throws {
+        let (store, defaults, tokens) = try fixture()
+        store.researchService = ExaResearchService(
+            stateURL: store.persistence.fileURL, keys: ResearchKeys(), registeredRoot: { _ in nil },
+            sharingID: { _ in nil }, root: { _, _ in nil }
+        )
+        try store.researchService.setLimit(cents: 123)
+        var endpoints: [Endpoint] = []
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, _, observer in
+            endpoints.append(Endpoint(token: token, observer: observer, fail: false))
+            return endpoints[endpoints.count - 1]
+        }
+        store.agentServer = model
+        XCTAssertNotNil(model.setupRequirement)
+        model.beginSetupCheck()
+        XCTAssertEqual(model.setupCheck, .idle)
+        for name in ["Reference", "Project", "Private"] {
+            let directory = store.persistence.fileURL.deletingLastPathComponent().appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let library = try XCTUnwrap(store.addLibrary(url: directory))
+            XCTAssertEqual(store.mcpAccessLevel(for: library.id), .off)
+            if name != "Private" {
+                XCTAssertTrue(store.setMCPAccessLevel(name == "Reference" ? .readOnly : .readWrite, for: library.id))
+            }
+        }
+        let grants = store.mcpGrantStatusesByLibrary
+        await model.setPort(8591)
+        await model.setEnabled(true)
+        XCTAssertNil(model.setupRequirement)
+        let token = try XCTUnwrap(tokens.load())
+        for client in MCPClientConfiguration.allCases {
+            let snippet = client.snippet(port: model.port, helper: "/Applications/Neon Ink.app/Contents/Helpers/neonink")
+            XCTAssertTrue(snippet.contains(client.usesHelper ? "\"\(model.port)\"" : model.endpoint))
+            XCTAssertFalse(snippet.contains(token))
+        }
+
+        let stale = ContinuousClock.now - .seconds(1)
+        model.beginSetupCheck()
+        guard case .waiting(let since, nil) = model.setupCheck else { return XCTFail("Expected waiting") }
+        model.record(.request(method: "tools/list", tool: nil, client: nil, status: 200, setup: .succeeded(stale, Date())))
+        model.record(.request(method: "tools/list", tool: nil, client: nil, status: 401, setup: .rejected(stale)))
+        model.record(.request(method: "tools/list", tool: nil, client: "codex", status: 200))
+        model.record(.request(method: "tools/call", tool: "list_libraries", client: nil, status: 200, outcome: .failed))
+        XCTAssertEqual(model.setupCheck, .waiting(since: since, problem: nil))
+        model.record(.request(method: "POST", tool: nil, client: nil, status: 401, setup: .rejected(.now)))
+        XCTAssertEqual(model.setupCheck, .waiting(since: since, problem: .token))
+        let date = Date()
+        model.record(.request(method: "tools/list", tool: nil, client: "reported", status: 200, setup: .succeeded(.now, date)))
+        XCTAssertEqual(model.setupCheck, .confirmed(at: date, reportedName: "reported"))
+        // Later traffic and reopening Settings keep the result.
+        model.record(.request(method: "POST", tool: nil, client: nil, status: 401, setup: .rejected(.now)))
+        model.record(.request(method: "tools/list", tool: nil, client: "other", status: 200, setup: .succeeded(.now, Date())))
+        model.showSetupCheck()
+        XCTAssertEqual(model.setupCheck, .confirmed(at: date, reportedName: "reported"))
+        store.refreshMCPAccessState()
+        XCTAssertEqual(store.mcpGrantStatusesByLibrary, grants)
+        XCTAssertEqual(store.researchService.limitCents, 123)
+        XCTAssertFalse(store.researchService.hasKey)
+        XCTAssertFalse(store.libraries.contains { store.researchService.agentsEnabled(for: $0.id) })
+
+        let retired = try XCTUnwrap(endpoints.last)
+        await model.rotateToken()
+        XCTAssertEqual(model.setupCheck, .idle)
+        model.showSetupCheck()
+        guard case .waiting(let fresh, nil) = model.setupCheck else { return XCTFail("Expected a new check") }
+        // A late event from the retired listener can't confirm the replacement token. The current one can report.
+        retired.observer(.request(method: "tools/list", tool: nil, client: "old", status: 200, setup: .succeeded(.now, Date())))
+        endpoints.last?.observer(.request(method: "POST", tool: nil, client: nil, status: 401, setup: .rejected(.now)))
+        for _ in 0..<300 where model.setupCheck == .waiting(since: fresh, problem: nil) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.setupCheck, .waiting(since: fresh, problem: .token))
+        await model.setPaused(true)
+        XCTAssertEqual(model.setupCheck, .idle)
+        XCTAssertTrue(model.setupRequirement?.contains("Resume") == true)
+        await model.setPaused(false)
+        model.beginSetupCheck()
+        await model.revokeToken()
+        XCTAssertEqual(model.setupCheck, .idle)
+        XCTAssertNotNil(model.setupRequirement)
+    }
+
     func testOffByDefaultPauseResumeRotateQuitAndRevoke() async throws {
         let (store, defaults, tokens) = try fixture()
         var endpoints: [Endpoint] = []
@@ -189,6 +278,9 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertFalse(model.isRunning)
         XCTAssertNotNil(model.errorMessage)
         XCTAssertNil(try tokens.load())
+        XCTAssertTrue(model.setupRequirement?.contains("Keychain") == true)
+        model.beginSetupCheck()
+        XCTAssertEqual(model.setupCheck, .idle)
         XCTAssertEqual(attempts, 2)
     }
 
@@ -309,14 +401,29 @@ final class AgentServerModelTests: XCTestCase {
             return local
         }
         store.agentServer = model
+        // Setup events arrive from the listener, so wait for the check to settle.
+        func setup(_ expected: (AgentServerModel.SetupCheck) -> Bool) async throws -> Bool {
+            for _ in 0..<300 where !expected(model.setupCheck) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return expected(model.setupCheck)
+        }
+        func confirmed(_ check: AgentServerModel.SetupCheck) -> Bool {
+            if case .confirmed(_, "neonink-http-e2e") = check { true } else { false }
+        }
         await model.setEnabled(true)
+        model.showSetupCheck()
         let initialPort = await endpoint?.boundPort
         let token = try XCTUnwrap(tokens.load())
         let initial = LoopbackMCPClient(port: try XCTUnwrap(initialPort), token: token)
         defer { initial.invalidate() }
         _ = try await initial.discover()
+        let first = try await setup(confirmed)
+        XCTAssertTrue(first)
 
         await model.rotateToken()
+        XCTAssertEqual(model.setupCheck, .idle)
+        model.showSetupCheck()
         let port = await endpoint?.boundPort
         let replacement = try XCTUnwrap(tokens.load())
         XCTAssertNotEqual(token, replacement)
@@ -324,8 +431,36 @@ final class AgentServerModelTests: XCTestCase {
         defer { current.invalidate() }
         let rejected = try await current.postRaw(method: "server/discover", authorization: "Bearer \(token)")
         XCTAssertEqual(rejected.statusCode, 401)
+        let refused = try await setup { if case .waiting(_, .token) = $0 { true } else { false } }
+        XCTAssertTrue(refused)
+        // An older client reaches the endpoint with the right token. Setup names the problem and stays unconfirmed.
+        let older = try await current.postRaw(method: "initialize", protocolVersion: "2025-06-18")
+        XCTAssertEqual(older.statusCode, 400)
+        let versioned = try await setup { if case .waiting(_, .version) = $0 { true } else { false } }
+        XCTAssertTrue(versioned)
+
+        // The helper reports a replaced token, then works again once it has the current one.
+        let bearer = Mutex(token)
+        let replies = AsyncStream<Data>.makeStream()
+        var lines = replies.stream.makeAsyncIterator()
+        let bridgePort = try XCTUnwrap(port)
+        let bridge = DesktopBridge(client: .configured, connection: { (bridgePort, bearer.withLock { $0 }) },
+                                   output: { replies.continuation.yield($0) })
+        let list = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n".utf8)
+        await bridge.receive(list)
+        let old = await lines.next(isolation: MainActor.shared)
+        XCTAssertTrue(String(decoding: old ?? Data(), as: UTF8.self).contains("didn’t accept the token"))
+        bearer.withLock { $0 = replacement }
+        await bridge.receive(list)
+        let renewed = await lines.next(isolation: MainActor.shared)
+        XCTAssertTrue(String(decoding: renewed ?? Data(), as: UTF8.self).contains("list_libraries"))
+        await bridge.finish()
+        model.beginSetupCheck()
         _ = try await current.discover()
+        let second = try await setup(confirmed)
+        XCTAssertTrue(second)
         await model.revokeToken()
+        XCTAssertEqual(model.setupCheck, .idle)
         XCTAssertNil(try tokens.load())
         XCTAssertFalse(model.enabled)
         do {
