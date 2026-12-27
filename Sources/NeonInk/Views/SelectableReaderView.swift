@@ -611,6 +611,10 @@ struct SelectableReaderView: NSViewRepresentable {
                 if let y = lineY(offset) {
                     earlyLine = (offset, y - textView.visibleRect.minY)
                     lastScrollRequestRevision = view.scrollRequestRevision
+                    // The skipped request must not leave its selection for the next jump.
+                    if view.passageSelectionController?.returningSelection?.documentID == view.documentID {
+                        view.passageSelectionController?.returningSelection = nil
+                    }
                 }
             }
             awaitingFolds = !ready && view.foldState?.closed.isEmpty == false && effectiveRenderedDocument != nil
