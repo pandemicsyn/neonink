@@ -12,6 +12,7 @@ private struct PersistedMCPAccessGrant: Codable, Equatable, Sendable {
     var boundFileNumber: UInt64
     var updatedAt: Date
     var sharingID: UUID?
+    var automaticReview: Bool?
 }
 
 private struct PersistedMCPAccessFile: Codable, Equatable, Sendable {
@@ -105,19 +106,23 @@ public struct MCPAccessStore: Sendable {
     /// Fails closed on unknown libraries, private libraries, revoked grants, root swaps,
     /// offline directories, or corrupted state files without leaking private root metadata.
     public func authorize(libraryID: UUID, write: Bool) throws -> LibraryRecord {
-        try authorize(libraryID: libraryID, write: write, includeVerifiedIdentity: false)
+        try authorize(libraryID: libraryID, write: write, includeVerifiedIdentity: false).library
     }
 
     /// Bind in-flight reads to the verified directory even for legacy registrations.
     package func authorizeRead(libraryID: UUID) throws -> LibraryRecord {
-        try authorize(libraryID: libraryID, write: false, includeVerifiedIdentity: true)
+        try authorize(libraryID: libraryID, write: false, includeVerifiedIdentity: true).library
     }
 
     package func authorizeWrite(libraryID: UUID) throws -> LibraryRecord {
+        try writeGrant(libraryID: libraryID).library
+    }
+
+    package func writeGrant(libraryID: UUID) throws -> (library: LibraryRecord, automaticReview: Bool) {
         try authorize(libraryID: libraryID, write: true, includeVerifiedIdentity: true)
     }
 
-    private func authorize(libraryID: UUID, write: Bool, includeVerifiedIdentity: Bool) throws -> LibraryRecord {
+    private func authorize(libraryID: UUID, write: Bool, includeVerifiedIdentity: Bool) throws -> (library: LibraryRecord, automaticReview: Bool) {
         let registeredLibraries = try loadRegisteredLibraries()
         let grants = try loadGrants()
 
@@ -132,7 +137,8 @@ public struct MCPAccessStore: Sendable {
             throw MCPAccessError.writeAccessRequired
         }
 
-        return Self.sanitizedLibraryRecord(from: library, root: verified, includeVerifiedIdentity: includeVerifiedIdentity)
+        let record = Self.sanitizedLibraryRecord(from: library, root: verified, includeVerifiedIdentity: includeVerifiedIdentity)
+        return (record, grant.level.allowsWrite && grant.automaticReview == true)
     }
 
     /// Returns the effective verified `MCPAccessLevel` for `libraryID` (`.off` if unshared,
@@ -171,7 +177,8 @@ public struct MCPAccessStore: Sendable {
     public func setAccessLevel(
         _ level: MCPAccessLevel,
         for libraryID: UUID,
-        matching expectedLibrary: LibraryRecord? = nil
+        matching expectedLibrary: LibraryRecord? = nil,
+        automaticReview: Bool? = nil
     ) throws {
         if level == .off {
             try revokeAccess(for: libraryID)
@@ -202,6 +209,10 @@ public struct MCPAccessStore: Sendable {
         }
 
         var grants = try loadGrants()
+        let previous = grants[libraryID]
+        let keepAutomatic = previous.map {
+            $0.level.allowsWrite && $0.automaticReview == true && verifyBoundRoot(for: library, against: $0) != nil
+        } ?? false
         grants[libraryID] = PersistedMCPAccessGrant(
             libraryID: libraryID,
             level: level,
@@ -210,7 +221,8 @@ public struct MCPAccessStore: Sendable {
             boundSystemNumber: verifiedRoot.identity.systemNumber,
             boundFileNumber: verifiedRoot.identity.fileNumber,
             updatedAt: Date(),
-            sharingID: grants[libraryID].map { $0.sharingID ?? $0.libraryID } ?? UUID()
+            sharingID: grants[libraryID].map { $0.sharingID ?? $0.libraryID } ?? UUID(),
+            automaticReview: level.allowsWrite && (automaticReview ?? keepAutomatic) ? true : nil
         )
         try saveGrants(grants)
     }
@@ -294,10 +306,17 @@ public struct MCPAccessStore: Sendable {
             }
         }
 
-        return MCPAccessDiagnostics(statusByLibraryID: result, error: nil)
+        let automatic = Set(result.keys.filter {
+            result[$0]?.effectiveLevel == .readWrite && grants[$0]?.automaticReview == true
+        })
+        return MCPAccessDiagnostics(statusByLibraryID: result, error: nil, automaticReviewLibraryIDs: automatic)
     }
 
     // MARK: - Strict State & Grant Loading
+
+    func isRegistered(_ id: UUID) throws -> Bool {
+        try loadRegisteredLibraries().contains { $0.id == id }
+    }
 
     private func loadRegisteredLibraries() throws -> [LibraryRecord] {
         guard try Self.regularFileExistsOrThrow(at: stateURL, invalidError: .invalidState) else {

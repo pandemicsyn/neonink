@@ -190,7 +190,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         }
         XCTAssertTrue(baselined, "Initial baselines must complete for both libraries.")
 
-        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: sharedLibraryID))
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: sharedLibraryID, automaticReview: true))
         XCTAssertEqual(store.mcpAccessLevel(for: privateLibraryID), .off)
         return (store, reviewStore, privateLibraryID, sharedLibraryID)
     }
@@ -374,8 +374,15 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertEqual(state.submissionMetadata?.agent, "codex")
             XCTAssertEqual(state.submissionMetadata?.session?.id.lowercased(), library.lowercased())
             _ = try await cli(["review", library + ":cli.md", "--revision", current])
+            XCTAssertTrue(workspace.store.setMCPAccessLevel(.readWrite, for: workspace.sharedLibraryID, automaticReview: false))
             let report = library + ":reports/benchmark.html"
-            _ = try await cli(["create", report, "--stdin", "--apply"], input: "<html>Original</html>")
+            let quiet = try await cli(["create", report, "--stdin", "--apply"], input: "<html>Original</html>")
+            XCTAssertEqual(quiet["review_queued"] as? Bool, false)
+            XCTAssertNil(quiet["review_warning"])
+            let records = try AgentActivityStore(stateURL: workspace.fixture.stateURL).records()
+            XCTAssertEqual(records.map(\.path), ["cli.md", "reports/benchmark.html"])
+            XCTAssertEqual(records.first?.metadata?.session?.id.lowercased(), library.lowercased())
+            XCTAssertNil(records.last?.metadata)
             let metadata = try await cli(["metadata", report])
             let reportRevision = try XCTUnwrap(metadata["revision"] as? String)
             _ = try await cli(["replace", report, "--revision", reportRevision, "--stdin"], input: "<html>Preview</html>")
@@ -461,7 +468,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(retainedR1?.text, fixture.initialPlanText)
 
         // Grant explicit Read & Write access ONLY to Shared Workspace; keep Private Vault Off.
-        XCTAssertTrue(store1.setMCPAccessLevel(.readWrite, for: sharedLibraryID))
+        XCTAssertTrue(store1.setMCPAccessLevel(.readWrite, for: sharedLibraryID, automaticReview: true))
         XCTAssertEqual(store1.mcpAccessLevel(for: privateLibraryID), .off)
         XCTAssertEqual(store1.mcpAccessLevel(for: sharedLibraryID), .readWrite)
 
@@ -1253,7 +1260,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 XCTAssertEqual(revokedRead.payload["error"]?.objectValue?["code"]?.stringValue, "access_denied")
 
                 // Re-grant readWrite before quitting so session 2 can revise the reviewed report.
-                XCTAssertTrue(store1.setMCPAccessLevel(.readWrite, for: sharedLibraryID))
+                XCTAssertTrue(store1.setMCPAccessLevel(.readWrite, for: sharedLibraryID, automaticReview: true))
                 await service1.notifyLibrariesChanged()
 
                 client1.invalidate()

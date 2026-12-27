@@ -23,7 +23,7 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         let scanner: LibrarySnapshotScanner
         var lastSnapshot: LibrarySnapshot
 
-        static func make(prefix: String) async throws -> M4Harness {
+        static func make(prefix: String, automaticReview: Bool? = true) async throws -> M4Harness {
             let rawDir = FileManager.default.temporaryDirectory
                 .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
             let fm = FileManager.default
@@ -57,7 +57,7 @@ final class M4ReviewAcceptanceTests: XCTestCase {
             )
 
             let accessStore = MCPAccessStore(stateURL: stateURL)
-            try accessStore.setAccessLevel(.readWrite, for: library.id, matching: library)
+            try accessStore.setAccessLevel(.readWrite, for: library.id, matching: library, automaticReview: automaticReview)
 
             let reviewQueue = MCPReviewQueue(stateURL: stateURL)
             let reviewInboxStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
@@ -543,6 +543,94 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         XCTAssertEqual(statusAtV4, .invalidatedByChange(previousApproval: approvalRecord, current: authV4), file: file, line: line)
 
         try assertNoMetadataLeaked(inside: [harness.libraryRoot], file: file, line: line)
+    }
+
+    func testQuietBatchAndTwoExplicitRequests() async throws {
+        var harness = try await M4Harness.make(prefix: "QuietBatch", automaticReview: nil)
+        defer { harness.cleanup() }
+        let id = harness.library.id
+        let activity = AgentActivityStore(stateURL: harness.stateURL)
+        XCTAssertTrue(try activity.records().isEmpty)
+        let metadata = ReviewSubmissionMetadata(message: "  Cleanup  ", agent: "  Helper  ",
+                                                session: ReviewSessionReference(provider: "test", id: "session-1"))
+        for index in 0..<100 {
+            let response = try await harness.handler.createDocument(.init(
+                libraryID: id, path: "notes/Note-\(index).md", content: "# Note \(index)", preview: false,
+                meta: index == 0 ? metadata : nil
+            ))
+            XCTAssertTrue(response.applied)
+            XCTAssertEqual(response.reviewQueued, false)
+            XCTAssertNil(response.reviewWarning)
+        }
+        try await harness.reconcileAndDeliver()
+        let empty = await harness.inboxRows()
+        XCTAssertTrue(empty.isEmpty)
+        let records = try activity.records()
+        XCTAssertEqual(records.count, 100)
+        XCTAssertEqual(Set(records.map(\.id)).count, 100)
+        XCTAssertTrue(records.allSatisfy { $0.operation == .create && $0.previousRevision == nil && $0.libraryID == id })
+        XCTAssertEqual(records.first?.metadata, metadata)
+        XCTAssertNil(records.last?.metadata)
+        for record in records.prefix(2) {
+            _ = try await harness.handler.requestReview(.init(libraryID: id, path: record.path, expectedRevision: record.resultingRevision))
+        }
+        try await harness.reconcileAndDeliver()
+        let rows = await harness.inboxRows()
+        XCTAssertEqual(Set(rows.map(\.documentID.relativePath)), ["notes/Note-0.md", "notes/Note-1.md"])
+        XCTAssertEqual(try activity.records(), records)
+    }
+
+    func testQuietEditPreservesPendingExplicitSubmissionAndInvalidatesApproval() async throws {
+        var harness = try await M4Harness.make(prefix: "QuietEdit", automaticReview: nil)
+        defer { harness.cleanup() }
+        let id = harness.library.id
+        let path = "report.html"
+        let created = try await harness.handler.createDocument(.init(libraryID: id, path: path, content: "<p>First</p>", preview: false))
+        let metadata = ReviewSubmissionMetadata(message: "Check this")
+        _ = try await harness.handler.requestReview(.init(libraryID: id, path: path, expectedRevision: created.resultingRevision, meta: metadata))
+        let pending = try MCPReviewQueue(stateURL: harness.stateURL).pendingRequests()
+        XCTAssertEqual(pending.count, 1)
+        try await harness.reconcileAndDeliver()
+        let original = try await harness.reviewState(for: path)
+        let approval = try await harness.revisionReviewStore.approveByHuman(for: original, expected: DocumentRevisionAuthority(reviewState: original), at: Date())
+        guard case .approved(let receipt) = approval else { return XCTFail("Expected approval") }
+
+        let updated = try await harness.handler.replaceReport(.init(libraryID: id, path: path, expectedRevision: created.resultingRevision,
+                                                                    content: "<p>Second</p>", preview: false, meta: .init(message: "Later edit")))
+        XCTAssertEqual(updated.reviewQueued, false)
+        XCTAssertNil(updated.reviewWarning)
+        XCTAssertTrue(try harness.reviewQueue.pendingRequests().isEmpty)
+        try await harness.reconcileAndDeliver()
+        let edited = try await harness.reviewState(for: path)
+        XCTAssertTrue(edited.isPendingInInbox)
+        XCTAssertEqual(edited.lastReviewRequestedRevision, created.resultingRevision)
+        XCTAssertEqual(edited.lastReviewRequestedAt, original.lastReviewRequestedAt)
+        XCTAssertEqual(edited.submissionMetadata, metadata)
+        XCTAssertNil(edited.lastReviewedRevision)
+        let rows = await harness.inboxRows()
+        XCTAssertEqual(rows.map(\.isModifiedSinceSubmission), [true])
+        let status = await harness.revisionReviewStore.currentApprovalStatus(for: edited)
+        XCTAssertEqual(status, .invalidatedByChange(previousApproval: receipt, current: DocumentRevisionAuthority(reviewState: edited)))
+        let activity = AgentActivityStore(stateURL: harness.stateURL)
+        let record = try XCTUnwrap(activity.records().last)
+        XCTAssertEqual(record.operation, .update)
+        XCTAssertEqual(record.previousRevision, created.resultingRevision)
+        XCTAssertEqual(record.resultingRevision, updated.resultingRevision)
+        XCTAssertEqual(record.metadata?.message, "Later edit")
+
+        try MCPAccessStore(stateURL: harness.stateURL).setAccessLevel(.readWrite, for: id, automaticReview: true)
+        var revision = updated.resultingRevision
+        for i in 1...3 {
+            let save = try await harness.handler.replaceReport(.init(libraryID: id, path: path, expectedRevision: revision, content: "<p>Auto \(i)</p>", preview: false))
+            XCTAssertEqual(save.reviewQueued, true)
+            revision = save.resultingRevision
+            try await harness.reconcileAndDeliver()
+        }
+        let latest = try await harness.reviewState(for: path)
+        XCTAssertEqual(latest.lastReviewRequestedRevision, revision)
+        let refreshed = await harness.inboxRows()
+        XCTAssertEqual(refreshed.map(\.isModifiedSinceSubmission), [false])
+        XCTAssertEqual(try activity.records().count, 5)
     }
 
     // MARK: - 1. Markdown End-to-End M4 Review Journey

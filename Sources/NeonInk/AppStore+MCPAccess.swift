@@ -33,7 +33,7 @@ public extension AppStore {
     ///   persisted library registration matches the intended in-memory `LibraryRecord` (root path,
     ///   display name, and exclusions) before writing `<stateDir>/MCP/access.json`.
     @discardableResult
-    func setMCPAccessLevel(_ level: MCPAccessLevel, for libraryID: UUID, preview: LibraryAccessPreview? = nil) -> Bool {
+    func setMCPAccessLevel(_ level: MCPAccessLevel, for libraryID: UUID, preview: LibraryAccessPreview? = nil, automaticReview: Bool? = nil) -> Bool {
         guard let targetIndex = libraries.firstIndex(where: { $0.id == libraryID }) else {
             return false
         }
@@ -125,7 +125,7 @@ public extension AppStore {
             try mcpAccessStore.setAccessLevel(
                 level,
                 for: libraryID,
-                matching: level == .off ? nil : liveTargetLibrary
+                matching: level == .off ? nil : liveTargetLibrary, automaticReview: automaticReview
             )
             if level == .off { try? researchService.setAgents(false, for: libraryID) }
             if level != .off {
@@ -199,6 +199,7 @@ public extension AppStore {
         // Parsing a large workspace's state.json here would stall every library's launch scan.
         let registered = mcpAccessStore.stateURL == persistence.fileURL ? persistence.unchangedLibraries : nil
         let diagnostics = mcpAccessStore.diagnostics(for: libraries, registered: registered)
+        automaticReviewLibraryIDs = diagnostics.automaticReviewLibraryIDs
         mcpGrantStatusesByLibrary = diagnostics.statusByLibraryID
         mcpAccessLevelsByLibrary = diagnostics.statusByLibraryID.mapValues(\.effectiveLevel)
         mcpAccessStoreError = diagnostics.error
