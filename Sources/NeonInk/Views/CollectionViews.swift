@@ -83,13 +83,15 @@ struct CollectionRow: View {
     static func label(_ name: String) -> String { "\(name), collection" }
     private var presenting: Bool { editing || renaming || removing }
 
+    private func open() {
+        focused = true
+        store.selectCollectionRow(search.id)
+    }
+
     var body: some View {
         let selected = store.middlePane == .documents && store.documentScope == .collection(search.id)
         let colors = store.activeColors
-        SidebarSelectableRow(isSelected: selected, colors: colors, action: {
-            focused = true
-            store.selectCollectionRow(search.id)
-        }) {
+        SidebarSelectableRow(isSelected: selected, colors: colors, action: open) {
             HStack(spacing: 7) {
                 Image(systemName: "folder.badge.gearshape").frame(width: 16)
                     .foregroundStyle(selected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
@@ -103,10 +105,14 @@ struct CollectionRow: View {
         .focusable()
         .focused($focused)
         .contextMenu { actions }
-        .onKeyPress(keys: [.return]) { key in
-            switch key.modifiers.subtracting(.capsLock) {
-            case .command: editing = true
-            case .option: renaming = true
+        // Tab focuses this wrapper, so the inner button never sees these keys.
+        .onKeyPress(keys: [.return, .space]) { key in
+            // A sheet's keys reach the row that presents it too.
+            guard !presenting else { return .ignored }
+            switch (key.key, key.modifiers.subtracting(.capsLock)) {
+            case (.return, .command): editing = true
+            case (.return, .option): renaming = true
+            case (_, []): if key.phase == .down { open() }
             default: return .ignored
             }
             return .handled

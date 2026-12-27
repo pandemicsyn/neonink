@@ -144,6 +144,63 @@ final class CollectionShortcutTests: XCTestCase {
         XCTAssertNil(store.collectionRequest)
     }
 
+    func testReturnAndSpaceOpenTheFocusedCollection() async throws {
+        _ = NSApplication.shared
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try makeStore()
+        defer { store.shutdownMonitoring() }
+        let host = NSHostingView(rootView: Rows(store: store))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 160), styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        try await settle { store.itemReaderWindow === window }
+
+        func press(_ text: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], repeating: Bool = false, in target: NSWindow? = nil) async throws {
+            let target = target ?? window
+            target.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: target.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: repeating, keyCode: code
+            )))
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        func showInbox() { store.middlePane = .reviewInbox }
+
+        // The window focuses its first key view: the row, not the button inside
+        // it. Tab lands there too.
+        try await settle { window.firstResponder is NSView && window.firstResponder !== host }
+        for (text, code) in [("\r", 36), (" ", 49)] as [(String, UInt16)] {
+            showInbox()
+            // Other shortcuts and a key held from elsewhere leave the Inbox alone.
+            for flags in [NSEvent.ModifierFlags.shift, .control, [.shift, .option]] { try await press(text, code, flags) }
+            try await press(text, code, repeating: true)
+            XCTAssertEqual(store.middlePane, .reviewInbox, text)
+            try await press(text, code)
+            XCTAssertEqual(store.middlePane, .documents, text)
+            XCTAssertEqual(store.selectedSidebar, .collection(trips.id), text)
+            try await settle { store.focusedCollection == trips.id }
+        }
+        XCTAssertNil(window.attachedSheet)
+
+        // Edit and rename keep their shortcuts, and their keys stay in the sheet.
+        for flags in [NSEvent.ModifierFlags.command, .option] {
+            showInbox()
+            try await press("\r", 36, flags)
+            try await settle { window.attachedSheet?.firstResponder is NSTextView }
+            let sheet = try XCTUnwrap(window.attachedSheet)
+            try await press(" ", 49, in: sheet)
+            XCTAssertEqual(store.middlePane, .reviewInbox)
+            XCTAssertNil(store.focusedCollection)
+            try await press("\u{1b}", 53, in: sheet)
+            try await settle { window.attachedSheet == nil && store.focusedCollection == trips.id }
+            XCTAssertEqual(store.middlePane, .reviewInbox)
+        }
+        XCTAssertEqual(store.savedSearches, [trips, films])
+    }
+
     private struct SearchPane: View {
         let store: AppStore
         let dismiss: () -> Void
