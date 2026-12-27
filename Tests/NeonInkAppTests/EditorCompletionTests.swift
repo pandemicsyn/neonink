@@ -78,9 +78,9 @@ final class EditorCompletionTests: XCTestCase {
         XCTAssertNil(completion.panel)
         view.cancelOperation(nil)
         XCTAssertTrue(cancelled)
-        load(original + "n")
+        view.insertText("n", replacementRange: view.selectedRange())
+        completion.changed(view.string)
         XCTAssertNil(completion.request)
-        load("plain")
         load(original + "n")
         await completion.request?.value
         view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
@@ -199,6 +199,10 @@ extension EditorCompletionTests {
         XCTAssertEqual(view.string, "[[No")
         let provider = EditorCompletionProvider(.init(library: library, path: "Source.md", items: items, search: search,
                                                       revision: 1, metadataRevision: 1))
+        let buffer = "---\ntags: [local/yaml]\n---\n#local/body #tr #travel #"
+        let localToken = try XCTUnwrap(MarkdownCompletion.token(in: buffer as NSString, caret: buffer.utf16.count))
+        let localRows = await provider.results(localToken, text: buffer)
+        XCTAssertEqual(localRows.map(\.target), ["local", "local/body", "local/yaml", "tr", "travel", "travel/japan"])
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             return await provider.results(try XCTUnwrap(MarkdownCompletion.token(in: "[[", caret: 2)), text: "[[")
@@ -235,8 +239,12 @@ extension EditorCompletionTests {
         await completion.request?.value
         view.cancelOperation(nil)
         refresh(3)
-        load(original + "n")
+        view.insertText("n", replacementRange: view.selectedRange())
+        completion.changed(view.string)
         XCTAssertNil(completion.request)
+        load(original)
+        await completion.request?.value
+        XCTAssertNotNil(completion.panel)
     }
 
     func testLiveAndPresentationLifetime() async throws {
@@ -302,7 +310,7 @@ extension EditorCompletionTests: AppStoreFactoryTestSupport, BoolWaitUntilTestSu
         let id = DocumentID(libraryID: library.id, relativePath: "Today.md")
         let file = try writeUTF8("Today", to: id.relativePath, in: root)
         for folder in ["East", "West"] {
-            try writeUTF8("# Aurora", to: "\(folder)/Aurora.md", in: root)
+            try writeUTF8("# Aurora\n\n#travel #travel/japan", to: "\(folder)/Aurora.md", in: root)
         }
         let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
         defer { store.shutdownMonitoring() }
@@ -367,6 +375,31 @@ extension EditorCompletionTests: AppStoreFactoryTestSupport, BoolWaitUntilTestSu
         view.doCommand(by: #selector(NSResponder.insertTab(_:)))
         XCTAssertEqual(view.string, "Today See [[West/Aurora]]")
         XCTAssertNil(controller.panel)
+        let beforeTag = store.tagInventoryRevision
+        for character in " #tr" {
+            view.insertText(String(character), replacementRange: view.selectedRange())
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        await controller.request?.value
+        let tags = try XCTUnwrap(controller.panel)
+        let indexed = await waitUntil(timeout: 10) {
+            guard store.tagInventoryRevision > beforeTag, let index = await store.searchCoordinator.currentIndex() else { return false }
+            return await (try? index.tagCounts(in: [library])["tr"]) == 1
+        }
+        XCTAssertTrue(indexed)
+        host.layoutSubtreeIfNeeded()
+        await controller.request?.value
+        XCTAssertTrue(tags === controller.panel)
+        XCTAssertEqual(tags.contentView?.subviews.compactMap { $0.accessibilityLabel() }, ["#travel", "#travel/japan"])
+        view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(view.string, "Today See [[West/Aurora]] #travel")
+        // A complete tag is still suggested when it exists in another note.
+        view.deleteBackward(nil)
+        view.insertText("l", replacementRange: view.selectedRange())
+        await controller.request?.value
+        XCTAssertEqual(controller.panel?.contentView?.subviews.first?.accessibilityLabel(), "#travel")
+        view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(view.string, "Today See [[West/Aurora]] #travel\n")
         for character in " See [[Au" {
             view.insertText(String(character), replacementRange: view.selectedRange())
             try await Task.sleep(for: .milliseconds(30))
@@ -376,5 +409,67 @@ extension EditorCompletionTests: AppStoreFactoryTestSupport, BoolWaitUntilTestSu
         XCTAssertNotNil(controller.panel)
         view.setSelectedRange(NSRange(location: 0, length: 0))
         XCTAssertNil(controller.panel)
+    }
+}
+
+extension EditorCompletionTests {
+    func testShortPopupKeepsPanelAcrossIdenticalRefresh() async throws {
+        host()
+        defer { cleanup() }
+        let theme = AppearancePreferences.default.snapshot(for: .light)
+        let anchor = view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil)
+        completion.close()
+        view.completion = EditorCompletionController(view: view, source: .buffer, document: "test", theme: theme) { screen in
+            NSRect(x: screen.visibleFrame.minX, y: anchor.minY - 49, width: screen.visibleFrame.width, height: anchor.height + 98)
+        }
+        completion.changed(original)
+        await completion.request?.value
+        let first = try XCTUnwrap(completion.panel)
+        XCTAssertEqual(first.contentView?.subviews.count, 1)
+        let source = EditorCompletionSource(library: nil, path: "", items: [], search: nil, revision: 1, metadataRevision: 1)
+        EditorCompletionController.configure(view, source: source, document: "test", theme: theme)
+        await completion.request?.value
+        XCTAssertTrue(first === completion.panel)
+    }
+
+    func testRefreshFollowsNoteLabelAndRejectsRedirectedHeading() async throws {
+        host()
+        defer { cleanup() }
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Test", rootPath: root.path)
+        let database = root.appendingPathComponent("index.sqlite")
+        let index = try SearchIndex(databaseURL: database)
+        let search = SearchIndexCoordinator(databaseURL: database, initialIndex: index)
+        func configure(_ paths: [String], _ revision: UInt64) {
+            let items = paths.map { path in
+                DocumentItem(id: DocumentID(libraryID: library.id, relativePath: path), title: path,
+                             fileName: (path as NSString).lastPathComponent, relativePath: path,
+                             directoryPath: (path as NSString).deletingLastPathComponent, format: .markdown,
+                             fileSize: 10, modifiedAt: nil)
+            }
+            let source = EditorCompletionSource(library: library, path: "Current.md", items: items,
+                                                search: search, revision: revision, metadataRevision: 1)
+            EditorCompletionController.configure(view, source: source, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
+        }
+        for path in ["B/Note.md", "C/Note.md"] {
+            try await index.upsert(SearchRecord(libraryID: library.id, relativePath: path, revision: "1", title: path,
+                                                headings: ["Same"], body: "", outboundLinks: []))
+        }
+        configure(["B/Note.md", "D.md"], 1)
+        load("[[")
+        await completion.request?.value
+        view.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        configure(["A.md", "B/Note.md", "D.md"], 2)
+        await completion.request?.value
+        view.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertEqual(view.string, "[[D]]")
+        load("[[Note#")
+        await completion.request?.value
+        XCTAssertNotNil(completion.panel)
+        configure(["C/Note.md"], 3)
+        await completion.request?.value
+        XCTAssertNil(completion.panel)
+        XCTAssertEqual(view.string, "[[Note#")
     }
 }

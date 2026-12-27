@@ -18,11 +18,15 @@ final class EditorCompletionController: NSObject {
     private var refreshing = false
     private var pendingChoice: CompletionRow?
     private var applying = false
+    private let visibleFrame: (NSScreen) -> NSRect
+    private var allMatches: [CompletionRow] = []
     private var rows: [CompletionRow] = []
     private var selected = 0
     private(set) var panel: NSPanel?
 
-    init(view: MarkdownSourceTextView, source: EditorCompletionSource, document: String, theme: ResolvedThemeSnapshot) {
+    init(view: MarkdownSourceTextView, source: EditorCompletionSource, document: String, theme: ResolvedThemeSnapshot,
+         visibleFrame: @escaping (NSScreen) -> NSRect = { $0.visibleFrame }) {
+        self.visibleFrame = visibleFrame
         self.view = view
         self.source = source
         provider = EditorCompletionProvider(source)
@@ -92,9 +96,9 @@ final class EditorCompletionController: NSObject {
             }
             let choice = pendingChoice
             pendingChoice = nil
-            if rows != matches {
+            if allMatches != matches {
                 let label = rows.indices.contains(selected) ? rows[selected].label : nil
-                rows = matches
+                allMatches = matches
                 selected = matches.firstIndex { $0.label == label } ?? 0
                 hidePanel()
                 show()
@@ -115,11 +119,17 @@ final class EditorCompletionController: NSObject {
 
     @objc private func dismiss(_ notification: Notification) { close() }
 
+    func reset() {
+        dismissed = nil
+        close()
+    }
+
     func close() {
         generation &+= 1
         request?.cancel()
         request = nil
         token = nil
+        allMatches = []
         rows = []
         refreshing = false
         pendingChoice = nil
@@ -129,6 +139,7 @@ final class EditorCompletionController: NSObject {
     }
 
     private func hidePanel() {
+        NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
         if let panel {
             panel.parent?.removeChildWindow(panel)
             panel.orderOut(nil)
@@ -183,14 +194,14 @@ final class EditorCompletionController: NSObject {
         let anchor = view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil)
         let visible = window.convertToScreen(view.convert(view.visibleRect, to: nil))
         guard visible.intersects(anchor.insetBy(dx: -1, dy: 0)) else { close(); return }
-        let frame = screen.visibleFrame.insetBy(dx: 4, dy: 4)
+        let frame = visibleFrame(screen).insetBy(dx: 4, dy: 4)
         let column = frame.intersection(visible).insetBy(dx: 4, dy: 0)
         let width = min(360, floor(column.width))
         let below = anchor.minY - frame.minY
         let above = frame.maxY - anchor.maxY
-        let count = min(rows.count, Int((max(above, below) - 10) / 26))
+        let count = min(allMatches.count, Int((max(above, below) - 10) / 26))
         guard count > 0, width > 40 else { close(); return }
-        rows = Array(rows.prefix(count))
+        rows = Array(allMatches.prefix(count))
         selected = min(count - 1, selected)
         let height = CGFloat(count * 26 + 8)
         let x = floor(min(max(anchor.minX, column.minX), column.maxX - width))

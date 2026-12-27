@@ -36,7 +36,7 @@ public struct DocumentSearchQuery: Sendable, Equatable {
     }
 }
 
-extension MarkdownMetadata {
+package extension MarkdownMetadata {
     /// Each document belongs to each branch at most once, including implicit ancestors.
     var tagPaths: Set<String> {
         var keys = Set<String>()

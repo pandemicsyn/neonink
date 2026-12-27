@@ -39,6 +39,8 @@ actor EditorCompletionProvider {
     private var context = CompletionContext()
     private var notes: CompletionCatalog?
     private var eligible: Set<String>?
+    private var indexedTags: [String]?
+    private var liveTags: (surroundings: String, names: Set<String>)?
     private var tags: CompletionCatalog?
     private var headings: (path: String, catalog: CompletionCatalog)?
 
@@ -55,6 +57,7 @@ actor EditorCompletionProvider {
             if inventoryChanged { eligible = nil }
             if inventoryChanged || snapshot.metadataRevision != source.metadataRevision || snapshot.search !== source.search {
                 notes = nil
+                indexedTags = nil
                 tags = nil
                 headings = nil
             }
@@ -72,8 +75,25 @@ actor EditorCompletionProvider {
         }
         guard let eligible else { return [] }
         if token.kind == .tag {
-            if tags == nil, let names = try? await index?.completionTags(in: library, eligible: eligible), !Task.isCancelled {
-                tags = CompletionCatalog(tags: names)
+            // Autosave can index the partial tag under the caret. Replace this
+            // file's memberships with the live YAML and body, omitting only
+            // that token. Keep the parse across query and index revisions.
+            let surroundings = (text as NSString).replacingCharacters(in: token.range, with: " ")
+            if liveTags?.surroundings.utf8.elementsEqual(surroundings.utf8) != true {
+                guard !Task.isCancelled else { return [] }
+                let names = MarkdownMetadata.extract(from: surroundings).tagPaths
+                guard !Task.isCancelled else { return [] }
+                liveTags = (surroundings, names)
+                tags = nil
+            }
+            if indexedTags == nil, let index {
+                let names = try? await index.completionTags(in: library, eligible: eligible.subtracting([source.path]))
+                guard !Task.isCancelled else { return [] }
+                indexedTags = names
+                tags = nil
+            }
+            if tags == nil, let liveTags {
+                tags = CompletionCatalog(tags: Array(liveTags.names.union(indexedTags ?? [])))
             }
             return tags?.suggestions(for: token) ?? []
         }

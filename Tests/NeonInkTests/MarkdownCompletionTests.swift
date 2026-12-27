@@ -42,6 +42,18 @@ final class MarkdownCompletionTests: XCTestCase {
         }
     }
 
+    func testOuterLinkClosersAndSetextSpans() throws {
+        for tail in ["](https://example.com)", "][ref]\n\n[ref]: https://example.com"] {
+            let prefix = "[see [[No"
+            let text = prefix + tail
+            let match = try XCTUnwrap(MarkdownCompletion.token(in: text as NSString, caret: prefix.utf16.count))
+            XCTAssertEqual(NSMaxRange(match.range), prefix.utf16.count)
+            XCTAssertNil(token(prefix + "¦" + tail))
+        }
+        XCTAssertNil(token("First `open\nsecond [[No¦\n==="))
+        XCTAssertEqual(token("First `closed`\nsecond [[No¦\n---")?.kind, .note)
+    }
+
     func testProtectedRegions() {
         for trigger in ["[[ti", "#ta"] {
             for template in ["    @", "\t@", "~~~md\n@", "```\n@\n```", "> ```\n> @", "`@¦`", "Use `@", "Use `` @¦ ``",

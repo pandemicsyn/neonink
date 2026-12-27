@@ -261,7 +261,7 @@ public final class MarkdownSourceTextView: NSTextView {
         clearUndoStack: Bool = true,
         preservingViewport: Bool = false
     ) {
-        completion?.close()
+        completion?.reset()
         let normalized = EditorSourceNormalizer.normalizeToLF(rawText)
         var position = preservingViewport ? MarkdownViewport.capture(in: self) : nil
         if let offset = position?.offset {

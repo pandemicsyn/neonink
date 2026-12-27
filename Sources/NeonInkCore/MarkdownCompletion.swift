@@ -64,7 +64,9 @@ package struct MarkdownCompletion: Equatable, Sendable {
         let closed = closing.count == 2 && body[..<marker].allSatisfy { $0.isLetter || $0.isNumber || "_-/".contains($0) }
         let suffix = closed ? String(body[marker...]) : ""
         guard suffix != "|", body.utf16.count < 1024 else { return nil }
-        let consumed = closed ? body.utf16.count + 2 : (rest.hasPrefix("]") ? 1 : 0)
+        // Leave outer Markdown links intact so the parser can reject their labels.
+        let loneBracket = after.hasPrefix("]") && !after.hasPrefix("](") && !after.hasPrefix("][")
+        let consumed = closed ? body.utf16.count + 2 : (loneBracket ? 1 : 0)
         return make(heading ? .heading(String(parts[0])) : .note, String(parts.last ?? ""), consumed, suffix)
     }
 }
@@ -107,7 +109,7 @@ package struct CompletionContext: Sendable {
                 }
                 return !Self.unfinishedSpan(in: prefix[start...])
             }
-            let start = node is Paragraph ? node.range?.lowerBound.line : paragraph
+            let start = node is Paragraph || node is Heading ? node.range?.lowerBound.line : paragraph
             return node.children.contains { prose($0, depth: depth + 1, paragraph: start) }
         }
         allowed = prose(Document(parsing: body, options: [.disableSmartOpts]), depth: 0, paragraph: nil)
