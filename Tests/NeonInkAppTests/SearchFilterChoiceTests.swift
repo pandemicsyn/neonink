@@ -150,6 +150,19 @@ final class SearchFilterChoiceTests: XCTestCase {
             XCTAssertEqual(store.savedSearches.last?.query, expected)
             store.selectSearch(scope: .library(library.id))
         }
+
+        // A search sent here keeps its own spaces, even after a suggestion.
+        try await replace("has:")
+        try press(36, "\r")
+        try await settle { self.store.searchQuery == "has:task " }
+        try await replace("film k ")
+        let sheet = try await openSaveSheet()
+        let name = try XCTUnwrap(sheet.firstResponder as? NSTextView)
+        name.insertText("Sent", replacementRange: name.selectedRange())
+        try await Task.sleep(for: .milliseconds(100))
+        try pressReturnToSave(in: sheet)
+        try await finishClosing()
+        XCTAssertEqual(store.savedSearches.last?.query, "film k ")
     }
 
     /// A text field passes Return to the default button through the app's

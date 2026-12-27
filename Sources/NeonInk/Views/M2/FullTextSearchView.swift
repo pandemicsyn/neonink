@@ -327,7 +327,7 @@ public struct FullTextSearchView: View {
         }
         .onChange(of: tagInput) { selectedTag = nil }
         .onChange(of: scope) { selectedTag = nil }
-        .onChange(of: store?.queryFocusRequest) { focusQuery() }
+        .onChange(of: store?.queryFocusRequest) { addedSpaces = AddedSpaces(); focusQuery() }
         .onAppear { DispatchQueue.main.async { focusQuery() } }
         .sheet(item: $preview) { result in
             VStack(alignment: .leading, spacing: 16) {

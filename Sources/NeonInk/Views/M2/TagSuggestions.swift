@@ -139,7 +139,8 @@ struct AddedSpaces {
         offsets.append(text.utf8.distance(from: text.startIndex, to: caret) - 1)
     }
 
-    /// Follow each space through an edit, or forget it when the edit replaces it.
+    /// Follow each space through an edit. Forget it when the edit replaces it
+    /// or the text right before it, since a pasted search can end in a space too.
     mutating func update(to text: String) {
         let updated = Array(text.utf8)
         defer { query = updated }
@@ -147,7 +148,11 @@ struct AddedSpaces {
         let prefix = zip(query, updated).prefix { $0 == $1 }.count
         let suffix = zip(query.dropFirst(prefix).reversed(), updated.dropFirst(prefix).reversed()).prefix { $0 == $1 }.count
         let end = query.count - suffix
-        offsets = offsets.compactMap { $0 < prefix ? $0 : $0 >= end ? $0 + updated.count - query.count : nil }
+        offsets = offsets.compactMap { offset in
+            if offset < prefix { return offset }
+            guard offset > end || (offset == end && prefix == end) else { return nil }
+            return offset + updated.count - query.count
+        }
     }
 
     func removed(from text: String) -> String {
@@ -156,6 +161,8 @@ struct AddedSpaces {
         var result = text
         for offset in Set(current.offsets).sorted(by: >) {
             let space = result.utf8.index(result.startIndex, offsetBy: offset)
+            // An accent typed after the space belongs to the same character.
+            guard result[space] == " " else { continue }
             let next = result.index(after: space)
             if next == result.endIndex || result[next].isWhitespace { result.remove(at: space) }
         }

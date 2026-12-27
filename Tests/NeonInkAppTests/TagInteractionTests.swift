@@ -120,6 +120,11 @@ final class TagInteractionTests: XCTestCase {
             XCTAssertEqual(String(result.query[result.caret...]), rest, query)
             XCTAssertEqual(result.added, added, query)
         }
+        let hash = "  #Travel/Iceland "
+        let tag = try XCTUnwrap(TagInput(hash)).replacing(in: hash, with: "travel/iceland")
+        XCTAssertEqual(tag.query, "  tag:travel/iceland ")
+        XCTAssertEqual(tag.caret, tag.query.endIndex)
+        XCTAssertFalse(tag.added)
     }
 
     func testSavingLeavesOutOnlyUnusedAddedSpaces() throws {
@@ -139,6 +144,19 @@ final class TagInteractionTests: XCTestCase {
         XCTAssertEqual(try accept("  dawn  has:"), "  dawn  has:task")
         XCTAssertEqual(try accept("has:", ["has:task", "has:task "]), "has:task ")
         XCTAssertEqual(try accept("has: "), "has:task ")
+        for typed in ["has:task \u{301}", "has:task \u{301} film"] {
+            XCTAssertEqual(Array(try accept("has:", [typed]).utf8), Array(typed.utf8))
+        }
+        for pasted in ["aurora ", "hello aurora "] { XCTAssertEqual(try accept("has:", [pasted]), pasted) }
+
+        // Removing the word between two added spaces keeps one between the rest.
+        var spaces = AddedSpaces()
+        for query in ["has:task a ", "has:task a  film"] {
+            let end = try XCTUnwrap(query.range(of: query.hasSuffix("film") ? "a " : "task ")).upperBound
+            spaces.add(before: end, in: query)
+        }
+        XCTAssertEqual(spaces.removed(from: "has:task a  film"), "has:task a film")
+        XCTAssertEqual(spaces.removed(from: "has:task  film"), "has:task film")
         XCTAssertEqual(AddedSpaces().removed(from: "  has:task\tfilm  "), "  has:task\tfilm  ")
     }
 
