@@ -348,7 +348,7 @@ package struct LinkImpact: Sendable {
         package var openNote: (write: DocumentWriteResult, data: Data)?
     }
 
-    private static func remainingReason(for error: Error) -> String {
+    static func remainingReason(for error: Error) -> String {
         if error is EditorDraftStore.RepairDraft {
             return "Has unsaved changes"
         }
@@ -446,7 +446,7 @@ package struct LinkImpact: Sendable {
 }
 
 package extension EditorDraftStore {
-    fileprivate nonisolated func checkBetaRepairs(_ paths: [String], in library: UUID) throws {
+    internal nonisolated func checkBetaRepairs(_ paths: [String], in library: UUID) throws {
         guard paths.contains(where: { !$0.utf8.allSatisfy { $0 < 128 } }),
               case .opened(let fd) = Self.openSafeDirectory(atPath: draftsDirectoryURL.path) else { return }
         defer { close(fd) }
@@ -456,7 +456,7 @@ package extension EditorDraftStore {
         }
     }
 
-    fileprivate nonisolated func requireNoDraft(_ id: DocumentID) throws {
+    internal nonisolated func requireNoDraft(_ id: DocumentID) throws {
         switch Self.openSafeDirectory(atPath: draftsDirectoryURL.path) {
         case .missing: return
         case .opened(let fd):
@@ -479,7 +479,7 @@ package extension EditorDraftStore {
         }
     }
 
-    fileprivate struct RepairDraft: LocalizedError {
+    internal struct RepairDraft: LocalizedError {
         let path: String
         var errorDescription: String? { "Check unsaved changes in “\(path)” before updating its links, or uncheck that link." }
     }

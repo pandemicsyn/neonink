@@ -160,6 +160,10 @@ Type `#travel` in a note. Choose **Browse tags** in the sidebar or **File → Br
 
 Use ↑ and ↓ to select a tag, → to expand it and ← to collapse it. Press Return to move to the matches. Check the library and path, then click a document or use the arrow keys and Return to open it. Escape closes the browser without changing your place.
 
+Control-click a tag and choose **Rename Tag…**, or select it and press Option-Return. Choose one library, enter the new name and click **Preview Changes**. Renaming `#travel` to `#trips` also changes `#travel/japan` to `#trips/japan`. If the new tag already exists, **Merge Tags** combines them. There’s no automatic undo, and Neon Ink can’t separate merged tags for you.
+
+Select a note to compare the first change. Check the skipped items for notes that need attention. Neon Ink leaves excluded folders, cloud-only files, unsaved changes and tags it can’t safely edit alone. If a note changes before saving starts, preview again. If a save fails partway through, check the results and choose **Preview Remaining** to retry just the unfinished notes. Updating a note clears its approval.
+
 Open **Search text** (`⌥⌘F`) and choose one library or all connected libraries. Try `tag:travel -tag:archived "blue hour"` to find travel notes and skip archived ones. Use `is:untagged` for documents without tags. A parent like `tag:travel` includes `#Travel/Iceland` and counts each document once.
 
 Search for `#travel` to see text matches. Choose **Search tag travel** (Control-Return) to include notes tagged only in YAML and notes with nested tags. Tag results show the matching branch. Add words to see excerpts instead. In Read, click a hashtag or select it with Control-T and press Return to search that document’s library. In Live Preview, Command-click the tag.
@@ -174,7 +178,7 @@ The sidebar follows the folders you see in Finder. Add `#travel/iceland` and `#p
 
 - **Save a search.** Combine tags with text, library and reading filters. Save the filters as a smart collection that updates as notes change. Favorites and saved searches stay in local app data.
 
-**Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Preview tag renames and merges. Filter by unfinished tasks, date and attachments in searches and smart collections.
+**Planned for [milestone 9](../ROADMAP.md#9-writing-and-everyday-editing).** Filter by unfinished tasks, date and attachments in searches and smart collections.
 
 **Proposed controls.** Let the tag picker edit the YAML list. Show search filters as removable chips.
 

@@ -825,12 +825,18 @@ extension AppStore {
         _ plan: LibraryItemPlan,
         execute: @escaping @MainActor (String?) async throws -> LinkImpact.MoveResult
     ) async throws -> LinkImpact.MoveResult {
-        let libraryID = plan.library.id
+        try await commitReviewedWrites(in: plan.library.id, moving: plan, execute: execute)
+    }
+
+    func commitReviewedWrites(
+        in libraryID: UUID, moving plan: LibraryItemPlan? = nil,
+        execute: @escaping @MainActor (String?) async throws -> LinkImpact.MoveResult
+    ) async throws -> LinkImpact.MoveResult {
         let open = currentDocumentID.flatMap { $0.libraryID == libraryID ? $0 : nil }
         let outcomeTask = Task<LinkImpact.MoveResult, Error> {
             let result = try await execute(open?.relativePath)
             // Remap the selection before the monitor can discard the old folder.
-            defer { remapSelection(plan) }
+            defer { if let plan { remapSelection(plan) } }
             guard let open, currentDocumentID == open, let saved = result.openNote,
                   saved.write.libraryID == open.libraryID, saved.write.path == open.relativePath,
                   let previous = saved.write.previousRevision, previous == currentDocumentRevision,
@@ -888,13 +894,20 @@ extension AppStore {
         return try result.get()
     }
 
-    private func checkReady(_ original: LibraryRecord, naming: DocumentID? = nil) throws {
+    func checkReady(_ original: LibraryRecord, naming: DocumentID? = nil, skipping: Set<String> = []) throws {
         let id = original.id
         guard let live = library(for: id), live.rootPath == original.rootPath, live.rootIdentity == original.rootIdentity,
               live.exclusions == original.exclusions, live.pendingReviewReset == nil,
               latestSnapshotsByLibrary[id]?.scannedRootIdentity != nil, pendingItemScans[id] == nil, applyingItemScans[id, default: 0] == 0,
               live.rootIdentity != nil else { throw ItemOperationError.changed }
-        guard sourceEditor.fileOperationBlocker(for: id, naming: naming) == nil,
+        let blocker = sourceEditor.fileOperationBlocker(for: id, naming: naming)
+        let editingSkippedNote: Bool
+        if case .activeUnsavedEdits(let note) = blocker {
+            editingSkippedNote = skipping.contains(note.relativePath)
+        } else {
+            editingSkippedNote = false
+        }
+        guard blocker == nil || editingSkippedNote,
               !(currentDocumentID?.libraryID == id && documentReview.state.operations.hasInFlightOperations), !pendingEditorSaves.keys.contains(where: { $0.libraryID == id }) else {
             throw ItemWarning(message: "Finish editing and wait for saves to complete before trying again.")
         }
