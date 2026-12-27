@@ -33,7 +33,12 @@ public final class MarkdownEditorSession {
     }
 
     /// LF-normalized Markdown source text.
-    public private(set) var text = ""
+    public private(set) var text = "" {
+        didSet { onBufferChange?() }
+    }
+
+    /// Includes programmatic replacements such as draft recovery and disk reloads.
+    @ObservationIgnored package var onBufferChange: (@MainActor () -> Void)?
 
     /// Drafts snapshot the current UTF-16 selection only when content needs persistence.
     public private(set) var selection = EditorSelection()

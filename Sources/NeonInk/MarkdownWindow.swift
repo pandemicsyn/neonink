@@ -11,7 +11,11 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
     let session: MarkdownEditorSession
     let store: AppStore
     weak var owner: MarkdownWindows?
-    var document: LoadedDocument
+    let folds = MarkdownFoldState()
+    var document: LoadedDocument {
+        didSet { folds.refresh(document, editor: session) }
+    }
+
     var hasPrivateDraft = false
     var notice: String?
     var destination: AppStore.ScrollTarget?
@@ -25,6 +29,12 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         self.store = store
         self.owner = owner
         session = MarkdownEditorSession(stateURL: store.persistence.fileURL, draftStore: store.looseDrafts, scope: target.scope, file: target.id)
+        super.init()
+        session.onBufferChange = { [weak self] in
+            guard let self else { return }
+            self.folds.refresh(self.document, editor: self.session)
+        }
+        folds.refresh(document)
         if store.sourceEditor.session.savesAutomatically { session.startAutosaving() }
     }
 

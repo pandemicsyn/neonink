@@ -25,17 +25,25 @@ public struct MarkdownFolds: Sendable {
     /// Source order, outermost first. All coordinates refer to the original Markdown.
     public let regions: [Region]
 
-    /// Pass projected Markdown and both original-offset functions when comments are hidden.
+    @concurrent package static func parse(_ source: String, dialect: MarkdownDialect) async throws -> Self {
+        try Task.checkCancellation()
+        guard source.utf8.count <= DocumentSource.defaultMaxRenderBytes else { return Self(regions: []) }
+        let projection = dialect.projection(of: source)
+        return try await parse(projection.text, originalUTF8Offset: projection.originalUTF8Offset(forVisible:),
+                               originalUTF16Range: projection.originalFoldRange)
+    }
+
+    /// Pass projected Markdown and the original coordinate maps when comments are hidden.
     @concurrent public static func parse(
         _ text: String,
         originalUTF8Offset: @Sendable (Int) -> Int = { $0 },
-        originalUTF16Offset: @Sendable (Int) -> Int = { $0 }
+        originalUTF16Range: @Sendable (Range<Int>) -> Range<Int> = { $0 }
     ) async throws -> Self {
         try Task.checkCancellation()
         guard text.utf8.count <= DocumentSource.defaultMaxRenderBytes else { return Self(regions: []) }
         var parser = try FoldParser(text)
         try parser.collect()
-        return try Self(regions: parser.regions(bytes: originalUTF8Offset, units: originalUTF16Offset))
+        return try Self(regions: parser.regions(bytes: originalUTF8Offset, units: originalUTF16Range))
     }
 
     public func restored(_ saved: Set<MarkdownFoldID>) -> Set<MarkdownFoldID> {
@@ -83,10 +91,29 @@ public struct MarkdownFolds: Sendable {
     }
 }
 
+extension MarkdownProjection {
+    /// At a join the default mapping skips the entire gap. The exclusive end
+    /// instead needs the first original position at that visible boundary.
+    func originalFoldRange(_ visible: Range<Int>) -> Range<Int> {
+        let start = originalUTF16Offset(forVisible: visible.lowerBound)
+        guard !visible.isEmpty else { return start..<start }
+        var high = originalUTF16Offset(forVisible: visible.upperBound)
+        if visibleUTF16Offset(forOriginal: high - 1) < visible.upperBound { return start..<high }
+        var low = start
+        while high - low > 1 {
+            let mid = low + (high - low) / 2
+            if visibleUTF16Offset(forOriginal: mid) < visible.upperBound { low = mid }
+            else { high = mid }
+        }
+        return start..<high
+    }
+}
+
 private struct FoldParser {
     struct Boundary {
         let byte: Int
         let unit: Int
+        let identityStart: Int
         let trimmedEnd: Int
         let contentEnd: Int
     }
@@ -100,6 +127,9 @@ private struct FoldParser {
     }
 
     let source: [UInt8]
+    // Editor sessions normalize line endings and omit the BOM. Fingerprints
+    // must survive that handoff while the parser and views use the real source.
+    let identityBytes: [UInt8]
     let lines: [Boundary]
     var candidates: [Candidate] = []
 
@@ -109,22 +139,35 @@ private struct FoldParser {
         let header = MarkdownMetadata.frontmatterRange(in: text).map { text[$0].utf8.count }
         var i = header ?? (bytes.starts(with: [239, 187, 191]) ? 3 : 0)
         var units = String(decoding: bytes[..<i], as: UTF8.self).utf16.count
-        var trimmed = i, content = i
-        var starts = [Boundary(byte: i, unit: units, trimmedEnd: i, contentEnd: i)]
+        let bom = bytes.starts(with: [239, 187, 191]) ? 3 : 0
+        var removed = bom
+        var normalized: [UInt8] = []
+        let normalize = bom != 0 || bytes.contains(13)
+        if normalize {
+            normalized.reserveCapacity(bytes.count)
+            for j in bom..<i {
+                if bytes[j] == 13, j + 1 < i, bytes[j + 1] == 10 { removed += 1 }
+                else { normalized.append(bytes[j] == 13 ? 10 : bytes[j]) }
+            }
+        }
+        var trimmed = i - removed, content = i
+        var starts = [Boundary(byte: i, unit: units, identityStart: i - removed, trimmedEnd: trimmed, contentEnd: i)]
         while i < bytes.count {
             if i.isMultiple(of: 16384) { try Task.checkCancellation() }
             let byte = bytes[i]
             if byte & 0xC0 != 0x80 { units += byte >= 0xF0 ? 2 : 1 }
             i += 1
             if byte != 32, byte != 9, byte != 10, byte != 13 {
-                trimmed = i
+                trimmed = i - removed
                 if byte != 62 { content = i } // Empty quote prefixes are blank.
             }
-            if byte == 13, i < bytes.count, bytes[i] == 10 { continue }
-            if byte == 10 || byte == 13 { starts.append(Boundary(byte: i, unit: units, trimmedEnd: trimmed, contentEnd: content)) }
+            if byte == 13, i < bytes.count, bytes[i] == 10 { removed += 1; continue }
+            if normalize { normalized.append(byte == 13 ? 10 : byte) }
+            if byte == 10 || byte == 13 { starts.append(Boundary(byte: i, unit: units, identityStart: i - removed, trimmedEnd: trimmed, contentEnd: content)) }
         }
-        if starts.last?.byte != i { starts.append(Boundary(byte: i, unit: units, trimmedEnd: trimmed, contentEnd: content)) }
+        if starts.last?.byte != i { starts.append(Boundary(byte: i, unit: units, identityStart: i - removed, trimmedEnd: trimmed, contentEnd: content)) }
         lines = starts
+        identityBytes = normalize ? normalized : bytes
     }
 
     mutating func collect() throws {
@@ -240,14 +283,14 @@ private struct FoldParser {
     func feed(_ hash: inout SHA256, _ range: Range<Int>) throws {
         for i in stride(from: range.lowerBound, to: range.upperBound, by: 16384) {
             try Task.checkCancellation()
-            hash.update(data: source[i..<min(i + 16384, range.upperBound)])
+            hash.update(data: identityBytes[i..<min(i + 16384, range.upperBound)])
         }
     }
 
     func digest(_ path: Data, _ start: Int, _ end: Int) throws -> Data {
         var hash = SHA256()
         hash.update(data: path)
-        let lower = lines[start].byte
+        let lower = lines[start].identityStart
         try feed(&hash, lower..<max(lower, lines[end].trimmedEnd))
         return Data(hash.finalize())
     }
@@ -267,7 +310,7 @@ private struct FoldParser {
             let index = next
             next += 1
             let item = ordered[index]
-            var cursor = lines[item.body].byte
+            var cursor = lines[item.body].identityStart
             let upper = lines[item.end].trimmedEnd
             var hash = SHA256()
             func append(through end: Int) throws {
@@ -277,7 +320,7 @@ private struct FoldParser {
             }
             while next < ordered.count, ordered[next].body < item.end {
                 let child = ordered[next]
-                try append(through: lines[child.body].byte)
+                try append(through: lines[child.body].identityStart)
                 hash.update(data: try consume())
                 cursor = lines[child.end].trimmedEnd
             }
@@ -293,11 +336,11 @@ private struct FoldParser {
         return keys
     }
 
-    func regions(bytes: (Int) -> Int, units: (Int) -> Int) throws -> [MarkdownFolds.Region] {
+    func regions(bytes: (Int) -> Int, units: (Range<Int>) -> Range<Int>) throws -> [MarkdownFolds.Region] {
         func span(_ start: Int, _ end: Int) -> MarkdownFolds.Span {
             .init(
                 utf8: MarkdownFolds.original(lines[start].byte..<lines[end].byte, map: bytes),
-                utf16: MarkdownFolds.original(lines[start].unit..<lines[end].unit, map: units)
+                utf16: units(lines[start].unit..<lines[end].unit)
             )
         }
         var ordered: [Candidate] = []
@@ -324,7 +367,7 @@ private struct FoldParser {
         var revision = Data()
         if !repeated.isEmpty {
             var hash = SHA256()
-            try feed(&hash, source.indices)
+            try feed(&hash, identityBytes.indices)
             revision = Data(hash.finalize())
         }
         return try zip(ordered, keys).map { candidate, fingerprint in

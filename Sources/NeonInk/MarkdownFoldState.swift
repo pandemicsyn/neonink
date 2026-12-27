@@ -1,0 +1,96 @@
+import Foundation
+import NeonInkCore
+import NeonInkKit
+import Observation
+
+/// One active source coordinate space per window. Read uses disk text and
+/// Live uses the editor's LF-normalized buffer. Neither uses rendered offsets.
+@MainActor @Observable
+final class MarkdownFoldState {
+    private(set) var documentID: DocumentID?
+    private(set) var model: MarkdownFolds?
+    private(set) var closed: Set<MarkdownFoldID> = []
+    @ObservationIgnored private weak var store: AppStore?
+    @ObservationIgnored private(set) var pending: Task<Void, Never>?
+
+    init(store: AppStore? = nil) {
+        self.store = store
+    }
+
+    isolated deinit { pending?.cancel() }
+
+    func refresh(_ document: LoadedDocument?, editor: MarkdownEditorSession? = nil) {
+        guard let document, document.format == .markdown, !document.isTruncatedExcerpt, document.fallbackReason == nil else {
+            pending?.cancel()
+            pending = nil
+            model = nil
+            documentID = nil
+            closed = []
+            return
+        }
+        let editing = editor?.documentID == document.id
+        update(document.id, source: editing ? editor?.text ?? document.sourceText : document.sourceText,
+               dialect: document.dialect, editing: editing)
+    }
+
+    func update(_ id: DocumentID, source: String, dialect: MarkdownDialect, editing: Bool) {
+        pending?.cancel()
+        // Never offer controls against stale offsets while typing or reloading.
+        model = nil
+        if id != documentID {
+            documentID = id
+            closed = store?.closedFolds(for: id) ?? []
+        }
+        pending = Task(priority: .utility) { [weak self] in
+            do {
+                if editing { try await Task.sleep(for: .milliseconds(180)) }
+                let parsed = try await MarkdownFolds.parse(source, dialect: dialect)
+                try Task.checkCancellation()
+                guard let self else { return }
+                model = parsed
+                setClosed(parsed.restored(closed))
+                pending = nil
+            } catch {
+                // A newer source superseded this task.
+            }
+        }
+    }
+
+    var hidden: [MarkdownFolds.Span] { model?.hidden(closed: closed) ?? [] }
+
+    func toggle(_ id: MarkdownFoldID) {
+        guard model?.regions.contains(where: { $0.id == id }) == true else { return }
+        setClosed(closed.symmetricDifference([id]))
+    }
+
+    func foldAll() {
+        guard let model else { return }
+        setClosed(Set(model.regions.map(\.id)))
+    }
+
+    func unfoldAll() { setClosed([]) }
+
+    @discardableResult
+    func reveal(utf16 offset: Int) -> Bool {
+        reveal(utf16: offset..<offset)
+    }
+
+    @discardableResult
+    func reveal(utf16 target: Range<Int>) -> Bool {
+        guard let model, !closed.isEmpty else { return false }
+        let open = model.regions.compactMap { region -> MarkdownFoldID? in
+            let body = region.body.utf16
+            let intersects = target.isEmpty ? body.contains(target.lowerBound) : body.overlaps(target)
+            return intersects && closed.contains(region.id) ? region.id : nil
+        }
+        guard !open.isEmpty else { return false }
+        setClosed(closed.subtracting(open))
+        return true
+    }
+
+    private func setClosed(_ ids: Set<MarkdownFoldID>) {
+        guard ids != closed, let documentID else { return }
+        closed = ids
+        store?.saveClosedFolds(ids, for: documentID)
+    }
+}

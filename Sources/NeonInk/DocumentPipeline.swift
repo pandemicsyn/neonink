@@ -30,7 +30,7 @@ final class DocumentPipeline {
     var revision: String?
     var document: LoadedDocument? {
         didSet {
-            if oldValue?.id != document?.id || oldValue?.contentRevision != document?.contentRevision {
+            if oldValue?.id != document?.id || oldValue?.contentRevision != document?.contentRevision || oldValue?.dialect != document?.dialect {
                 documentChanged?()
             }
         }

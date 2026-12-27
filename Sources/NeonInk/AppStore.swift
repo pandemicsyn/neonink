@@ -256,6 +256,7 @@ public final class AppStore {
         }
     }
 
+    @ObservationIgnored lazy var folds = MarkdownFoldState(store: self)
     private let pipeline = DocumentPipeline()
     public var currentDocumentRevision: String? {
         get { pipeline.revision }
@@ -638,7 +639,11 @@ public final class AppStore {
             hadExistingState: self.didLoadAuthoritativeStateOnLaunch
         )
         self.whatsNewUpgradeState = upgradeState
-        pipeline.documentChanged = { [weak self] in self?.find.clearMatches() }
+        pipeline.documentChanged = { [weak self] in
+            guard let self else { return }
+            find.clearMatches()
+            folds.refresh(loadedDocument, editor: sourceEditor.session)
+        }
         pipeline.rendering.documentChanged = { [weak self] in self?.linkFeedback.clear() }
         themes.systemColorScheme = Self.detectSystemAppearance()
         themes.saveImmediately = { [weak self] in self?.saveImmediately() }

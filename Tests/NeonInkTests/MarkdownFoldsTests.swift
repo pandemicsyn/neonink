@@ -98,6 +98,50 @@ final class MarkdownFoldsTests: XCTestCase {
         XCTAssertEqual(model.hidden(closed: all.subtracting([ids[0], ids[3]])), [model.regions[1].body])
     }
 
+    func testDialectJoinsAndTrailingGaps() async throws {
+        let dialect = MarkdownDialect(hidesComments: true)
+        for (body, expected) in [
+            ("café🪐%%é🌌%%naïve", "café🪐%%é🌌%%naïve"),
+            ("%%é%%🪐 tail", "🪐 tail"),
+            ("tail 🪐%%é%%", "tail 🪐"),
+            ("é%%a%%%%b%%ü", "é%%a%%%%b%%ü"),
+            ("%%é%%\r\nBody 🪐\r\n", "Body 🪐\r\n"),
+            ("> %%é%%  \r\nBody\r\n%%end%%", "Body\r\n")
+        ] {
+            let source = "---\ntitle: hi\n---\n<br>\n\n## Été\r\n" + body
+            let model = try await MarkdownFolds.parse(source, dialect: dialect)
+            XCTAssertEqual(model.regions.map { slice(source, $0.label) }, ["## Été\r\n"])
+            XCTAssertEqual(model.regions.map { slice(source, $0.body) }, [expected])
+        }
+        let projection = dialect.projection(of: "🪐%%é%%")
+        XCTAssertEqual(projection.originalFoldRange(0..<2), 0..<2)
+        XCTAssertEqual(projection.originalFoldRange(2..<2), 7..<7)
+    }
+
+    func testGeneratedFoldProjectionInvariants() async throws {
+        var seed: UInt64 = 0xDEC0DE
+        let fragments = ["%%", "$", "$$", "`", "``", "\\", "\n\n", "> ", "- ", "<br>", "[a](<p %%x>)", "\r\n", "🪐", "text", " ", "\n", "<", "<span>x</span>", "\n| h |\n|---|\n"]
+        let dialect = MarkdownDialect(hidesComments: true)
+        for _ in 0..<150 {
+            var source = "# Heading\n"
+            for _ in 0..<24 {
+                seed = seed &* 6364136223846793005 &+ 1
+                source += fragments[Int(seed >> 32) % fragments.count]
+            }
+            let projection = dialect.projection(of: source)
+            let visible = try await MarkdownFolds.parse(projection.text)
+            let actual = try await MarkdownFolds.parse(source, dialect: dialect)
+            XCTAssertEqual(actual.regions.map(\.id), visible.regions.map(\.id))
+            for (raw, projected) in zip(actual.regions, visible.regions) {
+                for (span, expected) in [(raw.label, projected.label), (raw.body, projected.body)] {
+                    _ = slice(source, span)
+                    XCTAssertEqual(projection.visibleUTF16Offset(forOriginal: span.utf16.lowerBound), expected.utf16.lowerBound)
+                    XCTAssertEqual(projection.visibleUTF16Offset(forOriginal: span.utf16.upperBound), expected.utf16.upperBound)
+                }
+            }
+        }
+    }
+
     func testProjectionMapsLastIncludedUnitAndSkipsGaps() async throws {
         let first = "# É\n", body = "🌊\n", last = "# B\nend"
         let gap = "> %%🌊%%  \n"
@@ -107,8 +151,9 @@ final class MarkdownFoldsTests: XCTestCase {
         let units = [first.utf16.count, (first + body).utf16.count, visible.utf16.count]
         let model = try await MarkdownFolds.parse(visible, originalUTF8Offset: { i in
             i + bytes.prefix(2).filter { $0 <= i }.count * gap.utf8.count + (i == bytes[2] ? 9 : 0)
-        }, originalUTF16Offset: { i in
-            i + units.prefix(2).filter { $0 <= i }.count * gap.utf16.count + (i == units[2] ? 9 : 0)
+        }, originalUTF16Range: { range in
+            let start = range.lowerBound + units.prefix(2).filter { $0 <= range.lowerBound }.count * gap.utf16.count
+            return start..<(range.upperBound + units.prefix(2).filter { $0 < range.upperBound }.count * gap.utf16.count)
         })
         XCTAssertEqual(model.regions.map { slice(original, $0.label) }, [first, "# B\n"])
         XCTAssertEqual(model.regions.map { slice(original, $0.body) }, [body, "end"])
@@ -117,11 +162,7 @@ final class MarkdownFoldsTests: XCTestCase {
 
     func testProjectionKeepsInteriorGapButExcludesTrailingComment() async throws {
         let original = "# H\nleft %%hidden%% right %%tail%%"
-        let model = try await MarkdownFolds.parse("# H\nleft right", originalUTF8Offset: { i in
-            i < 9 ? i : i + (i == 14 ? 20 : 11)
-        }, originalUTF16Offset: { i in
-            i < 9 ? i : i + (i == 14 ? 20 : 11)
-        })
+        let model = try await MarkdownFolds.parse(original, dialect: .init(hidesComments: true))
         XCTAssertEqual(model.enclosing(12).count, 1)
         XCTAssertEqual(model.enclosing(26).count, 0)
         XCTAssertEqual(model.regions.map { slice(original, $0.body) }, ["left %%hidden%% right"])
