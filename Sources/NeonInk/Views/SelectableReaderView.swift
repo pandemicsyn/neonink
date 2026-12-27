@@ -44,16 +44,28 @@ final class NeonInkTextView: NSTextView {
     /// Printing (including Save as PDF) must not depend on the folded viewport.
     func printableReader() -> NSTextView? {
         guard let reader, !reader.appliedClosed.isEmpty, let full = reader.parent.effectiveRenderedDocument else { return nil }
-        let copy = NSTextView(frame: NSRect(origin: .zero, size: frame.size))
+        let storage = NSTextStorage(attributedString: full.attributedString)
+        let manager = NeonInkLayoutManager()
+        manager.codeBlockRanges = full.codeBlockRanges
+        if let original = layoutManager as? NeonInkLayoutManager {
+            manager.codeBackgroundColor = original.codeBackgroundColor
+            manager.codeBorderColor = original.codeBorderColor
+        }
+        storage.addLayoutManager(manager)
+        let container = NSTextContainer(size: textContainer?.containerSize ?? frame.size)
+        container.lineFragmentPadding = textContainer?.lineFragmentPadding ?? 0
+        manager.addTextContainer(container)
+        let copy = NSTextView(frame: NSRect(origin: .zero, size: frame.size), textContainer: container)
+        copy.backgroundColor = backgroundColor
         copy.textContainerInset = textContainerInset
-        copy.textStorage?.setAttributedString(full.attributedString)
+        copy.isVerticallyResizable = true
         copy.sizeToFit()
         return copy
     }
 
     override func printView(_ sender: Any?) {
-        if let copy = printableReader() { copy.printView(sender) }
-        else { super.printView(sender) }
+        guard let copy = printableReader(), let window else { super.printView(sender); return }
+        NSPrintOperation(view: copy).runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
     }
 
     override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
@@ -67,8 +79,10 @@ final class NeonInkTextView: NSTextView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
+        // AppKit may change selection while constructing its standard menu.
+        let contiguous = reader == nil || reader?.projection.selection(selectedRange()) != nil
         let menu = super.menu(for: event) ?? NSMenu()
-        if reader == nil || reader?.projection.selection(selectedRange()) != nil {
+        if contiguous, reader == nil || reader?.projection.selection(selectedRange()) != nil {
             passageActions?.appendSelectionActions(to: menu)
         }
         return menu
@@ -316,8 +330,7 @@ struct SelectableReaderView: NSViewRepresentable {
 
     var effectiveRenderedDocument: RenderedMarkdownDocument? {
         guard !isSourceMode else { return nil }
-        // Never install a full string while remembered folds await their map.
-        if let foldState, !foldState.closed.isEmpty, foldState.model == nil { return nil }
+        // A deferred or cancelled parse must never leave the note blank.
         return currentRender
     }
 
@@ -345,11 +358,11 @@ struct SelectableReaderView: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         (scrollView.documentView as? NeonInkTextView)?.researchCovered = !context.environment.isEnabled
-        context.coordinator.applyViewUpdate(self)
+        context.coordinator.applyRepresentableUpdate(self)
     }
 
     static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
-        if coordinator.parent.foldState?.reader === coordinator { coordinator.parent.foldState?.reader = nil }
+        coordinator.releaseReader()
         coordinator.detachMermaidController()
         coordinator.detachFromPassageController()
         coordinator.teardownObservers()
@@ -376,6 +389,8 @@ struct SelectableReaderView: NSViewRepresentable {
 
         var projection = ReaderProjection(.empty, model: nil, closed: [])
         var displayedDocument: RenderedMarkdownDocument?
+        var applyingRepresentable = false
+        var pendingOpen = Set<MarkdownFoldID>()
         var appliedClosed = Set<MarkdownFoldID>()
         var modelReady = false
         var refreshingButtons = false
@@ -511,7 +526,10 @@ struct SelectableReaderView: NSViewRepresentable {
 
         func applyViewUpdate(_ view: SelectableReaderView) {
             let backlinkChanged = parent.isBacklinkHighlight != view.isBacklinkHighlight
-            if parent.foldState !== view.foldState, parent.foldState?.reader === self { parent.foldState?.reader = nil }
+            if parent.foldState !== view.foldState || parent.documentID != view.documentID || parent.sourceRevision != view.sourceRevision {
+                releaseReader()
+            }
+            view.foldState?.mountedReader = self
             parent = view
 
             guard let scrollView,
@@ -569,7 +587,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 themeSnapshot: view.isSourceMode ? view.themeSnapshot : nil
             )
 
-            let closed = view.foldState?.closed ?? []
+            let closed = (view.foldState?.closed ?? []).subtracting(pendingOpen)
             let ready = view.foldState?.model != nil
             let replace = lastContentSignature != contentSignature
             let reproject = replace || appliedClosed != closed || modelReady != ready
@@ -585,7 +603,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 }.sorted { $0.range.location < $1.range.location }
                 if let state = view.foldState {
                     DispatchQueue.main.async { [weak self, weak state] in
-                        guard let self, let state, self.parent.foldState === state, self.textView != nil else { return }
+                        guard let self, let state, state.mountedReader === self, state.documentID == self.parent.documentID, self.textView != nil else { return }
                         if !self.buttonLocations.isEmpty { state.reader = self }
                         else if state.reader === self { state.reader = nil }
                     }
@@ -704,15 +722,19 @@ struct SelectableReaderView: NSViewRepresentable {
                hasLoadedDocumentContent, closed.isEmpty || ready {
                 lastScrollRequestRevision = view.scrollRequestRevision
                 var viewport: NSRect?
+                var selection: NSRange?
                 if let entry = view.passageSelectionController?.returningSelection,
                    entry.documentID == view.documentID, entry.revision == view.sourceRevision,
                    let range = entry.selection, NSMaxRange(range) <= (effectiveRenderedDocument?.attributedString.length ?? textView.textStorage?.length ?? 0) {
                     view.passageSelectionController?.returningSelection = nil
                     reveal(range)
-                    textView.setSelectedRange(projection.displayed(range))
+                    selection = range
                     viewport = entry.viewport
                 }
                 applyScrollTarget(target, viewport: viewport)
+                // Both the return selection and destination can open folds.
+                // Set the selection only after the last storage replacement.
+                if let selection { textView.setSelectedRange(projection.displayed(selection)) }
             }
 
             syncMermaidDiagrams(view: view, effectiveRenderedDocument: displayedDocument)
@@ -1059,12 +1081,13 @@ struct SelectableReaderView: NSViewRepresentable {
                 viewportWidth: viewportWidth,
                 desiredColumnWidth: desiredColumnWidth
             )
-            let newInset = NSSize(width: metrics.horizontalPadding, height: 28)
+            let padding = parent.foldState == nil ? metrics.horizontalPadding : max(26, metrics.horizontalPadding)
+            let newInset = NSSize(width: padding, height: 28)
             if abs(textView.textContainerInset.width - newInset.width) > 0.5 {
                 textView.textContainerInset = newInset
             }
 
-            let effectiveTextWidth = metrics.effectiveTextWidth
+            let effectiveTextWidth = max(120, viewportWidth - 2 * padding)
             if abs(effectiveTextWidth - lastReportedWidth) > 12 {
                 lastReportedWidth = effectiveTextWidth
                 DispatchQueue.main.async { [weak self] in
@@ -1296,7 +1319,7 @@ struct SelectableReaderView: NSViewRepresentable {
             schedulePositionReport()
         }
 
-        private func schedulePositionReport() {
+        func schedulePositionReport() {
             scrollReportWorkItem?.cancel()
             let work = DispatchWorkItem { [weak self] in
                 MainActor.assumeIsolated {

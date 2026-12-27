@@ -11,6 +11,7 @@ final class MarkdownFoldState {
     private(set) var model: MarkdownFolds?
     private(set) var closed: Set<MarkdownFoldID> = []
     @ObservationIgnored private var deferredRevision: String?
+    @ObservationIgnored weak var mountedReader: SelectableReaderView.Coordinator?
     weak var reader: SelectableReaderView.Coordinator?
     @ObservationIgnored private weak var store: AppStore?
     @ObservationIgnored private(set) var pending: Task<Void, Never>?

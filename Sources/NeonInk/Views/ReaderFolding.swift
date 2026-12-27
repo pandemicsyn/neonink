@@ -3,6 +3,22 @@ import NeonInkCore
 import NeonInkRendering
 
 extension SelectableReaderView.Coordinator {
+    func applyRepresentableUpdate(_ view: SelectableReaderView) {
+        applyingRepresentable = true
+        defer { applyingRepresentable = false }
+        applyViewUpdate(view)
+    }
+
+    func releaseReader() {
+        pendingOpen.removeAll()
+        guard let state = parent.foldState, state.mountedReader === self else { return }
+        state.mountedReader = nil
+        DispatchQueue.main.async { [weak state, weak self] in
+            guard let state, state.mountedReader == nil, state.reader === self else { return }
+            state.reader = nil
+        }
+    }
+
     func reveal(_ target: NSRange) {
         guard !appliedClosed.isEmpty, let state = parent.foldState else { return }
         let ids = projection.controls.compactMap { control -> MarkdownFoldID? in
@@ -11,7 +27,22 @@ extension SelectableReaderView.Coordinator {
             return hit && appliedClosed.contains(control.id) ? control.id : nil
         }
         guard !ids.isEmpty else { return }
-        state.open(Set(ids))
+        if applyingRepresentable {
+            // Use the new projection now, but publish observable state only
+            // after SwiftUI finishes updating this particular reader.
+            pendingOpen.formUnion(ids)
+            let document = parent.documentID, revision = parent.sourceRevision
+            DispatchQueue.main.async { [weak self, weak state] in
+                guard let self, let state, state.mountedReader === self,
+                      state.documentID == document, self.parent.documentID == document,
+                      self.parent.sourceRevision == revision, !self.pendingOpen.isEmpty else { return }
+                let open = self.pendingOpen
+                self.pendingOpen.removeAll()
+                state.open(open)
+            }
+        } else {
+            state.open(Set(ids))
+        }
         applyViewUpdate(parent)
     }
 
@@ -36,6 +67,7 @@ extension SelectableReaderView.Coordinator {
             return
         }
         applyViewUpdate(parent)
+        schedulePositionReport()
     }
 
     @objc private func toggleButton(_ sender: NSButton) {
@@ -46,21 +78,23 @@ extension SelectableReaderView.Coordinator {
     private func toggle(_ control: ReaderProjection.Control) {
         guard let textView, !textView.researchCovered, let state = parent.foldState, let scrollView else { return }
         let offset = control.fold.label.location
-        let before = lineY(offset) - textView.visibleRect.minY
+        guard let oldY = lineY(offset) else { return }
+        let before = oldY - textView.visibleRect.minY
         state.toggle(control.id)
         applyViewUpdate(parent)
-        let y = lineY(offset) - before
+        guard let newY = lineY(offset) else { return }
+        let y = newY - before
         scrollView.contentView.scroll(to: NSPoint(x: 0, y: min(max(0, y), max(0, textView.frame.height - scrollView.contentSize.height))))
         scrollView.reflectScrolledClipView(scrollView.contentView)
         updateFoldButtons()
         lastToggle = control.id
     }
 
-    private func lineY(_ full: Int) -> CGFloat {
-        guard let textView, let layoutManager, let container = textView.textContainer else { return 0 }
+    private func lineY(_ full: Int) -> CGFloat? {
+        guard let textView, let layoutManager else { return nil }
         let location = projection.displayed(full)
-        if !layoutManager.allowsNonContiguousLayout { layoutManager.ensureLayout(for: container) }
-        else { layoutManager.ensureLayout(forCharacterRange: NSRange(location: location, length: 1)) }
+        guard location >= 0, location < (textView.textStorage?.length ?? 0) else { return nil }
+        layoutManager.ensureLayout(forCharacterRange: NSRange(location: location, length: 1))
         let glyph = layoutManager.glyphIndexForCharacter(at: location)
         return layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY + textView.textContainerOrigin.y
     }
@@ -90,7 +124,9 @@ extension SelectableReaderView.Coordinator {
             guard range.location < NSMaxRange(visible) else { break }
             guard let storage = textView.textStorage, NSMaxRange(range) <= storage.length else { continue }
             let glyph = layoutManager.glyphIndexForCharacter(at: range.location)
-            let rect = layoutManager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+            var line = NSRange()
+            let rect = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &line)
+            let start = rect.minX + layoutManager.location(forGlyphAt: line.location).x
             let button = textView.foldButtons[control.id] ?? NSButton()
             let closed = appliedClosed.contains(control.id)
             if button.superview == nil {
@@ -101,15 +137,16 @@ extension SelectableReaderView.Coordinator {
                 textView.addSubview(button)
                 textView.foldButtons[control.id] = button
             }
-            let label = UTF16TextUtilities.safeSubstring(in: storage.mutableString, range: NSRange(location: range.location, length: min(100, range.length)))
+            let raw = UTF16TextUtilities.safeSubstring(in: storage.mutableString, range: NSRange(location: range.location, length: min(100, range.length)))
+            let clean = raw.replacingOccurrences(of: "\u{fffc}", with: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let label = clean.isEmpty ? (control.fold.kind == .listItem ? "list item" : "section") : clean
             button.image = NSImage(systemSymbolName: closed ? "chevron.right.circle.fill" : "chevron.down", accessibilityDescription: nil)
             button.contentTintColor = closed ? currentThemeColors.accent.nsColor : currentThemeColors.mutedText.nsColor
             button.toolTip = closed ? "Unfold \(label)" : "Fold \(label)"
             button.setAccessibilityLabel(button.toolTip)
             button.setAccessibilityExpanded(!closed)
-            button.setAccessibilityValue(closed ? "Collapsed" : "Expanded")
-            let size = min(22, textView.textContainerOrigin.x)
-            button.frame = NSRect(x: max(0, textView.textContainerOrigin.x - size - 2),
+            let size: CGFloat = 22
+            button.frame = NSRect(x: max(0, textView.textContainerOrigin.x + start - size - 4),
                                   y: textView.textContainerOrigin.y + rect.midY - size / 2, width: size, height: size)
             mounted.insert(control.id)
         }
