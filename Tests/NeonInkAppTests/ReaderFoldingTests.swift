@@ -191,8 +191,32 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         }
         let (store, _, _) = try makeStore(appSupportDir: root.appendingPathComponent("Support"))
         defer { store.shutdownMonitoring() }
-        let file = MarkdownWindow(target: try MarkdownTarget.standalone(loaded.fileURL), document: loaded, store: store, owner: MarkdownWindows())
-        try await check(MarkdownFileView(file: file), state: file.folds, expected: "Title\nbody")
+        let files = MarkdownWindows()
+        let file = MarkdownWindow(target: try MarkdownTarget.standalone(loaded.fileURL), document: loaded, store: store, owner: files)
+        @MainActor func menu() -> FoldMenu { FoldMenu(store: store, front: files.key) }
+        XCTAssertFalse(menu().current || menu().all || menu().unfold)
+        files.key = file
+        XCTAssertFalse(menu().current || menu().all || menu().unfold)
+        let host = NSHostingView(rootView: MarkdownFileView(file: file))
+        window.contentView = host
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            if menu().all && menu().current { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(reader(host)?.string, "Title\nbody")
+        XCTAssertTrue(menu().current && menu().all && !menu().unfold)
+        menu().perform(.all)
+        XCTAssertTrue(menu().current && !menu().all && menu().unfold)
+        files.key = nil
+        XCTAssertFalse(menu().current || menu().all || menu().unfold)
+        files.key = file
+        menu().perform(.none)
+        XCTAssertTrue(file.folds.closed.isEmpty)
+        await file.edit()
+        XCTAssertFalse(menu().current || menu().all || menu().unfold)
+        _ = await file.session.close()
+        window.contentView = nil
     }
 
     func testNavigationAndDeferredPublication() async throws {
@@ -326,6 +350,8 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         prefs.typography.measure = .comfortable
         let theme = prefs.snapshot(for: .light)
         let source = "# Heading\n\n- parent\n  - nested\n    - child\n\n> # Quote\n> body\n\n# مرحبا\n\nbody\n\n# 2026 مرحبا\n\n- שלום\n  - child\n\n# עולם ABC\n\nbody"
+        XCTAssertEqual(FoldButton.symbol(collapsed: true, rtl: true), "chevron.left.circle.fill")
+        XCTAssertEqual(FoldButton.symbol(collapsed: true, rtl: false), "chevron.right.circle.fill")
         for width: CGFloat in [280, 1200] {
             let (loaded, doc) = try await renderMarkdown(source, in: root, theme: theme, width: min(width - 52, theme.typography.layoutWidth))
             let state = MarkdownFoldState()

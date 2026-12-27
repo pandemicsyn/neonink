@@ -9,7 +9,9 @@ import Observation
 final class MarkdownFoldState {
     private(set) var documentID: DocumentID?
     private(set) var model: MarkdownFolds?
-    var hasLiveFolds = false
+    @ObservationIgnored weak var mountedLive: LiveFolding?
+    var liveCount: Int?
+    var hasLiveFolds: Bool { mountedLive != nil && (liveCount ?? 0) > 0 }
     private(set) var closed: Set<MarkdownFoldID> = []
     @ObservationIgnored private(set) var isUsingEditor = false
 
@@ -21,6 +23,7 @@ final class MarkdownFoldState {
     @ObservationIgnored private(set) var modelRevision = 0
     @ObservationIgnored private var deferredRevision: String?
     @ObservationIgnored weak var mountedReader: SelectableReaderView.Coordinator?
+    var readerCanToggle = false
     weak var reader: SelectableReaderView.Coordinator?
     @ObservationIgnored private weak var store: AppStore?
     @ObservationIgnored private(set) var pending: Task<Void, Never>?
@@ -31,7 +34,7 @@ final class MarkdownFoldState {
 
     isolated deinit { pending?.cancel() }
 
-    func refresh(_ document: LoadedDocument?, editor: MarkdownEditorSession? = nil, waitForRender: Bool = false) {
+    func refresh(_ document: LoadedDocument?, editor: MarkdownEditorSession? = nil, waitForRender: Bool = false, typing: Bool = false) {
         deferredRevision = nil
         guard let document, document.format == .markdown, !document.isTruncatedExcerpt, document.fallbackReason == nil else {
             modelRevision &+= 1
@@ -46,7 +49,7 @@ final class MarkdownFoldState {
         }
         let editing = editor?.documentID == document.id
         update(document.id, source: editing ? editor?.text ?? document.sourceText : document.sourceText,
-               dialect: document.dialect, editing: editing,
+               dialect: document.dialect, editing: editing, typing: typing,
                deferUntilRendered: waitForRender && !editing ? document.contentRevision : nil)
     }
 
@@ -55,13 +58,13 @@ final class MarkdownFoldState {
         refresh(document)
     }
 
-    func update(_ id: DocumentID, source: String, dialect: MarkdownDialect, editing: Bool, deferUntilRendered revision: String? = nil) {
+    func update(_ id: DocumentID, source: String, dialect: MarkdownDialect, editing: Bool, typing: Bool = true, deferUntilRendered revision: String? = nil) {
         modelRevision &+= 1
         let generation = modelRevision
         deferredRevision = nil
         pending?.cancel()
-        let debounce = editing && isUsingEditor && id == documentID
-        if !debounce, hasLiveFolds { hasLiveFolds = false }
+        let debounce = typing && editing && isUsingEditor && id == documentID
+        if liveCount != nil { liveCount = nil }
         isUsingEditor = editing
         // Never offer controls against stale offsets while typing or reloading.
         if model != nil { model = nil }
@@ -146,5 +149,53 @@ final class MarkdownFoldState {
         guard ids != wanted, let documentID else { return }
         wanted = ids
         store?.saveClosedFolds(ids, for: documentID)
+    }
+}
+
+/// Snapshot for the View menu. Standalone files own their Read state and
+/// expose only plain source during editing.
+@MainActor
+struct FoldMenu {
+    private(set) var current = false
+    private(set) var all = false
+    private(set) var unfold = false
+    private weak var live: LiveFolding?
+    private weak var reader: SelectableReaderView.Coordinator?
+
+    init(store: AppStore, front: MarkdownWindow?) {
+        let state = front?.folds ?? store.folds
+        guard let document = front?.document ?? store.loadedDocument,
+              document.format == .markdown, document.id == state.documentID,
+              let model = state.model, !model.regions.isEmpty else { return }
+        if let front {
+            guard !front.session.isOpen else { return }
+        } else {
+            let editor = store.sourceEditor
+            guard store.currentDocumentID == document.id, store.passageResearch == nil else { return }
+            switch editor.mode {
+            case .source: return
+            case .live:
+                guard editor.session.documentID == document.id, !editor.session.hasActiveConflict,
+                      let count = state.liveCount, let mounted = state.mountedLive,
+                      mounted.documentID == document.id else { return }
+                live = mounted
+                current = mounted.canToggle(at: editor.selection.location)
+                all = count < model.regions.count
+                unfold = count > 0
+                return
+            case .read: break
+            }
+        }
+        guard let mounted = state.reader, mounted === state.mountedReader,
+              mounted.parent.documentID == document.id else { return }
+        reader = mounted
+        current = state.readerCanToggle
+        all = state.closed.count < model.regions.count
+        unfold = !state.closed.isEmpty
+    }
+
+    func perform(_ action: SelectableReaderView.Coordinator.FoldAction) {
+        if let live { live.performFold(action) }
+        else { reader?.performFold(action) }
     }
 }

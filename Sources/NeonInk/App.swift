@@ -768,27 +768,13 @@ struct NeonInkCommands: Commands {
         }
 
         CommandGroup(after: .toolbar) {
-            let folds = coordinator.files.key?.folds ?? store.folds
-            let covered = coordinator.files.key == nil && store.passageResearch != nil
-            if coordinator.files.key == nil, store.sourceEditor.mode == .live, let model = folds.model, !model.regions.isEmpty {
-                Button("Fold or Unfold Section") { store.sourceEditor.readingPosition.view?.folding?.performFold(.current) }
-                    .keyboardShortcut("f", modifiers: [.command, .option, .control])
-                    .disabled(covered)
-                Button("Fold All") { store.sourceEditor.readingPosition.view?.folding?.performFold(.all) }
-                    .disabled(covered)
-                Button("Unfold All") { store.sourceEditor.readingPosition.view?.folding?.performFold(.none) }
-                    .disabled(covered || !folds.hasLiveFolds)
-                Divider()
-            } else if let model = folds.model, !model.regions.isEmpty, folds.reader != nil {
-                Button("Fold or Unfold Section") { folds.reader?.performFold(.current) }
-                    .keyboardShortcut("f", modifiers: [.command, .option, .control])
-                    .disabled(covered)
-                Button("Fold All") { folds.reader?.performFold(.all) }
-                    .disabled(covered || folds.closed.count == model.regions.count)
-                Button("Unfold All") { folds.reader?.performFold(.none) }
-                    .disabled(covered || folds.closed.isEmpty)
-                Divider()
-            }
+            let folds = FoldMenu(store: store, front: coordinator.files.key)
+            Button("Fold or Unfold Section") { folds.perform(.current) }
+                .keyboardShortcut("f", modifiers: [.command, .option, .control])
+                .disabled(!folds.current)
+            Button("Fold All") { folds.perform(.all) }.disabled(!folds.all)
+            Button("Unfold All") { folds.perform(.none) }.disabled(!folds.unfold)
+            Divider()
             Button(store.isDistractionFree ? "Exit Focus" : "Enter Focus") {
                 openMainReaderWindow()
                 store.isDistractionFree.toggle()

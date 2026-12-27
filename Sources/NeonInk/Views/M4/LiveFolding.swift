@@ -4,6 +4,10 @@ import NeonInkRendering
 
 @MainActor
 final class LiveFolding {
+    private static var declinedMessage: String {
+        "These folds would hide more than \(LiveFoldFilter.limit.formatted()) lines, which is Live’s limit. Switch to Read to fold them."
+    }
+
     private static var limitMessage: String {
         "These folds hide more than \(LiveFoldFilter.limit.formatted()) lines, which is Live’s limit. Switch to Read to see them."
     }
@@ -90,6 +94,15 @@ final class LiveFolding {
         buttons.values.forEach { $0.removeFromSuperview() }
         buttons.removeAll()
         view = nil
+        // Detach may run inside updateNSView. A replacement may mount
+        // before the deferred publication, including for the same note.
+        if state.mountedLive === self {
+            state.mountedLive = nil
+            DispatchQueue.main.async { [weak state] in
+                guard let state, state.mountedLive == nil else { return }
+                state.liveCount = nil
+            }
+        }
     }
 
     private var current: Bool {
@@ -115,11 +128,10 @@ final class LiveFolding {
             return
         }
         pendingSync = false
-        defer {
-            state.hasLiveFolds = view.foldFilter?.hidden.isEmpty == false
-            schedule()
-        }
+        defer { schedule() }
         guard let model = state.model, let text = view.textStorage?.mutableString else { return }
+        state.mountedLive = self
+        defer { state.liveCount = view.foldFilter?.bodies.count ?? 0 }
         labels.removeAll(keepingCapacity: true)
         regions.removeAll(keepingCapacity: true)
         trackingEdits = false
@@ -179,7 +191,7 @@ final class LiveFolding {
         }
         view.foldFilter = bodies.isEmpty ? nil : filter
         filter.install(bodies)
-        state.hasLiveFolds = !filter.hidden.isEmpty
+        state.liveCount = filter.bodies.count
         if var position {
             if let span = filter.hidden.first(where: { $0.contains(position.offset) }) {
                 position.offset = max(0, span.lowerBound - 1)
@@ -194,8 +206,18 @@ final class LiveFolding {
         let ids = pendingOpen
         pendingOpen.removeAll()
         state.open(ids)
-        state.hasLiveFolds = view.foldFilter?.hidden.isEmpty == false
+        state.liveCount = view.foldFilter?.bodies.count ?? 0
         if view.foldFilter?.hidden.isEmpty == true { view.foldFilter = nil }
+    }
+
+    private func section(at offset: Int) -> MarkdownFoldID? {
+        regions.last(where: {
+            $0.label <= offset && (offset < $0.range.upperBound || offset == $0.range.upperBound && offset == view?.textStorage?.length)
+        })?.id
+    }
+
+    func canToggle(at offset: Int) -> Bool {
+        section(at: offset) != nil
     }
 
     func performFold(_ action: SelectableReaderView.Coordinator.FoldAction) {
@@ -209,9 +231,7 @@ final class LiveFolding {
             if state.model != nil { close(regions) }
         case .current:
             let offset = view.selectedRange().location
-            if state.model != nil, let id = regions.last(where: {
-                $0.label <= offset && (offset < $0.range.upperBound || offset == $0.range.upperBound && offset == view.textStorage?.length)
-            })?.id {
+            if state.model != nil, let id = section(at: offset) {
                 toggle(id)
             } else if let body = view.foldFilter?.bodies.last(where: { $0.label <= offset && offset < $0.range.lowerBound }), let id = body.id {
                 toggle(id)
@@ -236,7 +256,7 @@ final class LiveFolding {
     private func close(_ bodies: [LiveFoldFilter.Body]) {
         guard let view, let length = view.textStorage?.length else { return }
         guard LiveFoldFilter(view).fits(bodies) else {
-            message(Self.limitMessage)
+            message(Self.declinedMessage)
             return
         }
         for body in bodies where view.selectedRanges.contains(where: { body.range.intersectsSelection($0.rangeValue, length: length) }) {
@@ -311,8 +331,12 @@ final class FoldButton: NSButton {
     private var previousTitle: String?
     private var previousSymbol: String?
 
+    static func symbol(collapsed: Bool, rtl: Bool) -> String {
+        collapsed ? (rtl ? "chevron.left.circle.fill" : "chevron.right.circle.fill") : "chevron.down"
+    }
+
     func configure(title: String, collapsed: Bool, rtl: Bool, colors: ThemePaletteColors?) {
-        let symbol = collapsed ? (rtl ? "chevron.left.circle.fill" : "chevron.right.circle.fill") : "chevron.down"
+        let symbol = Self.symbol(collapsed: collapsed, rtl: rtl)
         let tint = collapsed ? colors?.accent.nsColor : colors?.mutedText.nsColor
         if contentTintColor != tint { contentTintColor = tint }
         guard previousTitle != title || previousSymbol != symbol else { return }

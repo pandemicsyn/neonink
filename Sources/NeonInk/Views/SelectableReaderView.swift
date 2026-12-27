@@ -405,6 +405,7 @@ struct SelectableReaderView: NSViewRepresentable {
         var refreshingButtons = false
         var buttonLocations: [(control: ReaderProjection.Control, range: NSRange)] = []
         var lastToggle: MarkdownFoldID?
+        var pendingCommandUpdate = false
         var parent: SelectableReaderView
         weak var scrollView: NSScrollView?
         weak var textView: NeonInkTextView?
@@ -1027,6 +1028,7 @@ struct SelectableReaderView: NSViewRepresentable {
             }
 
             lastToggle = nil
+            updateCurrentFoldCommand()
             let selectedRange = textView.selectedRange()
             let isUnfocusedInWindow = (textView.window != nil && textView.window?.firstResponder !== textView)
 

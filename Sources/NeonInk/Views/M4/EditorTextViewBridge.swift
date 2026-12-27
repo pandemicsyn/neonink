@@ -36,24 +36,36 @@ public final class MarkdownSourceTextView: NSTextView {
         folding?.schedule()
     }
 
-    private var reopenedBody: NSRange?
+    private(set) var reopenedBody: NSRange?
 
     func invalidateReopenedBodyAfterEdit(_ range: Range<Int>) {
         let span = NSRange(range)
-        reopenedBody = reopenedBody.map { NSUnionRange($0, span) } ?? span
+        if let queued = reopenedBody {
+            reopenedBody = NSUnionRange(queued, span)
+            return
+        }
+        reopenedBody = span
+        // Composition and detached Undo can bypass didChangeText. Let the
+        // storage transaction finish before asking for layout in that case.
+        DispatchQueue.main.async { [weak self] in self?.refreshReopenedBody() }
+    }
+
+    private func refreshReopenedBody() {
+        guard let span = reopenedBody else { return }
+        reopenedBody = nil
+        guard let content = textContentStorage, let length = textStorage?.length else { return }
+        let lower = min(max(0, span.location), length)
+        let upper = min(max(lower, NSMaxRange(span)), length)
+        guard lower < upper,
+              let start = content.location(content.documentRange.location, offsetBy: lower),
+              let end = content.location(content.documentRange.location, offsetBy: upper),
+              let range = NSTextRange(location: start, end: end) else { return }
+        textLayoutManager?.invalidateLayout(for: range)
+        needsDisplay = true
     }
 
     override public func didChangeText() {
-        if let span = reopenedBody {
-            reopenedBody = nil
-            if let content = textContentStorage,
-               let start = content.location(content.documentRange.location, offsetBy: span.location),
-               let end = content.location(content.documentRange.location, offsetBy: min(NSMaxRange(span), textStorage?.length ?? 0)),
-               let range = NSTextRange(location: start, end: end) {
-                textLayoutManager?.invalidateLayout(for: range)
-                needsDisplay = true
-            }
-        }
+        refreshReopenedBody()
         super.didChangeText()
     }
 
@@ -606,6 +618,7 @@ public final class MarkdownSourceTextView: NSTextView {
             position?.offset = EditorSourceChange(from: string, to: normalized).offset(offset)
         }
         defer { position?.restore(in: self) }
+        reopenedBody = nil
         folding?.resetForReplacement()
         defer { folding?.finishReplacement() }
         let attributed = NSAttributedString(string: normalized, attributes: editorTypingAttributes)

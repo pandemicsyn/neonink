@@ -43,9 +43,9 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         self.owner = owner
         session = MarkdownEditorSession(stateURL: store.persistence.fileURL, draftStore: store.looseDrafts, scope: target.scope, file: target.id)
         super.init()
-        session.onBufferChange = { [weak self] in
+        session.onBufferChange = { [weak self] change in
             guard let self else { return }
-            self.folds.refresh(self.document, editor: self.session)
+            self.folds.refresh(self.document, editor: self.session, typing: change == .edit)
         }
         folds.refresh(document, waitForRender: document.canRenderRichMarkdown)
         if store.sourceEditor.session.savesAutomatically { session.startAutosaving() }

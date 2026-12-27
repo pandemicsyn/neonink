@@ -445,6 +445,95 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(EditorSourceChange(from: old, to: "").remap(selected), EditorSelection())
     }
 
+    func testLiveFoldCommandsFollowModeModelResearchAndLimit() async throws {
+        let source = "# One\nhidden\n# Two\nvisible"
+        try await withLiveWorkspace(source) { store, view, panel, _ in
+            let editor = store.sourceEditor
+            @MainActor func menu() -> FoldMenu { FoldMenu(store: store, front: nil) }
+            guard await waitUntil(condition: {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return menu().all && menu().current
+            }) else { return XCTFail("Live commands unavailable") }
+            XCTAssertFalse(menu().unfold)
+            menu().perform(.all)
+            XCTAssertTrue(menu().unfold)
+            XCTAssertFalse(menu().all)
+            editor.selectMode(.source)
+            XCTAssertFalse(menu().all || menu().current || menu().unfold)
+            guard await waitUntil(condition: {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return view.folding == nil && !store.folds.hasLiveFolds
+            }) else { return XCTFail("Source retained Live folds") }
+            editor.selectMode(.live)
+            guard await waitUntil(condition: {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return menu().unfold
+            }) else { return XCTFail("Live commands not restored") }
+            menu().perform(.none)
+            view.setSelectedRange((source as NSString).range(of: "visible"))
+            store.researchSelection()
+            XCTAssertNotNil(store.passageResearch)
+            XCTAssertFalse(menu().all || menu().current || menu().unfold)
+            store.closeResearch()
+            XCTAssertTrue(menu().all)
+            editor.text = "plain"
+            XCTAssertNil(store.folds.model)
+            XCTAssertFalse(menu().all || menu().current || menu().unfold)
+            await store.folds.pending?.value
+            XCTAssertFalse(menu().all || menu().current || menu().unfold)
+        }
+        let long = "# Long\n" + String(repeating: "x\n", count: LiveFoldFilter.limit + 1)
+        try await withLiveWorkspace(long) { store, _, panel, _ in
+            guard await waitUntil(condition: {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return FoldMenu(store: store, front: nil).all
+            }) else { return XCTFail("Fold All must explain the limit") }
+            FoldMenu(store: store, front: nil).perform(.all)
+            XCTAssertFalse(store.folds.hasLiveFolds)
+        }
+    }
+
+    func testLiveFoldMarkedSelectionAndExplicitReplacement() async throws {
+        let source = "# One\nhidden\n# Two\nvisible"
+        for explicit in [false, true] {
+            try await withLiveWorkspace(source) { store, view, panel, url in
+                guard await waitUntil(condition: {
+                    panel.contentView?.layoutSubtreeIfNeeded()
+                    return view.folding?.buttons.count == 2
+                }) else { return XCTFail("Missing Live controls") }
+                panel.makeFirstResponder(view)
+                let first = try XCTUnwrap(store.folds.model?.regions.first)
+                view.folding?.toggle(first.id)
+                let all = NSRange(location: 0, length: source.utf16.count)
+                let implicit = NSRange(location: NSNotFound, length: 0)
+                if !explicit { view.setSelectedRange(all) }
+                XCTAssertEqual(view.foldFilter?.hidden, [first.body.utf16])
+                let range = explicit ? all : implicit
+                let caret = NSRange(location: 1, length: 0)
+                let unmarked = view.markedRange()
+                view.setMarkedText("´", selectedRange: caret, replacementRange: range)
+                XCTAssertEqual(view.string, source)
+                XCTAssertEqual(store.sourceEditor.text, source)
+                XCTAssertEqual(try Data(contentsOf: url), Data(source.utf8))
+                XCTAssertFalse(view.hasMarkedText())
+                XCTAssertEqual(view.markedRange(), unmarked)
+                XCTAssertEqual(view.markedRange().length, 0)
+                XCTAssertFalse(view.undoManager?.canUndo == true)
+                XCTAssertFalse(store.sourceEditor.session.hasUnsavedChanges)
+                guard view.string == source, !view.hasMarkedText() else { return }
+                guard await waitUntil(condition: { store.folds.closed.isEmpty }) else { return XCTFail("Still folded") }
+                view.setMarkedText("か", selectedRange: caret, replacementRange: range)
+                XCTAssertTrue(view.hasMarkedText())
+                XCTAssertEqual(view.string, "か")
+                view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: implicit)
+                XCTAssertEqual(view.string, "かな")
+                view.setMarkedText("仮名", selectedRange: caret, replacementRange: view.markedRange())
+                view.unmarkText()
+                XCTAssertEqual(view.string, "仮名")
+            }
+        }
+    }
+
     func testLiveFoldReloadPreservesUnchangedSectionAndSavesExternalText() async throws {
         let original = "# One\nhidden\n# Two\nold\n# Three\nlast"
         try await withLiveWorkspace(original) { store, view, panel, url in
@@ -492,12 +581,16 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             try Data(disk.utf8).write(to: url, options: .atomic)
             _ = await session.refreshFromDisk()
             XCTAssertTrue(session.hasActiveConflict)
+            let blocked = FoldMenu(store: store, front: nil)
+            XCTAssertFalse(blocked.current || blocked.all || blocked.unfold)
             let used = await session.useDiskVersion()
             XCTAssertTrue(used)
             guard await waitUntil(condition: {
                 panel.contentView?.layoutSubtreeIfNeeded()
                 return view.string == disk && view.foldFilter?.hidden == [first.body.utf16]
             }) else { return XCTFail("Use Disk lost a fold") }
+            let restored = FoldMenu(store: store, front: nil)
+            XCTAssertTrue(restored.all && restored.unfold && restored.current)
             let id = try XCTUnwrap(store.currentDocumentID)
             editor.documentWillChange()
             _ = await editor.flushPendingDraft()

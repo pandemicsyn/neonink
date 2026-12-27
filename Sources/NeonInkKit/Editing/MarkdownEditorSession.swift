@@ -33,12 +33,12 @@ public final class MarkdownEditorSession {
     }
 
     /// LF-normalized Markdown source text.
-    public private(set) var text = "" {
-        didSet { onBufferChange?() }
-    }
+    public private(set) var text = ""
+
+    package enum BufferChange { case edit, replacement }
 
     /// Includes programmatic replacements such as draft recovery and disk reloads.
-    @ObservationIgnored package var onBufferChange: (@MainActor () -> Void)?
+    @ObservationIgnored package var onBufferChange: (@MainActor (BufferChange) -> Void)?
 
     /// Drafts snapshot the current UTF-16 selection only when content needs persistence.
     public private(set) var selection = EditorSelection()
@@ -566,6 +566,7 @@ public final class MarkdownEditorSession {
         guard !SourceTextCodec.utf8BytesEqual(text, normalized) else { return }
 
         text = normalized
+        onBufferChange?(.edit)
 
         recordTextChange()
     }
@@ -2661,6 +2662,7 @@ public final class MarkdownEditorSession {
         resetUndo: Bool
     ) {
         text = newText
+        onBufferChange?(.replacement)
         selection = Self.clampSelection(newSelection, in: newText)
         if resetUndo {
             undoResetRevision += 1

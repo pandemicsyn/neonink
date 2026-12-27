@@ -65,20 +65,34 @@ extension SelectableReaderView.Coordinator {
         case .all: state.foldAll()
         case .none: state.unfoldAll()
         case .current:
-            if let lastToggle, textView.foldButtons[lastToggle] != nil, let control = projection.controls.first(where: { $0.id == lastToggle }) {
-                toggle(control)
-                return
-            }
-            let selection = textView.selectedRange()
-            let offset = projection.full(selection.length > 0 || selection.location > 0 ? selection.location : visibleCharacters().location)
-            guard let control = projection.controls.last(where: {
-                $0.fold.label.location <= offset && NSMaxRange($0.fold.body) > offset
-            }) ?? projection.controls.first(where: { textView.foldButtons[$0.id] != nil }) else { return }
+            guard let control = currentControl(in: textView) else { return }
             toggle(control)
             return
         }
         applyViewUpdate(parent)
         schedulePositionReport()
+    }
+
+    private func currentControl(in textView: NeonInkTextView) -> ReaderProjection.Control? {
+        if let lastToggle, textView.foldButtons[lastToggle] != nil,
+           let control = projection.controls.first(where: { $0.id == lastToggle }) { return control }
+        let selection = textView.selectedRange()
+        let offset = projection.full(selection.length > 0 || selection.location > 0 ? selection.location : visibleCharacters().location)
+        return projection.controls.last(where: {
+            $0.fold.label.location <= offset && NSMaxRange($0.fold.body) > offset
+        }) ?? projection.controls.first(where: { textView.foldButtons[$0.id] != nil })
+    }
+
+    func updateCurrentFoldCommand() {
+        guard let state = parent.foldState, !pendingCommandUpdate else { return }
+        pendingCommandUpdate = true
+        DispatchQueue.main.async { [weak self, weak state] in
+            guard let self else { return }
+            pendingCommandUpdate = false
+            guard let state, state.mountedReader === self, let textView else { return }
+            let available = !textView.foldButtons.isEmpty || currentControl(in: textView) != nil
+            if state.readerCanToggle != available { state.readerCanToggle = available }
+        }
     }
 
     @objc private func toggleButton(_ sender: NSButton) {
@@ -163,7 +177,7 @@ extension SelectableReaderView.Coordinator {
             let raw = UTF16TextUtilities.safeSubstring(in: storage.mutableString, range: NSRange(location: range.location, length: min(100, range.length)))
             let clean = raw.replacingOccurrences(of: "\u{fffc}", with: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
             let label = clean.isEmpty ? (control.fold.kind == .listItem ? "list item" : "section") : clean
-            button.image = NSImage(systemSymbolName: closed ? "chevron.right.circle.fill" : "chevron.down", accessibilityDescription: nil)
+            button.image = NSImage(systemSymbolName: FoldButton.symbol(collapsed: closed, rtl: rtl), accessibilityDescription: nil)
             button.contentTintColor = closed ? currentThemeColors.accent.nsColor : currentThemeColors.mutedText.nsColor
             button.toolTip = closed ? "Unfold \(label)" : "Fold \(label)"
             button.setAccessibilityLabel(button.toolTip)
@@ -176,5 +190,6 @@ extension SelectableReaderView.Coordinator {
         for id in textView.foldButtons.keys where !mounted.contains(id) {
             textView.foldButtons.removeValue(forKey: id)?.removeFromSuperview()
         }
+        updateCurrentFoldCommand()
     }
 }

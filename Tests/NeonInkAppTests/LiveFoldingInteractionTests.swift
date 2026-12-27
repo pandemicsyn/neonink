@@ -270,6 +270,28 @@ final class LiveFoldingInteractionTests: XCTestCase {
         view.unmarkText()
     }
 
+    func testReopenedBodyRefreshWithoutDidChangeAndShorterReplacement() async throws {
+        let view = try await editor("# A\nfirst\nmiddle\nlast\n# B\nend")
+        let layout = try XCTUnwrap(view.textLayoutManager)
+        let height = layout.usageBoundsForTextContainer.height
+        view.folding?.performFold(.current)
+        layout.ensureLayout(for: layout.documentRange)
+        XCTAssertLessThan(layout.usageBoundsForTextContainer.height, height)
+        let middle = (view.string as NSString).range(of: "middle")
+        view.textStorage?.replaceCharacters(in: middle, with: "MIDDLE")
+        XCTAssertNotNil(view.reopenedBody)
+        guard await waitUntil(condition: { view.reopenedBody == nil }) else { return XCTFail("No deferred layout refresh") }
+        layout.ensureLayout(for: layout.documentRange)
+        XCTAssertEqual(layout.usageBoundsForTextContainer.height, height, accuracy: 1)
+        view.invalidateReopenedBodyAfterEdit(10..<27)
+        view.replaceDocumentTextWithoutUndo("x", selection: .init())
+        XCTAssertNil(view.reopenedBody)
+        view.invalidateReopenedBodyAfterEdit(10..<27)
+        view.didChangeText()
+        XCTAssertNil(view.reopenedBody)
+        XCTAssertEqual(view.string, "x")
+    }
+
     func testControlsAndKeyboardProtectTheFoldEdges() async throws {
         let view = try await editor(source)
         let folding = try XCTUnwrap(view.folding)
@@ -447,10 +469,12 @@ final class LiveFoldingInteractionTests: XCTestCase {
         XCTAssertFalse(folding.state.hasLiveFolds)
         XCTAssertEqual(folding.state.wanted.count, 2)
         XCTAssertEqual(notices.count, 1)
+        XCTAssertTrue(notices.first?.contains("Switch to Read to see them.") == true)
         folding.toggle(regions[1].id)
         folding.toggle(regions[0].id)
         XCTAssertEqual(view.foldFilter?.hidden, [regions[1].body.utf16])
         XCTAssertEqual(notices.count, 2)
+        XCTAssertEqual(notices.last, "These folds would hide more than \(LiveFoldFilter.limit.formatted()) lines, which is Live’s limit. Switch to Read to fold them.")
         XCTAssertTrue(folding.state.hasLiveFolds)
         folding.performFold(.none)
         XCTAssertFalse(folding.state.hasLiveFolds)
@@ -460,6 +484,40 @@ final class LiveFoldingInteractionTests: XCTestCase {
 }
 
 extension LiveFoldingInteractionTests: AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
+    func testLiveFoldMenuExcludesHTMLAndTracksLibraryRead() async throws {
+        let base = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Shelf", rootPath: root.path)
+        let note = DocumentID(libraryID: library.id, relativePath: "Note.md")
+        let html = DocumentID(libraryID: library.id, relativePath: "Page.html")
+        _ = try writeUTF8(source, to: note.relativePath, in: root)
+        _ = try writeUTF8("<h1>Heading</h1><p>Body</p>", to: html.relativePath, in: root)
+        let (store, _, _) = try makeStore(appSupportDir: base, libraries: [library])
+        defer { store.shutdownMonitoring() }
+        let host = NSHostingView(rootView: ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession()).environment(AppSceneCoordinator()))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 520), styleMask: .borderless, backing: .buffered, defer: true)
+        window.contentView = host
+        defer { window.contentView = nil }
+        store.openDocument(note, targetSlug: "a")
+        await flushDocumentWork(store)
+        guard await waitUntil(condition: {
+            host.layoutSubtreeIfNeeded()
+            let menu = FoldMenu(store: store, front: nil)
+            return menu.all && menu.current
+        }) else { return XCTFail("Missing Read commands") }
+        XCTAssertEqual(store.sourceEditor.mode, .read)
+        let read = FoldMenu(store: store, front: nil)
+        XCTAssertTrue(read.current && !read.unfold)
+        read.perform(.all)
+        XCTAssertTrue(FoldMenu(store: store, front: nil).unfold)
+        store.openDocument(html)
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.loadedDocument?.format, .html)
+        let blocked = FoldMenu(store: store, front: nil)
+        XCTAssertFalse(blocked.all || blocked.current || blocked.unfold)
+    }
+
     func testReaderLiveReaderChangesAndSupersededParse() async throws {
         let base = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: base) }

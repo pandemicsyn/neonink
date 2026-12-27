@@ -887,10 +887,10 @@ public final class AppEditorController {
     // MARK: - Private Session Callbacks & Pane Actions
 
     private func configureSessionCallbacks() {
-        session.onBufferChange = { [weak self] in
+        session.onBufferChange = { [weak self] change in
             guard let self, isEditing, let store, let document = store.loadedDocument,
                   session.documentID == document.id else { return }
-            store.folds.refresh(document, editor: session)
+            store.folds.refresh(document, editor: session, typing: change == .edit)
         }
         session.onSaveCompleted = { [weak self] completion in
             self?.handleSaveCompleted(completion)
