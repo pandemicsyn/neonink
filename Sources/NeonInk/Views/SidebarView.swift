@@ -412,8 +412,7 @@ struct SidebarView: View {
 
     private func reviewInboxRow(colors: ThemePaletteColors) -> some View {
         let isSelected = store.isReviewInboxSelected
-        let counts = store.inbox.sidebarCounts
-        let pendingCount = counts.needsReview
+        let status = store.inboxSidebarStatus
 
         return SidebarSelectableRow(
             isSelected: isSelected,
@@ -424,7 +423,7 @@ struct SidebarView: View {
                 Image(systemName: "tray.full")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(
-                        isSelected || pendingCount > 0
+                        isSelected || status.badge != nil
                             ? colors.accent.swiftUIColor
                             : colors.mutedText.swiftUIColor
                     )
@@ -438,14 +437,14 @@ struct SidebarView: View {
 
                 Spacer(minLength: 4)
 
-                countBadge(pendingCount, isSelected: isSelected || pendingCount > 0, colors: colors)
+                if let badge = status.badge {
+                    countBadge(badge, isSelected: true, colors: colors)
+                }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
         }
-        .accessibilityLabel(
-            "Inbox, \(pendingCount) to review, \(counts.unreadNeedsReview) unread, \(counts.readNeedsReview) already opened"
-        )
+        .accessibilityLabel(status.accessibilityLabel)
         .accessibilityHint("See files agents sent for review")
     }
 
@@ -633,13 +632,13 @@ struct SidebarView: View {
                             }
                         }
 
-                        if isOffline {
+                        if store.sidebarOffersRecovery(for: library.id) {
                             HStack(spacing: 6) {
                                 Spacer().frame(width: 20)
                                 Button {
                                     store.presentReconnectPanel(for: library.id)
                                 } label: {
-                                    Label("Reconnect", systemImage: "arrow.triangle.2.circlepath")
+                                    Label("Reconnect Folder…", systemImage: "arrow.triangle.2.circlepath")
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundStyle(.orange)
                                         .padding(.horizontal, 8)

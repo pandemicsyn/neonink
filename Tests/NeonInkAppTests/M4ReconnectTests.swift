@@ -6,6 +6,54 @@ import XCTest
 
 @MainActor
 final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
+    func testReconnectKeepsCollectionScopeWhenTwoLibrariesHaveTheSameNotePath() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let vault = workspace.appendingPathComponent("Northlight")
+        let other = workspace.appendingPathComponent("Studio")
+        let moved = workspace.appendingPathComponent("New location")
+        let path = "Trips/Iceland.md"
+        let text = "# Northlight\n\n- [ ] Pack #trip/north\n"
+        let studioText = "# Studio\n\n- [ ] Develop #trip\n"
+        try writeUTF8(text, to: path, in: vault)
+        let duplicate = try writeUTF8(studioText, to: path, in: other)
+        let libraries = [vault, other].map {
+            LibraryRecord(displayName: $0.lastPathComponent, rootPath: $0.path, rootIdentity: LibraryRootIdentity.capture(at: $0))
+        }
+        let id = DocumentID(libraryID: libraries[0].id, relativePath: path)
+        let search = SavedSearch(name: "Packing", query: "tag:trip has:task", scope: .library(id.libraryID))
+        var snapshot = AppStateSnapshot(libraries: libraries, selectedSidebar: .collection(search.id), currentDocument: id)
+        snapshot.savedSearches = [search]
+        let persistence = PersistenceStore(fileURL: workspace.appendingPathComponent("Support/state.json"))
+        try persistence.save(snapshot)
+        try FileManager.default.moveItem(at: vault, to: moved)
+
+        let store = AppStore(persistence: persistence)
+        defer { store.shutdownMonitoring() }
+        let offline = await waitUntil {
+            store.offlineLibraryIDs.contains(id.libraryID) && store.documentsByLibrary[libraries[1].id]?.count == 1
+        }
+        XCTAssertTrue(offline)
+        XCTAssertEqual(store.activeCollection, search)
+        XCTAssertEqual(store.currentDocumentID, id)
+        XCTAssertNil(store.loadedDocument)
+        XCTAssertTrue(store.visibleDocuments.isEmpty)
+
+        store.reconnectLibrary(id: id.libraryID, to: moved)
+        let restored = await waitUntil {
+            store.loadedDocument?.id == id && store.visibleDocuments.map(\.id) == [id]
+        }
+        XCTAssertTrue(restored)
+        XCTAssertEqual(store.currentDocumentID, id)
+        XCTAssertEqual(store.loadedDocument?.sourceText, text)
+        XCTAssertEqual(store.activeCollection, search)
+        let saved = persistence.load()
+        XCTAssertEqual(saved.selectedSidebar, .collection(search.id))
+        XCTAssertEqual(saved.savedSearches, [search])
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent(path)), Data(text.utf8))
+        XCTAssertEqual(try Data(contentsOf: duplicate), Data(studioText.utf8))
+    }
+
     func testFailedIdentityCaptureDoesNotRegisterOrSaveLibrary() throws {
         let workspace = try makeTempDirectory(prefix: "MissingRootIdentity")
         defer { try? FileManager.default.removeItem(at: workspace) }
