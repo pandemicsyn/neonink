@@ -167,7 +167,7 @@ final class LiveFolding {
     private func close(_ bodies: [LiveFoldFilter.Body]) {
         guard let view, let length = view.textStorage?.length else { return }
         guard LiveFoldFilter(view).fits(bodies) else {
-            message("Live can hide up to 1,000 lines at once. Switch to Read to fold more.")
+            message("Live can hide up to 3,000 lines at once. Switch to Read to fold more.")
             return
         }
         for body in bodies where view.selectedRanges.contains(where: { body.range.intersectsSelection($0.rangeValue, length: length) }) {

@@ -90,7 +90,7 @@ The title is selected for you. Type a name and press Return to start writing, or
 
 **Fold a section in Live.** Click the arrow beside its heading or parent list item, or put the insertion point in the section and press `⌃⌥⌘F`. Folding leaves the file unchanged. Copying across a fold includes the hidden Markdown. If you try to cut, replace or delete hidden text, the section opens first. Check the selection before trying again. Source always shows the whole note.
 
-Live can hide up to 1,000 lines at once, even in a longer note. If your saved folds exceed that limit, Live shows the whole note. Switch to Read to see all your saved folds.
+Live can hide up to 3,000 lines at once, even in a longer note. If **Fold All** would exceed that limit, your current folds stay as they are. If your saved folds exceed the limit, Live shows the whole note. Switch to Read to see all your saved folds.
 
 **Upgrading with unfinished notes?** Notes you haven’t saved to a folder yet stay private in Neon Ink. Choose **Resume Note** above the document list, check the name and folder, then save the note when you’re ready.
 

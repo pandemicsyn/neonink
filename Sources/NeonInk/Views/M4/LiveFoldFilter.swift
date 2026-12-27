@@ -26,7 +26,7 @@ final class LiveFoldFilter: NSObject, @MainActor NSTextContentStorageDelegate {
 
     // A single contiguous body beside the caret is the most expensive
     // distribution. Bound the union so scrolling can never exceed that case.
-    static let limit = 1000
+    static let limit = 3000
     private weak var view: MarkdownSourceTextView?
     private var observer: NSObjectProtocol?
     private(set) var bodies: [Body] = []

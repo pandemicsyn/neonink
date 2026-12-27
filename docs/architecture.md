@@ -74,7 +74,7 @@ Read keeps the complete render for Find, review, navigation and reading position
 
 Live keeps the full LF-normalized source in native TextKit 2 storage. While sections are closed, `LiveFoldFilter` forwards visible paragraphs to `MarkdownLivePreview` and skips hidden paragraphs during enumeration. Subclassing the storage and overriding enumeration broke height estimates and pointer drops when the vertical scroller appeared. Invalidate layout at both visible edges of each changed span. The filter shifts bodies during storage editing, including marked text. A later parse may retain only exact matches at the shifted offsets. It cannot extend a fold into newly covered text.
 
-The worst typing cost comes from a long hidden run beside the caret. Live counts the union of hidden paragraphs on entry and on explicit closure, with a budget of 1,000. Over-budget choices stay saved for Read. The accessibility projection maps visible UTF-16 positions back to the source. At a join, a selection starts after hidden text and ends before it. Source and unfolded notes use the normal AppKit delegate.
+The worst typing cost comes from a long hidden run beside the caret. Live counts the union of hidden paragraphs on entry and on explicit closure, with a budget of 3,000. Fold All checks the complete set before moving the selection or changing any folds. Over-budget choices stay saved for Read. The accessibility projection maps visible UTF-16 positions back to the source. At a join, a selection starts after hidden text and ends before it. Source and unfolded notes use the normal AppKit delegate.
 
 ## Find in the Markdown reader
 

@@ -176,6 +176,30 @@ final class LiveFoldingInteractionTests: XCTestCase {
         XCTAssertEqual(view.selectedRange(), end)
     }
 
+    func testOverBudgetFoldAllLeavesTheSelectionAndAllFoldsAlone() async throws {
+        let half = String(repeating: "line\n", count: LiveFoldFilter.limit / 2)
+        let text = "# First\n" + half + "# Second\n" + half + "# Small\nend"
+        let view = try await editor(text)
+        let folding = try XCTUnwrap(view.folding)
+        let regions = try XCTUnwrap(folding.state.model?.regions)
+        XCTAssertEqual(regions.count, 3)
+        let selection = (text as NSString).range(of: "line")
+        view.setSelectedRange(selection)
+        folding.performFold(.all)
+        XCTAssertNil(view.foldFilter)
+        XCTAssertTrue(folding.state.wanted.isEmpty)
+        XCTAssertEqual(view.selectedRange(), selection)
+        folding.toggle(regions[2].id)
+        folding.performFold(.all)
+        XCTAssertEqual(view.foldFilter?.hidden, [regions[2].body.utf16])
+        XCTAssertEqual(folding.state.wanted, [regions[2].id])
+        XCTAssertEqual(view.selectedRange(), selection)
+        XCTAssertEqual(notices.count, 2)
+        XCTAssertTrue(notices.allSatisfy { $0.contains("Read") })
+        XCTAssertEqual(view.string, text)
+        XCTAssertFalse(view.undoManager!.canUndo)
+    }
+
     func testLimitLeavesSavedAndOtherFoldsAlone() async throws {
         let text = "# Long\n" + String(repeating: "line\n", count: LiveFoldFilter.limit + 1) + "# Small\nend"
         let view = try await editor(text, saved: true)
