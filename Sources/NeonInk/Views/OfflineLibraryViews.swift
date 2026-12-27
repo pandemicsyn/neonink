@@ -21,7 +21,7 @@ struct OfflineLibraryActions: View {
 
     @ViewBuilder private var buttons: some View {
         // Keep the button enabled while it works so keyboard focus stays here.
-        OfflineActionButton(
+        KeyboardActionButton(
             title: "Refresh", label: libraries.single.map { "Refresh \($0.name)" } ?? "Refresh offline libraries",
             help: "Look for the folder in the same place." + (libraries.accessWarning == nil ? "" : " Agent access stays the same."),
             isWorking: isRefreshing
@@ -33,7 +33,7 @@ struct OfflineLibraryActions: View {
                 }
             }
         if let library = libraries.single {
-            OfflineActionButton(
+            KeyboardActionButton(
                 title: "Reconnect Folder…", label: "Reconnect \(library.name)",
                 help: libraries.accessWarning ?? "Choose the folder in its current location."
             ) { reconnect(library.id) }
@@ -49,18 +49,28 @@ struct OfflineLibraryActions: View {
 }
 
 /// Tab skips SwiftUI buttons unless Keyboard Navigation is on in System Settings, and these may be the only
-/// way back to a library. AppKit controls can join the Tab order either way and stay a single stop.
-private struct OfflineActionButton: NSViewRepresentable {
+/// way to go on. AppKit controls can join the Tab order either way and stay a single stop.
+struct KeyboardActionButton: NSViewRepresentable {
+    enum Key: String {
+        case none = "", escape = "\u{1b}", `return` = "\r"
+    }
+
     let title: String
-    let label: String
-    let help: String
+    /// Read by VoiceOver instead of the title.
+    var label: String?
+    var help: String?
     var isWorking = false
+    /// Works anywhere in the window. SwiftUI’s keyboardShortcut doesn’t reach AppKit controls.
+    var key = Key.none
+    /// Starts with keyboard focus, for a button that replaces the one just pressed.
+    var takesFocus = false
     let action: () -> Void
 
     func makeNSView(context: Context) -> KeyboardButton {
         let button = KeyboardButton(title: title, target: nil, action: #selector(KeyboardButton.press))
         button.target = button
         button.bezelStyle = .push
+        button.takesFocus = takesFocus
         return button
     }
 
@@ -69,14 +79,17 @@ private struct OfflineActionButton: NSViewRepresentable {
         button.match(context.environment, help: help)
         // The clear title keeps the button’s width under the spinner.
         button.title = title
+        button.keyEquivalent = key.rawValue
         if isWorking {
             button.attributedTitle = NSAttributedString(string: title, attributes: [
                 .foregroundColor: NSColor.clear, .font: button.font ?? .systemFont(ofSize: NSFont.systemFontSize)
             ])
         }
         // The label names the library. Clear the title so VoiceOver doesn’t read both.
-        button.cell?.setAccessibilityLabel(label)
-        button.cell?.setAccessibilityTitle("")
+        if let label {
+            button.cell?.setAccessibilityLabel(label)
+            button.cell?.setAccessibilityTitle("")
+        }
         button.cell?.setAccessibilityValue(isWorking ? "Checking" : nil)
     }
 }
@@ -100,8 +113,14 @@ private struct OfflineActionMenu: NSViewRepresentable {
     }
 }
 
+extension NSWindow {
+    func moveKeyFocus(back: Bool) {
+        if back { selectPreviousKeyView(nil) } else { selectNextKeyView(nil) }
+    }
+}
+
 private extension NSButton {
-    func match(_ environment: EnvironmentValues, help: String) {
+    func match(_ environment: EnvironmentValues, help: String?) {
         controlSize = environment.controlSize == .small ? .small : .regular
         font = .systemFont(ofSize: NSFont.systemFontSize(for: controlSize))
         isEnabled = environment.isEnabled
@@ -113,7 +132,12 @@ private extension NSButton {
     var canTakeKeyboardFocus: Bool { isEnabled && !isHiddenOrHasHiddenAncestor }
 
     /// Space presses the focused control once, however long someone holds it.
-    func handleSpace(_ event: NSEvent) -> Bool {
+    /// Tab moves on from here because SwiftUI’s hosting view doesn’t pass it to the window.
+    func handleFocusKey(_ event: NSEvent) -> Bool {
+        if event.keyCode == 48, event.modifierFlags.isDisjoint(with: [.command, .control, .option]), let window {
+            window.moveKeyFocus(back: event.modifierFlags.contains(.shift))
+            return true
+        }
         guard event.charactersIgnoringModifiers == " ",
               event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) else { return false }
         if !event.isARepeat { performClick(nil) }
@@ -123,11 +147,20 @@ private extension NSButton {
 
 final class KeyboardButton: NSButton {
     var onPress: (() -> Void)?
+    var takesFocus = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard takesFocus, window != nil else { return }
+        takesFocus = false
+        // Wait for SwiftUI to finish this update.
+        Task { window?.makeFirstResponder(self) }
+    }
 
     override var canBecomeKeyView: Bool { canTakeKeyboardFocus }
 
     override func keyDown(with event: NSEvent) {
-        if !handleSpace(event) { super.keyDown(with: event) }
+        if !handleFocusKey(event) { super.keyDown(with: event) }
     }
 
     @objc func press() { onPress?() }
@@ -145,7 +178,7 @@ class KeyboardMenuButton: NSPopUpButton {
     override var canBecomeKeyView: Bool { canTakeKeyboardFocus }
 
     override func keyDown(with event: NSEvent) {
-        if !handleSpace(event) { super.keyDown(with: event) }
+        if !handleFocusKey(event) { super.keyDown(with: event) }
     }
 
     /// Rebuilds only when the libraries change, so an update can’t disturb an open menu.

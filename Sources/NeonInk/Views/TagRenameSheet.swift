@@ -179,6 +179,7 @@ struct TagRenameSheet: View {
     @State private var comparison: FullNote?
     @State private var comparing: Task<Void, Never>?
     @FocusState private var notesFocused: Bool
+    @FocusState private var nameFocused: Bool
 
     private struct Step {
         let note: String
@@ -231,6 +232,7 @@ struct TagRenameSheet: View {
         }
     }
 
+    /// Rename and Merge have no key of their own. Someone has to reach them and press Space.
     private var buttons: some View {
         HStack {
             if applying {
@@ -238,20 +240,28 @@ struct TagRenameSheet: View {
                 Text("Saving changes…")
             } else {
                 if preview != nil, result == nil {
-                    Button("Back") { comparing?.cancel(); preview = nil; error = nil; retry = nil }
+                    KeyboardActionButton(title: "Back") { comparing?.cancel(); preview = nil; error = nil; retry = nil }.fixedSize()
                 }
                 Spacer()
-                Button(result == nil ? "Cancel" : "Done") { task?.cancel(); dismiss() }
-                    .keyboardShortcut(.cancelAction)
+                // The button that started the changes is gone by now, so focus continues here.
+                KeyboardActionButton(title: result == nil ? "Cancel" : "Done", key: .escape, takesFocus: result != nil || error != nil) {
+                    task?.cancel()
+                    dismiss()
+                }.fixedSize()
                 if let preview, result == nil, error == nil, !TagRenamePresentation(plan: preview, tag: tag).changesNothing {
-                    Button(preview.rows.isEmpty ? "Update Collections" : (preview.merge ? "Merge Tags" : "Rename Tag")) { apply(preview) }.disabled(library == nil)
-                } else if result == nil {
-                    Button(preview == nil ? "Preview Changes" : "Preview Again") { review() }
+                    KeyboardActionButton(title: preview.rows.isEmpty ? "Update Collections" : (preview.merge ? "Merge Tags" : "Rename Tag")) { apply(preview) }
+                        .fixedSize().disabled(library == nil)
+                } else if preview == nil {
+                    // Return in the name field only reaches a SwiftUI default button.
+                    Button("Preview Changes") { review() }
                         .keyboardShortcut(.defaultAction).disabled(library == nil || rename == nil || task != nil)
+                } else if result == nil {
+                    KeyboardActionButton(title: "Preview Again", key: .return) { review() }
+                        .fixedSize().disabled(library == nil || rename == nil || task != nil)
                 } else if result?.collections.needsRetry == true {
-                    Button("Preview Collections") { review() }.disabled(library == nil)
+                    KeyboardActionButton(title: "Preview Collections") { review() }.fixedSize().disabled(library == nil)
                 } else if result?.remaining.isEmpty == false || preview?.unfinished.isEmpty == false {
-                    Button("Preview Remaining") { review() }.disabled(library == nil)
+                    KeyboardActionButton(title: "Preview Remaining") { review() }.fixedSize().disabled(library == nil)
                 }
             }
         }
@@ -269,6 +279,8 @@ struct TagRenameSheet: View {
             }
         }.disabled(task != nil)
         TextField("New tag name", text: $name).disabled(task != nil)
+            .focused($nameFocused)
+            .onAppear { nameFocused = true }
         if !name.isEmpty, rename == nil { Text("Use letters, numbers, hyphens or underscores. Separate nested tags with a slash.").fixedSize(horizontal: false, vertical: true) }
     }
 
@@ -366,6 +378,7 @@ struct TagRenameSheet: View {
         .listStyle(.bordered)
         .environment(\.defaultMinListRowHeight, 28)
         .focused($notesFocused)
+        .modifier(TabLeavesList())
         .accessibilityLabel("Notes to update")
         .onAppear { notesFocused = true }
         .frame(minHeight: min(height, 64), idealHeight: height, maxHeight: height)
@@ -380,7 +393,7 @@ struct TagRenameSheet: View {
             if count > 1 {
                 TagEditStepper(position: position, count: count, usesShortcuts: comparison == nil) { move($0, in: row) }
             }
-            Button("Compare Full Note") { compare(row, in: plan) }.fixedSize().disabled(applying)
+            KeyboardActionButton(title: "Compare Full Note") { compare(row, in: plan) }.fixedSize().disabled(applying)
         }
         .controlSize(.small)
         if row.edits.indices.contains(position) {
@@ -603,5 +616,27 @@ struct TagRenameSheet: View {
                 AccessibilityNotification.Announcement([words.title, words.summary, words.problemSummary ?? ""].filter { !$0.isEmpty }.joined(separator: ". ")).post()
             } catch { self.error = error.localizedDescription }
         }
+    }
+}
+
+/// A SwiftUI list keeps Tab to itself, so the controls after it can’t be reached from the keyboard.
+private struct TabLeavesList: ViewModifier {
+    @State private var place = NSView()
+
+    func body(content: Content) -> some View {
+        content
+            .background(Place(view: place).accessibilityHidden(true))
+            // Shift-Tab arrives as a backtab character.
+            .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")]) { press in
+                guard press.modifiers.isDisjoint(with: [.command, .control, .option]), let window = place.window else { return .ignored }
+                window.moveKeyFocus(back: press.modifiers.contains(.shift))
+                return .handled
+            }
+    }
+
+    private struct Place: NSViewRepresentable {
+        let view: NSView
+        func makeNSView(context: Context) -> NSView { view }
+        func updateNSView(_: NSView, context: Context) {}
     }
 }
