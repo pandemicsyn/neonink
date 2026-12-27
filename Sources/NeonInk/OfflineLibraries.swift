@@ -116,9 +116,17 @@ extension AppStore {
         }
     }
 
-    /// The reader can offer recovery too when no note is selected. Keep the sidebar quiet then as well.
+    /// True while the visible reader offers it, either for a waiting note or with nothing selected.
+    /// A draft, an editor or What’s New covers those views.
+    func readerOffersRecovery(for id: UUID) -> Bool {
+        guard offlineLibraryIDs.contains(id), noteDrafts.active == nil, !isPresentingWhatsNew, !sourceEditor.isEditing else { return false }
+        guard let note = currentDocumentID else { return restingReader == .reconnect(id) }
+        return note.libraryID == id && loadedDocument == nil && !listOffersRecovery(for: id)
+    }
+
+    /// The sidebar keeps the action whenever neither other pane shows it.
     func sidebarOffersRecovery(for id: UUID) -> Bool {
-        offlineLibraryIDs.contains(id) && !listOffersRecovery(for: id) && restingReader != .reconnect(id)
+        offlineLibraryIDs.contains(id) && !listOffersRecovery(for: id) && !readerOffersRecovery(for: id)
     }
 
     /// Looks for the original folder at its saved path. Never changes its registration or agent access.
