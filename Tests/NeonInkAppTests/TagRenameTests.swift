@@ -154,7 +154,7 @@ final class TagRenameTests: XCTestCase {
         XCTAssertTrue(saved.remaining.isEmpty)
         XCTAssertEqual(store.sourceEditor.text, "#trips")
         XCTAssertFalse(store.sourceEditor.session.hasActiveConflict)
-        await store.lastMonitoringTask?.value
+        try await settle(store, f)
         for _ in 0..<300 {
             if store.pendingEditorSaves.isEmpty, store.applyingItemScans[f.library.id, default: 0] == 0 { break }
             try await Task.sleep(for: .milliseconds(10))
@@ -269,12 +269,12 @@ final class TagRenameTests: XCTestCase {
         let retried = try await store.applyTagRename(retry)
         XCTAssertTrue(retried.remaining.isEmpty)
         XCTAssertEqual(try f.read("Retry.md"), "#trips")
-        await store.lastMonitoringTask?.value
+        try await settle(store, f)
         let preview = try await store.previewTagRename(rename, in: f.library)
         XCTAssertNotNil(preview.skipped["Open.md"])
         XCTAssertEqual(preview.rows.map(\.id), ["Other.md"])
         _ = try await store.applyTagRename(preview)
-        await store.lastMonitoringTask?.value
+        try await settle(store, f)
         XCTAssertEqual(store.sourceEditor.text, "My edit")
         XCTAssertTrue(store.sourceEditor.session.hasActiveConflict)
         XCTAssertEqual(try f.read("Open.md"), "#travel external")
@@ -291,6 +291,15 @@ final class TagRenameTests: XCTestCase {
         XCTAssertFalse(stillApproved)
         let submissions = await inbox.inboxCandidates()
         XCTAssertFalse(submissions.contains(where: \.isPendingInInbox))
+    }
+
+    /// Another preview waits for the scan and its results, not just the monitor.
+    private func settle(_ store: AppStore, _ f: Fixture) async throws {
+        await store.lastMonitoringTask?.value
+        let id = f.library.id
+        for _ in 0..<300 where store.pendingItemScans[id] != nil || store.applyingItemScans[id, default: 0] > 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     private func workspace(_ f: Fixture, searches: [SavedSearch], other: LibraryRecord? = nil) async throws -> AppStore {
@@ -399,8 +408,7 @@ final class TagRenameTests: XCTestCase {
         }
         XCTAssertEqual(result.collections, .pendingNotes)
         XCTAssertEqual(store.savedSearches, [search])
-        await store.lastMonitoringTask?.value
-        for _ in 0..<300 where store.applyingItemScans[f.library.id, default: 0] > 0 { try await Task.sleep(for: .milliseconds(10)) }
+        try await settle(store, f)
         let retry = try await store.previewTagRename(rename, in: f.library, retry: plan.retry(result.notes))
         XCTAssertEqual(retry.rows.map(\.id), ["B.md"])
         let finished = try await store.applyTagRename(retry)
@@ -515,5 +523,32 @@ final class TagRenameTests: XCTestCase {
         let result = try await store.applyTagRename(retry)
         XCTAssertEqual(result.collections, .pendingNotes)
         XCTAssertEqual(store.savedSearches, [search])
+    }
+
+    func testRenamingTheOpenNoteUpdatesAllLibraries() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("Open.md", "#travel")
+        let search = SavedSearch(name: "All", query: "tag:travel")
+        for editing in [false, true] {
+            try f.write("Open.md", "#travel")
+            let store = try await workspace(f, searches: [search])
+            defer { store.shutdownMonitoring() }
+            store.openDocument(DocumentID(libraryID: f.library.id, relativePath: "Open.md"))
+            await store.loadTask?.value
+            if editing {
+                store.sourceEditor.beginEditing()
+                for _ in 0..<200 where !store.sourceEditor.isEditing { try await Task.sleep(for: .milliseconds(10)) }
+                XCTAssertTrue(store.sourceEditor.isEditing)
+            }
+            let plan = try await store.previewTagRename(rename, in: f.library)
+            XCTAssertNotNil(plan.collections.first?.change)
+            let result = try await store.applyTagRename(plan)
+            XCTAssertNotNil(result.notes.openNote)
+            XCTAssertEqual(result.collections, .updated, "editing: \(editing)")
+            XCTAssertEqual(store.savedSearches.map(\.query), ["tag:trips"])
+            XCTAssertEqual(try f.read("Open.md"), "#trips")
+            try await settle(store, f)
+        }
     }
 }
