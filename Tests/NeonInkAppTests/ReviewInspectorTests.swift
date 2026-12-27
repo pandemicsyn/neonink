@@ -107,6 +107,55 @@ final class ReviewInspectorTests: XCTestCase {
         XCTAssertNil(store.bucket(for: id).discardedComposer)
     }
 
+    func testAudienceChangeShowsTheLatestDraftAndSharesNothingUntilSaved() throws {
+        let doc = ReviewDocumentContext(documentID: "doc-a", title: "Plan", version: .init(currentRevision: Self.rev1),
+                                        agentAccessEnabled: true, libraryName: "Northlight")
+        let id = doc.documentID
+        let selection = makeSelection()
+        let state = ReviewInspectorState(document: doc, currentSelection: selection)
+        var store = ReviewInspectorDraftStore()
+        store.openComposer(for: id, selection: selection)
+        store.updateComposerBody("Try the pier after sunse", for: id)
+        let opened = store.bucket(for: id).composer
+        // The last character and the verified passage arrive after the confirmation opens.
+        store.updateComposerBody("Try the pier after sunset", for: id)
+        store.rememberAnchor(try XCTUnwrap(TextQuoteAnchor.capture(
+            in: selection.quote, range: NSRange(location: 0, length: selection.quote.utf16.count),
+            surface: .renderedMarkdown, revision: selection.revision.revision
+        )), for: selection)
+        let shown = ReviewInspectorPresentation.draftToConfirm(opened: opened, current: store.bucket(for: id).composer)
+        XCTAssertEqual(shown.body, "Try the pier after sunset")
+        XCTAssertFalse(store.setComposerAudience(.sharedComment, for: id, reviewedDraft: opened))
+        XCTAssertEqual(store.bucket(for: id).composer, shown, "Declining or a stale approval leaves the private draft exactly as it was")
+
+        XCTAssertTrue(store.setComposerAudience(.sharedComment, for: id, reviewedDraft: shown))
+        XCTAssertNil(store.bucket(for: id).composer.pendingOperationID, "Continuing only changes the draft")
+        XCTAssertEqual(store.bucket(for: id).composer.body, shown.body)
+        guard case .createAnnotation(let request) = store.prepareCreateAnnotationAction(state: state) else {
+            return XCTFail("Saving should create the comment")
+        }
+        XCTAssertEqual(request.audience, .sharedComment)
+        XCTAssertEqual(request.body, shown.body)
+
+        // A confirmation never moves to a different passage.
+        var moved = shown
+        moved.capturedSelection = makeSelection(id: "other")
+        XCTAssertEqual(ReviewInspectorPresentation.draftToConfirm(opened: opened, current: moved), opened)
+    }
+
+    func testSharingDisclosureNamesTheLibraryAndTheButtonThatShares() {
+        func disclosure(_ access: Bool, library: String = "Northlight") -> String {
+            ReviewInspectorPresentation.sharingDisclosure(for: ReviewDocumentContext(
+                documentID: "a", title: "Plan", version: .init(currentRevision: Self.rev1), agentAccessEnabled: access, libraryName: library
+            ))
+        }
+        XCTAssertEqual(disclosure(true), "Your draft stays private until you choose Share with Agents. "
+            + "Agents with access to “Northlight” can then read this quote and your comment.")
+        XCTAssertEqual(disclosure(false), "Your draft stays private until you choose Save for future sharing. "
+            + "Agents can’t read “Northlight” now. If you turn on access later, they can read saved comments.")
+        XCTAssertTrue(disclosure(true, library: "").contains("access to this library"))
+    }
+
     func testKeepOriginalRequiresExactAnchoredRevisionAndExplicitChoice() throws {
         let doc = makeDocument()
         let selection = makeSelection(quote: "a unique quote")

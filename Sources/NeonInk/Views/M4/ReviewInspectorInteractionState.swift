@@ -170,6 +170,26 @@ public enum ReviewInspectorPresentation {
         return "\(prefix)…"
     }
 
+    // MARK: - Sharing
+
+    static func shareTitle(for document: ReviewDocumentContext) -> String {
+        document.agentAccessEnabled ? "Share with Agents" : "Save for future sharing"
+    }
+
+    /// Says when sharing starts and with whom, before either button in the confirmation.
+    static func sharingDisclosure(for document: ReviewDocumentContext) -> String {
+        let library = document.libraryName.isEmpty ? "this library" : "“\(document.libraryName)”"
+        let privacy = "Your draft stays private until you choose \(shareTitle(for: document))."
+        return document.agentAccessEnabled
+            ? "\(privacy) Agents with access to \(library) can then read this quote and your comment."
+            : "\(privacy) Agents can’t read \(library) now. If you turn on access later, they can read saved comments."
+    }
+
+    /// The confirmation shows and approves the same draft: the latest text for the passage it opened with.
+    static func draftToConfirm(opened: ReviewComposerDraft, current: ReviewComposerDraft) -> ReviewComposerDraft {
+        opened.capturedSelection == current.capturedSelection ? current : opened
+    }
+
     // MARK: - Version Header Capabilities
 
     private static func canPerformVersionAction(

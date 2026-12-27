@@ -76,10 +76,9 @@ public struct ReviewInspectorView: View {
         .sheet(isPresented: Binding(get: { conversion != nil }, set: { if !$0 { conversion = nil } })) {
             if let document = state.document, let draft = conversion,
                draft.capturedSelection?.documentID == document.documentID {
-                // The exact anchor can finish loading just after the sheet was requested.
+                // The exact anchor, or the last typed characters, can arrive just after the sheet was requested.
                 let current = draftStore.bucket(for: document.documentID).composer
-                let samePassage = draft.capturedSelection == current.capturedSelection && draft.body.utf8.elementsEqual(current.body.utf8)
-                reviewConversion(draft.anchor == nil && samePassage ? current : draft, for: document)
+                reviewConversion(ReviewInspectorPresentation.draftToConfirm(opened: draft, current: current), for: document)
             }
         }
         .onKeyPress(.escape) {
@@ -382,7 +381,7 @@ public struct ReviewInspectorView: View {
         let canSubmit = draftStore.canSubmitComposer(state: state)
         let submitTitle = draft.audience == .privateNote
             ? draftStore.composerSubmitTitle(for: document.documentID)
-            : document.agentAccessEnabled ? "Share with Agents" : "Save for future sharing"
+            : ReviewInspectorPresentation.shareTitle(for: document)
 
         let bodyBinding = Binding<String>(
             // Fast typing can arrive before the next render. Read the live text, not this render’s copy.
@@ -482,8 +481,8 @@ public struct ReviewInspectorView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Label(draft.audience == .privateNote ? "Private to you" : "Visible when library access is on",
-                      systemImage: draft.audience == .privateNote ? "lock.fill" : "person.2.fill")
+                Label(draft.audience == .privateNote ? "Private to you" : "Not saved yet · Private",
+                      systemImage: "lock.fill")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(colors.text.swiftUIColor)
                 HStack {
@@ -511,32 +510,47 @@ public struct ReviewInspectorView: View {
     }
 
     private func reviewConversion(_ draft: ReviewComposerDraft, for document: ReviewDocumentContext) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label("Review before sharing", systemImage: "lock.open").font(.headline)
-            Text("Agents with access to this library can read saved comments. Changing visibility won’t share anything until you save.")
+        let passageIsCurrent = draft.anchor != nil && draft.capturedSelection?.revision == document.version.currentRevision
+        return VStack(alignment: .leading, spacing: 14) {
+            Label("Turn this private note into a comment?", systemImage: "lock").font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            Text(ReviewInspectorPresentation.sharingDisclosure(for: document))
+                .fixedSize(horizontal: false, vertical: true)
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Quoted passage").font(.caption.weight(.semibold))
+                VStack(alignment: .leading, spacing: 10) {
                     if let anchor = draft.anchor {
-                        Text(anchor.quote)
-                    } else {
-                        Text("The full passage is unavailable. Keep this private and select the passage again.")
+                        Text(anchor.quote).foregroundStyle(colors.blockquoteText.swiftUIColor)
+                            .padding(.leading, 9)
+                            .overlay(alignment: .leading) {
+                                RoundedRectangle(cornerRadius: 1).fill(colors.accent.swiftUIColor).frame(width: 2)
+                                    .accessibilityHidden(true)
+                            }
+                            .accessibilityLabel("Quoted passage: \(anchor.quote)")
+                    }
+                    if !passageIsCurrent {
+                        Text(draft.anchor == nil
+                            ? "The full passage is unavailable. Keep this private and select the passage again."
+                            : "This file changed after you selected the passage. Keep this private and select it again.")
                             .foregroundStyle(.secondary)
                     }
-                    Divider()
-                    Text("Unsaved private note").font(.caption.weight(.semibold))
-                    Text(draft.body)
-                }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-            }.frame(maxHeight: 240)
-            HStack {
-                Button("Keep Private") { conversion = nil }.keyboardShortcut(.cancelAction)
-                Spacer()
-                Button("Change to Comment") {
-                    draftStore.setComposerAudience(.sharedComment, for: document.documentID, reviewedDraft: draft)
-                    conversion = nil
+                    Text(draft.body).accessibilityLabel("Unsaved private note: \(draft.body)")
                 }
-                .disabled(!document.canCreateSharedComment || draft.anchor == nil ||
-                    draft.capturedSelection?.revision != document.version.currentRevision ||
+                .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(12)
+            }
+            .frame(maxHeight: 240)
+            .background(colors.windowBackground.swiftUIColor, in: RoundedRectangle(cornerRadius: 8))
+            HStack {
+                Spacer()
+                Button("Keep Private") { conversion = nil }.keyboardShortcut(.cancelAction)
+                // No Return shortcut. A keystroke meant for the note must not answer this.
+                Button("Continue as Comment") {
+                    // If the text changed after this was drawn, stay open and show the latest version.
+                    if draftStore.setComposerAudience(.sharedComment, for: document.documentID, reviewedDraft: draft) {
+                        conversion = nil
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!document.canCreateSharedComment || !passageIsCurrent ||
                     draftStore.bucket(for: document.documentID).composer != draft)
             }
         }.padding(20).frame(width: 430)
@@ -697,7 +711,7 @@ public struct ReviewInspectorView: View {
             if let notice = document.sharedAudienceNotice, !notice.isEmpty {
                 return notice
             }
-            return "Shared with authorized agents on this library"
+            return "Once you save, agents with access to this library can read this comment."
         }
     }
 
