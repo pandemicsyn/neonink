@@ -136,7 +136,12 @@ final class ObsidianReadingTests: XCTestCase {
             (#"Use `\` for escapes %%secret%% and `x` for variables."#, #"Use `\` for escapes  and `x` for variables."#),
             (#"`%%foo\` visible %%bar%%"#, #"`%%foo\` visible"#),
             (#"\` %%secret%% `"#, #"\`  `"#),
-            ("Costs $5 %%secret%% for $n$ items.", "Costs $5  for $n$ items.")
+            ("Costs $5 %%secret%% for $n$ items.", "Costs $5  for $n$ items."),
+            ("Use `https://example.com` %%secret%% and `foo`", "Use `https://example.com`  and `foo`"),
+            ("Use `https://example.com` and `%%code%%`", "Use `https://example.com` and `%%code%%`"),
+            ("Links use `[text](` before. %%secret%% See `foo`.", "Links use `[text](` before.  See `foo`."),
+            ("Links use `[text](` and `%%code%%`", "Links use `[text](` and `%%code%%`"),
+            ("Escape `](<` %%secret%% and `>`", "Escape `](<`  and `>`")
         ] { XCTAssertEqual(dialect.projection(of: source).text, expected) }
         for source in ["[a](<path %%1.md>) visible %%", "[a](https://en.wikipedia.org/wiki/Foo_(bar)_%%1) visible %%", "<a title=\"%%foo%%\">a</a>\n| h |\n|---|",
                        "[a < b](<path %%1.md>) <a title=\"x\">y</a> visible %%\n| h |\n|---|", "[a < b](path%%1.md) <span>x</span> visible %%\n| h |\n|---|"] {
@@ -198,6 +203,35 @@ final class ObsidianReadingTests: XCTestCase {
         let trailing = "🪐%%é%%"
         let projection = MarkdownDialect(hidesComments: true).projection(of: trailing)
         XCTAssertEqual(projection.originalUTF8Offset(forVisible: projection.text.utf8.count), trailing.utf8.count)
+    }
+
+    /// Compare with a direct search for the next backtick run of equal width.
+    func testGeneratedCodeSpansDecideWhichCommentsHide() {
+        var seed: UInt64 = 0xC0DE
+        let fragments = ["`", "``", "https://x.co", "[t](`", "](<`", " text ", " %%a%%", ">"]
+        for _ in 0..<1500 {
+            var source = "x "
+            for _ in 0..<16 {
+                seed = seed &* 6364136223846793005 &+ 1
+                source += fragments[Int(seed >> 32) % fragments.count]
+            }
+            let bytes = Array(source.utf8)
+            var expected: [Range<Int>] = []
+            func run(at start: Int) -> Int { bytes[start...].prefix { $0 == 96 }.count }
+            var i = 0
+            while i < bytes.count {
+                if bytes[i] == 96 {
+                    let width = run(at: i)
+                    var next = i + width
+                    while next < bytes.count, bytes[next] != 96 || run(at: next) != width { next += max(1, run(at: next)) }
+                    i = next < bytes.count ? next + width : i + width
+                } else if bytes[i] == 37 {
+                    expected.append(i..<(i + 5))
+                    i += 5
+                } else { i += 1 }
+            }
+            XCTAssertEqual(MarkdownReadingRanges(in: source).comments, expected, source)
+        }
     }
 
     func testGeneratedProjectionInvariants() {

@@ -14,7 +14,8 @@ package struct MarkdownReadingRanges: Sendable {
     }
 
     /// A link title is prose. Stop protecting the destination at whitespace.
-    private static let destinations = try! NSRegularExpression(pattern: #"(?i)(?:\b[a-z][a-z0-9+.\-]{0,31}://|\bwww\.)[^\s)>]+"#)
+    /// Never protect a backtick, which may close code around the address.
+    private static let destinations = try! NSRegularExpression(pattern: #"(?i)(?:\b[a-z][a-z0-9+.\-]{0,31}://|\bwww\.)[^\s)>`]+"#)
 
     package init(in source: String) {
         let bytes = Array(source.utf8)
@@ -96,6 +97,7 @@ package struct MarkdownReadingRanges: Sendable {
                 while cursor < bytes.count, !bytes[cursor].isEOL {
                     let b = bytes[cursor]
                     if b == 92, cursor + 1 < bytes.count, !bytes[cursor + 1].isEOL { cursor += 2; continue }
+                    if b == 96 { break }
                     if angle {
                         if b == 60 { break }
                         if b == 62 { cursor += 1; closed = true; break }
