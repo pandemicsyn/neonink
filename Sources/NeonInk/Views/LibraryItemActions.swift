@@ -69,6 +69,9 @@ struct LibraryItemActions: View {
     let store: AppStore
     let target: LibraryTarget
     var requiresFocus = false
+    /// Turn these off in a menu that stays in the window. Its key equivalents could act on
+    /// the row under the pointer, while the Library menu’s follow keyboard focus.
+    var showsShortcuts = true
 
     /// A menu assembled before navigation may still receive its key equivalent.
     private var available: Bool {
@@ -91,16 +94,16 @@ struct LibraryItemActions: View {
             Button("Rename…", systemImage: "pencil") {
                 guard available else { return }
                 store.organize(target.id, action: .move, directory: target.id.directoryPath, rename: true)
-            }.keyboardShortcut("e", modifiers: [.command, .shift])
+            }.keyboardShortcut(showsShortcuts ? KeyboardShortcut("e", modifiers: [.command, .shift]) : nil)
             Button("Move To…", systemImage: "folder") {
                 guard available else { return }
                 store.chooseFolder(target.id)
-            }.keyboardShortcut("j", modifiers: [.command, .shift])
+            }.keyboardShortcut(showsShortcuts ? KeyboardShortcut("j", modifiers: [.command, .shift]) : nil)
             Divider()
             Button("Move to Trash…", systemImage: "trash", role: .destructive) {
                 guard available else { return }
                 store.organize(target.id, action: .trash)
-            }.keyboardShortcut(.delete, modifiers: .command)
+            }.keyboardShortcut(showsShortcuts ? KeyboardShortcut(.delete, modifiers: .command) : nil)
         }
     }
 }

@@ -99,7 +99,7 @@ struct CollectionRow: View {
                 Text(search.name).lineLimit(1).foregroundStyle(colors.text.swiftUIColor)
                 Spacer(minLength: 0)
             }
-            .font(.system(size: 13, weight: selected ? .semibold : .medium))
+            .font(.system(size: 13, weight: .medium))
             .padding(.horizontal, 8).padding(.vertical, 6)
         }
         .focusable()

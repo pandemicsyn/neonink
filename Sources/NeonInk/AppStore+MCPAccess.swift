@@ -16,6 +16,14 @@ public extension AppStore {
         mcpGrantStatusesByLibrary[libraryID] ?? .off
     }
 
+    internal func libraryAgentAccess(for libraryID: UUID) -> AgentServicePresentation.LibraryAccess {
+        AgentServicePresentation.libraryAccess(
+            grantStatus: mcpGrantStatus(for: libraryID), isOffline: offlineLibraryIDs.contains(libraryID),
+            storeErrorMessage: mcpAccessStoreErrorMessage,
+            enabled: agentServer.enabled, isPaused: agentServer.isPaused, serving: agentServer.isServing
+        )
+    }
+
     func openSharingSettings(for libraryID: UUID) {
         refreshMCPAccessState()
         sharingEditorLibrary = library(for: libraryID)

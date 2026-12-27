@@ -7,7 +7,7 @@ struct SidebarView: View {
     @Bindable var store: AppStore
 
     @State private var hoveredLibrary: UUID?
-    @FocusState private var focusedLibrary: UUID?
+    @FocusState private var focus: SidebarRowFocus<UUID>?
 
     static func documentCountLabel(_ count: Int) -> String {
         count == 1 ? "1 document" : "\(count) documents"
@@ -36,7 +36,7 @@ struct SidebarView: View {
                                 Text("Favorites").foregroundStyle(colors.text.swiftUIColor)
                                 Spacer()
                             }
-                            .font(.system(size: 13, weight: favoritesSelected ? .semibold : .medium))
+                            .font(.system(size: 13, weight: .medium))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 6)
                         }
@@ -201,14 +201,12 @@ struct SidebarView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .lineLimit(1)
+                    .layoutPriority(1)
 
-                Spacer(minLength: 4)
-
-                if !version.isEmpty {
+                SidebarTrailing(minWidth: 0) {
                     Text(version)
                         .font(.system(size: 10.5, weight: .medium, design: .rounded))
                         .foregroundStyle(colors.mutedText.swiftUIColor)
-                        .lineLimit(1)
                 }
             }
             .padding(.horizontal, 10)
@@ -247,14 +245,12 @@ struct SidebarView: View {
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(colors.text.swiftUIColor)
                         .lineLimit(1)
+                        .layoutPriority(1)
 
-                    Spacer(minLength: 4)
-
-                    if !version.isEmpty {
+                    SidebarTrailing(minWidth: 0) {
                         Text(version)
                             .font(.system(size: 10.5, weight: .medium, design: .rounded))
                             .foregroundStyle(colors.mutedText.swiftUIColor)
-                            .lineLimit(1)
                     }
                 }
                 .contentShape(Rectangle())
@@ -360,13 +356,12 @@ struct SidebarView: View {
                     .accessibilityHidden(true)
 
                 Text("All Libraries")
-                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .lineLimit(1)
+                    .layoutPriority(1)
 
-                Spacer(minLength: 4)
-
-                countBadge(totalDocumentCount, isSelected: isSelected, colors: colors)
+                SidebarTrailing { countBadge(totalDocumentCount, isSelected: isSelected, colors: colors) }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
@@ -391,7 +386,7 @@ struct SidebarView: View {
                     .accessibilityHidden(true)
 
                 Text("Search text")
-                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .lineLimit(1)
 
@@ -429,7 +424,7 @@ struct SidebarView: View {
                     .accessibilityHidden(true)
 
                 Text("Inbox")
-                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .lineLimit(1)
 
@@ -462,7 +457,7 @@ struct SidebarView: View {
                     .accessibilityHidden(true)
 
                 Text("Changes")
-                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .lineLimit(1)
 
@@ -515,95 +510,77 @@ struct SidebarView: View {
         let hasFolders = !folders.isEmpty
         let isExpanded = store.expandedLibraryIDs.contains(library.id) || store.editingUnder(library.id, path: "")
         let docCount = store.documentsByLibrary[library.id]?.count ?? 0
-        let grantStatus = store.mcpGrantStatus(for: library.id)
-        let sharingAccessibilitySuffix: String = {
-            switch grantStatus {
-            case .off:
-                return ""
-            case .active(let level):
-                return ", shared with agents (\(level.displayName))"
-            case .inactiveRootUnavailable, .invalidatedRootMismatch:
-                return ", agent access paused"
-            }
-        }()
+        let access = store.libraryAgentAccess(for: library.id)
+        // The outline follows the store, which can keep its target when SwiftUI’s focus clears.
+        let target = LibraryTarget(id: DocumentID(libraryID: library.id, relativePath: ""), folder: true)
+        let showsMenu = hoveredLibrary == library.id || store.focusedLibraryItem == target || focus?.id == library.id
 
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 2) {
-                SidebarSelectableRow(
-                    isSelected: isSelected,
-                    colors: colors,
-                    action: {
-                        focusedLibrary = library.id
-                        store.selectFolderRow(DocumentID(libraryID: library.id, relativePath: ""))
-                    }
-                ) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 6) {
-                            if hasFolders {
-                                Button {
-                                    toggleLibraryExpanded(library.id)
-                                } label: {
-                                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                                        .frame(width: 14, height: 16)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(isExpanded ? "Collapse \(label)" : "Expand \(label)")
-                                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-                            } else {
-                                Color.clear
-                                    .frame(width: 14, height: 16)
-                            }
-
-                            if isOffline {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(.orange)
-                                    .frame(width: 16)
-                                    .accessibilityHidden(true)
-                            } else {
-                                Image(systemName: isSelected ? symbol + ".fill" : symbol)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
-                                    .frame(width: 16)
-                                    .accessibilityHidden(true)
-                            }
-
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(library.displayName)
-                                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                                    .foregroundStyle(colors.text.swiftUIColor)
-                                if let context = Self.libraryContext(name: library.displayName, label: label) {
-                                    Text(context)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                                }
-                            }
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-
-                            Spacer(minLength: 4)
-
-                            if grantStatus != .off && !isOffline {
-                                sharingIndicatorBadge(for: library, status: grantStatus, colors: colors)
-                            }
-
-                            if isOffline {
-                                Text("Offline")
+            SidebarSelectableRow(
+                isSelected: isSelected,
+                colors: colors,
+                action: {
+                    focus = .row(library.id)
+                    store.selectFolderRow(DocumentID(libraryID: library.id, relativePath: ""))
+                }
+            ) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        if hasFolders {
+                            Button {
+                                toggleLibraryExpanded(library.id)
+                            } label: {
+                                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                                     .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.orange)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(
-                                        Capsule()
-                                            .fill(Color.orange.opacity(0.14))
-                                    )
-                                    .overlay(
-                                        Capsule()
-                                            .stroke(Color.orange.opacity(0.45), lineWidth: 1)
-                                    )
+                                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                                    .frame(width: 14, height: 16)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(isExpanded ? "Collapse \(label)" : "Expand \(label)")
+                            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+                        } else {
+                            Color.clear
+                                .frame(width: 14, height: 16)
+                        }
+
+                        if isOffline {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.orange)
+                                .frame(width: 16)
+                                .accessibilityHidden(true)
+                        } else {
+                            Image(systemName: isSelected ? symbol + ".fill" : symbol)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
+                                .frame(width: 16)
+                                .accessibilityHidden(true)
+                        }
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(library.displayName)
+                                .font(.system(size: 13))
+                                .foregroundStyle(colors.text.swiftUIColor)
+                            let context = Self.libraryContext(name: library.displayName, label: label)
+                            if context != nil || isOffline {
+                                HStack(spacing: 4) {
+                                    // The status comes first so a long path can’t push it out.
+                                    if isOffline { Text("Offline").foregroundStyle(.orange).fixedSize() }
+                                    if isOffline, context != nil { Text("·").accessibilityHidden(true) }
+                                    if let context { Text(context) }
+                                }
+                                .font(.system(size: 11))
+                                .foregroundStyle(colors.mutedText.swiftUIColor)
+                            }
+                        }
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
+
+                        SidebarTrailing {
+                            if isOffline {
+                                EmptyView()
                             } else if let progress {
                                 Circle()
                                     .stroke(colors.mutedText.swiftUIColor.opacity(0.25), lineWidth: 2)
@@ -621,69 +598,57 @@ struct SidebarView: View {
                                 ProgressView()
                                     .controlSize(.mini)
                                     .accessibilityLabel("Scanning \(label)")
+                            } else if pending {
+                                Text("…").foregroundStyle(colors.mutedText.swiftUIColor).help("Contents not listed yet")
                             } else {
-                                if pending {
-                                    Text("…").foregroundStyle(colors.mutedText.swiftUIColor).help("Contents not listed yet")
-                                } else {
-                                    countBadge(docCount, isSelected: isSelected, colors: colors)
-                                }
+                                countBadge(docCount, isSelected: isSelected, colors: colors)
                             }
                         }
+                        .opacity(showsMenu ? 0 : 1)
+                    }
 
-                        if store.sidebarOffersRecovery(for: library.id) {
-                            HStack(spacing: 6) {
-                                Spacer().frame(width: 20)
-                                Button {
-                                    store.presentReconnectPanel(for: library.id)
-                                } label: {
-                                    Label("Reconnect Folder…", systemImage: "arrow.triangle.2.circlepath")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(.orange)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                .fill(Color.orange.opacity(0.12))
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                .stroke(Color.orange.opacity(0.4), lineWidth: 1)
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Reconnect \(label)")
-                                .accessibilityHint("Choose the folder in its current location")
-                            }
+                    if store.sidebarOffersRecovery(for: library.id) {
+                        SidebarWarningButton(title: "Reconnect Folder…", systemImage: "arrow.triangle.2.circlepath") {
+                            store.presentReconnectPanel(for: library.id)
                         }
+                        .accessibilityLabel("Reconnect \(label)")
+                        .accessibilityHint("Choose the folder in its current location")
+                    } else if !isOffline, let warning = access.warning {
+                        SidebarWarningButton(title: warning, systemImage: "exclamationmark.shield") {
+                            store.openSharingSettings(for: library.id)
+                        }
+                        .help("\(access.summary). Click to review agent access.")
+                        .accessibilityLabel("Review agent access for \(label)")
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 6)
                 }
-                .accessibilityLabel(
-                    (isOffline
-                        ? "\(label), Offline library"
-                        : "\(label), \(pending ? "Contents not listed yet" : Self.documentCountLabel(docCount))")
-                        + (cloud ? ", iCloud Drive" : "") + sharingAccessibilitySuffix + (progress.map { ", Updating search, \($0.countLabel)" } ?? "")
-                )
-                .help(cloud ? "iCloud Drive\n\(library.rootPath)" : library.rootPath)
-                .accessibilityHint(label == library.displayName ? "Select to browse documents in \(label)" : "Browse \(library.rootPath)")
-                .libraryItem(store, id: DocumentID(libraryID: library.id, relativePath: ""), folder: true, focused: focusedLibrary == library.id)
-                .focused($focusedLibrary, equals: library.id)
-                .onChange(of: store.itemFeedback.focusRequest, initial: true) { _, request in
-                    guard let request, request.root, request.id.libraryID == library.id else { return }
-                    focusedLibrary = library.id
-                    store.setItemFocus(request, active: true)
-                    store.itemFeedback.focusRequest = nil
-                }
-                .id(DocumentID(libraryID: library.id, relativePath: ""))
-                if isSelected || hoveredLibrary == library.id || focusedLibrary == library.id {
-                    if !isOffline {
-                        FolderPlus(store: store, destination: .library(library.id), parent: label)
-                    }
-                    Menu { LibraryActions(store: store, library: library) } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .help("Manage \(label)").accessibilityLabel("Manage \(label)")
+                .padding(.horizontal, 6)
+                .padding(.vertical, 6)
+            }
+            .accessibilityLabel(
+                (isOffline
+                    ? "\(label), Offline library"
+                    : "\(label), \(pending ? "Contents not listed yet" : Self.documentCountLabel(docCount))")
+                    + (cloud ? ", iCloud Drive" : "") + ", " + access.spoken + (progress.map { ", Updating search, \($0.countLabel)" } ?? "")
+            )
+            .help(cloud ? "iCloud Drive\n\(library.rootPath)" : library.rootPath)
+            .accessibilityHint(label == library.displayName ? "Select to browse documents in \(label)" : "Browse \(library.rootPath)")
+            .libraryItem(store, id: DocumentID(libraryID: library.id, relativePath: ""), folder: true, focused: focus == .row(library.id))
+            .focused($focus, equals: .row(library.id))
+            .onChange(of: store.itemFeedback.focusRequest, initial: true) { _, request in
+                guard let request, request.root, request.id.libraryID == library.id else { return }
+                focus = .row(library.id)
+                store.setItemFocus(request, active: true)
+                store.itemFeedback.focusRequest = nil
+            }
+            .id(DocumentID(libraryID: library.id, relativePath: ""))
+            .accessibilityActions {
+                CreationActions(store: store, destination: .library(library.id))
+                Button("Agent Access…") { store.openSharingSettings(for: library.id) }
+            }
+            .overlay(alignment: .sidebarTrailing) {
+                if showsMenu {
+                    SidebarRowMenu(label: "Manage \(label)", colors: colors) { LibraryActions(store: store, library: library) }
+                        .focused($focus, equals: .menu(library.id))
                 }
             }
             .onHover { hovering in
@@ -722,76 +687,9 @@ struct SidebarView: View {
         }
     }
 
-    private func sharingIndicatorBadge(
-        for library: LibraryRecord,
-        status: MCPGrantStatus,
-        colors: ThemePaletteColors
-    ) -> some View {
-        let iconName: String
-        let badgeText: String
-        let helpText: String
-        let isWarning: Bool
-        let isReadWrite: Bool
-
-        switch status {
-        case .active(.readOnly):
-            iconName = "eye"
-            badgeText = "RO"
-            helpText = "Shared with agents (Read Only) — click to configure"
-            isWarning = false
-            isReadWrite = false
-        case .active(.readWrite):
-            iconName = "pencil"
-            badgeText = "RW"
-            helpText = "Shared with agents (Read & Write) — click to configure"
-            isWarning = false
-            isReadWrite = true
-        case .inactiveRootUnavailable, .invalidatedRootMismatch:
-            iconName = "exclamationmark.shield"
-            badgeText = "Paused"
-            helpText = "Agent access paused because the folder changed or is unavailable — click to configure"
-            isWarning = true
-            isReadWrite = false
-        case .off, .active(.off):
-            iconName = "lock"
-            badgeText = "Off"
-            helpText = "Agent access is off"
-            isWarning = false
-            isReadWrite = false
-        }
-
-        let foreground: Color = isWarning
-            ? .orange
-            : (isReadWrite ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
-        let background: Color = isWarning
-            ? Color.orange.opacity(0.14)
-            : (isReadWrite ? colors.accent.swiftUIColor.opacity(0.14) : colors.windowBackground.swiftUIColor.opacity(0.7))
-        let stroke: Color = isWarning
-            ? Color.orange.opacity(0.45)
-            : (isReadWrite ? colors.accent.swiftUIColor.opacity(0.35) : colors.border.swiftUIColor)
-
-        return Button {
-            store.openSharingSettings(for: library.id)
-        } label: {
-            HStack(spacing: 3) {
-                Image(systemName: iconName)
-                    .font(.system(size: 8.5, weight: .semibold))
-                Text(badgeText)
-                    .font(.system(size: 9, weight: .semibold, design: .rounded))
-            }
-            .foregroundStyle(foreground)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(Capsule().fill(background))
-            .overlay(Capsule().stroke(stroke, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .help(helpText)
-        .accessibilityLabel("Configure agent access for \(store.libraryLabel(for: library.id))")
-    }
-
     private func countBadge(_ count: Int, isSelected: Bool, colors: ThemePaletteColors) -> some View {
         Text("\(count)")
+            .lineLimit(1)
             .font(.system(size: 11, weight: .medium, design: .rounded))
             .foregroundStyle(isSelected ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
             .padding(.horizontal, 6)
@@ -809,7 +707,7 @@ struct SidebarView: View {
 
 private struct FolderTreeNodeView: View {
     @State private var hovered = false
-    @FocusState private var focused: Bool
+    @FocusState private var focus: SidebarRowFocus<String>?
     let node: FolderNode
     let depth: Int
     let store: AppStore
@@ -825,85 +723,94 @@ private struct FolderTreeNodeView: View {
         let hasChildren = !node.children.isEmpty
         let isExpanded = expandedFolderIDs.contains(node.id) || store.editingUnder(node.libraryID, path: node.relativePath)
         let leadingIndent = min(CGFloat(depth) * 14, 54)
+        let target = LibraryTarget(id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true)
+        let destination = SidebarSelection.folder(libraryID: node.libraryID, relativePath: node.relativePath)
+        let showsMenu = hovered || store.focusedLibraryItem == target || focus != nil
 
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 2) {
-                SidebarSelectableRow(
-                    isSelected: isSelected,
-                    colors: colors,
-                    action: {
-                        focused = true
-                        store.selectFolderRow(DocumentID(libraryID: node.libraryID, relativePath: node.relativePath))
-                    }
-                ) {
-                    HStack(spacing: 5) {
-                        Color.clear
-                            .frame(width: leadingIndent, height: 1)
+            SidebarSelectableRow(
+                isSelected: isSelected,
+                colors: colors,
+                action: {
+                    focus = .row(node.id)
+                    store.selectFolderRow(DocumentID(libraryID: node.libraryID, relativePath: node.relativePath))
+                }
+            ) {
+                HStack(spacing: 5) {
+                    Color.clear
+                        .frame(width: leadingIndent, height: 1)
 
-                        if hasChildren {
-                            Button {
-                                if isExpanded {
-                                    expandedFolderIDs.remove(node.id)
-                                } else {
-                                    expandedFolderIDs.insert(node.id)
-                                }
-                            } label: {
-                                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                                    .frame(width: 14, height: 16)
-                                    .contentShape(Rectangle())
+                    if hasChildren {
+                        Button {
+                            if isExpanded {
+                                expandedFolderIDs.remove(node.id)
+                            } else {
+                                expandedFolderIDs.insert(node.id)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(isExpanded ? "Collapse folder \(node.name)" : "Expand folder \(node.name)")
-                            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-                        } else {
-                            Color.clear
+                        } label: {
+                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(colors.mutedText.swiftUIColor)
                                 .frame(width: 14, height: 16)
+                                .contentShape(Rectangle())
                         }
-
-                        Image(systemName: isSelected ? "folder.fill" : "folder")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
-                            .frame(width: 14)
-                            .accessibilityHidden(true)
-
-                        Text(node.name)
-                            .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                            .foregroundStyle(colors.text.swiftUIColor)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-
-                        Spacer(minLength: 4)
-
-                        Group {
-                            if pending, !offline {
-                                Text("…").help("Contents not listed yet")
-                            } else if !offline {
-                                Label("\(node.documentCount)", systemImage: "doc.text").fixedSize().help(SidebarView.documentCountLabel(node.documentCount))
-                            }
-                        }
-                        .font(.system(size: 10, weight: .medium, design: .rounded))
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isExpanded ? "Collapse folder \(node.name)" : "Expand folder \(node.name)")
+                        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+                    } else {
+                        Color.clear
+                            .frame(width: 14, height: 16)
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 5)
-                }
-                .accessibilityLabel("Folder \(node.name), \(offline ? "Offline" : pending ? "Contents not listed yet" : SidebarView.documentCountLabel(node.documentCount))")
-                .libraryItem(store, id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true, focused: focused)
-                .focused($focused)
-                .onChange(of: store.itemFeedback.focusRequest, initial: true) { _, request in
-                    guard let request, request.folder, request.id.libraryID == node.libraryID,
-                          request.id.relativePath == node.relativePath else { return }
-                    focused = true
-                    store.setItemFocus(request, active: true)
-                    store.itemFeedback.focusRequest = nil
-                }
-                .id(DocumentID(libraryID: node.libraryID, relativePath: node.relativePath))
-                .accessibilityHint("Filter document list to \(node.relativePath)")
 
-                if hovered || focused || isSelected {
-                    FolderPlus(store: store, destination: .folder(libraryID: node.libraryID, relativePath: node.relativePath), parent: node.name)
+                    Image(systemName: isSelected ? "folder.fill" : "folder")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
+                        .frame(width: 14)
+                        .accessibilityHidden(true)
+
+                    Text(node.name)
+                        .font(.system(size: 12))
+                        .foregroundStyle(colors.text.swiftUIColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
+
+                    SidebarTrailing {
+                        if pending, !offline {
+                            Text("…").help("Contents not listed yet")
+                        } else if !offline {
+                            Label("\(node.documentCount)", systemImage: "doc.text").fixedSize().help(SidebarView.documentCountLabel(node.documentCount))
+                        }
+                    }
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .opacity(showsMenu ? 0 : 1)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 5)
+            }
+            .accessibilityLabel("Folder \(node.name), \(offline ? "Offline" : pending ? "Contents not listed yet" : SidebarView.documentCountLabel(node.documentCount))")
+            .libraryItem(store, id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true, focused: focus == .row(node.id))
+            .focused($focus, equals: .row(node.id))
+            .onChange(of: store.itemFeedback.focusRequest, initial: true) { _, request in
+                guard let request, request.folder, request.id.libraryID == node.libraryID,
+                      request.id.relativePath == node.relativePath else { return }
+                focus = .row(node.id)
+                store.setItemFocus(request, active: true)
+                store.itemFeedback.focusRequest = nil
+            }
+            .id(DocumentID(libraryID: node.libraryID, relativePath: node.relativePath))
+            .accessibilityHint("Filter document list to \(node.relativePath)")
+            .help(node.relativePath)
+            .accessibilityActions { CreationActions(store: store, destination: destination) }
+            .overlay(alignment: .sidebarTrailing) {
+                if showsMenu {
+                    SidebarRowMenu(label: "Manage \(node.name)", colors: colors) {
+                        CreationActions(store: store, destination: destination)
+                        Divider()
+                        LibraryItemActions(store: store, target: target, showsShortcuts: false)
+                    }
+                    .focused($focus, equals: .menu(node.id))
                 }
             }
             .onHover { hovered = $0 }
@@ -920,6 +827,90 @@ private struct FolderTreeNodeView: View {
                 }
             }
         }
+    }
+}
+
+/// Moving from a row to its menu keeps the menu on screen.
+enum SidebarRowFocus<ID: Hashable>: Hashable {
+    case row(ID), menu(ID)
+
+    var id: ID {
+        switch self {
+        case .row(let id), .menu(let id): id
+        }
+    }
+}
+
+private enum SidebarTrailingCenter: AlignmentID {
+    static func defaultValue(in context: ViewDimensions) -> CGFloat { context[VerticalAlignment.center] }
+}
+
+extension Alignment {
+    /// Centers a row’s menu on its count, even when the row has a warning underneath.
+    static let sidebarTrailing = Alignment(horizontal: .trailing, vertical: VerticalAlignment(SidebarTrailingCenter.self))
+}
+
+/// Holds a row’s count or status. Give the name layout priority so a count that
+/// doesn’t fit disappears before the name shortens. The menu needs `minWidth`, so
+/// that space stays reserved and the name keeps its width when the menu appears.
+struct SidebarTrailing<Content: View>: View {
+    var minWidth = SidebarRowMenuMetrics.width
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) { content() }.fixedSize()
+            Color.clear.frame(width: 0, height: 0)
+        }
+        .frame(minWidth: minWidth, maxWidth: .infinity, alignment: .trailing)
+        .alignmentGuide(Alignment.sidebarTrailing.vertical) { $0[VerticalAlignment.center] }
+    }
+}
+
+enum SidebarRowMenuMetrics {
+    static let width: CGFloat = 22
+}
+
+/// Overlays a row’s trailing space, so opening it never resizes the row.
+struct SidebarRowMenu<Actions: View>: View {
+    let label: String
+    let colors: ThemePaletteColors
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        Menu(content: actions) {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .tint(colors.text.swiftUIColor)
+        .fixedSize()
+        .frame(width: SidebarRowMenuMetrics.width, height: 22)
+        .padding(.trailing, 6)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Sits under the name so a warning never competes with it for space.
+private struct SidebarWarningButton: View {
+    let title: String
+    let systemImage: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.system(size: 11, weight: .medium))
+                .lineLimit(1)
+                .foregroundStyle(.orange)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.orange.opacity(0.12)))
+                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(Color.orange.opacity(0.4), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 26)
     }
 }
 
@@ -976,13 +967,13 @@ struct LibraryActions: View {
     let library: LibraryRecord
 
     var body: some View {
-        let status = store.mcpGrantStatus(for: library.id)
+        let access = store.libraryAgentAccess(for: library.id)
         let index = store.libraries.firstIndex { $0.id == library.id }
         let offline = store.offlineLibraryIDs.contains(library.id)
         CreationActions(store: store, destination: .library(library.id))
         Divider()
         Section(store.libraryLabel(for: library.id)) {
-            Text(status.isBlocked ? "Agent access paused" : (status.effectiveLevel == .off ? "Agent access off in Neon Ink" : "Agents · \(status.effectiveLevel.displayName)"))
+            Text(access.summary)
             Button("Show in Finder", systemImage: "folder") {
                 NSWorkspace.shared.activateFileViewerSelecting([library.rootURL])
             }.disabled(offline)
@@ -994,7 +985,7 @@ struct LibraryActions: View {
         Divider()
         Button("Exclusions…", systemImage: "folder.badge.minus") { store.openExclusionsEditor(for: library.id) }
         Button("Agent Access…", systemImage: "lock.shield") { store.openSharingSettings(for: library.id) }
-        if offline || status.isBlocked {
+        if offline || access.warning != nil {
             Button("Reconnect Folder…", systemImage: "folder.badge.gearshape") { store.presentReconnectPanel(for: library.id) }
         }
         Button("Refresh", systemImage: "arrow.clockwise") { store.scanLibrary(id: library.id) }

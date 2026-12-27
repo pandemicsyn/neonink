@@ -296,6 +296,41 @@ enum AgentServicePresentation {
         return isPaused ? "When you resume the server" : "When the server is running"
     }
 
+    /// What the sidebar says about one library: its menu, VoiceOver and any warning under the name.
+    struct LibraryAccess: Equatable {
+        let summary: String
+        let spoken: String
+        /// Set when someone needs to review this folder before agents can use it again.
+        var warning: String?
+    }
+
+    /// Describes access as it is now. A saved permission isn’t in effect while the server is off or paused.
+    static func libraryAccess(
+        grantStatus: MCPGrantStatus, isOffline: Bool, storeErrorMessage: String?, enabled: Bool, isPaused: Bool, serving: Bool
+    ) -> LibraryAccess {
+        func access(_ state: String, _ detail: String, warning: String? = nil) -> LibraryAccess {
+            LibraryAccess(summary: "\(state) · \(detail)", spoken: "\(state), \(detail)", warning: warning)
+        }
+        guard storeErrorMessage == nil else { return access("Agent access blocked", "Check Settings → Agents") }
+        if case .invalidatedRootMismatch = grantStatus {
+            return access("Agent access blocked", "This isn’t the folder you shared", warning: "Agents blocked")
+        }
+        let level = grantStatus.configuredLevel
+        guard level != .off else {
+            return LibraryAccess(summary: "Agent access off in Neon Ink", spoken: "Agent access off")
+        }
+        if isOffline || grantStatus.isBlocked {
+            return access("Agent access paused", "Folder unavailable", warning: "Agents paused")
+        }
+        guard !serving else {
+            return LibraryAccess(summary: "Agents · \(level.displayName)", spoken: "Shared with agents, \(level.displayName)")
+        }
+        if !enabled { return access("Agent server off", "\(level.displayName) when you turn it on") }
+        return isPaused
+            ? access("Agent access paused", "\(level.displayName) when you resume")
+            : access("Agent server not running", "\(level.displayName) when it starts")
+    }
+
     /// Explains a folder problem separately from the saved permission.
     static func folderNote(grantStatus: MCPGrantStatus, isOffline: Bool, storeErrorMessage: String?) -> String? {
         guard storeErrorMessage == nil else { return nil }

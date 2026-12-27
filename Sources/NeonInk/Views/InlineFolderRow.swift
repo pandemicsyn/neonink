@@ -67,23 +67,6 @@ struct UnavailableFolderParent: View {
     }
 }
 
-struct FolderPlus: View {
-    let store: AppStore
-    let destination: SidebarSelection
-    let parent: String
-
-    var body: some View {
-        Button { store.beginCreation(.folder, at: destination) } label: {
-            Image(systemName: "folder.badge.plus").frame(width: 21, height: 22)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(store.activeColors.accent.swiftUIColor)
-        .help("New Folder in \(parent)")
-        .accessibilityLabel("New Folder in \(parent)")
-        .disabled(store.creation != nil || store.organizingItem || destination.libraryID.map(store.offlineLibraryIDs.contains) == true)
-    }
-}
-
 struct InlineFolderRow: View {
     let store: AppStore
     let libraryID: UUID
@@ -123,7 +106,8 @@ private struct FolderNameEditor: View {
             if let message { AccessibilityNotification.Announcement(message).post() }
         }
         .disabled(draft.submitting)
-        .padding(.leading, min(CGFloat(depth) * 14 + 30, 84))
+        // Stop indenting early enough to leave room for a name in a narrow sidebar.
+        .padding(.leading, min(CGFloat(depth) * 14 + 30, 58))
         .padding(.vertical, 3)
     }
 
@@ -189,6 +173,9 @@ private struct FolderNameField: NSViewRepresentable {
         field.delegate = field
         field.bezelStyle = .roundedBezel
         field.usesSingleLineMode = true
+        // Scroll a long name instead of wrapping it out of sight.
+        field.cell?.wraps = false
+        field.cell?.isScrollable = true
         field.placeholderString = "Folder name"
         field.stringValue = draft.name
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

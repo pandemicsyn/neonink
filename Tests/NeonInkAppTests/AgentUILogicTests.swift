@@ -303,6 +303,40 @@ final class AgentUILogicTests: XCTestCase {
         )
     }
 
+    func testSidebarDescribesAccessAsItIsNowAndOnlyWarnsAboutFolders() {
+        func access(
+            _ status: MCPGrantStatus, offline: Bool = false, error: String? = nil, enabled: Bool = true, paused: Bool = false, serving: Bool = true
+        ) -> AgentServicePresentation.LibraryAccess {
+            AgentServicePresentation.libraryAccess(
+                grantStatus: status, isOffline: offline, storeErrorMessage: error, enabled: enabled, isPaused: paused, serving: serving
+            )
+        }
+        XCTAssertEqual(access(.active(.readWrite)), .init(summary: "Agents · Read & Write", spoken: "Shared with agents, Read & Write"))
+        XCTAssertEqual(access(.active(.readOnly)), .init(summary: "Agents · Read Only", spoken: "Shared with agents, Read Only"))
+        for off in [access(.off), access(.off, offline: true), access(.off, enabled: false, serving: false), access(.active(.off))] {
+            XCTAssertEqual(off, .init(summary: "Agent access off in Neon Ink", spoken: "Agent access off"))
+        }
+        // A saved permission must not sound active while agents can’t connect.
+        XCTAssertEqual(access(.active(.readWrite), paused: true, serving: false).summary, "Agent access paused · Read & Write when you resume")
+        XCTAssertEqual(access(.active(.readWrite), enabled: false, serving: false).summary, "Agent server off · Read & Write when you turn it on")
+        XCTAssertEqual(access(.active(.readOnly), serving: false).summary, "Agent server not running · Read Only when it starts")
+        XCTAssertNil(access(.active(.readWrite), paused: true, serving: false).warning)
+        XCTAssertNil(access(.active(.readWrite), enabled: false, serving: false).warning)
+
+        for unavailable in [access(.inactiveRootUnavailable(configuredLevel: .readOnly)), access(.active(.readOnly), offline: true)] {
+            XCTAssertEqual(unavailable, .init(
+                summary: "Agent access paused · Folder unavailable", spoken: "Agent access paused, Folder unavailable", warning: "Agents paused"
+            ))
+        }
+        // A different folder stays blocked however the server is doing.
+        for serving in [true, false] {
+            let replaced = access(.invalidatedRootMismatch(configuredLevel: .readWrite), serving: serving)
+            XCTAssertEqual(replaced.summary, "Agent access blocked · This isn’t the folder you shared")
+            XCTAssertEqual(replaced.warning, "Agents blocked")
+        }
+        XCTAssertEqual(access(.off, error: "Corrupt grant store").summary, "Agent access blocked · Check Settings → Agents")
+    }
+
     func testSavedAccessFolderAndResearchNotesDescribeSeparateStates() {
         typealias UI = AgentServicePresentation
         XCTAssertNil(UI.savedAccessHeading(enabled: true, isPaused: false, serving: true))
