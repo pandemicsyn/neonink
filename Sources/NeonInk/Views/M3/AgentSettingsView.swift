@@ -80,18 +80,18 @@ struct AgentSettingsView: View {
                     }
 
                     libraryPermissionsSection
-                    desktopSection
                     Divider()
                     DisclosureGroup(isExpanded: $showConnection) {
                         clientSetupSection.padding(.top, 8)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Connect an agent app").font(.headline)
-                            Text(connectionStatus).font(.callout).foregroundStyle(.secondary)
+                            Text("Codex, Claude Code, Cursor and other apps share one token.").font(.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Divider()
+                    desktopSection
                     DisclosureGroup("Command Line") {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Use the same shared libraries and permissions from a shell. Install a link to this app’s helper in ~/.local/bin.")
@@ -191,13 +191,6 @@ struct AgentSettingsView: View {
 
     private var serving: Bool {
         agentServer.enabled && agentServer.isRunning && !agentServer.isPaused
-    }
-
-    private var connectionStatus: String {
-        if !agentServer.hasToken { return tokenStatusSummary }
-        if agentServer.isPaused { return "Resume the server before connecting an agent app." }
-        if !serving { return "Turn on the local server to connect. Your saved permissions will apply." }
-        return "Choose an agent app and set it up with the token from Keychain."
     }
 
     private var topBar: some View {
@@ -361,26 +354,25 @@ struct AgentSettingsView: View {
                     HStack(alignment: .center, spacing: 12) {
                         Text("Port")
                             .font(.subheadline)
-                            .frame(width: 110, alignment: .leading)
 
                         TextField("1024–65535", text: $portDraft)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12.5, design: .monospaced))
-                            .frame(width: 104)
+                            .frame(width: 72)
                             .disabled(agentServer.isBusy)
                             .onSubmit {
                                 applyPortIfValid()
                             }
                             .accessibilityLabel("MCP Server Port")
 
-                        Button("Apply") {
-                            applyPortIfValid()
-                        }
-                        .controlSize(.small)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!canApplyPort)
-
                         if hasUnsavedPortDraft {
+                            Button("Apply") {
+                                applyPortIfValid()
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!canApplyPort)
+
                             Button("Reset") {
                                 portDraft = String(agentServer.port)
                             }
@@ -389,9 +381,12 @@ struct AgentSettingsView: View {
                             .disabled(agentServer.isBusy)
                         }
 
-                        Spacer(minLength: 8)
-
-                        Text("1024–65535")
+                        Spacer(minLength: 0)
+                    }
+                    if hasUnsavedPortDraft && portValidation.validPort == agentServer.port {
+                        Text("The server already uses this port.").font(.caption).foregroundStyle(.secondary)
+                    } else if !hasUnsavedPortDraft {
+                        Text("Choose a port from 1024 to 65535.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -400,7 +395,6 @@ struct AgentSettingsView: View {
                         Text(helper)
                             .font(.caption)
                             .foregroundStyle(.orange)
-                            .padding(.leading, 122)
                     }
                 }
 
@@ -448,128 +442,18 @@ struct AgentSettingsView: View {
         }
     }
 
-    // MARK: - Keychain Access Token
-
-    private var tokenSection: some View {
-        settingsCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center, spacing: 10) {
-                    Image(systemName: agentServer.hasToken ? "key.fill" : "key")
-                        .foregroundStyle(agentServer.hasToken ? .green : .secondary)
-                        .accessibilityHidden(true)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Access Token")
-                            .font(.headline)
-                        Text(tokenStatusSummary)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer(minLength: 8)
-
-                    if let feedback = tokenCopyFeedback {
-                        Label(
-                            feedback == .copied ? "Copied" : "Keychain Unavailable",
-                            systemImage: feedback == .copied ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
-                        )
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(feedback == .copied ? .green : .orange)
-                    }
-                }
-
-                if tokenCopyFeedback == .failed {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                            .padding(.top, 1)
-                            .accessibilityHidden(true)
-                        Text("Neon Ink couldn't read the token from Keychain. Unlock your login keychain and try again, or replace the token.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.orange.opacity(0.10))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
-                    )
-                }
-
-                if agentServer.hasToken || agentServer.enabled {
-                    HStack(spacing: 10) {
-                        if agentServer.hasToken {
-                            Button {
-                                copyTokenFromKeychain()
-                            } label: {
-                                Label("Copy Token", systemImage: "doc.on.doc")
-                            }
-                            .controlSize(.small)
-                            .buttonStyle(.borderedProminent)
-                            .disabled(agentServer.isBusy)
-                            .accessibilityLabel("Copy Access Token")
-
-                            Button {
-                                isRotateConfirmationPresented = true
-                            } label: {
-                                Label("Replace…", systemImage: "arrow.triangle.2.circlepath")
-                            }
-                            .controlSize(.small)
-                            .buttonStyle(.bordered)
-                            .disabled(agentServer.isBusy)
-                            .accessibilityLabel("Replace Access Token")
-
-                            Button(role: .destructive) {
-                                isRevokeConfirmationPresented = true
-                            } label: {
-                                Label("Revoke…", systemImage: "trash")
-                            }
-                            .controlSize(.small)
-                            .buttonStyle(.bordered)
-                            .disabled(agentServer.isBusy)
-                            .accessibilityLabel("Revoke Access Token")
-                        } else {
-                            Button {
-                                tokenCopyFeedback = nil
-                                Task {
-                                    await agentServer.rotateToken()
-                                }
-                            } label: {
-                                Label("Create Token", systemImage: "key.fill")
-                            }
-                            .controlSize(.small)
-                            .buttonStyle(.borderedProminent)
-                            .disabled(agentServer.isBusy)
-                            .accessibilityLabel("Create Access Token in Keychain")
-                        }
-
-                        Spacer(minLength: 8)
-                    }
-                }
-
-                if agentServer.hasToken {
-                    Text("Keep the token private. Neon Ink clears it from the clipboard after one minute.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+    private var tokenControls: some View {
+        DisclosureGroup("Replace or revoke access") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Replacing the token disconnects everyone using it. The Claude Desktop extension stays paired.")
+                Button("Replace Token…") { isRotateConfirmationPresented = true }
+                Text("Revoking access deletes the token, disconnects Claude Desktop and turns off the server for everyone.")
+                Button("Revoke & Turn Off…", role: .destructive) { isRevokeConfirmationPresented = true }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 6)
         }
-    }
-
-    private var tokenStatusSummary: String {
-        if agentServer.hasToken {
-            return "Stored in macOS Keychain and never shown on screen."
-        }
-        if agentServer.enabled {
-            return "No token found in Keychain. Create a new token or unlock your login keychain."
-        }
-        return "No token yet. Turn on MCP Server to create one in macOS Keychain."
+        .disabled(agentServer.isBusy)
     }
 
     // MARK: - Client Setup
@@ -660,42 +544,67 @@ struct AgentSettingsView: View {
                 ForEach(MCPClientConfiguration.allCases, id: \.self) { client in
                     Text(client.title).tag(client)
                 }
-            }.pickerStyle(.segmented).labelsHidden().accessibilityLabel("Agent app")
-                .onChange(of: selectedClient) { _, _ in copiedSnippet = false }
-
-            Text(AgentServicePresentation.setupStep(for: selectedClient))
-                .fixedSize(horizontal: false, vertical: true)
-            tokenSection
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Example · no token included").font(.headline)
-                    Spacer()
-                    Button(copiedSnippet ? "Copied" : "Copy Example",
-                           systemImage: copiedSnippet ? "checkmark" : "doc.on.doc") {
-                        copySnippet(snippet)
-                    }
-                    .accessibilityLabel("Copy \(selectedClient.title) Configuration Example")
-                }
-                ScrollView(.horizontal, showsIndicators: true) {
-                    Text(snippet)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(.primary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                }
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.primary.opacity(0.045))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
-                )
-
-                Text("After reconnecting, ask the agent to run list_libraries. Verify the names and permissions above. If you haven’t shared any libraries, the list should be empty.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            .pickerStyle(.menu)
+            .onChange(of: selectedClient) { _, _ in
+                copiedSnippet = false
+                tokenCopyFeedback = nil
+                agentServer.beginSetupCheck()
+            }
+
+            if let requirement = agentServer.setupRequirement {
+                Text(requirement)
+                if agentServer.enabled && !agentServer.hasToken && !agentServer.isBusy && !agentServer.isPaused && !agentServer.revocationPending {
+                    Button("Create Token") { Task { await agentServer.rotateToken() } }
+                }
+            } else {
+                Text("1. Add the example").font(.headline)
+                Text(AgentServicePresentation.setupStep(for: selectedClient)).textSelection(.enabled)
+                Button(copiedSnippet ? "Copied" : "Copy Example", systemImage: copiedSnippet ? "checkmark" : "doc.on.doc") {
+                    copySnippet(snippet)
+                }
+                .accessibilityLabel("Copy \(selectedClient.title) Configuration Example")
+                DisclosureGroup("Preview example without token") {
+                    ScrollView(.horizontal) {
+                        Text(snippet).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    }
+                }
+                Text("2. Supply the token").font(.headline)
+                Text(AgentServicePresentation.tokenStep(for: selectedClient)).textSelection(.enabled)
+                Text("Keep the token private. Neon Ink clears it from the clipboard after one minute.").foregroundStyle(.secondary)
+                Button(tokenCopyFeedback == .copied ? "Token Copied" : "Copy Token", systemImage: "key") {
+                    copyTokenFromKeychain()
+                }
+                if tokenCopyFeedback == .failed {
+                    Text("Couldn’t copy the token. Unlock your login keychain and try again.")
+                }
+                Text("3. Check the connection").font(.headline)
+                setupResult
+                Text("Ask the agent to run list_libraries. Compare the names and permissions with Library access above. If nothing is shared, expect an empty list.")
+            }
+            if agentServer.hasToken && !agentServer.revocationPending { tokenControls }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .onChange(of: showConnection && agentServer.setupRequirement == nil, initial: true) { _, ready in
+            if ready { agentServer.beginSetupCheck() }
+        }
+    }
+
+    @ViewBuilder
+    private var setupResult: some View {
+        switch agentServer.setupCheck {
+        case .idle:
+            Button("Check Connection") { agentServer.beginSetupCheck() }
+        case .waiting(_, let rejected):
+            Text("Waiting for a request with the shared token…")
+            if rejected {
+                Text("A request had a missing or invalid token. Copy the current token, update the variable and restart the client.")
+            }
+        case .confirmed(let date, let name):
+            Text("A request with the shared token succeeded at \(date.formatted(date: .omitted, time: .standard)).")
+            if let name { Text("The client reported its name as “\(name)”.") }
+            Text("Any client with this token can make that request.").foregroundStyle(.secondary)
+            Button("Check Again") { agentServer.beginSetupCheck() }
         }
     }
 
@@ -718,6 +627,8 @@ struct AgentSettingsView: View {
                     .buttonStyle(.bordered)
                 }
 
+                Text("All clients share these permissions. Turning a library off removes access for everyone. New libraries start private. Agent spending is separate in Research.")
+                    .foregroundStyle(.secondary)
                 if let errorMessage = store.mcpAccessStoreErrorMessage {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -756,7 +667,7 @@ struct AgentSettingsView: View {
                 }
 
                 if store.libraries.isEmpty {
-                    Text("Add a library folder to choose Off, Read Only, or Read & Write access. New libraries start private.")
+                    Text("Add a library to choose what to share.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -799,7 +710,7 @@ struct AgentSettingsView: View {
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(library.displayName).fontWeight(.medium).lineLimit(1)
+                Text(library.displayName).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
                 if store.libraries.contains(where: { $0.id != library.id && $0.displayName == library.displayName }) {
                     Text(library.rootPath)
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -863,13 +774,14 @@ struct AgentSettingsView: View {
 
                     Spacer(minLength: 8)
 
-                    Button("Clear") {
-                        agentServer.clearActivity()
+                    if !agentServer.activity.isEmpty {
+                        Button("Clear") {
+                            agentServer.clearActivity()
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Clear Activity")
                     }
-                    .controlSize(.small)
-                    .buttonStyle(.bordered)
-                    .disabled(agentServer.activity.isEmpty)
-                    .accessibilityLabel("Clear Activity")
                 }
 
                 if !agentServer.recentClients.isEmpty {
@@ -1022,11 +934,13 @@ struct AgentSettingsView: View {
     private func copySnippet(_ snippet: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(snippet, forType: .string)
+        agentServer.beginSetupCheck()
         copiedSnippet = true
         scheduleFeedbackReset()
     }
 
     private func copyTokenFromKeychain() {
+        agentServer.beginSetupCheck()
         Task {
             let copied = await agentServer.copyToken()
             tokenCopyFeedback = copied ? .copied : (agentServer.hasToken ? .failed : nil)

@@ -187,7 +187,7 @@ final class AgentUILogicTests: XCTestCase {
         XCTAssertEqual(scope([:]).label, "0 libraries shared")
         let grants: [UUID: MCPGrantStatus] = [libA.id: .active(.readOnly), libB.id: .active(.readWrite)]
         XCTAssertEqual(scope(grants).label, "2 libraries shared")
-        XCTAssertEqual(scope(grants).detail, "Any app with this token gets the access shown below.")
+        XCTAssertEqual(scope(grants).detail, "Pause stops all clients and keeps your permissions.")
         let setup = AgentServicePresentation.setupStep(for: .generic)
         XCTAssertTrue(setup.contains(MCPClientConfiguration.tokenEnvironmentVariable))
         XCTAssertTrue(setup.contains("Authorization"))
@@ -204,6 +204,7 @@ final class AgentUILogicTests: XCTestCase {
         )
         for client in MCPClientConfiguration.allCases {
             XCTAssertFalse(AgentServicePresentation.setupStep(for: client).isEmpty)
+            XCTAssertTrue(AgentServicePresentation.tokenStep(for: client).contains(MCPClientConfiguration.tokenEnvironmentVariable))
             XCTAssertTrue(client.snippet(port: 7483).contains(MCPClientConfiguration.tokenEnvironmentVariable))
         }
         XCTAssertEqual(

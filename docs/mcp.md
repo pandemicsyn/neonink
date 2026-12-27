@@ -4,17 +4,23 @@ You can close the reader window while an agent updates a plan or submits an HTML
 
 ## Set up access
 
-Choose your agent app in **Settings → Agents** and preview what each library would share before you grant access.
+Open **Settings → Agents**. Check **Library access** first. Every client gets the same permissions, including the [Claude Desktop extension](#claude-desktop). You can connect with nothing shared. New libraries start **Off**. Connecting leaves your library choices and [research spending](#on-demand-web-research) unchanged.
 
-1. Open **Settings → Agents**. Check the number of libraries currently shared. The server switch and each library’s permission are independent. Pausing the server stops live access and keeps your saved choices.
-2. For [Claude Desktop](#claude-desktop), choose **Connect Claude Desktop…** and follow the steps below. For other clients, turn on the server. Neon Ink creates a token in Keychain when needed. Under **Connect an agent app**, choose your client and follow its setup instructions. **Copy Example** contains a placeholder or variable name. Use **Copy Token** separately and keep the token out of documents, shell history and version control.
-3. Choose **Manage…** beside a library, or open **Agent Access…** from its sidebar menu. Inspect **Preview files and comments**. This local check shows example paths and counts shared threads without granting access. **Exclusions…** lets you edit the rules and then returns you to the same choice. Saving exclusions affects any existing permission immediately.
-4. Choose **Read Only** to consult local documents or **Read & Write** to also allow edits, replies and review requests. Check the proposed change, then save. Only you can resolve threads or approve revisions.
-5. Ask the client to run `list_libraries` and check each library’s name and access level. With no permissions saved, the list should be empty.
+Choose **Manage…** beside a library or **Agent Access…** in its sidebar menu. **Preview files and comments** shows example paths and counts shared threads without granting access. **Exclusions…** lets you edit the rules and return to the same choice. Saving exclusions affects existing permissions immediately. Choose **Read Only** to consult documents or **Read & Write** to also allow edits, replies and review requests. Check the proposed change, then save. Only you can resolve threads or approve revisions.
+
+For Claude Desktop, use [Connect Claude Desktop…](#claude-desktop). For other apps, open **Connect an agent app**, choose your client and turn on or resume the server. Neon Ink creates a shared token in Keychain if needed.
+
+1. Choose **Copy Example**. The example contains a variable name. Add the entry to your client’s settings, keeping any other servers you already use.
+   - [Codex](https://developers.openai.com/codex/mcp/) uses `~/.codex/config.toml` by default.
+   - [Claude Code](https://code.claude.com/docs/en/mcp) reads `.mcp.json` at the root of your trusted project.
+   - [Cursor](https://cursor.com/docs/context/mcp) reads `.cursor/mcp.json` in your trusted project.
+   - For **Generic HTTP**, adapt the variable syntax to your client’s MCP settings.
+2. Supply the token privately. For Codex or Claude Code in Terminal, type `export NEON_INK_MCP_TOKEN="$(pbpaste)"` and wait. Choose **Copy Token**, then press Return in Terminal within a minute. Start the client from that shell. Use a dedicated shell and close it when you’re done. For a desktop app, set `NEON_INK_MCP_TOKEN` in the environment that launches the app and restart it. Opening it from the Dock may skip shell variables. Keep the token out of chat, configuration files and shell history.
+3. Ask the agent to run `list_libraries`. Compare names and permissions with **Library access**. With nothing shared, expect an empty list. Neon Ink shows when a request with the shared token succeeds. Any client using it can trigger that confirmation. The name is self-reported. Choose **Check Again** to watch for a fresh request. If the token is rejected, copy it again, update the variable and restart the client.
 
 Under **Advanced**, check the server URL and port, launch behavior and activity. Neon Ink serves [MCP 2026-07-28 over Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) on `http://127.0.0.1:7483/mcp` by default. If the port is busy, choose another from 1024 to 65535. Choose **Copy URL** or copy the updated example. Configure the endpoint with an `Authorization: Bearer <token>` header.
 
-The server and every library start **Off**. Turning on the server alone shares nothing. All connected agents use the same library permissions. These controls apply to operations through Neon Ink. Other tools with filesystem access can still read or edit files directly.
+The server starts **Off**. These controls apply to operations through Neon Ink. Other tools with filesystem access can still read or edit files directly.
 
 ### Claude Desktop
 
@@ -98,9 +104,9 @@ Open your **Inbox** with the [keyboard shortcut](accessibility.md#reader-shortcu
 
 ## Control or stop access
 
-- **Close the reader** to keep working in the background. **Pause MCP Server** stops the listener until you resume or relaunch. Turn the server off to keep it off across launches.
-- **Turn off a library** to remove it from the shared catalog. Removing or reconnecting a library also clears its grant. A folder whose identity changes needs a new grant.
-- **Replace… → Replace Token** disconnects agents using the old token. Update the token in each authorized client. **Revoke…** stops the server and deletes the token from Keychain. If Keychain reports an error, retry **Revoke…** once it’s accessible. The server can be off while the token still exists. **Copy Token** uses a local clipboard and clears the token after one minute if it is still there.
+- **Close the reader** to keep working in the background. **Pause MCP Server** stops all clients until you resume or relaunch and keeps your permissions. Turn the server off to keep it off across launches.
+- **Turn off a library** to remove it for every client. Removing or reconnecting a library also clears its grant. A folder whose identity changes needs a new grant.
+- Under **Connect an agent app → Replace or revoke access**, **Replace Token…** disconnects clients using the old token and keeps Claude Desktop paired. Update the token in each authorized client. **Revoke & Turn Off…** stops everyone, disconnects the extension and deletes the token from Keychain. If Keychain reports an error, choose **Revoke Again** once it’s accessible. The server can be off while the token still exists. **Copy Token** uses a local clipboard and clears the token after one minute if it is still there.
 - **Launch at Login** is optional in the installed app. Check System Settings if macOS requires approval.
 - **Activity** shows recent requests and active subscriptions in this app session. Entries distinguish previews from saved edits, new review requests from duplicates and tool errors from successful HTTP exchanges. Client names are self-reported. The log keeps up to 100 entries in memory and omits arguments, file contents, comment bodies and tokens.
 

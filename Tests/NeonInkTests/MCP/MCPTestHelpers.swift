@@ -19,8 +19,23 @@ final class MCPEventRecorder: Sendable {
         }
     }
 
+    var observations: [MCPSetupObservation?] {
+        events.withLock { events in
+            events.map { event in
+                guard case .request(_, _, _, _, _, let setup) = event else { return nil }
+                return setup
+            }
+        }
+    }
+
+    /// Keep activity assertions independent of per-request timing.
     var recorded: [MCPHTTPEvent] {
-        events.withLock { $0 }
+        events.withLock { events in
+            events.map { event in
+                guard case .request(let method, let tool, let client, let status, let outcome, _) = event else { return event }
+                return .request(method: method, tool: tool, client: client, status: status, outcome: outcome)
+            }
+        }
     }
 
     func subscriptionCounts() -> [Int] {

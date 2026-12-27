@@ -2,6 +2,7 @@ import Foundation
 @testable import NeonInk
 import NeonInkCore
 import NeonInkDesktop
+import NeonInkKit
 import NeonInkMCP
 import Security
 import Synchronization
@@ -109,6 +110,78 @@ final class AgentServerModelTests: XCTestCase {
         return (store, defaults, MemoryTokens())
     }
 
+    private actor ResearchKeys: ExaKeyStore {
+        var key: String?
+        func load() -> String? { key }
+        func replace(with key: String?) { self.key = key }
+    }
+
+    func testManualSetupOnlyConfirmsFreshSuccessAndPreservesSharingAndResearch() async throws {
+        let (store, defaults, tokens) = try fixture()
+        store.researchService = ExaResearchService(
+            stateURL: store.persistence.fileURL, keys: ResearchKeys(), registeredRoot: { _ in nil },
+            sharingID: { _ in nil }, root: { _, _ in nil }
+        )
+        try store.researchService.setLimit(cents: 123)
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, _, observer in
+            Endpoint(token: token, observer: observer, fail: false)
+        }
+        store.agentServer = model
+        XCTAssertNotNil(model.setupRequirement)
+        model.beginSetupCheck()
+        XCTAssertEqual(model.setupCheck, .idle)
+        for name in ["Reference", "Project", "Private"] {
+            let directory = store.persistence.fileURL.deletingLastPathComponent().appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let library = try XCTUnwrap(store.addLibrary(url: directory))
+            XCTAssertEqual(store.mcpAccessLevel(for: library.id), .off)
+            if name != "Private" {
+                XCTAssertTrue(store.setMCPAccessLevel(name == "Reference" ? .readOnly : .readWrite, for: library.id))
+            }
+        }
+        let grants = store.mcpGrantStatusesByLibrary
+        await model.setPort(8591)
+        await model.setEnabled(true)
+        XCTAssertNil(model.setupRequirement)
+        let token = try XCTUnwrap(tokens.load())
+        for client in MCPClientConfiguration.allCases {
+            let snippet = client.snippet(port: model.port)
+            XCTAssertTrue(snippet.contains(model.endpoint))
+            XCTAssertFalse(snippet.contains(token))
+        }
+
+        let stale = ContinuousClock.now - .seconds(1)
+        model.beginSetupCheck()
+        guard case .waiting(let since, false) = model.setupCheck else { return XCTFail("Expected waiting") }
+        model.record(.request(method: "tools/list", tool: nil, client: nil, status: 200, setup: .succeeded(stale, Date())))
+        model.record(.request(method: "tools/list", tool: nil, client: nil, status: 401, setup: .rejected(stale)))
+        model.record(.request(method: "tools/list", tool: nil, client: "codex", status: 200))
+        model.record(.request(method: "tools/call", tool: "list_libraries", client: nil, status: 200, outcome: .failed))
+        XCTAssertEqual(model.setupCheck, .waiting(since: since, rejected: false))
+        model.record(.request(method: "POST", tool: nil, client: nil, status: 401, setup: .rejected(.now)))
+        XCTAssertEqual(model.setupCheck, .waiting(since: since, rejected: true))
+        let date = Date()
+        model.record(.request(method: "tools/list", tool: nil, client: "reported", status: 200, setup: .succeeded(.now, date)))
+        XCTAssertEqual(model.setupCheck, .confirmed(at: date, reportedName: "reported"))
+        store.refreshMCPAccessState()
+        XCTAssertEqual(store.mcpGrantStatusesByLibrary, grants)
+        XCTAssertEqual(store.researchService.limitCents, 123)
+        XCTAssertFalse(store.researchService.hasKey)
+        XCTAssertFalse(store.libraries.contains { store.researchService.agentsEnabled(for: $0.id) })
+
+        await model.rotateToken()
+        XCTAssertEqual(model.setupCheck, .idle)
+        model.beginSetupCheck()
+        await model.setPaused(true)
+        XCTAssertEqual(model.setupCheck, .idle)
+        XCTAssertTrue(model.setupRequirement?.contains("Resume") == true)
+        await model.setPaused(false)
+        model.beginSetupCheck()
+        await model.revokeToken()
+        XCTAssertEqual(model.setupCheck, .idle)
+        XCTAssertNotNil(model.setupRequirement)
+    }
+
     func testOffByDefaultPauseResumeRotateQuitAndRevoke() async throws {
         let (store, defaults, tokens) = try fixture()
         var endpoints: [Endpoint] = []
@@ -189,6 +262,9 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertFalse(model.isRunning)
         XCTAssertNotNil(model.errorMessage)
         XCTAssertNil(try tokens.load())
+        XCTAssertTrue(model.setupRequirement?.contains("Keychain") == true)
+        model.beginSetupCheck()
+        XCTAssertEqual(model.setupCheck, .idle)
         XCTAssertEqual(attempts, 2)
     }
 

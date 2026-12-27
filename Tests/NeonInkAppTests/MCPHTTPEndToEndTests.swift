@@ -383,7 +383,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             let events = recorder.snapshot()
             XCTAssertTrue(
                 events.contains { event in
-                    if case .request(let method, let tool, _, let status, _) = event {
+                    if case .request(let method, let tool, _, let status, _, _) = event {
                         return method == "tools/call" && tool == "list_libraries" && status == 200
                     }
                     return false
@@ -710,7 +710,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             XCTAssertEqual(staleReview.payload["error"]?.objectValue?["code"]?.stringValue, "conflict")
 
             let outcomes = recorder.snapshot().compactMap { event -> MCPToolOutcome? in
-                guard case .request(_, _, _, 200, let outcome) = event else { return nil }
+                guard case .request(_, _, _, 200, let outcome, _) = event else { return nil }
                 return outcome
             }
             XCTAssertEqual(outcomes, [.previewed, .saved, .failed, .failed])

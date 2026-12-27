@@ -227,9 +227,9 @@ enum AgentServicePresentation {
         }.count
         let detail: String
         if count == 0 {
-            detail = "New libraries start private. Starting the server grants no new access."
+            detail = "Nothing is shared yet. Starting the server grants no new access."
         } else if serving {
-            detail = "Any app with this token gets the access shown below."
+            detail = "Pause stops all clients and keeps your permissions."
         } else {
             detail = count == 1
                 ? "One saved permission takes effect when the server runs."
@@ -240,10 +240,19 @@ enum AgentServicePresentation {
 
     static func setupStep(for client: MCPClientConfiguration) -> String {
         switch client {
-        case .codex: "Add the example to your Codex configuration. Set NEON_INK_MCP_TOKEN in the environment that starts Codex."
-        case .claudeCode: "Add the example to your Claude Code MCP configuration. Set NEON_INK_MCP_TOKEN before starting Claude Code."
-        case .cursor: "Add the example to your Cursor MCP configuration. Start Cursor with NEON_INK_MCP_TOKEN set."
-        case .generic: "Enter the server URL in your app. Store NEON_INK_MCP_TOKEN in its secret settings and send it in the Authorization header as a Bearer token."
+        case .codex: "Add the example to ~/.codex/config.toml. Replace any existing neonink entry."
+        case .claudeCode: "Add neonink under mcpServers in .mcp.json at the root of your trusted project."
+        case .cursor: "Add neonink under mcpServers in .cursor/mcp.json in your trusted project."
+        case .generic: "Use the example in your app’s MCP settings. Adapt the variable syntax to send NEON_INK_MCP_TOKEN as a Bearer token in the Authorization header."
+        }
+    }
+
+    static func tokenStep(for client: MCPClientConfiguration) -> String {
+        switch client {
+        case .codex, .claudeCode:
+            "In Terminal, type export NEON_INK_MCP_TOKEN=\"$(pbpaste)\". Choose Copy Token, then press Return in Terminal. Start \(client.title) from that shell."
+        case .cursor, .generic:
+            "Set NEON_INK_MCP_TOKEN in the environment that launches the app, then quit and reopen it. Apps opened from the Dock may miss shell variables."
         }
     }
 
