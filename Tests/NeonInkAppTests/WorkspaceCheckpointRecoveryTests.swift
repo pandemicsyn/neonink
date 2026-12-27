@@ -342,6 +342,103 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         XCTAssertEqual(approved, false)
     }
 
+    func testAcknowledgedDeferredSwapCannotBeReimportedAfterInterruption() async throws {
+        let sample = try await fixture()
+        let directory = sample.persistence.reviewStorageDirectoryURL
+        let id = sample.library.id
+        let first = UUID()
+        let second = UUID()
+        var receipt = WorkspaceMoveReceipt(generation: sample.generation)
+        try sample.swap()
+        let changed = try await scanSnapshot(for: sample.library)
+        receipt.deferChanges(LibraryReconciler.reconcile(previous: sample.initial, current: changed),
+                             in: changed, operation: first, at: Date())
+        let moved = DocumentID(libraryID: id, relativePath: "Moved.md")
+        try FileManager.default.moveItem(at: sample.library.rootURL.appending(path: sample.second.relativePath),
+                                         to: sample.library.rootURL.appending(path: moved.relativePath))
+        let final = try await scanSnapshot(for: sample.library)
+        receipt.deferChanges(LibraryReconciler.reconcile(previous: changed, current: final),
+                             in: final, operation: second, at: Date())
+        let original = try XCTUnwrap(sample.initial.documents[sample.first]?.revision)
+        do {
+            let inbox = try ReviewInboxStore(storageDirectoryURL: directory)
+            try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: sample.initial))
+            _ = try await inbox.markRead(documentID: sample.first, expectedRevision: original, sourceText: "# First\nAAA")
+            try await inbox.stageDeferredChanges([receipt.deferred[0]], in: id)
+            try await inbox.finishRename(first, for: id)
+        }
+        // Resume with both observations in the registry, after the first was
+        // already acknowledged and removed from the Inbox's queue.
+        do {
+            let inbox = try ReviewInboxStore(storageDirectoryURL: directory)
+            try await inbox.stageDeferredChanges(receipt.deferred, in: id)
+            let next = await inbox.pendingRename(for: id)
+            XCTAssertEqual(next?.renameOperationID, second)
+            try await inbox.finishRename(second, for: id)
+        }
+        let inbox = try ReviewInboxStore(storageDirectoryURL: directory)
+        try await inbox.stageDeferredChanges(receipt.deferred, in: id)
+        let pending = await inbox.pendingRename(for: id)
+        XCTAssertNil(pending)
+        let state = await inbox.documentState(for: moved)
+        XCTAssertEqual(state?.currentRevision, original)
+        XCTAssertEqual(state?.isCurrentRevisionRead, true)
+        let retained = await inbox.retainedLastReadSource(for: moved)
+        XCTAssertEqual(retained?.text, "# First\nAAA")
+        let obsolete = await inbox.documentState(for: sample.second)
+        XCTAssertNil(obsolete)
+    }
+
+    func testFreshInboxReplaysMixedMoveWithOlderAuthorityAndDeletion() async throws {
+        for interrupted in [false, true] {
+            let sample = try await fixture()
+            let id = sample.library.id
+            let moved = DocumentID(libraryID: id, relativePath: "Moved.md")
+            let root = sample.library.rootURL
+            let newText = "After moving"
+            let original = DocumentRevisionAuthority(revision: try XCTUnwrap(sample.initial.documents[sample.first]?.revision), revisionGeneration: 41)
+            do {
+                let store = sample.open()
+                defer { store.shutdownMonitoring() }
+                await store.ensureMonitoringEventLoopStarted().value
+                let revisions = try XCTUnwrap(store.revisionReviewStore)
+                _ = try await revisions.approveByHuman(documentID: sample.first, expected: original, current: original)
+                let anchor = try captureAnchor(in: "# Second\nBBB", quote: "BBB", surface: .markdownSource, revision: sha256("# Second\nBBB"))
+                _ = try await store.privateNoteStore.createNote(documentID: sample.second, anchor: anchor, body: "Second")
+                try FileManager.default.moveItem(at: root.appending(path: sample.first.relativePath), to: root.appending(path: moved.relativePath))
+                try Data(newText.utf8).write(to: root.appending(path: moved.relativePath))
+                try FileManager.default.removeItem(at: root.appending(path: sample.second.relativePath))
+                let snapshot = try await scanSnapshot(for: sample.library)
+                let delta = LibraryReconciler.reconcile(previous: sample.initial, current: snapshot)
+                XCTAssertEqual(delta.renamed[sample.first], moved)
+                XCTAssertTrue(delta.modified.contains(moved))
+                if interrupted {
+                    let inbox = try XCTUnwrap(store.reviewInboxStore)
+                    let complete = ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: snapshot, reconciliation: delta)
+                    let queued = try await inbox.reconcile(complete, stageRenames: true, initialChanges: delta, previous: sample.initial.baseline)
+                    XCTAssertNotNil(queued.renameOperationID)
+                    XCTAssertTrue(queued.wasInitialBaseline)
+                } else {
+                    await store.applySuccessfulSnapshot(snapshot, reconciliation: delta, isInitialBaseline: false)
+                    store.saveImmediately()
+                }
+            }
+            let restored = await restore(sample)
+            defer { restored.shutdownMonitoring() }
+            let old = await restored.revisionReviewStore?.reconciliationMetadata(for: sample.first)
+            XCTAssertNil(old)
+            let new = await restored.revisionReviewStore?.reconciliationMetadata(for: moved)
+            XCTAssertEqual(new?.latestAuthority?.revision, sha256(newText))
+            XCTAssertEqual(new?.latestAuthority?.revisionGeneration, 42)
+            let protected = await restored.revisionReviewStore?.isRevisionApproved(documentID: moved, current: original)
+            XCTAssertEqual(protected, false)
+            let notes = try await restored.privateNoteStore.allNotes(in: id)
+            XCTAssertTrue(notes.isEmpty)
+            let next = await restored.reviewInboxStore?.pendingRename(for: id)
+            XCTAssertNil(next)
+        }
+    }
+
     func testReconnectDuringCommitRetainsCorrectGenerationForNextSwap() async throws {
         let fixture = try await fixture()
         let store = fixture.open()
