@@ -4,6 +4,8 @@ You can close the reader window while an agent updates a plan or submits an HTML
 
 ## Set up access
 
+> **Does your sidebar say Recently Changed?** In that version, turn on the server in **Settings → Agents**, choose your client under **Connect an agent app** and follow the example in the app. Each edit an agent saves through Neon Ink goes to your **Inbox** automatically. The steps below cover the newer **Changes** view, optional review requests and the Claude Desktop extension.
+
 Open **Settings → Agents**. Check **Library access** first. Every client gets the same permissions, including the [Claude Desktop extension](#claude-desktop). You can connect with nothing shared. New libraries start **Off**. Connecting leaves your library choices and [research spending](#on-demand-web-research) unchanged.
 
 Choose **Manage…** beside a library or **Agent Access…** in its sidebar menu. **Preview files and comments** shows example paths and counts shared threads without granting access. **Exclusions…** lets you edit the rules and return to the same choice. Saving exclusions affects existing permissions immediately. Choose **Read Only** to consult documents or **Read & Write** to also allow edits, replies and review requests. With **Read & Write**, turn on **Send every agent edit to Inbox** if you want a review request for every changed save through Neon Ink. Check the proposed change, then save. Only you can resolve threads or approve revisions.
@@ -89,7 +91,7 @@ For exact MCP arguments, run `neonink tools`, `neonink schema update_section` or
 
 Use `--message=--help` to pass text starting with two hyphens. Without `--json`, `read` and `section` print the saved text.
 
-With `--json`, tools print the structured MCP payload to stdout and failures print a JSON error to stderr. Exit codes are 64 for invalid input, 66 for missing items, 69 for unavailable services, 75 for conflicts, 77 for access errors and 1 for other failures. Check `review_queued` and `review_warning` after saving. If you see `outcome_unknown`, check what changed before retrying. Never retry paid research automatically.
+With `--json`, tools print the structured MCP payload to stdout and failures print a JSON error to stderr. Exit codes are 64 for invalid input, 66 for missing items, 69 for unavailable services, 75 for conflicts, 77 for access errors and 1 for other failures. Check [`review_queued` and `review_warning`](#did-the-save-reach-inbox) after saving. If the file changed again before it reached Inbox, read it again before asking for review. Don’t repeat a successful save. If you see `outcome_unknown`, check what changed before retrying. Never retry paid research automatically.
 
 ## Try a review
 
@@ -239,7 +241,13 @@ Research leaves files alone. With **Read & Write**, use `create_document` to sav
 | `request_review` | `library_id`, `path`, `expected_revision` | `meta` | Markdown or HTML. Verifies current bytes for direct disk writes or follow-up submissions, creating or updating the document’s single pending **Inbox** entry without duplicates (`created` set to `true` or `false`). |
 | `reply_to_comment` | `library_id`, `path`, `expected_revision`, `thread_id`, `body` | None | Markdown or HTML. Appends an `agent` reply to an existing shared thread after verifying `expected_revision`. Leaves document bytes and **Inbox** unchanged. |
 
-Write responses report Inbox delivery with optional `review_queued` and `review_warning` fields. Previews omit both fields. Quiet saves and saves that leave file bytes unchanged return `review_queued` set to `false` and omit `review_warning`. Committed creates and byte-changing saves that queue for your Inbox return `review_queued` set to `true` and omit `review_warning`. When a save succeeds on disk and automatic Inbox delivery fails, the write returns `applied` set to `true`, `review_queued` set to `false` and a `review_warning` message. If the document changed again before the save could be queued, the message says the revision is out of date. Don’t request review of it. Read the document again first. For other delivery failures, or whenever a follow-up `request_review` call is needed, pass the returned `path` and `resulting_revision` as `expected_revision` without repeating the successful write.
+### Did the save reach Inbox?
+
+A successful save and a review request have separate results. Previews leave out both `review_queued` and `review_warning`.
+
+- **Queued.** `review_queued` is `true`. The saved revision is in Inbox.
+- **Quiet or unchanged.** `review_queued` is `false` with no warning. The save didn’t queue a request.
+- **Saved with a warning.** `applied` is `true` and `review_queued` is `false`. Read `review_warning`. If the file changed again, reread it before requesting review. For other delivery failures, call `request_review` with the returned `path` and use `resulting_revision` as `expected_revision`. Don’t write the file again.
 
 Tool annotations set `destructiveHint` to `true` on `update_section` and `replace_report` because committing with `preview` set to `false` overwrites existing file content. Additive tools (`create_document`, `request_review` and `reply_to_comment`) and all read-only tools set `destructiveHint` to `false`.
 

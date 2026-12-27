@@ -4,6 +4,8 @@ The [product vision](../PRODUCT.md) explains who Neon Ink is for. This catalog c
 
 Two workflows should feel equally natural. Open years of existing notes and find a paragraph without setting up an agent. Or ask an agent for a draft, review it in Neon Ink and follow the revisions as they arrive.
 
+This guide includes features in development, such as smart collections, folding and the new agent setup. If your sidebar still says **Recently Changed**, [see what’s in your version](releases.md).
+
 ## Reading
 
 Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with a code icon. Quick opens skip the loading indicator. If a document takes longer than 350 milliseconds, a soft band of color appears under the toolbar. Saving your own Markdown edits keeps the reader quiet. When someone else changes the file, **Mark Read** clears the update banner. You can still compare revisions from Review.
@@ -11,7 +13,7 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - Choose a typeface, text size, line spacing and reading width in **Settings → Reading**. **Comfortable** aims for 70 characters per line and leaves extra space for wide blocks. **Custom** remembers an exact point width. You can also switch widths from the document title. Use Focus (`⇧⌘F`) to hide the navigation and inspector panes.
 - Pair independent light and dark themes, including the warm sepia Parchment theme. Adjust the lights in the [empty reader](themes.md#empty-reader) or switch to a still or plain background. Preview, customize, import and export [themes](themes.md).
 - Jump to a heading from the document title or choose **Navigate → Show Outline**. When you open a search result or follow a heading link, the outline scrolls to the matching section. As you scroll through the note, it follows along. Toggle the inspector with `⌥⌘O`.
-- In **Read** or **Live**, click the arrow beside a heading or a list item with a nested list. A filled arrow marks a folded section. Use **View → Fold or Unfold Section** (`⌃⌥⌘F`), **Fold All** or **Unfold All** from the keyboard. Find and links open the sections they lead to. Library notes remember folds on this Mac. Files opened from Finder remember them until you close the window.
+- In **Read** or **Live**, click the arrow beside a heading or a list item with a nested list. A filled arrow marks a folded section. Use **View → Fold or Unfold Section** (`⌃⌥⌘F`), **Fold All** or **Unfold All** from the keyboard. Find and links open just enough of the note to show the match or heading. If the heading itself is folded, click its arrow to read the rest. Library notes remember folds on this Mac. Files opened from Finder remember them until you close the window.
 - In **Read**, copying across a fold includes only visible text. Open the fold before selecting a passage for a comment or highlight.
 - Use Back (`⌘[`) and Forward (`⌘]`) to revisit a passage. Press `⌘F` to find text in the current document or `⌥⌘U` to see the source.
 - When you reopen the same Markdown note, Neon Ink remembers whether you were in Read, Live Preview or Source. New notes still open in Live Preview. After reading What’s New, choose **Back to Document** to return to the passage you left.
@@ -376,6 +378,7 @@ Finder Quick Look, a Share extension, Spotlight, Apple Shortcuts, Services and m
 - **Core v1 workflow.** Reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML previews, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
 - **Organize your library.** [Manage files and folders](#create-and-organize-files-and-folders), [open an Obsidian vault](#import-obsidian-vaults), [import from Bear](#import-from-bear) or [find notes by tag](#tags-and-smart-collections).
 - **Research.** [Collect a web page](#collect-a-web-page) or [cite a source](#find-sources-for-a-passage).
-- **Next milestones.** [Changes and optional agent review](../ROADMAP.md#85-working-with-agents), [everyday editing](../ROADMAP.md#9-writing-and-everyday-editing) and [PDF previews and text recognition](../ROADMAP.md#10-extended-file-handling).
+- **In development.** [Changes and optional agent review](../ROADMAP.md#85-working-with-agents), [smart collections](#tags-and-smart-collections) and [everyday editing](../ROADMAP.md#9-writing-and-everyday-editing).
+- **Next milestone.** [PDF previews and text recognition](../ROADMAP.md#10-extended-file-handling).
 - **Follow-up candidates.** Structured data and additional embeds.
 - **Longer term.** Knowledge graph, semantic search across your notes and iPhone and iPad clients.
