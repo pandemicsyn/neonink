@@ -495,6 +495,62 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         }
     }
 
+    func testBlockedImportCannotReapproveAnotherNoteAfterAnEditAndRevertInAFreshInbox() async throws {
+        for editWithMove in [false, true] {
+            let sample = try await fixture()
+            let folder = sample.library.rootURL
+            let id = sample.second
+            let target = editWithMove ? DocumentID(libraryID: id.libraryID, relativePath: "Other.md") : id
+            _ = try await pause(sample, withFeedback: true)
+            let revision = try XCTUnwrap(sample.initial.documents[id]?.revision)
+            let approved = DocumentRevisionAuthority(revision: revision, revisionGeneration: 5)
+            do {
+                let store = sample.open()
+                defer { store.shutdownMonitoring() }
+                await store.ensureMonitoringEventLoopStarted().value
+                let reviews = try XCTUnwrap(store.revisionReviewStore)
+                _ = try await reviews.approveByHuman(documentID: id, expected: approved, current: approved)
+                try FileManager.default.moveItem(at: folder.appending(path: sample.first.relativePath), to: folder.appending(path: "Moved.md"))
+                _ = try await publish(sample, in: store, after: sample.initial)
+                store.saveImmediately()
+            }
+            // Lose the Inbox, but keep the previous approval. A different note
+            // holds up recovery while we edit this one and return to its original bytes.
+            try FileManager.default.removeItem(at: sample.persistence.reviewStorageDirectoryURL)
+            let threads = SharedCommentStore(stateURL: sample.persistence.fileURL).storageFileURL
+            let original = try Data(contentsOf: threads)
+            try Data("Unavailable".utf8).write(to: threads, options: .atomic)
+            do {
+                let store = await restore(sample)
+                defer { store.shutdownMonitoring() }
+                let inbox = try XCTUnwrap(store.reviewInboxStore)
+                let head = await inbox.pendingRename(for: id.libraryID)
+                XCTAssertEqual(head?.renamedDocuments.first?.from, sample.first)
+                var prior = try await scanSnapshot(for: sample.library)
+                let url = folder.appending(path: target.relativePath)
+                if editWithMove { try FileManager.default.moveItem(at: folder.appending(path: id.relativePath), to: url) }
+                for text in ["Temporary change", "# Second\nBBB"] {
+                    try Data(text.utf8).write(to: url)
+                    prior = try await publish(sample, in: store, after: prior)
+                }
+                let pending = await inbox.pendingRenames(for: id.libraryID)
+                XCTAssertTrue(pending.dropFirst().contains { $0.changedDocuments.contains(target) })
+                if editWithMove { XCTAssertTrue(pending.flatMap(\.renamedDocuments).contains { $0.to == target && $0.contentChanged }) }
+                store.saveImmediately()
+            }
+            try original.write(to: threads, options: .atomic)
+            let resumed = await restore(sample)
+            defer { resumed.shutdownMonitoring() }
+            let current = await resumed.reviewInboxStore?.documentState(for: target)
+            let state = try XCTUnwrap(current)
+            XCTAssertEqual(state.currentRevision, revision)
+            XCTAssertGreaterThan(state.revisionGeneration, approved.revisionGeneration)
+            let pending = await resumed.reviewInboxStore?.pendingRename(for: id.libraryID)
+            XCTAssertNil(pending)
+            try await assertCanApproveCurrent(target, in: resumed)
+        }
+    }
+
     func testHeldSwapsKeepFeedbackWrittenBetweenAndAfterMoves() async throws {
         let sample = try await fixture()
         let backup = try await pause(sample)

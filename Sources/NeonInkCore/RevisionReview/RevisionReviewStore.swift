@@ -744,6 +744,7 @@ public actor RevisionReviewStore {
     package struct ReconciliationMetadata: Sendable {
         package let isDeleted: Bool
         package let latestAuthority: DocumentRevisionAuthority?
+        package var latestAuthorityApprovedAt: Date?
     }
 
     /// Used only to repair an Inbox baseline. Return the tracked revisions,
@@ -763,7 +764,10 @@ public actor RevisionReviewStore {
         guard let record = state.libraries[key]?.documents[documentID.relativePath] else { return nil }
         let authorities = [record.lastObservedAuthority, record.approval?.authority, record.baseline?.authority]
         let latest = authorities.compactMap { $0 }.max { $0.revisionGeneration < $1.revisionGeneration }
-        return ReconciliationMetadata(isDeleted: record.isDeleted, latestAuthority: latest)
+        return ReconciliationMetadata(
+            isDeleted: record.isDeleted, latestAuthority: latest,
+            latestAuthorityApprovedAt: record.approval?.authority == latest ? record.approval?.approvedAt : nil
+        )
     }
 
     /// Returns a combined read-only view of the document's pinned baseline and current approval status.

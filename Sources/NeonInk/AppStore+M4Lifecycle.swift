@@ -617,6 +617,13 @@ extension AppStore {
         var didMutate = false
         let operationID = staged?.renameOperationID
         let stagedAt = staged?.renameStagedAt
+        // The Inbox keeps this bit until the entire queue drains, including
+        // ordinary edits that arrived behind an imported move during repair.
+        var repairing = false
+        if let staged, operationID != nil, !delta.changed.isEmpty {
+            repairing = await reviewInboxStore?.needsAuthorityRecovery(for: staged.libraryID) == true
+            guard isCurrent() else { return didMutate }
+        }
 
         do {
             if !delta.renames.isEmpty {
@@ -626,7 +633,8 @@ extension AppStore {
                         return didMutate
                     }
                     let metadata = await revisionReviewStore.reconciliationMetadata(for: oldID)
-                    if let authority = await resolveRevisionAuthority(for: newID, snapshot: snapshot, staged: staged, metadata: metadata) {
+                    if let authority = await resolveRevisionAuthority(for: newID, snapshot: snapshot, staged: staged, metadata: metadata,
+                                                                      repairingChange: repairing) {
                         updatedAuthorities[newID] = authority
                     }
                 }
@@ -658,7 +666,8 @@ extension AppStore {
                 guard isCurrent() else { return didMutate }
                 if staged == nil, delta.added.contains(docID), !existing.isDeleted,
                    let prior = existing.latestAuthority, prior.revision == snapshot.documents[docID]?.revision { continue }
-                guard let authority = await resolveRevisionAuthority(for: docID, snapshot: snapshot, staged: staged, metadata: existing) else { continue }
+                guard let authority = await resolveRevisionAuthority(for: docID, snapshot: snapshot, staged: staged, metadata: existing,
+                                                                     repairingChange: repairing && changed.contains(docID)) else { continue }
 
                 // Removal or a replacement can invalidate this publication during either lookup.
                 guard isCurrent() else { return didMutate }
@@ -695,15 +704,23 @@ extension AppStore {
     private func resolveRevisionAuthority(
         for documentID: DocumentID,
         snapshot: LibrarySnapshot,
-        staged: ReviewReconcileSummary?, metadata: RevisionReviewStore.ReconciliationMetadata?
+        staged: ReviewReconcileSummary?, metadata: RevisionReviewStore.ReconciliationMetadata?, repairingChange: Bool
     ) async -> DocumentRevisionAuthority? {
         if let saved = staged?.stagedAuthorities {
             guard let current = saved[documentID.relativePath] else { return nil }
-            guard staged?.wasInitialBaseline == true || staged?.importedFromWorkspace == true, let prior = metadata?.latestAuthority else { return current }
-            // A fresh Inbox starts counting at zero. Preserve the older
-            // participant's generation and never increment twice on replay.
+            guard repairingChange || staged?.wasInitialBaseline == true || staged?.importedFromWorkspace == true,
+                  let prior = metadata?.latestAuthority else { return current }
+            // A fresh Inbox starts counting at zero. A coalesced edit followed
+            // by a revert can have the approved bytes again. Advance past that
+            // approval once, without invalidating a newer decision on replay.
             let floor = prior.revisionGeneration
-            let next = prior.revision == current.revision || floor == .max ? floor : floor + 1
+            let advance: Bool
+            if repairingChange, let approved = metadata?.latestAuthorityApprovedAt, let stagedAt = staged?.renameStagedAt {
+                advance = approved <= stagedAt
+            } else {
+                advance = prior.revision != current.revision
+            }
+            let next = advance && floor < .max ? floor + 1 : floor
             return .init(revision: current.revision, revisionGeneration: max(next, current.revisionGeneration))
         }
         if staged != nil, let reviewInboxStore, let state = await reviewInboxStore.documentState(for: documentID) {
