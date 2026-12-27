@@ -428,8 +428,8 @@ enum AgentServicePresentation {
 
     static func connectionNextStep(for client: MCPClientConfiguration, reportedName: String?, accessibleCount: Int) -> String {
         // Signing in makes its own request, which says nothing about the app yet.
-        if reportedName == "neonink-cli", [.codexApp, .cursor, .stdio].contains(client) {
-            return "The sign-in command uses this name. Choose Check Again, then quit and reopen \(appName(for: client)) to see its request."
+        if reportedName == "neonink-cli" {
+            return "The sign-in command uses this name. Choose Check Again, then restart \(appName(for: client)) to see its request."
         }
         return accessibleCount == 0
             ? "Ask the agent to run list_libraries. Expect an empty list for now."

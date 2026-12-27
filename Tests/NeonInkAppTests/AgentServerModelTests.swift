@@ -296,6 +296,11 @@ final class AgentServerModelTests: XCTestCase {
         model.record(.request(method: "tools/list", tool: nil, client: "other", status: 200, setup: .succeeded(.now, Date())))
         model.showSetupCheck()
         XCTAssertEqual(model.setupCheck, .confirmed(at: date, reportedName: "reported"))
+        // Choosing the same app keeps its result. Another app needs its own request.
+        model.setupClient = .codex
+        XCTAssertEqual(model.setupCheck, .confirmed(at: date, reportedName: "reported"))
+        model.setupClient = .codexApp
+        guard case .waiting(_, nil) = model.setupCheck else { return XCTFail("Expected a new check for the other app") }
         store.refreshMCPAccessState()
         XCTAssertEqual(store.mcpGrantStatusesByLibrary, grants)
         XCTAssertEqual(store.researchService.limitCents, 123)

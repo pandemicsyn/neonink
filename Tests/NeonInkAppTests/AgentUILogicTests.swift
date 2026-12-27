@@ -350,7 +350,14 @@ final class AgentUILogicTests: XCTestCase {
             XCTAssertFalse(delivery.command?.contains("\n") == true)
             XCTAssertFalse(UI.setupSummary(for: client).isEmpty)
             XCTAssertFalse(UI.setupStep(for: client).isEmpty)
-            XCTAssertEqual(UI.tokenRecovery(for: client).contains("repeat steps 2 and 3"), client == .codex || client == .claudeCode)
+            let recovery = UI.tokenRecovery(for: client)
+            switch delivery {
+            case .terminal: XCTAssertTrue(recovery.contains("repeat steps 2 and 3 in that Terminal window"))
+            case .signIn:
+                XCTAssertTrue(recovery.contains("Repeat steps 2 and 3"))
+                XCTAssertTrue(recovery.contains("overrides the saved token"))
+            case .environment: XCTAssertTrue(recovery.contains("Copy the current token, update NEON_INK_MCP_TOKEN"))
+            }
         }
         XCTAssertTrue(UI.setupSummary(for: .codex).contains("Terminal"))
         XCTAssertTrue(UI.setupSummary(for: .codexApp).contains("Keychain"))
@@ -401,8 +408,11 @@ final class AgentUILogicTests: XCTestCase {
         XCTAssertTrue(UI.connectionNextStep(for: .codex, reportedName: "codex", accessibleCount: 0).contains("empty list"))
         XCTAssertTrue(UI.connectionNextStep(for: .codex, reportedName: "codex", accessibleCount: 1).contains("Compare the names"))
         // The sign-in’s own request doesn’t mean the app has connected.
-        XCTAssertTrue(UI.connectionNextStep(for: .codexApp, reportedName: "neonink-cli", accessibleCount: 1).contains("reopen the Codex app"))
-        XCTAssertFalse(UI.connectionNextStep(for: .codex, reportedName: "neonink-cli", accessibleCount: 1).contains("sign-in"))
+        for client in MCPClientConfiguration.allCases {
+            let next = UI.connectionNextStep(for: client, reportedName: "neonink-cli", accessibleCount: 1)
+            XCTAssertTrue(next.contains("The sign-in command uses this name"))
+            XCTAssertTrue(next.contains("restart \(UI.appName(for: client))"))
+        }
     }
 
     // MARK: - Activity Formatting

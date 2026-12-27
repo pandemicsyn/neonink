@@ -74,6 +74,10 @@ final class AgentServerModel {
     }
 
     private(set) var setupCheck = SetupCheck.idle
+    /// Kept beside the result so reopening Settings can't show it under another app's steps.
+    var setupClient = MCPClientConfiguration.codex {
+        didSet { if setupClient != oldValue { beginSetupCheck() } }
+    }
 
     var setupRequirement: String? {
         if isBusy { return "Updating the server…" }

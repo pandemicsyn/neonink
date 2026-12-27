@@ -8,7 +8,6 @@ struct AgentClientSetupView: View {
     let helper: URL?
     let showLibraryAccess: () -> Void
 
-    @State private var client: MCPClientConfiguration
     @State private var copied: CopiedItem?
     @State private var tokenCopyFailed = false
     @State private var feedbackResetTask: Task<Void, Never>?
@@ -16,25 +15,26 @@ struct AgentClientSetupView: View {
     private enum CopiedItem { case example, command, token }
 
     init(
-        store: AppStore, client: MCPClientConfiguration = .codex,
+        store: AppStore,
         helper: URL? = CLIInstallation.helper(app: Bundle.main.bundleURL),
         showLibraryAccess: @escaping () -> Void
     ) {
         self.store = store
         self.helper = helper
         self.showLibraryAccess = showLibraryAccess
-        _client = State(initialValue: client)
     }
 
     private var agentServer: AgentServerModel { store.agentServer }
+    private var client: MCPClientConfiguration { agentServer.setupClient }
 
     private var delivery: AgentServicePresentation.TokenDelivery {
         AgentServicePresentation.tokenDelivery(for: client, port: agentServer.port, helper: helper?.path ?? "")
     }
 
     var body: some View {
+        @Bindable var agentServer = agentServer
         VStack(alignment: .leading, spacing: 12) {
-            Picker("Agent app", selection: $client) {
+            Picker("Agent app", selection: $agentServer.setupClient) {
                 ForEach(MCPClientConfiguration.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             .pickerStyle(.menu)
@@ -57,10 +57,7 @@ struct AgentClientSetupView: View {
         .onChange(of: agentServer.setupRequirement == nil, initial: true) { _, ready in
             if ready { agentServer.showSetupCheck() }
         }
-        .onChange(of: client) { _, _ in
-            resetFeedback()
-            agentServer.beginSetupCheck()
-        }
+        .onChange(of: client) { _, _ in resetFeedback() }
         // A new port or token makes earlier copies out of date.
         .onChange(of: agentServer.port) { _, _ in resetFeedback() }
         .onChange(of: agentServer.isBusy) { _, _ in resetFeedback() }

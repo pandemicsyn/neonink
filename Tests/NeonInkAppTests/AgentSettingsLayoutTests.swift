@@ -40,33 +40,35 @@ final class AgentSettingsLayoutTests: XCTestCase {
         return store
     }
 
-    private func fittingSize(_ client: MCPClientConfiguration, store: AppStore) -> NSSize {
+    /// The size the view takes when offered `width`. Controls that can’t shrink make it wider.
+    private func size(offered width: CGFloat, store: AppStore) -> NSSize {
         let view = AgentClientSetupView(
-            store: store, client: client, helper: URL(filePath: "/Applications/Neon Ink.app/Contents/Helpers/neonink"), showLibraryAccess: {}
+            store: store, helper: URL(filePath: "/Applications/Neon Ink.app/Contents/Helpers/neonink"), showLibraryAccess: {}
         )
-        let host = NSHostingView(rootView: view.frame(width: width))
-        host.layoutSubtreeIfNeeded()
-        return host.fittingSize
+        return NSHostingController(rootView: view).sizeThatFits(in: NSSize(width: width, height: 10000))
     }
 
     func testEverySetupPathFitsTheMinimumSettingsWidth() async throws {
         let store = try makeStore()
         await store.agentServer.setEnabled(true)
         XCTAssertNil(store.agentServer.setupRequirement)
+        // Confirm this measurement notices controls that don’t fit.
+        XCTAssertGreaterThan(size(offered: 120, store: store).width, 121)
         for client in MCPClientConfiguration.allCases {
+            store.agentServer.setupClient = client
             store.agentServer.beginSetupCheck()
-            let waiting = fittingSize(client, store: store)
-            XCTAssertEqual(waiting.width, width, accuracy: 1, client.title)
+            let waiting = size(offered: width, store: store)
+            XCTAssertLessThanOrEqual(waiting.width, width + 1, client.title)
             XCTAssertLessThan(waiting.height, 900, client.title)
             store.agentServer.record(.request(
                 method: "tools/list", tool: nil, client: "codex-mcp-client", status: 200, setup: .succeeded(.now, Date())
             ))
-            XCTAssertEqual(fittingSize(client, store: store).width, width, accuracy: 1, client.title)
+            XCTAssertLessThanOrEqual(size(offered: width, store: store).width, width + 1, client.title)
         }
         // Pausing hides the steps and the earlier result.
-        let connected = fittingSize(.codex, store: store).height
+        let connected = size(offered: width, store: store).height
         await store.agentServer.setPaused(true)
         XCTAssertEqual(store.agentServer.setupCheck, .idle)
-        XCTAssertLessThan(fittingSize(.codex, store: store).height, connected / 2)
+        XCTAssertLessThan(size(offered: width, store: store).height, connected / 2)
     }
 }
