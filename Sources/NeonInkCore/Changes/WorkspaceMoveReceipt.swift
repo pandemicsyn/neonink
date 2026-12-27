@@ -7,10 +7,14 @@ package struct WorkspaceMoveReceipt: Equatable, Codable, Sendable {
     package let generation: UUID?
     package let root: LibraryRootIdentity?
     package private(set) var deferred: [ReviewReconcileSummary] = []
+    // The Inbox may have committed a move while a private store is still
+    // blocked. Even an offline restart must not apply changes to those paths.
+    package private(set) var pendingReviewPaths: Set<String> = []
+    package var hasHandoff: Bool { !deferred.isEmpty || !pendingReviewPaths.isEmpty }
     private var moves: [[String: String]] = []
     private var editRevisions: [DocumentID: Set<String>] = [:]
 
-    private enum CodingKeys: CodingKey { case generation, root, deferred, moves }
+    private enum CodingKeys: CodingKey { case generation, root, deferred, moves, pendingReviewPaths }
 
     package init(generation: UUID?, root: LibraryRootIdentity? = nil) {
         self.generation = generation
@@ -28,6 +32,7 @@ package struct WorkspaceMoveReceipt: Equatable, Codable, Sendable {
         root = try values.decodeIfPresent(LibraryRootIdentity.self, forKey: .root)
         deferred = try values.decode([ReviewReconcileSummary].self, forKey: .deferred)
         moves = try values.decode([[String: String]].self, forKey: .moves)
+        pendingReviewPaths = try values.decodeIfPresent(Set<String>.self, forKey: .pendingReviewPaths) ?? []
         for entry in deferred.reversed() {
             guard entry.renamedDocuments.isEmpty, entry.addedDocuments.isEmpty, entry.deletedDocuments.isEmpty else { break }
             for id in entry.changedDocuments {
@@ -85,7 +90,8 @@ package struct WorkspaceMoveReceipt: Equatable, Codable, Sendable {
             guard editsOnly, let seen = editRevisions[id] else { return true }
             return seen.count < 2 && !seen.contains(revision)
         }
-        guard !editsOnly || !modified.isEmpty else { return }
+        let published = operation == nil ? [:] : delta.renamed.filter { $0.key.libraryID == libraryID && $0.value.libraryID == libraryID }
+        guard !editsOnly || !modified.isEmpty || !published.isEmpty else { return }
         if !editsOnly { editRevisions.removeAll() }
 
         let changed = Set(modified)
@@ -115,14 +121,56 @@ package struct WorkspaceMoveReceipt: Equatable, Codable, Sendable {
         summary.renameOperationID = operation ?? UUID()
         summary.stagedAuthorities = observed
         summary.stagedPreviousRevisions = former
+        // An excluded or uncertain path can participate in navigation without
+        // being eligible for a private record move. Its scrolls still need an ack.
+        if !published.isEmpty, published.count != pairs.count {
+            summary.publishedPositionPaths = published
+        }
         summary.importedFromWorkspace = true
         summary.renameStagedAt = date
         deferred.append(summary)
     }
 
-    package mutating func didStageDeferredMoves() {
-        deferred.removeAll()
+    /// The last entry may be the live publication awaiting its own Inbox
+    /// transaction. Only earlier entries are eligible for recovery.
+    package func earlierChanges(before operation: UUID?) -> [ReviewReconcileSummary] {
+        if let operation, deferred.last?.renameOperationID == operation { return Array(deferred.dropLast()) }
+        return deferred
+    }
+
+    package mutating func didStageDeferredMoves(except operation: UUID? = nil) {
+        protectReviewPaths(in: earlierChanges(before: operation))
+        if let operation, let last = deferred.last, last.renameOperationID == operation {
+            deferred = [last]
+        } else {
+            deferred.removeAll()
+        }
         editRevisions.removeAll()
+    }
+
+    package mutating func protectReviewPaths(in pending: [ReviewReconcileSummary]) {
+        for summary in pending {
+            for change in summary.renamedDocuments {
+                pendingReviewPaths.insert(change.from.relativePath)
+                pendingReviewPaths.insert(change.to.relativePath)
+            }
+        }
+    }
+
+    package mutating func refreshReviewPaths(_ pending: [ReviewReconcileSummary]) {
+        pendingReviewPaths.removeAll()
+        protectReviewPaths(in: pending)
+    }
+
+    /// The navigation paths are already reflected in this checkpoint. Keep
+    /// only handoffs that have not made it through all of the private stores.
+    package func afterCheckpoint(_ generation: UUID?) -> Self? {
+        guard hasHandoff else { return nil }
+        var receipt = Self(generation: generation, root: root)
+        receipt.pendingReviewPaths = pendingReviewPaths
+        receipt.deferred = deferred
+        receipt.editRevisions = editRevisions
+        return receipt
     }
 
     /// Only navigation has already applied these moves. The Inbox, search and

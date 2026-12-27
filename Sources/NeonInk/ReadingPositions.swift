@@ -37,6 +37,10 @@ final class ReadingPositions {
             for move in outstanding {
                 blocked.formUnion(move.paths.keys)
                 blocked.formUnion(move.paths.values)
+                if let published = move.published {
+                    blocked.formUnion(published.keys)
+                    blocked.formUnion(published.values)
+                }
             }
             checked = false
         }
@@ -48,7 +52,7 @@ final class ReadingPositions {
         }
 
         func barrier(for id: DocumentID) -> Rename? {
-            unresolved.last { $0.paths[id] != nil || $0.paths.values.contains(id) }
+            unresolved.last { $0.touches(id) }
         }
 
         /// Replace a provisional publication with the durable receipt before
@@ -216,10 +220,11 @@ final class ReadingPositions {
     }
 
     private static func rename(_ summary: ReviewReconcileSummary) -> Rename? {
-        guard !summary.renamedDocuments.isEmpty else { return nil }
+        guard !summary.renamedDocuments.isEmpty || summary.publishedPositionPaths?.isEmpty == false else { return nil }
         var paths: [DocumentID: DocumentID] = [:]
         for move in summary.renamedDocuments { paths[move.from] = move.to }
-        return Rename(paths, in: summary.libraryID, operationID: summary.renameOperationID, stagedAt: summary.renameStagedAt)
+        return Rename(paths, in: summary.libraryID, operationID: summary.renameOperationID,
+                      stagedAt: summary.renameStagedAt, published: summary.publishedPositionPaths)
     }
 
     /// Read the entire ordered queue before opening the launch note. A failed

@@ -519,6 +519,9 @@ public struct ReviewReconcileSummary: Codable, Equatable, Sendable {
     package var stagedAuthorities: [String: DocumentRevisionAuthority]?
     package var stagedPreviousRevisions: [String: String]?
     package var importedFromWorkspace: Bool?
+    /// Navigation may already be ahead of this Inbox (or behind a committed
+    /// move). These are barriers for new scrolls, never instructions to move rows.
+    package var publishedPositionPaths: [DocumentID: DocumentID]?
     public let libraryID: UUID
     public let wasInitialBaseline: Bool
     public let reconnectedFromDisconnected: Bool

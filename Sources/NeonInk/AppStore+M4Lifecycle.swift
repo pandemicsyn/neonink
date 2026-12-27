@@ -195,8 +195,10 @@ extension AppStore {
         if reviewSummary == nil {
             // Leave annotations and drafts in place until the move handoff
             // commits. A reused source can be deleted again in the meantime.
-            var held = Set<DocumentID>()
-            for batch in workspaceMoves[libraryID]?.deferred ?? [] {
+            let pending = await reviewInboxStore?.pendingRenames(for: libraryID) ?? []
+            let receipt = workspaceMoves[libraryID]
+            var held = Set((receipt?.pendingReviewPaths ?? []).map { DocumentID(libraryID: libraryID, relativePath: $0) })
+            for batch in pending + (receipt?.deferred ?? []) {
                 for move in batch.renamedDocuments {
                     held.insert(move.from)
                     held.insert(move.to)
@@ -588,7 +590,7 @@ extension AppStore {
             }
             if let saved = staged?.stagedAuthorities {
                 if let generation = saved[docID.relativePath]?.revisionGeneration, generation > 0 { recreated.insert(docID) }
-            } else if let reviewInboxStore,
+            } else if staged != nil, let reviewInboxStore,
                       let state = await reviewInboxStore.documentState(for: docID),
                       state.revisionGeneration > 0 {
                 recreated.insert(docID)
@@ -651,11 +653,15 @@ extension AppStore {
                 guard staged?.stagedAuthorities?[docID.relativePath] != nil || snapshot.documents[docID]?.revision != nil,
                       let existing = await revisionReviewStore.reconciliationMetadata(for: docID) else { continue }
                 guard isCurrent() else { return didMutate }
+                if staged == nil, delta.added.contains(docID), !existing.isDeleted,
+                   let prior = existing.latestAuthority, prior.revision == snapshot.documents[docID]?.revision { continue }
                 guard let authority = await resolveRevisionAuthority(for: docID, snapshot: snapshot, staged: staged, metadata: existing) else { continue }
 
                 // Removal or a replacement can invalidate this publication during either lookup.
                 guard isCurrent() else { return didMutate }
-                if delta.added.contains(docID) || existing.isDeleted {
+                // Re-entering the scope can look like a new path. Until the
+                // Inbox confirms a recreation, preserve an existing review.
+                if (staged != nil && delta.added.contains(docID)) || existing.isDeleted {
                     _ = try await revisionReviewStore.handleDocumentRecreated(
                         docID,
                         authority: authority,

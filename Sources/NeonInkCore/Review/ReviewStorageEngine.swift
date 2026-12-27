@@ -85,6 +85,7 @@ final class ReviewStorageEngine {
                 let summary: ReviewReconcileSummary = try db.decoded(row, 2)
                 guard let library = loaded[summary.libraryID], row.text(0) == summary.libraryID.uuidString,
                       summary.renameOperationID?.uuidString == row.text(1),
+                      summary.publishedPositionPaths?.allSatisfy({ $0.key.libraryID == summary.libraryID && $0.value.libraryID == summary.libraryID }) != false,
                       summary.renamedDocuments.allSatisfy({ $0.from.libraryID == summary.libraryID && $0.to.libraryID == summary.libraryID }),
                       (summary.changedDocuments + summary.addedDocuments + summary.deletedDocuments).allSatisfy({ $0.libraryID == summary.libraryID })
                 else { throw db.corrupt("Invalid pending move.") }

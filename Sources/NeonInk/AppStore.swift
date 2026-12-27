@@ -1139,6 +1139,14 @@ public final class AppStore {
                     readingPositions.beginMove(positionMoves, in: libraryID, operationID: moveID)
                 }
                 let observedAt = Date()
+                if let moveID, let observed {
+                    // Quit can save the registry and positions synchronously before
+                    // the first Inbox await returns. Give them the same operation.
+                    workspaceMoves[libraryID]?.deferChanges(
+                        observed, in: snapshot, previous: remainingChanges?.prior ?? prior,
+                        activeExclusions: publication.library.exclusions, operation: moveID, at: observedAt
+                    )
+                }
                 let activeDocumentRenamedTo = applySnapshotRenames(moves, in: snapshot)
                 if publication.projection.replacementIDs == nil {
                     scheduleSave()
@@ -1155,6 +1163,7 @@ public final class AppStore {
                 // An interrupted turn must also recover before applying another patch.
                 reviewNeedsFullSync.insert(libraryID)
                 var reviewSucceeded = false
+                var hasReviewReceipt = false
                 var inboxUpdates = publication.projection.replacementIDs
                 var indexScheduled = false
                 defer {
@@ -1168,7 +1177,7 @@ public final class AppStore {
                         workspaceMoves[libraryID, default: WorkspaceMoveReceipt(generation: checkpointGenerations[libraryID], root: root)]
                             .deferChanges(changes, in: snapshot, previous: reader.prior, activeExclusions: publication.library.exclusions,
                                           operation: reader.operation, at: reader.stagedAt)
-                        if let receipts = workspaceMoves[libraryID]?.deferred, receipts.count > count {
+                        if let receipts = workspaceMoves[libraryID]?.deferred, receipts.count > count || reader.operation != nil {
                             readingPositions.setDeferred(receipts, in: libraryID)
                             saveImmediately()
                         }
@@ -1186,6 +1195,14 @@ public final class AppStore {
                         let result = await reconcileSnapshotReview(publication, observed: reader.observed, previous: reader.prior,
                                                                    operation: reader.operation, currentRoot: currentRoot)
                         reviewSucceeded = result != nil
+                        if let summary = result?.summary, summary.renameOperationID != nil, currentRoot() != nil {
+                            hasReviewReceipt = true
+                            if reader.operation != nil { workspaceMoves[libraryID]?.didStageDeferredMoves() }
+                            if !summary.renamedDocuments.isEmpty {
+                                workspaceMoves[libraryID, default: WorkspaceMoveReceipt(generation: checkpointGenerations[libraryID], root: publication.library.rootIdentity)]
+                                    .protectReviewPaths(in: [summary])
+                            }
+                        }
                         if result?.incremental != true { inboxUpdates = nil }
                         return result?.summary
                     },
@@ -1247,6 +1264,11 @@ public final class AppStore {
                     }
                 )
                 guard reviewSucceeded, let library = currentRoot(), library.exclusions == publication.library.exclusions else { return }
+                if hasReviewReceipt || workspaceMoves[libraryID]?.hasHandoff == true {
+                    let pending = await reviewInboxStore?.pendingRenames(for: libraryID) ?? []
+                    guard currentRoot() != nil else { return }
+                    workspaceMoves[libraryID]?.refreshReviewPaths(pending)
+                }
                 reviewNeedsFullSync.remove(libraryID)
                 await commitCheckpoint(for: library, previous: reader.canPatch ? reader.prior : nil,
                                        replacements: reader.canPatch ? publication.projection.replacementIDs : nil, currentRoot: currentRoot)
@@ -1312,10 +1334,13 @@ public final class AppStore {
         let snapshot = publication.snapshot
         let changes = publication.projection.replacements?.reviewChanges
         do {
-            if let held = workspaceMoves[libraryID]?.deferred, !held.isEmpty {
+            // A crash after the Inbox commit must leave enough evidence to
+            // distinguish this move from another publication of the same paths.
+            if operation != nil { try persistCurrentState() }
+            if let held = workspaceMoves[libraryID]?.earlierChanges(before: operation), !held.isEmpty {
                 try await reviewInboxStore.stageDeferredChanges(held, in: libraryID)
                 guard currentRoot() != nil else { return nil }
-                workspaceMoves[libraryID]?.didStageDeferredMoves()
+                workspaceMoves[libraryID]?.didStageDeferredMoves(except: operation)
             }
             var blockedRename = false
             while let pending = await reviewInboxStore.pendingRename(for: libraryID) {

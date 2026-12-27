@@ -92,6 +92,7 @@ public actor ReviewInboxStore {
         let incoming = targets.union(added).union(changed)
         guard let date = receipt.renameStagedAt,
               sources.count == moves.count, targets.count == moves.count,
+              receipt.publishedPositionPaths?.allSatisfy({ $0.key.libraryID == libraryID && $0.value.libraryID == libraryID }) != false,
               added.count == receipt.addedDocuments.count, changed.count == receipt.changedDocuments.count, deleted.count == receipt.deletedDocuments.count,
               moves.allSatisfy({ $0.from != $0.to && $0.from.libraryID == libraryID }),
               incoming.allSatisfy({ $0.libraryID == libraryID }), deleted.allSatisfy({ $0.libraryID == libraryID }),
@@ -215,6 +216,7 @@ public actor ReviewInboxStore {
             unchangedCount: 0, reconciledAt: receipt.reconciledAt
         )
         queued.importedFromWorkspace = true
+        queued.publishedPositionPaths = receipt.publishedPositionPaths
         queued.renameOperationID = receipt.renameOperationID
         queued.renameStagedAt = date
         var authorities: [String: DocumentRevisionAuthority] = [:]
@@ -370,7 +372,7 @@ public actor ReviewInboxStore {
         try storage.prepare()
         let current = storage.libraries[snapshot.libraryID]
         // A complete, unchanged scan needs neither rename maps nor full path sorts.
-        if let current, current.record.isBaselined, current.record.needsAuthorityRecovery != true, surviving == nil,
+        if operation == nil, let current, current.record.isBaselined, current.record.needsAuthorityRecovery != true, surviving == nil,
            current.record.connectionState.isConnected, current.pendingRenames.isEmpty,
            current.present == snapshot.documents.count, snapshot.renames.isEmpty, snapshot.pendingDocumentIDs.isEmpty,
            snapshot.documents.allSatisfy({ incoming in
@@ -383,9 +385,22 @@ public actor ReviewInboxStore {
         var (updates, summary) = makeFullChanges(
             snapshot, current: current, stageRenames: stageRenames, initialChanges: initialChanges, previous: previous
         )
-        if let operation, summary.renameOperationID != nil {
+        if stageRenames, let operation {
+            // A never-downloaded placeholder may have no Inbox row. A replayed
+            // publication may already be at the destination. Acknowledge either
+            // one in order, releasing its held scrolls without moving rows twice.
+            if summary.renameOperationID == nil {
+                stage(&summary, pending: [], updates: &updates)
+            }
+            let published = initialChanges?.renamed ?? snapshot.renames
+            if published.count != summary.renamedDocuments.count ||
+                summary.renamedDocuments.contains(where: { published[$0.from] != $0.to }) {
+                summary.publishedPositionPaths = published
+                updates.enqueue?.publishedPositionPaths = published
+            }
             summary.renameOperationID = operation
             updates.enqueue?.renameOperationID = operation
+            if updates.library == nil { updates.library = current?.record }
             updates.library?.lastPublishedMove = operation
         }
         if let surviving, current?.pendingRenames.isEmpty != false {
@@ -799,7 +814,7 @@ public actor ReviewInboxStore {
         // Coalesce edits behind the blocked head. Moves and lifecycle changes
         // remain ordered because an intervening path reuse changes their meaning.
         if let previous = pending.last, let priorID = previous.renameOperationID, priorID != pending.first?.renameOperationID,
-           previous.importedFromWorkspace != true, previous.renamedDocuments.isEmpty,
+           previous.importedFromWorkspace != true, previous.publishedPositionPaths == nil, previous.renamedDocuments.isEmpty,
            previous.addedDocuments.isEmpty, previous.deletedDocuments.isEmpty,
            summary.renamedDocuments.isEmpty, summary.addedDocuments.isEmpty, summary.deletedDocuments.isEmpty {
             queued.changedDocuments = Set(previous.changedDocuments).union(summary.changedDocuments).sorted { $0.relativePath < $1.relativePath }

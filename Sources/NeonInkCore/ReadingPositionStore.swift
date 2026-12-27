@@ -15,12 +15,19 @@ package extension PersistenceStore {
 package final class ReadingPositionStore: Sendable {
     package struct Rename: Sendable {
         package let paths: [DocumentID: DocumentID]
+        package let published: [DocumentID: DocumentID]?
         package let libraryID: UUID
         package let operationID: UUID?
         package let stagedAt: Date?
 
-        package init(_ paths: [DocumentID: DocumentID], in libraryID: UUID, operationID: UUID?, stagedAt: Date?) {
+        package func touches(_ id: DocumentID) -> Bool {
+            paths[id] != nil || paths.values.contains(id) || published?[id] != nil || published?.values.contains(id) == true
+        }
+
+        package init(_ paths: [DocumentID: DocumentID], in libraryID: UUID, operationID: UUID?, stagedAt: Date?,
+                     published: [DocumentID: DocumentID]? = nil) {
             self.paths = paths
+            self.published = published
             self.libraryID = libraryID
             self.operationID = operationID
             self.stagedAt = stagedAt
@@ -314,8 +321,9 @@ package final class ReadingPositionStore: Sendable {
                     guard id.libraryID == move.libraryID else { throw CocoaError(.fileWriteUnknown) }
                     // Always pick the same edge of a cycle. A reused path can
                     // have different pending samples on consecutive launches.
-                    let source = move.paths[id] != nil ? id : move.paths.first(where: { $0.value == id })?.key
-                    guard let source, let target = move.paths[source] else { throw CocoaError(.fileWriteUnknown) }
+                    let paths = move.paths[id] != nil || move.paths.values.contains(id) ? move.paths : move.published ?? [:]
+                    let source = paths[id] != nil ? id : paths.first(where: { $0.value == id })?.key
+                    guard let source, let target = paths[source] else { throw CocoaError(.fileWriteUnknown) }
                     let payload = try String(decoding: encoder.encode(change.sample.anchor), as: UTF8.self)
                     try db.run("""
                     INSERT OR REPLACE INTO held_positions(library, path, anchor, written, operation, source, target)
@@ -348,7 +356,9 @@ package final class ReadingPositionStore: Sendable {
         mutating func move(_ rename: Rename) throws {
             let libraryID = rename.libraryID
             let moves = rename.paths.filter { $0.key.libraryID == libraryID && $0.value.libraryID == libraryID && $0.key != $0.value }
-            guard !moves.isEmpty else { return }
+            // An acknowledged publication can have no row movement. Still
+            // commit its operation and install its held samples atomically.
+            guard !moves.isEmpty || (rename.paths.isEmpty && rename.published?.isEmpty == false) else { return }
             guard let operationID = rename.operationID, Set(moves.values).count == moves.count else {
                 throw CocoaError(.fileReadCorruptFile)
             }

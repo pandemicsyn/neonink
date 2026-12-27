@@ -532,6 +532,162 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         XCTAssertEqual(approved, true)
     }
 
+    func testBlockedMoveProtectsTheReusedSourceAcrossASecondInboxOutage() async throws {
+        let sample = try await fixture()
+        let source = sample.first
+        let moved = DocumentID(libraryID: source.libraryID, relativePath: "Moved.md")
+        let folder = sample.library.rootURL
+        let sourceURL = folder.appending(path: source.relativePath)
+        let backup = try await pause(sample, withFeedback: true)
+        do {
+            let store = sample.open()
+            defer { store.shutdownMonitoring() }
+            await store.ensureMonitoringEventLoopStarted().value
+            try FileManager.default.moveItem(at: sourceURL, to: folder.appending(path: moved.relativePath))
+            _ = try await publish(sample, in: store, after: sample.initial)
+            store.saveImmediately()
+        }
+        try resume(sample, backup: backup)
+        let threads = SharedCommentStore(stateURL: sample.persistence.fileURL).storageFileURL
+        let originalThreads = try Data(contentsOf: threads)
+        try Data("Unavailable".utf8).write(to: threads, options: .atomic)
+        do {
+            let store = await restore(sample)
+            defer { store.shutdownMonitoring() }
+            let move = await store.reviewInboxStore?.pendingRename(for: source.libraryID)
+            XCTAssertEqual(move?.renamedDocuments.first?.to, moved)
+            let prior = try await scanSnapshot(for: sample.library)
+            try writeUTF8("Replacement", to: source.relativePath, in: folder)
+            _ = try await publish(sample, in: store, after: prior)
+            store.saveImmediately()
+            let registry = sample.persistence.load()
+            let receipt = try XCTUnwrap(registry.workspaceMoves[source.libraryID])
+            XCTAssertTrue(receipt.deferred.isEmpty)
+            XCTAssertEqual(receipt.pendingReviewPaths, [source.relativePath, moved.relativePath])
+        }
+        // Now Shared Comments can be written, but even reading the Inbox fails.
+        try originalThreads.write(to: threads, options: .atomic)
+        let directory = sample.persistence.reviewStorageDirectoryURL
+        try FileManager.default.moveItem(at: directory, to: backup)
+        try Data("Unavailable".utf8).write(to: directory)
+        do {
+            let store = sample.open()
+            defer { store.shutdownMonitoring() }
+            XCTAssertNil(store.reviewInboxStore)
+            await store.ensureMonitoringEventLoopStarted().value
+            let prior = try await scanSnapshot(for: sample.library)
+            try FileManager.default.removeItem(at: sourceURL)
+            _ = try await publish(sample, in: store, after: prior)
+            store.saveImmediately()
+            let waiting = try await store.sharedCommentStore.threads(for: source)
+            XCTAssertEqual(waiting.count, 1)
+        }
+        try resume(sample, backup: backup)
+        let store = await restore(sample)
+        defer { store.shutdownMonitoring() }
+        let carried = try await store.sharedCommentStore.threads(for: moved)
+        let old = try await store.sharedCommentStore.threads(for: source)
+        XCTAssertEqual(carried.count, 1)
+        XCTAssertTrue(old.isEmpty)
+        let pending = await store.reviewInboxStore?.pendingRename(for: source.libraryID)
+        XCTAssertNil(pending)
+        store.saveImmediately()
+        XCTAssertNil(sample.persistence.load().workspaceMoves[source.libraryID])
+    }
+
+    func testUnchangedExclusionRoundTripPreservesApprovalAndThreadsWithoutInbox() async throws {
+        let sample = try await fixture()
+        let id = sample.first
+        let backup = try await pause(sample, withFeedback: true)
+        do {
+            let store = sample.open()
+            defer { store.shutdownMonitoring() }
+            await store.ensureMonitoringEventLoopStarted().value
+            var previous = sample.initial
+            for exclusions in [[id.relativePath], []] {
+                store.libraries[0].exclusions = exclusions
+                let snapshot = try await scanSnapshot(for: store.libraries[0])
+                let delta = LibraryReconciler.reconcile(previous: previous, current: snapshot)
+                if exclusions.isEmpty { XCTAssertEqual(delta.added, [id]) }
+                await store.applySuccessfulSnapshot(snapshot, reconciliation: delta, isInitialBaseline: false)
+                previous = snapshot
+            }
+            store.saveImmediately()
+        }
+        try resume(sample, backup: backup)
+        let store = await restore(sample)
+        defer { store.shutdownMonitoring() }
+        let state = await store.reviewInboxStore?.documentState(for: id)
+        let approved = try await store.revisionReviewStore?.isRevisionApproved(for: XCTUnwrap(state))
+        let threads = try await store.sharedCommentStore.threads(for: id)
+        XCTAssertEqual(approved, true)
+        XCTAssertEqual(threads.count, 1)
+    }
+
+    func testEditRevertAndExclusionRepairGenerationBeforeNoteReturns() async throws {
+        let sample = try await fixture()
+        let id = sample.first
+        let backup = try await pause(sample)
+        do {
+            let store = sample.open()
+            defer { store.shutdownMonitoring() }
+            await store.ensureMonitoringEventLoopStarted().value
+            var previous = sample.initial
+            for content in ["Edited", "# First\nAAA"] {
+                try writeUTF8(content, to: id.relativePath, in: sample.library.rootURL)
+                previous = try await publish(sample, in: store, after: previous)
+            }
+            store.libraries[0].exclusions = [id.relativePath]
+            store.saveImmediately()
+        }
+        try resume(sample, backup: backup)
+        let store = await restore(sample)
+        defer { store.shutdownMonitoring() }
+        let state = await store.reviewInboxStore?.documentState(for: id)
+        XCTAssertEqual(state?.presence, .excluded)
+        let scoped = try await scanSnapshot(for: store.libraries[0])
+        store.libraries[0].exclusions = []
+        _ = try await publish(sample, in: store, after: scoped)
+        try await assertCanApproveCurrent(id, in: store)
+    }
+
+    func testFreshInboxClassifiesMissingAndReturningDeferredNotesOnTheFirstScan() async throws {
+        for returnsBeforeLaunch in [false, true] {
+            let sample = try await fixture()
+            let folder = sample.library.rootURL
+            let original = sample.first
+            let id = returnsBeforeLaunch ? original : DocumentID(libraryID: original.libraryID, relativePath: "Moved.md")
+            let url = folder.appending(path: id.relativePath)
+            _ = try await pause(sample, withFeedback: true)
+            do {
+                let store = sample.open()
+                defer { store.shutdownMonitoring() }
+                await store.ensureMonitoringEventLoopStarted().value
+                if returnsBeforeLaunch { try FileManager.default.removeItem(at: url) }
+                else { try FileManager.default.moveItem(at: folder.appending(path: original.relativePath), to: url) }
+                _ = try await publish(sample, in: store, after: sample.initial)
+                store.saveImmediately()
+            }
+            try FileManager.default.removeItem(at: sample.persistence.reviewStorageDirectoryURL)
+            if returnsBeforeLaunch { try writeUTF8("# First\nAAA", to: id.relativePath, in: folder) }
+            else { try FileManager.default.removeItem(at: url) }
+            let store = await restore(sample)
+            defer { store.shutdownMonitoring() }
+            if !returnsBeforeLaunch {
+                let missing = await store.reviewInboxStore?.documentState(for: id)
+                XCTAssertEqual(missing?.presence, .deleted)
+                let prior = try await scanSnapshot(for: sample.library)
+                try writeUTF8("# First\nAAA", to: id.relativePath, in: folder)
+                _ = try await publish(sample, in: store, after: prior)
+            }
+            let notes = try await store.privateNoteStore.notes(for: id)
+            XCTAssertEqual(notes.map(\.body), ["Original note"])
+            let shared = try await store.sharedCommentStore.threads(for: id)
+            XCTAssertTrue(shared.isEmpty)
+            try await assertCanApproveCurrent(id, in: store)
+        }
+    }
+
     func testEditWithUnrelatedAdditionSurvivesRestartDisconnectionAndExclusionChange() async throws {
         let sample = try await fixture()
         let backup = try await pause(sample)

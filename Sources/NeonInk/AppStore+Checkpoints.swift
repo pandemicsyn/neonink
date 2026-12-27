@@ -17,7 +17,7 @@ extension AppStore {
                 guard let checkpoint else {
                     // The registry can survive a lost checkpoint or a change
                     // of exclusions. A verified root still owns its handoff.
-                    if workspaceMoves[id]?.deferred.isEmpty != false { forgetCheckpoint(id) }
+                    workspaceMoves[id] = workspaceMoves[id]?.afterCheckpoint(nil)
                     continue
                 }
                 libraryBaselines[id] = checkpoint.baseline
@@ -25,8 +25,8 @@ extension AppStore {
                 if workspaceMoves[id]?.generation == checkpoint.generation {
                     recoveringMoves.insert(id)
                     needsFullCheckpoint.insert(id)
-                } else if workspaceMoves[id]?.deferred.isEmpty != false {
-                    workspaceMoves[id] = nil
+                } else {
+                    workspaceMoves[id] = workspaceMoves[id]?.afterCheckpoint(checkpoint.generation)
                 }
             } catch {
                 if !Task.isCancelled { CrashReporting.record(error, operation: "checkpoint.load") }
@@ -54,7 +54,10 @@ extension AppStore {
             // The same folder can be reconnected at a different path while SQLite
             // commits. Keep its durable generation even if that turn is superseded.
             checkpointGenerations[id] = committed
-            if workspaceMoves.removeValue(forKey: id) != nil { scheduleSave() }
+            if let receipt = workspaceMoves[id] {
+                workspaceMoves[id] = receipt.afterCheckpoint(committed)
+                scheduleSave()
+            }
             if currentRoot()?.exclusions == library.exclusions { needsFullCheckpoint.remove(id) }
         } catch {
             if !Task.isCancelled { CrashReporting.record(error, operation: "checkpoint.save") }
