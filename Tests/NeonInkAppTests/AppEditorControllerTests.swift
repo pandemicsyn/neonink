@@ -758,6 +758,76 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         }
     }
 
+    func testOutlineJumpsScrollAfterLiveFolds() async throws {
+        let lines = { (name: String) in (1...40).map { "\(name) \($0)" }.joined(separator: "\n\n") }
+        let source = "# Trip\n\n## Line\n\n" + lines("Break") + "\n\n## Plan\n\n" + lines("First") + "\n\n# Other\n\nend"
+        try await withLiveWorkspace(source) { store, view, panel, url in
+            @MainActor func settle() async throws {
+                for _ in 0..<15 {
+                    panel.contentView?.layoutSubtreeIfNeeded()
+                    view.displayIfNeeded()
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+            }
+            @MainActor func expect(_ title: String, _ step: String, line: UInt = #line) async throws {
+                let offset = (source as NSString).range(of: title).location
+                var reached = false
+                for _ in 0..<50 where !reached {
+                    try await Task.sleep(for: .milliseconds(20))
+                    panel.contentView?.layoutSubtreeIfNeeded()
+                    guard view.selectedRange() == NSRange(location: offset, length: 0),
+                          let layout = view.textLayoutManager, let content = view.textContentStorage,
+                          let location = content.location(content.documentRange.location, offsetBy: offset) else { continue }
+                    layout.textViewportLayoutController.layoutViewport()
+                    guard let frame = layout.textLayoutFragment(for: location)?.layoutFragmentFrame, frame.height > 0 else { continue }
+                    reached = view.visibleRect.contains(NSPoint(x: view.visibleRect.midX, y: frame.midY + view.textContainerOrigin.y))
+                }
+                XCTAssertTrue(reached, "\(step): \(title) at \(view.visibleRect), selection \(view.selectedRange())", line: line)
+            }
+            guard await waitUntil(condition: {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return store.folds.liveCount == 0 && view.folding?.buttons.isEmpty == false
+            }) else { return XCTFail("No Live controls") }
+            let regions = try XCTUnwrap(store.folds.model?.regions)
+            let outline = try XCTUnwrap(store.loadedDocument?.outline)
+            XCTAssertEqual(outline.map(\.title), ["Trip", "Line", "Plan", "Other"])
+            let folding = try XCTUnwrap(view.folding)
+            try await settle()
+
+            folding.toggle(regions[0].id)
+            try await settle()
+            folding.performFold(.none)
+            try await settle()
+            store.jumpToHeading(outline[2])
+            try await expect("## Plan", "outline after unfolding")
+            XCTAssertNil(view.foldFilter)
+
+            // Jump repeatedly without letting layout settle between actions.
+            store.followHeading("Other")
+            store.followHeading("Line")
+            store.followHeading("Plan")
+            try await expect("## Plan", "consecutive links")
+            folding.toggle(regions[0].id)
+            folding.performFold(.none)
+            folding.toggle(regions[1].id)
+            folding.toggle(regions[3].id)
+            let closed = [regions[1].body.utf16, regions[3].body.utf16]
+            XCTAssertEqual(view.foldFilter?.hidden, closed)
+            store.jumpToHeading(outline[2])
+            try await expect("## Plan", "outline straight after folding twice")
+            XCTAssertEqual(view.foldFilter?.hidden, closed, "A jump to a visible heading must keep other folds")
+            store.followHeading("Trip")
+            store.jumpToHeading(outline[3])
+            try await expect("# Other", "outline straight after a link")
+            XCTAssertEqual(view.foldFilter?.hidden, closed)
+
+            XCTAssertEqual(view.string, source)
+            XCTAssertEqual(store.sourceEditor.text, source)
+            XCTAssertFalse(store.sourceEditor.session.hasUnsavedChanges)
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), source)
+        }
+    }
+
     func testLiveFoldReloadPreservesUnchangedSectionAndSavesExternalText() async throws {
         let original = "# One\nhidden\n# Two\nold\n# Three\nlast"
         try await withLiveWorkspace(original) { store, view, panel, url in

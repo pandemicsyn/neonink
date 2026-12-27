@@ -202,6 +202,11 @@ public final class MarkdownSourceTextView: NSTextView {
 
     override public func scrollRangeToVisible(_ range: NSRange) {
         foldFilter?.reveal(range)
+        // Unfolding can leave TextKit without any layout. AppKit would then
+        // shrink the view while scrolling and leave the target out of reach.
+        if let layout = textLayoutManager, layout.usageBoundsForTextContainer.height == 0 {
+            layout.textViewportLayoutController.layoutViewport()
+        }
         super.scrollRangeToVisible(range)
     }
 

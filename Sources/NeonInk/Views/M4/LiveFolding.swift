@@ -19,6 +19,7 @@ final class LiveFolding {
     private(set) var buttons: [MarkdownFoldID: FoldButton] = [:]
     private var labels: [Int: LiveFoldFilter.Body] = [:]
     private var regions: [LiveFoldFilter.Body] = []
+    private var regionsRevision: Int?
     private var scheduled = false
     private var pendingOpen = Set<MarkdownFoldID>()
     private var pendingSync = false
@@ -83,6 +84,7 @@ final class LiveFolding {
         didRestore = false
         labels.removeAll()
         regions.removeAll()
+        regionsRevision = nil
         view?.foldFilter?.install([])
         view?.foldFilter = nil
         schedule()
@@ -109,6 +111,16 @@ final class LiveFolding {
         state.documentID == documentID && state.isUsingEditor && view?.livePreview != nil
     }
 
+    /// A finished parse is published before sync rebuilds the source ranges.
+    /// Folding in between could hide the wrong lines.
+    private var regionsAreCurrent: Bool {
+        state.model != nil && regionsRevision == state.modelRevision
+    }
+
+    private func publishCount() {
+        state.liveCount = regionsAreCurrent ? view?.foldFilter?.bodies.count ?? 0 : nil
+    }
+
     private var active: Bool {
         current && view?.researchCovered == false
     }
@@ -131,7 +143,7 @@ final class LiveFolding {
         defer { schedule() }
         guard let model = state.model, let text = view.textStorage?.mutableString else { return }
         state.mountedLive = self
-        defer { state.liveCount = view.foldFilter?.bodies.count ?? 0 }
+        defer { publishCount() }
         labels.removeAll(keepingCapacity: true)
         regions.removeAll(keepingCapacity: true)
         trackingEdits = false
@@ -152,6 +164,7 @@ final class LiveFolding {
             regions.append(body)
             labels[body.label] = body
         }
+        regionsRevision = state.modelRevision
         if didRestore {
             guard let filter = view.foldFilter else { return }
             let remaining = filter.bodies.filter { body in
@@ -191,7 +204,7 @@ final class LiveFolding {
         }
         view.foldFilter = bodies.isEmpty ? nil : filter
         filter.install(bodies)
-        state.liveCount = filter.bodies.count
+        publishCount()
         if var position {
             if let span = filter.hidden.first(where: { $0.contains(position.offset) }) {
                 position.offset = max(0, span.lowerBound - 1)
@@ -206,7 +219,7 @@ final class LiveFolding {
         let ids = pendingOpen
         pendingOpen.removeAll()
         state.open(ids)
-        state.liveCount = view.foldFilter?.bodies.count ?? 0
+        publishCount()
         if view.foldFilter?.hidden.isEmpty == true { view.foldFilter = nil }
     }
 
@@ -228,10 +241,10 @@ final class LiveFolding {
             state.open(Set(view.foldFilter?.bodies.compactMap(\.id) ?? []))
             apply([])
         case .all:
-            if state.model != nil { close(regions) }
+            if regionsAreCurrent { close(regions) }
         case .current:
             let offset = view.selectedRange().location
-            if state.model != nil, let id = section(at: offset) {
+            if regionsAreCurrent, let id = section(at: offset) {
                 toggle(id)
             } else if let body = view.foldFilter?.bodies.last(where: { $0.label <= offset && offset < $0.range.lowerBound }), let id = body.id {
                 toggle(id)
@@ -246,7 +259,7 @@ final class LiveFolding {
         if current.contains(where: { $0.id == id }) {
             state.open([id])
             apply(current.filter { $0.id != id })
-        } else if state.model != nil {
+        } else if regionsAreCurrent {
             var ids = Set(current.compactMap(\.id))
             ids.insert(id)
             close(regions.filter { $0.id.map(ids.contains) == true })

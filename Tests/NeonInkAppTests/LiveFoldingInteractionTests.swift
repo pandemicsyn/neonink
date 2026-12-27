@@ -206,6 +206,37 @@ final class LiveFoldingInteractionTests: XCTestCase {
         XCTAssertNil(view.foldFilter)
     }
 
+    func testFoldingWaitsForRangesAfterReparse() async throws {
+        let view = try await editor(source)
+        let folding = try XCTUnwrap(view.folding)
+        let state = folding.state
+        let old = try XCTUnwrap(state.model?.regions)
+        folding.toggle(old[2].id)
+        view.insertText("New line\n\n", replacementRange: NSRange(location: 0, length: 0))
+        let edited = view.string
+        state.update(id, source: edited, dialect: .init(), editing: true)
+        await state.pending?.value
+        let regions = try XCTUnwrap(state.model?.regions)
+        XCTAssertEqual(regions.map(\.id), old.map(\.id))
+        XCTAssertNotEqual(regions[1].body.utf16, old[1].body.utf16)
+
+        // The parse is ready, but Live has not rebuilt its ranges. Opening is
+        // safe, but it must not make the old ranges look current.
+        folding.performFold(.none)
+        XCTAssertNil(state.liveCount)
+        folding.toggle(regions[1].id)
+        folding.performFold(.all)
+        folding.performFold(.current)
+        XCTAssertNil(view.foldFilter)
+        XCTAssertTrue(state.closed.isEmpty)
+
+        folding.sync()
+        XCTAssertEqual(state.liveCount, 0)
+        folding.toggle(regions[1].id)
+        XCTAssertEqual(view.foldFilter?.hidden, [regions[1].body.utf16])
+        XCTAssertEqual(view.string, edited)
+    }
+
     func testControlLabelsAndCoveredReveals() async throws {
         let text = "## [Chapter](url)\n- [ ] Task\n  - child\n##\nend"
         let view = try await editor(text)
