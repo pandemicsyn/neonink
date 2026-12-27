@@ -453,6 +453,41 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         }
     }
 
+    func testFoldingUpdatesTheHintUnderAStillPointer() async throws {
+        let source = "Start\n\n## Packing\n\nWarm socks.\n\nRain jacket.\n\n## Models\n\n[Ridge](Ridge.stl)\n\nEnd"
+        try await withWorkspace(source) { space in
+            let view = space.view
+            let hint = try XCTUnwrap(view.modelHint)
+            let ready = await waitUntil { space.layout(); return view.folding?.buttons.count == 2 }
+            XCTAssertTrue(ready)
+            space.window.makeFirstResponder(view)
+            view.setSelectedRange(NSRange(location: 0, length: 0))
+            view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            let rect = try XCTUnwrap(view.livePreview?.glyphRect(at: (source as NSString).range(of: "Ridge").location + 1))
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .mouseMoved, location: view.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: space.window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+            ))
+            hint.mouseMoved(with: event)
+            // Wait for the queued update so it can't stand in for the one after folding.
+            let pointed = await waitUntil { hint.hint == .pointer(name: "Ridge.stl") }
+            XCTAssertTrue(pointed)
+
+            let region = try XCTUnwrap(space.store.folds.model?.regions.first {
+                (source as NSString).substring(with: NSRange($0.label.utf16)).contains("Packing")
+            })
+            view.folding?.toggle(region.id)
+            XCTAssertEqual(view.foldFilter?.hidden.count, 1)
+            let cleared = await waitUntil { hint.hint == nil }
+            XCTAssertTrue(cleared, "Collapsing moved the link away")
+            view.folding?.toggle(region.id)
+            XCTAssertTrue(view.foldFilter?.hidden.isEmpty ?? true)
+            let restored = await waitUntil { hint.hint == .pointer(name: "Ridge.stl") }
+            XCTAssertTrue(restored, "Expanding moved the link back")
+            XCTAssertEqual(view.selectedRange(), NSRange(location: 0, length: 0))
+        }
+    }
+
     func testPreviewButtonDoesNotFollowSomeoneToAnotherNote() async throws {
         try await withWorkspace("[Ridge](Ridge.stl)") { space in
             try writeUTF8("[Peak](Peak.stl)", to: "Trips/Peak.md", in: space.root)
