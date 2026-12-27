@@ -207,3 +207,17 @@ The report shows the median and all five sorted samples after one warmup in the 
 - `applySnapshotMs` measures the elapsed time to apply that update to the app store, including review reconciliation. The test waits for search indexing and flushes pending state writes between samples. This metric includes suspension time and cannot by itself establish main-thread latency.
 - `findQueryMs` measures matching a common word in roughly 2 MiB of source through publication of all matches. Compare with `findReturnMs`, the synchronous call time. If results arrive later, the test checks for completion at millisecond intervals.
 - `findNextHighlightsMs` measures the reader coordinator update in a 780 × 700 point viewport after advancing one result, excluding scrolling and display presentation.
+
+### Library updates and relaunch
+
+Run the [library benchmarks](../Tests/NeonInkAppTests/LibraryPerformanceTests.swift) separately on an idle Mac. Each test removes its temporary notes and private profiles. Fixture creation and external edits are outside the timers.
+
+```sh
+NEONINK_LIBRARY_BENCH_NOTES=1000 swift test -c release -Xswiftc -warnings-as-errors --test-product NeonInkAppTests --filter LibraryPerformanceTests
+```
+
+Use 120, 1,000, 10,000 or 50,000 notes per library. Set `NEONINK_LIBRARY_BENCH_LIBRARIES=10` for ten libraries (50,000 notes total maximum). The report gives medians and samples in run order after one warmup. Set `NEONINK_LIBRARY_BENCH_SAMPLES` to 1–9 to override the default of five.
+
+- For 1, 2, 20, 21 and 100 replacements, compare scanner visits and hashes, publication including review and the explicit save. Index completion is measured from the start of publication. `indexWaitMs` is the remaining wait after publication returns. Every batch checks all indexed revisions. The original single-document sync emits no read or hash callbacks.
+- Collection timings separate the tagged text query from filtering and an unread-only collection. Read timings cover opening through automatic read tracking, manual reads on loaded notes, position saves and direct Inbox writes with and without source, including eviction.
+- Launch times start at app store creation for each fresh profile, unchanged reopen and reopen after two edits. The rendered note and search milestones are cumulative and measured in-process. They exclude window presentation.
