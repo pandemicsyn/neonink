@@ -314,8 +314,14 @@ public struct MCPAccessStore: Sendable {
 
     // MARK: - Strict State & Grant Loading
 
-    func isRegistered(_ id: UUID) throws -> Bool {
-        try loadRegisteredLibraries().contains { $0.id == id }
+    /// Whether an authorized library is still registered to the same folder. A clean replacement
+    /// keeps the ID, so the ID alone can't tell the old folder from the new one.
+    func isRegistered(_ authorized: LibraryRecord) throws -> Bool {
+        guard let identity = authorized.rootIdentity,
+              let current = try loadRegisteredLibraries().first(where: { $0.id == authorized.id }),
+              let registered = current.rootIdentity ?? verifyLiveDirectoryRoot(for: current.rootPath)?.rootIdentity
+        else { return false }
+        return registered.matches(identity)
     }
 
     private func loadRegisteredLibraries() throws -> [LibraryRecord] {

@@ -53,14 +53,16 @@ public struct AgentEditStore: Sendable {
         }
     }
 
-    package func append(_ result: DocumentWriteResult, metadata: ReviewSubmissionMetadata?) throws {
+    /// `library` is the record the write was authorized against, including its verified folder identity.
+    package func append(_ result: DocumentWriteResult, in library: LibraryRecord, metadata: ReviewSubmissionMetadata?) throws {
         let record = AgentEdit(id: UUID(), libraryID: result.libraryID, path: result.path,
                                operation: result.operation == .create ? .create : .update,
                                previousRevision: result.previousRevision, resultingRevision: result.revision,
                                timestamp: Date(), metadata: metadata)
         try update { records in
-            // A delayed writer must not restore history after library removal has finished.
-            guard try access.isRegistered(result.libraryID) else { return false }
+            // Removal and folder replacement save the registration, then clear records under this lock.
+            // Checking here keeps a delayed writer from restoring the old folder's history.
+            guard result.libraryID == library.id, try access.isRegistered(library) else { return false }
             records.append(record)
             return true
         }

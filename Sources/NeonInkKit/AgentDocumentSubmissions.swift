@@ -65,7 +65,7 @@ package struct AgentDocumentSubmissions: Sendable {
             let outcome: ReviewOutcome
             if changed {
                 // The file is already committed, even if the service retires or access changes now.
-                try? AgentEditStore(stateURL: accessStore.stateURL).append(result, metadata: metadata)
+                try? AgentEditStore(stateURL: accessStore.stateURL).append(result, in: library, metadata: metadata)
                 try checkLifetime()
                 beforeAutomaticReview?()
                 if try !refreshedWriteGrant(library).automaticReview {

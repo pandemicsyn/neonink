@@ -145,6 +145,59 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertEqual(retained.last?.path, "Plans/Latest.md")
     }
 
+    func testDelayedWriterCannotRecordAfterFolderReplacementOrRemoval() throws {
+        // Older registrations have no saved folder identity.
+        for savesIdentity in [true, false] {
+            let fixture = try makeFixture(automaticReview: nil)
+            defer { fixture.cleanup() }
+            let edits = AgentEditStore(stateURL: fixture.stateURL)
+            func register(_ libraries: [LibraryRecord]) throws {
+                try PersistenceStore(fileURL: fixture.stateURL).save(AppStateSnapshot(
+                    libraries: libraries, selectedSidebar: .library(fixture.readWriteLibrary.id), currentDocument: nil,
+                    appearance: .default, libraryBaselines: [:]
+                ))
+            }
+            func write(_ path: String) throws -> (LibraryRecord, DocumentWriteResult) {
+                let library = try fixture.accessStore.authorizeWrite(libraryID: fixture.readWriteLibrary.id)
+                let result = try MCPWriteService.apply(
+                    library: library, path: path, expectedRevision: nil, content: "Saved", sectionID: nil, preview: false,
+                    stateURL: fixture.stateURL, limits: .default, beforeAtomicRename: {},
+                    resolveSection: MCPReadService.sectionRange, reauthorize: { library }
+                )
+                return (library, result)
+            }
+            func registration() -> LibraryRecord {
+                var library = fixture.readWriteLibrary
+                library.rootIdentity = savesIdentity ? LibraryRootIdentity.capture(at: fixture.readWriteRoot) : nil
+                return library
+            }
+
+            try register([registration()])
+            let (oldFolder, first) = try write("old.md")
+            try edits.append(first, in: oldFolder, metadata: nil)
+            XCTAssertEqual(try edits.records().map(\.path), ["old.md"])
+            let (_, delayed) = try write("delayed.md")
+
+            // The delayed write is saved in the old folder. Its record arrives after the reset.
+            try FileManager.default.moveItem(at: fixture.readWriteRoot, to: fixture.rootDir.appendingPathComponent("Old"))
+            try FileManager.default.createDirectory(at: fixture.readWriteRoot, withIntermediateDirectories: true)
+            try register([registration()])
+            try edits.removeLibrary(fixture.readWriteLibrary.id)
+            try edits.append(delayed, in: oldFolder, metadata: nil)
+            XCTAssertTrue(try edits.records().isEmpty, "saved identity: \(savesIdentity)")
+
+            try fixture.accessStore.setAccessLevel(.readWrite, for: fixture.readWriteLibrary.id)
+            let (newFolder, current) = try write("new.md")
+            try edits.append(current, in: newFolder, metadata: nil)
+            XCTAssertEqual(try edits.records().map(\.path), ["new.md"])
+
+            try register([])
+            try edits.removeLibrary(fixture.readWriteLibrary.id)
+            try edits.append(current, in: newFolder, metadata: nil)
+            XCTAssertTrue(try edits.records().isEmpty)
+        }
+    }
+
     func testConcurrentActivityWritersRecoverFromCorruptSnapshot() async throws {
         let fixture = try makeFixture(automaticReview: nil)
         defer { fixture.cleanup() }
