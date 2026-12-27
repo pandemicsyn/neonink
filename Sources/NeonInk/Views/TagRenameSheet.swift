@@ -454,9 +454,9 @@ struct TagRenameSheet: View {
                         DisclosureGroup {
                             Text(verbatim: "Before: \(previous)").foregroundStyle(.secondary).textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                        } label: { collectionTitle(item) }
+                        } label: { collectionTitle(item, words) }
                     } else {
-                        collectionTitle(item)
+                        collectionTitle(item, words)
                     }
                     if let detail = item.detail { Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                     if row.contradiction, item.state == .changes || item.state == .updated {
@@ -467,11 +467,11 @@ struct TagRenameSheet: View {
         }
     }
 
-    private func collectionTitle(_ item: TagRenamePresentation.Collection) -> some View {
-        let scope = item.scope == .allLibraries ? "All Libraries" : "This library"
+    private func collectionTitle(_ item: TagRenamePresentation.Collection, _ words: TagRenamePresentation) -> some View {
+        let scope = words.scopeTitle(item.scope) { store.library(for: $0) == nil ? nil : store.libraryLabel(for: $0) }
         let name = HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(item.name).bold().lineLimit(1).truncationMode(.middle).help(item.name)
-            Text(scope).foregroundStyle(.secondary).fixedSize()
+            Text(scope).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(scope)
         }
         let previous = item.state == .changes ? item.previous : nil
         let rule = Text(verbatim: previous.map { "\($0) → \(item.rule)" } ?? item.rule)

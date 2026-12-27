@@ -121,6 +121,15 @@ struct TagRenamePresentation {
         var detail: String?
     }
 
+    /// A conflict can leave a collection pointed at another library.
+    func scopeTitle(_ scope: FullTextSearchScope, label: (UUID) -> String?) -> String {
+        switch scope {
+        case .allLibraries: "All Libraries"
+        case .library(plan.library.id): "This library"
+        case .library(let id): label(id) ?? "Another library"
+        }
+    }
+
     /// Results read the live filter. A conflict can leave something the preview never saw.
     func collection(_ row: TagCollectionChange) -> Collection {
         func shown(_ query: String) -> String { query.trimmingCharacters(in: .whitespacesAndNewlines) }

@@ -356,6 +356,10 @@ final class TagRenameTests: XCTestCase {
         XCTAssertEqual(plan.collections.map { words.collection($0).rule }, ["Still uses tag:travel", "Removed", "Uses tag:beach"])
         XCTAssertEqual(plan.collections.map { words.collection($0).name }, ["One", "Two", "Beaches"])
         XCTAssertEqual(words.collection(plan.collections[2]).scope, .allLibraries)
+        XCTAssertEqual(words.scopeTitle(.allLibraries) { _ in nil }, "All Libraries")
+        XCTAssertEqual(words.scopeTitle(.library(f.library.id)) { _ in nil }, "This library")
+        XCTAssertEqual(words.scopeTitle(.library(UUID())) { _ in "Second" }, "Second")
+        XCTAssertEqual(words.scopeTitle(.library(UUID())) { _ in nil }, "Another library")
     }
 
     func testExcludedFoldersDontAskForAttention() async throws {
