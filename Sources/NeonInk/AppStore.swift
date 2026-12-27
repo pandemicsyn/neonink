@@ -2929,6 +2929,18 @@ public final class AppStore {
         persistCurrentAnchor(for: id)
     }
 
+    /// The reader jumped without a scroll request, such as to the paragraph open in Live.
+    /// Replace the older target, or applying saved folds or finishing a render returns to it.
+    func readerDidJump(to offset: Int, lineY: CGFloat, in rendered: RenderedMarkdownDocument) {
+        guard let loaded = loadedDocument, loaded.id == currentDocumentID, !sourceEditor.isEditing,
+              !isPresentingWhatsNew, !showSourceView, pendingLivePreviewID != loaded.id else { return }
+        seedNavigationAnchor(at: offset, in: rendered)
+        currentLiveAnchor.viewport = .init(revision: loaded.contentRevision, length: rendered.attributedString.length, lineY: lineY)
+        activeHeadingID = rendered.activeHeading(atCharacterOffset: offset)?.id
+        persistCurrentAnchor(for: loaded.id)
+        pendingScrollTarget = .anchor(currentLiveAnchor)
+    }
+
     public func reportReadingPosition(characterOffset: Int, scrollFraction: Double) {
         guard let docID = currentDocumentID, !sourceEditor.isEditing, !isPresentingWhatsNew else { return }
         if pendingLivePreviewID == docID, currentLiveAnchor.coordinateSpace == .editor { return }

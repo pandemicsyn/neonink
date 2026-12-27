@@ -992,6 +992,11 @@ struct ReaderContainerView: View {
                       isSourceMode || store.currentRenderedDocument(for: loaded)?.attributedString === freshRenderedDocument?.attributedString else { return }
                 store.reportReadingPosition(characterOffset: offset, scrollFraction: fraction)
             },
+            onJump: { offset, lineY in
+                guard let freshRenderedDocument, store.loadedDocument?.id == loaded.id,
+                      store.loadedDocument?.contentRevision == loaded.contentRevision else { return }
+                store.readerDidJump(to: offset, lineY: lineY, in: freshRenderedDocument)
+            },
             onLinkTap: { rawHref in
                 store.handleLinkTap(rawHref: rawHref)
             }

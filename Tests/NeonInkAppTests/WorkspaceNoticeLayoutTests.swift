@@ -110,6 +110,44 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         }
     }
 
+    func testReadOpensDeepInANoteThatKeepsAFold() async throws {
+        // Lines in a section join into one tall paragraph in Read.
+        let section = { (n: Int) in "## Section \(n)\n" + (1...24).map { "Line \($0) of section \(n), plain text for scrolling." }.joined(separator: "\n") }
+        let source = "# Over the limit\n\nText above the sections.\n\n" + (1...240).map(section).joined(separator: "\n\n") + "\n"
+        let line = (source as NSString).range(of: "Line 18 of section 139,")
+        for (caretIsVisible, keepsFold) in [(true, true), (false, true), (true, false), (false, false)] {
+            try await withWorkspace(source, width: 1_120) { store, window in
+                @MainActor func settle(_ turns: Int) async throws {
+                    for _ in 0..<turns {
+                        try await Task.sleep(for: .milliseconds(20))
+                        window.contentView?.layoutSubtreeIfNeeded()
+                    }
+                }
+                let editor = try XCTUnwrap(self.editor(in: window))
+                let folding = try XCTUnwrap(editor.folding)
+                let regions = try XCTUnwrap(folding.state.model?.regions)
+                if keepsFold { folding.toggle(regions[1].id) }
+                let saved = store.folds.closed
+                XCTAssertEqual(saved, keepsFold ? [regions[1].id] : [])
+                if caretIsVisible { editor.setSelectedRange(NSRange(location: line.location + 19, length: 0)) }
+                editor.scrollRangeToVisible(line)
+                try await settle(15)
+                folding.performFold(.all)
+                let action = try XCTUnwrap(store.statusBanner?.action)
+                XCTAssertEqual(store.sourceEditor.readingPosition.offsetIfCaretIsOffscreen() == nil, caretIsVisible)
+                action.perform()
+                try await settle(40)
+                let shown = self.visibleReaderText(in: window)
+                XCTAssertTrue(shown.contains("Line 18 of section 139,"), "caret visible: \(caretIsVisible), fold: \(keepsFold), \(shown.prefix(200))")
+                XCTAssertEqual(store.folds.closed, saved)
+                // A later render, such as a new width or theme, keeps the place.
+                store.reRenderPreservingAnchor()
+                try await settle(30)
+                XCTAssertEqual(self.visibleReaderText(in: window), shown)
+            }
+        }
+    }
+
     func testLimitNoticeLeavesWithItsEditor() async throws {
         let source = "# Long\n\n" + String(repeating: "line\n", count: LiveFoldFilter.limit + 2)
         try await withWorkspace(source, width: 920) { store, window in

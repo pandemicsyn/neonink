@@ -314,6 +314,8 @@ struct SelectableReaderView: NSViewRepresentable {
     let tagLibrary: String?
     let onContentWidthChange: (CGFloat) -> Void
     let onReadingPositionChange: (Int, Double) -> Void
+    /// A jump the reader made itself: its offset in the whole document, and where its line sits.
+    let onJump: (Int, CGFloat) -> Void
     let onLinkTap: (String) -> Void
 
     init(
@@ -339,6 +341,7 @@ struct SelectableReaderView: NSViewRepresentable {
         tagLibrary: String? = nil,
         onContentWidthChange: @escaping (CGFloat) -> Void,
         onReadingPositionChange: @escaping (Int, Double) -> Void,
+        onJump: @escaping (Int, CGFloat) -> Void = { _, _ in },
         onLinkTap: @escaping (String) -> Void
     ) {
         self.documentID = documentID
@@ -363,6 +366,7 @@ struct SelectableReaderView: NSViewRepresentable {
         self.tagLibrary = tagLibrary
         self.onContentWidthChange = onContentWidthChange
         self.onReadingPositionChange = onReadingPositionChange
+        self.onJump = onJump
         self.onLinkTap = onLinkTap
     }
 
@@ -1368,7 +1372,14 @@ struct SelectableReaderView: NSViewRepresentable {
             cancelPendingScroll()
             endArrival()
             reveal(range)
-            return placeLine(.jump(offset: projection.displayed(range.location)))
+            let placed = placeLine(.jump(offset: projection.displayed(range.location)))
+            // Saved folds or another render can still replay the scroll target.
+            if placed, let scrollView { parent.onJump(range.location, jumpMargin(in: scrollView)) }
+            return placed
+        }
+
+        private func jumpMargin(in scrollView: NSScrollView) -> CGFloat {
+            max(24, floor(scrollView.contentSize.height * 0.20))
         }
 
         /// Keep the requested line through diagram layout, even when the initial
@@ -1390,7 +1401,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 atEnd = anchor.scrollFraction == 1
             case .jump(let location, let heading):
                 offset = min(max(0, location), storage.length - 1)
-                margin = heading ? 16 : max(24, floor(scrollView.contentSize.height * 0.20))
+                margin = heading ? 16 : jumpMargin(in: scrollView)
                 atEnd = false
             }
 
