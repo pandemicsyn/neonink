@@ -531,6 +531,9 @@ public final class AppStore {
     @ObservationIgnored var humanSavePendingDirtyPaths: [UUID: Set<String>] = [:]
     var blockedMismatchedRootByLibrary: [UUID: M4BlockedRootState] = [:]
     @ObservationIgnored var cleanReplacementResetState: [UUID: M4CleanReplacementResetStage] = [:]
+    /// A replacement folder that couldn't be saved. The monitor already holds its files,
+    /// so a plain rescan would report no change and never try saving again.
+    @ObservationIgnored var librariesNeedingFreshScan: Set<UUID> = []
     @ObservationIgnored var cleanReplacementResetTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var blockedStopMonitoringTasks: [UUID: Task<Void, Never>] = [:]
     var restoreOnLaunchTask: Task<Void, Never>?
@@ -2083,7 +2086,8 @@ public final class AppStore {
             guard let currentLib = self.library(for: id) else { return }
             let requested = self.pendingEditorSaves.filter { $0.key.libraryID == id }
             let result: Result<LibraryScanOutcome, LibraryScanError>
-            if isMonitored {
+            let needsFreshScan = self.librariesNeedingFreshScan.remove(id) != nil
+            if isMonitored, !needsFreshScan {
                 result = await self.changeMonitor.rescan(libraryID: currentLib.id, forceFullHash: forceFullHash)
             } else {
                 result = await self.changeMonitor.startMonitoring(
