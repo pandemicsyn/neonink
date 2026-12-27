@@ -414,6 +414,8 @@ struct SidebarView: View {
         let isSelected = store.isReviewInboxSelected
         let counts = store.inbox.sidebarCounts
         let pendingCount = counts.needsReview
+        let offline = store.offlineLibraries()
+        let allOffline = offline != nil && offline?.items.count == store.libraries.count
 
         return SidebarSelectableRow(
             isSelected: isSelected,
@@ -438,13 +440,18 @@ struct SidebarView: View {
 
                 Spacer(minLength: 4)
 
-                countBadge(pendingCount, isSelected: isSelected || pendingCount > 0, colors: colors)
+                // With every library offline, a zero would look like an all-clear.
+                if !allOffline {
+                    countBadge(pendingCount, isSelected: isSelected || pendingCount > 0, colors: colors)
+                }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
         }
         .accessibilityLabel(
-            "Inbox, \(pendingCount) to review, \(counts.unreadNeedsReview) unread, \(counts.readNeedsReview) already opened"
+            allOffline ? "Inbox, libraries offline"
+                : "Inbox, \(pendingCount) to review, \(counts.unreadNeedsReview) unread, \(counts.readNeedsReview) already opened"
+                + (offline.map { ", \($0.title)" } ?? "")
         )
         .accessibilityHint("See files agents sent for review")
     }
@@ -633,13 +640,13 @@ struct SidebarView: View {
                             }
                         }
 
-                        if isOffline {
+                        if isOffline, !store.listOffersRecovery(for: library.id) {
                             HStack(spacing: 6) {
                                 Spacer().frame(width: 20)
                                 Button {
                                     store.presentReconnectPanel(for: library.id)
                                 } label: {
-                                    Label("Reconnect", systemImage: "arrow.triangle.2.circlepath")
+                                    Label("Reconnect Folder…", systemImage: "arrow.triangle.2.circlepath")
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundStyle(.orange)
                                         .padding(.horizontal, 8)

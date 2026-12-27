@@ -42,6 +42,7 @@ public struct ReviewInboxView: View {
     private let onMarkEntriesReviewed: (([ReviewInboxRowItem]) -> Void)?
     private let onRefresh: (() -> Void)?
     private let onReconnectLibrary: ((UUID) -> Void)?
+    private let onRefreshLibraries: (([UUID]) -> Void)?
     private let canOpenExternalURL: (URL) -> Bool
     private let onOpenExternalURL: (URL) -> Bool
     private let onCopyToPasteboard: (String) -> Void
@@ -69,6 +70,7 @@ public struct ReviewInboxView: View {
         onMarkEntriesReviewed: (([ReviewInboxRowItem]) -> Void)? = nil,
         onRefresh: (() -> Void)? = nil,
         onReconnectLibrary: ((UUID) -> Void)? = nil,
+        onRefreshLibraries: (([UUID]) -> Void)? = nil,
         canOpenExternalURL: ((URL) -> Bool)? = nil,
         onOpenExternalURL: ((URL) -> Bool)? = nil,
         onCopyToPasteboard: ((String) -> Void)? = nil,
@@ -90,6 +92,7 @@ public struct ReviewInboxView: View {
         self.onMarkEntriesReviewed = onMarkEntriesReviewed
         self.onRefresh = onRefresh
         self.onReconnectLibrary = onReconnectLibrary
+        self.onRefreshLibraries = onRefreshLibraries
         self.canOpenExternalURL = canOpenExternalURL ?? { url in
             NSWorkspace.shared.urlForApplication(toOpen: url) != nil
         }
@@ -127,8 +130,20 @@ public struct ReviewInboxView: View {
         Self.offlineState(libraries: libraries, scope: effectiveScope)
     }
 
-    private var offlineNoticeMessage: String? {
-        Self.offlineNoticeMessage(libraries: libraries, scope: effectiveScope)
+    /// Offline libraries in the current scope, whether or not others are still connected.
+    private var offlineLibraries: OfflineLibraries? {
+        OfflineLibraries(libraries.compactMap { library in
+            guard library.isOffline, scopeLibraryID == nil || scopeLibraryID == library.id else { return nil }
+            return store?.offlineLibrary(library.id) ?? .init(id: library.id, name: library.displayName)
+        })
+    }
+
+    private func offlineActions(_ offline: OfflineLibraries, controlSize: ControlSize = .regular) -> OfflineLibraryActions? {
+        guard let onRefreshLibraries, let onReconnectLibrary else { return nil }
+        return OfflineLibraryActions(
+            libraries: offline, isRefreshing: isRefreshing || offline.items.contains { store?.scanningLibraryIDs.contains($0.id) == true },
+            controlSize: controlSize, refresh: onRefreshLibraries, reconnect: onReconnectLibrary
+        )
     }
 
     private var counts: ReviewInboxPresentationCounts {
@@ -183,29 +198,14 @@ public struct ReviewInboxView: View {
         return nil
     }
 
-    nonisolated static func offlineNoticeMessage(
-        libraries: [SearchLibraryOption],
-        scope: FullTextSearchScope
-    ) -> String? {
-        guard !libraries.isEmpty else { return nil }
-        guard offlineState(libraries: libraries, scope: scope) == nil else { return nil }
-        let resolved = FullTextSearchPresentation.resolvedScope(scope, availableLibraries: libraries)
-        guard resolved == .allLibraries else { return nil }
-
-        let offlineLibraries = libraries.filter(\.isOffline)
-        guard !offlineLibraries.isEmpty else { return nil }
-        if offlineLibraries.count == 1, let offline = offlineLibraries.first {
-            return "“\(offline.displayName)” is offline. Its submissions are hidden until it is reconnected."
-        }
-        return "\(offlineLibraries.count) libraries are offline. Their submissions are hidden until they are reconnected."
-    }
-
     public var body: some View {
         let currentAvailable = availableEntries
         let currentVisible = visibleEntries
         let currentCounts = counts
         let currentOfflineState = offlineState
-        let currentOfflineNotice = offlineNoticeMessage
+        let offline = offlineLibraries
+        // Offline libraries fill the pane when nothing else is connected.
+        let notice = currentOfflineState == nil ? offline : nil
         let emptyKind = ReviewInboxPresentation.emptyState(
             hasConnectedLibraries: hasConnectedLibraries,
             baselineEstablished: baselineEstablished,
@@ -216,7 +216,7 @@ public struct ReviewInboxView: View {
         )
 
         VStack(spacing: 0) {
-            header(counts: currentCounts)
+            header(counts: currentCounts, isOffline: currentOfflineState != nil)
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)
@@ -241,8 +241,8 @@ public struct ReviewInboxView: View {
                     .frame(height: 1)
             }
 
-            if let currentOfflineNotice {
-                warningBanner(message: currentOfflineNotice, accessibilityPrefix: "Offline library notice")
+            if let notice {
+                OfflineInboxNotice(libraries: notice, colors: colors, actions: offlineActions(notice, controlSize: .small))
                 Rectangle()
                     .fill(colors.border.swiftUIColor)
                     .frame(height: 1)
@@ -251,7 +251,7 @@ public struct ReviewInboxView: View {
             contentArea(
                 visible: currentVisible,
                 offlineState: currentOfflineState,
-                hasOfflineLibrariesInAllScope: currentOfflineNotice != nil,
+                offline: offline,
                 emptyKind: emptyKind
             )
 
@@ -296,7 +296,7 @@ public struct ReviewInboxView: View {
 
     // MARK: - Header & Filter Bars
 
-    private func header(counts: ReviewInboxPresentationCounts) -> some View {
+    private func header(counts: ReviewInboxPresentationCounts, isOffline: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 8) {
                 HStack(spacing: 6) {
@@ -305,7 +305,8 @@ public struct ReviewInboxView: View {
                         .foregroundStyle(colors.accent.swiftUIColor)
                         .accessibilityHidden(true)
 
-                    Text("Needs review · \(counts.needsReview)")
+                    // A zero here would claim that requests Neon Ink can’t reach are done.
+                    Text(isOffline ? "Needs review" : "Needs review · \(counts.needsReview)")
                         .lineLimit(1)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(colors.text.swiftUIColor)
@@ -424,6 +425,8 @@ public struct ReviewInboxView: View {
             Text(verbatim: message)
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(colors.text.swiftUIColor)
+                .lineLimit(4)
+                .help(message)
                 .fixedSize(horizontal: false, vertical: true)
 
             Spacer(minLength: 4)
@@ -441,11 +444,11 @@ public struct ReviewInboxView: View {
     private func contentArea(
         visible: [ReviewInboxRowItem],
         offlineState: ReviewInboxOfflineState?,
-        hasOfflineLibrariesInAllScope: Bool,
+        offline: OfflineLibraries?,
         emptyKind: ReviewInboxEmptyStateKind?
     ) -> some View {
-        if let offlineState {
-            offlineStateView(for: offlineState)
+        if let offlineState, let offline {
+            offlineStateView(for: offlineState, libraries: offline)
         } else if let errorMessage, !errorMessage.isEmpty, visible.isEmpty {
             M2EmptyStateView(
                 systemImage: "exclamationmark.triangle.fill",
@@ -468,7 +471,7 @@ public struct ReviewInboxView: View {
         } else if let emptyKind {
             emptyStateView(
                 for: emptyKind,
-                hasOfflineLibrariesInAllScope: hasOfflineLibrariesInAllScope
+                place: offline == nil ? nil : OfflineLibraries.connectedScope(libraries)
             )
         } else if let fixedDate = referenceDate {
             rowsList(visible: visible, now: fixedDate)
@@ -479,78 +482,19 @@ public struct ReviewInboxView: View {
         }
     }
 
-    private func reconnectFolderButton(
-        libraryID: UUID,
-        libraryName: String,
-        action: @escaping (UUID) -> Void
-    ) -> some View {
-        Button {
-            action(libraryID)
-        } label: {
-            M2SecondaryButtonLabel(
-                "Reconnect Folder…",
-                systemImage: "arrow.triangle.2.circlepath",
-                colors: colors,
-                tint: .orange
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Reconnect \(libraryName)")
-    }
-
-    @ViewBuilder
-    private func offlineStateView(for state: ReviewInboxOfflineState) -> some View {
-        switch state {
-        case .scopedLibraryOffline(let libraryID, let libraryName, let hasOtherConnectedLibraries):
-            let showAllLibrariesButton = hasOtherConnectedLibraries && scopeBinding != nil
-            M2EmptyStateView(
-                systemImage: "exclamationmark.triangle.fill",
-                tint: .orange,
-                title: "“\(libraryName)” is offline",
-                message: "This folder could not be reached. Pending submissions for this library stay saved and will reappear when it is reconnected.",
-                colors: colors
-            ) {
-                if onReconnectLibrary != nil || showAllLibrariesButton {
-                    HStack(spacing: 8) {
-                        if let onReconnectLibrary {
-                            reconnectFolderButton(
-                                libraryID: libraryID,
-                                libraryName: libraryName,
-                                action: onReconnectLibrary
-                            )
-                        }
-
-                        if showAllLibrariesButton, let scopeBinding {
-                            Button {
-                                scopeBinding.wrappedValue = .allLibraries
-                            } label: {
-                                M2SecondaryButtonLabel("All Libraries", colors: colors)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Show All Libraries")
-                        }
-                    }
-                }
-            }
-
-        case .allLibrariesOffline(let singleLibraryID, let singleLibraryName):
-            let title = singleLibraryName.map { "“\($0)” is offline" } ?? "All libraries are offline"
-            let message = singleLibraryName != nil
-                ? "This folder could not be reached. Pending submissions for this library stay saved and will reappear when it is reconnected."
-                : "Reconnect a library folder from the sidebar to review pending submissions."
-            M2EmptyStateView(
-                systemImage: "exclamationmark.triangle.fill",
-                tint: .orange,
-                title: title,
-                message: message,
-                colors: colors
-            ) {
-                if let singleLibraryID, let singleLibraryName, let onReconnectLibrary {
-                    reconnectFolderButton(
-                        libraryID: singleLibraryID,
-                        libraryName: singleLibraryName,
-                        action: onReconnectLibrary
-                    )
+    private func offlineStateView(for state: ReviewInboxOfflineState, libraries offline: OfflineLibraries) -> some View {
+        let canShowOthers = if case .scopedLibraryOffline(_, _, true) = state { scopeBinding != nil } else { false }
+        return M2EmptyStateView(
+            systemImage: "folder.badge.questionmark",
+            title: offline.single == nil ? "All libraries are offline" : offline.title,
+            message: (offline.single == nil ? "Their" : "Its") + " requests are saved and come back when you reconnect. " + offline.guidance,
+            colors: colors
+        ) {
+            VStack(spacing: 8) {
+                offlineActions(offline)
+                if canShowOthers, let scopeBinding {
+                    Button("Show All Libraries") { scopeBinding.wrappedValue = .allLibraries }
+                        .buttonStyle(.link)
                 }
             }
         }
@@ -629,8 +573,10 @@ public struct ReviewInboxView: View {
     @ViewBuilder
     private func emptyStateView(
         for kind: ReviewInboxEmptyStateKind,
-        hasOfflineLibrariesInAllScope: Bool
+        place: String?
     ) -> some View {
+        // Say which libraries this covers while others are offline.
+        let suffix = place.map { " in \($0)" } ?? ""
         switch kind {
         case .noLibraries:
             M2EmptyStateView(
@@ -654,7 +600,7 @@ public struct ReviewInboxView: View {
             M2EmptyStateView(
                 systemImage: "checkmark.circle",
                 tint: colors.accent.swiftUIColor,
-                title: hasOfflineLibrariesInAllScope ? "Connected libraries are clear" : "All caught up",
+                title: "All caught up" + suffix,
                 message: scopedLibraryName.map { "Nothing is waiting for review in “\($0)”." } ?? "Nothing is waiting for review here.",
                 colors: colors
             ) {
@@ -667,7 +613,7 @@ public struct ReviewInboxView: View {
             M2EmptyStateView(
                 systemImage: "envelope.open",
                 tint: colors.accent.swiftUIColor,
-                title: "No unread submissions",
+                title: "No unread submissions" + suffix,
                 message: readPendingCount > 0
                     ? "You still have \(readPendingCount) to review."
                     : "You’ve opened everything here.",
@@ -685,7 +631,7 @@ public struct ReviewInboxView: View {
         case .noReadPendingItems(let unreadPendingCount, let reviewedCount):
             M2EmptyStateView(
                 systemImage: "doc.text.magnifyingglass",
-                title: "No opened items need review",
+                title: "No opened items need review" + suffix,
                 message: unreadPendingCount > 0
                     ? "You have \(unreadPendingCount) unread."
                     : "Items you open stay here until you mark them reviewed.",
@@ -701,7 +647,7 @@ public struct ReviewInboxView: View {
         case .noReviewedItems(let needsReviewCount):
             M2EmptyStateView(
                 systemImage: "checkmark.circle",
-                title: "No reviewed submissions yet",
+                title: "No reviewed submissions yet" + suffix,
                 message: "Opening an item marks it as read. Choose Mark Reviewed when you’re done. Approval is a separate step.",
                 colors: colors
             ) {
@@ -713,9 +659,9 @@ public struct ReviewInboxView: View {
         case .emptyInbox:
             M2EmptyStateView(
                 systemImage: "tray",
-                title: hasOfflineLibrariesInAllScope ? "Connected libraries are clear" : "Your Inbox is empty",
-                message: hasOfflineLibrariesInAllScope
-                    ? "No submissions are waiting in your connected libraries. Offline libraries stay hidden until reconnected."
+                title: place == nil ? "Your Inbox is empty" : "All caught up" + suffix,
+                message: place != nil
+                    ? "Nothing is waiting for review here."
                     : "Review requests from your agents appear here. Your own edits stay out of the Inbox.",
                 colors: colors
             )

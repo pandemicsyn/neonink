@@ -224,8 +224,10 @@ struct ReaderRestingView: View {
             if let library = store.library(for: id) {
                 Text(library.rootPath).lineLimit(2).truncationMode(.middle).help(library.rootPath)
             }
-            Text("If the folder moved, choose its new location. If it’s on a drive, connect the drive first.")
-            Button("Reconnect Folder…") { store.presentReconnectPanel(for: id) }
+            if let offline = store.offlineLibraries(in: id) {
+                Text(offline.guidance)
+                OfflineLibraryActions(store: store, libraries: offline)
+            }
         case .unsaved(let id):
             Text("Unsaved edits").font(.title2).accessibilityAddTraits(.isHeader)
             Text("Your changes to “\(id.fileName)” are still in memory. Return to the editor to save them.")

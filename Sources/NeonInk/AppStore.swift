@@ -491,6 +491,7 @@ public final class AppStore {
     var libraryBaselines: [UUID: LibraryBaseline] = [:]
     private let snapshots = LibrarySnapshotCoordinator()
     var snapshotRevision: UInt64 { snapshots.revision }
+    func isPublishingSnapshot(for id: UUID) -> Bool { snapshots.applying[id, default: 0] > 0 }
     var latestSnapshotsByLibrary: [UUID: LibrarySnapshot] {
         get { snapshots.latest }
         set { snapshots.latest = newValue }
@@ -1166,7 +1167,11 @@ public final class AppStore {
             expectedRevision: snapshot.documents[activeDocID]?.revision, currentRevision: currentDocumentRevision,
             loaded: loadedDocument
         )
-        if update.reload {
+        if publication.wasOffline, loadedDocument == nil, !isLoadingDocument, snapshot.documents[activeDocID] != nil {
+            // The same folder came back in place. Finish opening the note that was waiting for it
+            // without moving the sidebar. In Inbox, that flag would also force Read mode.
+            openDocument(activeDocID, recordHistory: false, keepMiddlePane: !isReviewInboxSelected, userInitiated: false)
+        } else if update.reload {
             reloadCurrentDocumentPreservingAnchor(for: activeDocID, skipEntryRootGuard: true)
         } else if renamed, loadedDocument == nil {
             // No replacement load will finish the pending view for a cloud-only rename.
@@ -1620,6 +1625,7 @@ public final class AppStore {
         guard library(for: libraryID) != nil else { return }
         let panel = NSOpenPanel()
         panel.title = "Reconnect “\(libraryLabel(for: libraryID))”"
+        panel.message = reconnectPanelMessage(for: libraryID)
         panel.prompt = "Reconnect"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -1903,9 +1909,11 @@ public final class AppStore {
                     } else if let renamedTarget = outcome.reconciliation?.renamed[current],
                               outcome.snapshot.documents[renamedTarget] != nil {
                         self.openDocument(renamedTarget, recordHistory: false, userInitiated: false)
-                    } else {
+                    } else if previousRootIdentity?.matches(candidateIdentity) != true {
+                        // Without a verified match, this path may name an unrelated file.
                         self.clearActiveDocument()
                     }
+                    // In the same folder, keep the selection so the reader can say this file is missing.
                 }
             }
         }
@@ -2097,7 +2105,9 @@ public final class AppStore {
         }
     }
 
-    public func scanLibrary(id: UUID, openRestoredDocumentIfCurrent: Bool = false, forceFullHash: Bool = true) {
+    public func scanLibrary(
+        id: UUID, openRestoredDocumentIfCurrent: Bool = false, forceFullHash: Bool = true, onFailure: (@MainActor () -> Void)? = nil
+    ) {
         guard library(for: id) != nil else { return }
         let generation = monitoringGeneration
         let monitoringReady = ensureMonitoringEventLoopStarted()
@@ -2127,6 +2137,7 @@ public final class AppStore {
                 return
             }
             self.trackNewNoteScan(result)
+            if case .failure(let error) = result, error != .cancelled { onFailure?() }
             // Redundant rescans may emit no event. Keep the first scan visible until its inventory arrives.
             if case .success = result, self.latestSnapshotsByLibrary[id] != nil {
                 self.scanningLibraryIDs.remove(id)

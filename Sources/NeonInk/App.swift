@@ -1049,7 +1049,8 @@ struct MainContentView: View {
                             },
                             onReconnectLibrary: { libraryID in
                                 store.presentReconnectPanel(for: libraryID)
-                            }
+                            },
+                            onRefreshLibraries: { store.refreshOfflineLibraries($0) }
                         )
                         .navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 420)
 

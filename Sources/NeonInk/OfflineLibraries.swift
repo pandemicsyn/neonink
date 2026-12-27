@@ -1,0 +1,137 @@
+import Foundation
+import NeonInkCore
+
+/// Libraries whose folders Neon Ink can’t reach, with the words that explain them.
+/// Refresh finds the same folder in place and keeps agent access. Choosing a folder
+/// in the reconnect panel always turns access off, so say so before anyone commits.
+struct OfflineLibraries: Equatable {
+    struct Item: Identifiable, Equatable {
+        let id: UUID
+        let name: String
+        var agentAccess = false
+        var agentSpending = false
+        /// A folder exists at the saved path, but it isn’t known to be the original.
+        var unverified = false
+    }
+
+    let items: [Item]
+
+    init?(_ items: [Item]) {
+        guard !items.isEmpty else { return nil }
+        self.items = items
+    }
+
+    var single: Item? { items.count == 1 ? items.first : nil }
+
+    var title: String {
+        single.map { "“\($0.name)” is offline" } ?? "\(items.count) libraries are offline"
+    }
+
+    var guidance: String {
+        let access = items.contains(where: \.agentAccess)
+        guard let single else {
+            return "If the folders are back in the same place, choose Refresh\(access ? " to keep agent access" : "")."
+                + (accessWarning.map { " " + $0 } ?? "")
+        }
+        if single.unverified {
+            return "Neon Ink can’t confirm that the folder in its place is the original. Put the original back, then choose Refresh."
+                + (accessWarning.map { " " + $0 } ?? "")
+        }
+        if let accessWarning {
+            return "If the folder is back in the same place, choose Refresh to keep agent access. " + accessWarning
+        }
+        return "If the folder is back in the same place, choose Refresh. If it moved, choose its new location."
+    }
+
+    var accessWarning: String? {
+        guard items.contains(where: \.agentAccess) else { return nil }
+        let access = items.contains(where: \.agentSpending) ? "agent access and Exa spending" : "agent access"
+        return "Reconnect Folder turns off \(access) for \(single == nil ? "the library you choose" : "this library")."
+    }
+
+    /// Keeps a partial list or count from reading as complete.
+    func exclusion(of contents: String) -> String {
+        "\(title). \(single == nil ? "Their" : "Its") \(contents) aren’t included here."
+    }
+
+    /// Names what an Inbox message does cover while other libraries are offline.
+    static func connectedScope(_ libraries: [SearchLibraryOption]) -> String? {
+        let connected = libraries.filter { !$0.isOffline }
+        guard let first = connected.first, connected.count < libraries.count else { return nil }
+        return connected.count == 1 ? first.displayName : "\(connected.count) connected libraries"
+    }
+}
+
+/// Why the selected note has nothing to show. Check the library before the file.
+enum UnloadedNote: Equatable {
+    case offline(OfflineLibraries.Item, listOffersRecovery: Bool)
+    case checking
+    case missing
+}
+
+@MainActor
+extension AppStore {
+    func offlineLibrary(_ id: UUID) -> OfflineLibraries.Item? {
+        guard offlineLibraryIDs.contains(id), library(for: id) != nil else { return nil }
+        let access = mcpGrantStatus(for: id).configuredLevel != .off
+        return .init(id: id, name: libraryLabel(for: id), agentAccess: access,
+                     agentSpending: access && researchService.agentsEnabled(for: id, sharingID: mcpSharingIDsByLibrary[id]),
+                     unverified: blockedMismatchedRootByLibrary[id] != nil)
+    }
+
+    /// Offline libraries that `scope` would otherwise include.
+    func offlineLibraries(in scope: UUID? = nil) -> OfflineLibraries? {
+        OfflineLibraries(libraries.compactMap { scope == nil || scope == $0.id ? offlineLibrary($0.id) : nil })
+    }
+
+    func unloadedNote(_ id: DocumentID) -> UnloadedNote {
+        if let library = offlineLibrary(id.libraryID) {
+            return .offline(library, listOffersRecovery: listOffersRecovery(for: id.libraryID))
+        }
+        if hasPendingReaderOpen || scanningLibraryIDs.contains(id.libraryID) { return .checking }
+        // The folder is back and holds this note. Its load starts once the scan finishes publishing.
+        if isPublishingSnapshot(for: id.libraryID), latestSnapshotsByLibrary[id.libraryID]?.documents[id] != nil {
+            return .checking
+        }
+        return .missing
+    }
+
+    /// True while the middle pane explains this offline library and offers to reconnect it.
+    /// The sidebar and the reader then show its status without repeating the action.
+    func listOffersRecovery(for id: UUID) -> Bool {
+        guard !isDistractionFree, offlineLibraryIDs.contains(id) else { return false }
+        switch middlePane {
+        case .documents:
+            guard noteDrafts.active == nil else { return false }
+            if let search = activeCollection {
+                return (search.scope.libraryID == nil || search.scope.libraryID == id)
+                    && search.connected(libraries, offline: offlineLibraryIDs).isEmpty
+            }
+            return documentScope.libraryID == id
+        case .reviewInbox:
+            let scope = FullTextSearchPresentation.resolvedScope(reviewInboxScope, availableLibraries: searchLibraryOptions).libraryID
+            return scope == nil || scope == id
+        case .recentlyChanged, .search:
+            return false
+        }
+    }
+
+    /// Looks for the original folder at its saved path. Never changes its registration or agent access.
+    func refreshOfflineLibraries(_ ids: [UUID]) {
+        for id in ids where offlineLibraryIDs.contains(id) && !scanningLibraryIDs.contains(id) {
+            scanLibrary(id: id, onFailure: { [weak self] in
+                guard let self, let library = offlineLibrary(id) else { return }
+                showBanner("Neon Ink still can’t reach “\(library.name)”. Connect its drive or choose Reconnect Folder.", kind: .warning)
+            })
+        }
+    }
+
+    func reconnectPanelMessage(for id: UUID) -> String {
+        let access = mcpGrantStatus(for: id).configuredLevel != .off
+        let warning = OfflineLibraries([.init(
+            id: id, name: libraryLabel(for: id), agentAccess: access,
+            agentSpending: access && researchService.agentsEnabled(for: id, sharingID: mcpSharingIDsByLibrary[id])
+        )])?.accessWarning
+        return ["Choose this library’s folder in its current location.", warning].compactMap { $0 }.joined(separator: " ")
+    }
+}
