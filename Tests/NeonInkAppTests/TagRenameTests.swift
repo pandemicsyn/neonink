@@ -181,6 +181,20 @@ final class TagRenameTests: XCTestCase {
                 XCTAssertFalse(shown.first?.isWhitespace == true || shown.last?.isWhitespace == true, before)
             }
         }
+        // Keep a neighboring tag whole wherever the cut falls.
+        for gap in 0..<130 {
+            let space = String(String(repeating: "of film ", count: 20).prefix(gap)) + " "
+            let text = String(repeating: words, count: 5) + "%% #travel " + space + "#travel " + space + "#travel " + String(repeating: words, count: 8) + "%%"
+            let result = try change(text)
+            XCTAssertEqual(result.hidden.count, 3)
+            for passage in result.hidden.passages {
+                XCTAssertEqual(passage.before.replacingOccurrences(of: "#travel", with: "#trips"), passage.after)
+                XCTAssertTrue(text.contains(passage.before.trimmingPrefix("…").dropLast()), passage.before)
+                XCTAssertFalse(passage.before.replacingOccurrences(of: "#travel ", with: "").replacingOccurrences(of: "#travel…", with: "").contains { $0 == "#" }, passage.before)
+            }
+            let covered = result.hidden.passages.map { $0.before.components(separatedBy: "#travel").count - 1 }.reduce(0, +)
+            XCTAssertGreaterThanOrEqual(covered, 3, "\(gap)")
+        }
         // Nothing is left out here, so there's nothing to mark.
         for text in ["#travel", "Before #travel after\n\n", "%% #travel %%"] {
             let result = try change(text)
@@ -198,10 +212,11 @@ final class TagRenameTests: XCTestCase {
         try f.write("Open.md", "#travel")
         try f.write("Trips.md", "#trips")
         let search = SavedSearch(name: "Trips", query: "tag:travel -tag:trips", scope: .library(f.library.id))
-        let store = try await workspace(f, searches: [search])
+        let local = SavedSearch(name: "Local", query: "tag:travel", scope: .library(f.library.id))
+        let store = try await workspace(f, searches: [search, local])
         defer { store.shutdownMonitoring() }
-        func heights(_ plan: TagRenamePreview, error: String? = nil) -> (least: CGFloat, ideal: CGFloat) {
-            let sheet = TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan, selected: plan.rows.first?.id, error: error)
+        func heights(_ plan: TagRenamePreview, tag: String = "travel", error: String? = nil) -> (least: CGFloat, ideal: CGFloat) {
+            let sheet = TagRenameSheet(store: store, tag: tag, scope: f.library.id, name: "trips", preview: plan, selected: plan.rows.first?.id, error: error)
             let host = NSHostingController(rootView: sheet)
             return (host.sizeThatFits(in: CGSize(width: 580, height: 1)).height, host.sizeThatFits(in: CGSize(width: 580, height: 2000)).height)
         }
@@ -211,7 +226,7 @@ final class TagRenameTests: XCTestCase {
         let plan = try await store.previewTagRename(rename, in: f.library)
         XCTAssertTrue(plan.merge)
         XCTAssertEqual(plan.rows.map(\.hidden.count), [1])
-        XCTAssertEqual(plan.collections.count, 1)
+        XCTAssertEqual(plan.collections.count, 2)
         let hidden = heights(plan)
         let failed = heights(plan, error: "Finish editing and wait for saves to complete before trying again.")
         XCTAssertLessThanOrEqual(failed.least, 605)
@@ -219,6 +234,12 @@ final class TagRenameTests: XCTestCase {
         XCTAssertEqual(hidden.least - plain.least, hidden.ideal - plain.ideal - 50, accuracy: 1)
         XCTAssertEqual(failed.least - hidden.least, failed.ideal - hidden.ideal, accuracy: 1)
         XCTAssertLessThan(hidden.least, hidden.ideal)
+        // The skipped folder adds its own message. A long name adds a second line.
+        XCTAssertTrue(plan.incompleteCoverage && plan.collections.contains { $0.change != nil })
+        let worst = heights(plan, tag: String(repeating: "journey/", count: 30) + "end", error: "Finish editing and wait for saves to complete before trying again.")
+        XCTAssertGreaterThan(worst.least, failed.least + 10)
+        XCTAssertEqual(worst.least - failed.least, worst.ideal - failed.ideal, accuracy: 1)
+        XCTAssertLessThanOrEqual(worst.least, 605)
     }
 
     func testPreviewRechecksAFolderThatBecomesAVault() throws {

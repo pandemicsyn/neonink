@@ -143,20 +143,12 @@ package struct TagRename: Sendable {
         let edits: [Edit]
         let source: String
         let updated: String
-        private let bytes: [UInt8]
-
-        init(edits: [Edit], source: String, updated: String) {
-            self.edits = edits
-            self.source = source
-            self.updated = updated
-            bytes = Array(source.utf8)
-        }
 
         /// The edit with its number sign. Property edits can touch each other,
         /// so only step back over `#`.
         private func tag(_ edit: Edit) -> Range<Int> {
             let start = edit.range.lowerBound
-            let marked = start > 0 && bytes[start - 1] == UInt8(ascii: "#")
+            let marked = start > 0 && source.utf8[source.utf8.index(source.startIndex, offsetBy: start - 1)] == UInt8(ascii: "#")
             return (marked ? start - 1 : start)..<edit.range.upperBound
         }
 
@@ -173,7 +165,7 @@ package struct TagRename: Sendable {
             var range = offset(start)..<offset(end)
             // Take in a tag cut by either end. Trimming must leave these tags whole.
             var changed = tag(edits[index])
-            for other in edits.map(tag) where other.overlaps(range) {
+            for other in edits.lazy.map(tag) where other.overlaps(range) {
                 changed = min(changed.lowerBound, other.lowerBound)..<max(changed.upperBound, other.upperBound)
                 range = min(range.lowerBound, other.lowerBound)..<max(range.upperBound, other.upperBound)
             }

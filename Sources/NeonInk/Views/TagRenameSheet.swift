@@ -141,8 +141,9 @@ struct TagRenameSheet: View {
             Text(preview?.merge == true ? "Merge Tags" : "Rename Tag").font(.headline)
             if let preview {
                 // The choices are locked in. Leave the room for warnings and notes.
-                let library = store.libraryLabel(for: preview.library.id), new = preview.rename.new
-                Text(verbatim: "#\(tag) → #\(new) in \(library)").lineLimit(2).truncationMode(.middle)
+                let library = store.library(for: preview.library.id) == nil ? "Unavailable Library" : store.libraryLabel(for: preview.library.id)
+                let new = preview.rename.new
+                Text(verbatim: "#\(tag) → #\(new) in \(library)").lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
                     .help(Text(verbatim: "#\(tag) → #\(new) in \(library)"))
                     .accessibilityLabel(Text(verbatim: preview.merge ? "Merge #\(tag) into #\(new) in \(library)" : "Rename #\(tag) to #\(new) in \(library)"))
             } else {
