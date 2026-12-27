@@ -362,7 +362,11 @@ final class TagRenameTests: XCTestCase {
         }
         XCTAssertEqual(lap, ["Compare Full Note", "Back", "Cancel", "Merge Tags"])
         XCTAssertTrue(window.firstResponder === list)
-        for _ in 0..<12 where focused() != "Merge Tags" { try await press("\u{19}", 48, modifiers: .shift) }
+        for title in ["Merge Tags", "Cancel", "Back", "Compare Full Note"] {
+            try await press("\u{19}", 48, modifiers: .shift)
+            XCTAssertEqual(focused(), title)
+        }
+        for _ in 0..<3 { try await press("\t", 48) }
         XCTAssertEqual(focused(), "Merge Tags")
         XCTAssertEqual(list.selectedRow, 26, "Leaving the list keeps the selected note")
 
@@ -392,6 +396,30 @@ final class TagRenameTests: XCTestCase {
         XCTAssertFalse(closed)
         try window.sendPaneKey(" ", 49)
         XCTAssertTrue(closed)
+    }
+
+    func testTabReachesUpdateCollectionsWithoutANotesList() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("Roll 10.md", "No tags")
+        let store = try await workspace(f, searches: [SavedSearch(name: "Local", query: "tag:travel", scope: .library(f.library.id))])
+        defer { store.shutdownMonitoring() }
+        let plan = try await store.previewTagRename(rename, in: f.library)
+        XCTAssertTrue(plan.rows.isEmpty)
+        let window = keyWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan),
+                               size: CGSize(width: 580, height: 560))
+        defer { window.close() }
+        func focused() -> String? { (window.firstResponder as? KeyboardButton)?.title }
+        for _ in 0..<100 where focused() == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(focused(), "Back")
+        for title in ["Cancel", "Update Collections"] {
+            try window.sendPaneKey("\t", 48)
+            XCTAssertEqual(focused(), title)
+        }
+        try window.sendPaneKey(" ", 49)
+        for _ in 0..<500 where focused() != "Done" { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(focused(), "Done")
+        XCTAssertEqual(store.savedSearches.map(\.query), ["tag:trips"])
     }
 
     func testBackReturnsToTheTagName() async throws {

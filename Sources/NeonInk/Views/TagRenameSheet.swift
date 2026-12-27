@@ -239,8 +239,14 @@ struct TagRenameSheet: View {
                 ProgressView().controlSize(.small)
                 Text("Saving changes…")
             } else {
-                if preview != nil, result == nil {
-                    KeyboardActionButton(title: "Back") { comparing?.cancel(); preview = nil; error = nil; retry = nil }.fixedSize()
+                if let preview, result == nil {
+                    // Without a notes list, focus starts here. Tab goes nowhere when nothing has focus.
+                    KeyboardActionButton(title: "Back", takesFocus: preview.rows.isEmpty && error == nil) {
+                        comparing?.cancel()
+                        self.preview = nil
+                        error = nil
+                        retry = nil
+                    }.fixedSize()
                 }
                 Spacer()
                 // The button that started the changes is gone by now, so focus continues here.
