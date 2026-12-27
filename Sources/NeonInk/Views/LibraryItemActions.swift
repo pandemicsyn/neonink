@@ -115,7 +115,7 @@ extension View {
         let row = focusable()
             .focusEffectDisabled()
             .overlay {
-                if folder && store.focusedLibraryItem == target {
+                if folder && store.focusedLibraryItem == target && store.itemFeedback.showsFocus {
                     RoundedRectangle(cornerRadius: 7).strokeBorder(store.activeColors.accent.swiftUIColor, lineWidth: 2)
                         .allowsHitTesting(false)
                 }
@@ -203,6 +203,7 @@ struct ItemReaderWindow: NSViewRepresentable {
             // AppKit routes Edit commands before SwiftUI's key handlers. Handle
             // only the focused tree/list item and leave all text responders alone.
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
+                if event.window === self?.window { self?.store?.itemFeedback.noteInput(event) }
                 // A click may activate a SwiftUI button without publishing a FocusState change.
                 // Drop the old target before the new button or text control handles the event.
                 if event.window === self?.window, event.type == .leftMouseDown || event.keyCode == 48 { // Tab

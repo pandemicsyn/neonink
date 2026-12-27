@@ -59,6 +59,20 @@ struct TrashRecovery {
 final class ItemFeedback {
     var generation = 0
     var filterFocused = false
+    /// Outline the focused sidebar row while someone moves with the keyboard. A click still
+    /// focuses its row for file commands, but the selection already shows where it went.
+    private(set) var showsFocus = false
+
+    func noteInput(_ event: NSEvent) {
+        let shows: Bool
+        switch event.type {
+        case .leftMouseDown: shows = false
+        case .keyDown where !event.modifierFlags.contains(.command): shows = true
+        default: return
+        }
+        if showsFocus != shows { showsFocus = shows }
+    }
+
     var receipt: ItemReceipt? {
         didSet { pendingAnnouncement = nil }
     }

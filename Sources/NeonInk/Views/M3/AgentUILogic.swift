@@ -296,33 +296,34 @@ enum AgentServicePresentation {
         return isPaused ? "When you resume the server" : "When the server is running"
     }
 
-    /// What the sidebar says about one library: its menu, VoiceOver and any warning under the name.
+    private static let replacedFolder = "Agent access is blocked because this folder was replaced"
+
+    /// What a library’s menu and VoiceOver say about agent access.
     struct LibraryAccess: Equatable {
         let summary: String
         let spoken: String
-        /// Set when someone needs to review this folder before agents can use it again.
-        var warning: String?
+        /// The saved folder is missing or replaced, so the menu offers to reconnect it.
+        var folderBlocked = false
     }
 
     /// Describes access as it is now. A saved permission isn’t in effect while the server is off or paused.
     static func libraryAccess(
         grantStatus: MCPGrantStatus, isOffline: Bool, storeErrorMessage: String?, enabled: Bool, isPaused: Bool, serving: Bool
     ) -> LibraryAccess {
-        func access(_ state: String, _ detail: String, warning: String? = nil) -> LibraryAccess {
-            LibraryAccess(summary: "\(state) · \(detail)", spoken: "\(state), \(detail)", warning: warning)
+        func access(_ state: String, _ detail: String, folderBlocked: Bool = false) -> LibraryAccess {
+            LibraryAccess(summary: "\(state) · \(detail)", spoken: "\(state), \(detail)", folderBlocked: folderBlocked)
         }
-        // This affects every library, so Settings explains it once instead of marking each row.
+        // This affects every library, so Settings explains it once.
         guard storeErrorMessage == nil else { return access("Agent access blocked", "Check Settings → Agents") }
         if case .invalidatedRootMismatch = grantStatus {
-            return access("Agent access blocked", "This isn’t the folder you shared", warning: "Agents blocked")
+            return LibraryAccess(summary: replacedFolder, spoken: replacedFolder, folderBlocked: true)
         }
         let level = grantStatus.configuredLevel
         guard level != .off else {
             return LibraryAccess(summary: "Agent access off in Neon Ink", spoken: "Agent access off")
         }
         if isOffline || grantStatus.isBlocked {
-            // An offline library already says so and offers to reconnect.
-            return access("Agent access paused", "Folder unavailable", warning: isOffline ? nil : "Folder unavailable")
+            return access("Agent access paused", "Folder unavailable", folderBlocked: true)
         }
         guard !serving else {
             return LibraryAccess(summary: "Agents · \(level.displayName)", spoken: "Shared with agents, \(level.displayName)")
@@ -337,7 +338,7 @@ enum AgentServicePresentation {
     static func folderNote(grantStatus: MCPGrantStatus, isOffline: Bool, storeErrorMessage: String?) -> String? {
         guard storeErrorMessage == nil else { return nil }
         if case .invalidatedRootMismatch = grantStatus {
-            return "This isn’t the folder you shared, so agents can’t use it. Reconnect the original folder or turn off its saved access."
+            return "\(replacedFolder). Reconnect the original folder or turn off its saved access."
         }
         guard isOffline || grantStatus.isBlocked else { return nil }
         let level = grantStatus.configuredLevel

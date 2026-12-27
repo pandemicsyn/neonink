@@ -89,15 +89,16 @@ private struct FolderNameEditor: View {
         let path = draft.directory
         let libraryID = draft.library.id
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 5) {
-                Image(systemName: "folder").foregroundStyle(store.activeColors.accent.swiftUIColor).accessibilityHidden(true)
+            HStack(spacing: SidebarMetrics.nameSpacing) {
+                Image(systemName: "folder").font(.system(size: 12, weight: .medium)).frame(width: SidebarMetrics.iconWidth)
+                    .foregroundStyle(store.activeColors.mutedText.swiftUIColor).accessibilityHidden(true)
                 FolderNameField(store: store, draft: draft, focusRequest: focusRequest, submit: { submit(draft) })
                     .accessibilityLabel("New folder in \(path.isEmpty ? store.libraryLabel(for: libraryID) : path)")
                 Button { submit(draft) } label: { Image(systemName: "checkmark.circle.fill").foregroundStyle(store.activeColors.accent.swiftUIColor) }
                     .disabled(draft.folderNameError != nil).help("Create Folder").accessibilityLabel("Create Folder")
                 Button { store.cancelFolderCreation() } label: { Image(systemName: "xmark.circle").foregroundStyle(store.activeColors.mutedText.swiftUIColor) }
                     .help("Cancel").accessibilityLabel("Cancel New Folder")
-            }.buttonStyle(.plain)
+            }.buttonStyle(.plain).frame(height: SidebarMetrics.rowHeight)
             if let error = draft.error {
                 Text(error).font(.caption).fixedSize(horizontal: false, vertical: true)
             }
@@ -106,9 +107,8 @@ private struct FolderNameEditor: View {
             if let message { AccessibilityNotification.Announcement(message).post() }
         }
         .disabled(draft.submitting)
-        // Stop indenting early enough to leave room for a name in a narrow sidebar.
-        .padding(.leading, min(CGFloat(depth) * 14 + 30, 58))
-        .padding(.vertical, 3)
+        .padding(.leading, SidebarMetrics.gutter + SidebarMetrics.indent(depth: depth))
+        .padding(.trailing, SidebarMetrics.trailingInset)
     }
 
     private func submit(_ draft: FolderCreationDraft) {

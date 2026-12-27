@@ -155,7 +155,7 @@ extension AppStore {
     }
 
     /// True while the middle pane explains this offline library and offers to reconnect it.
-    /// The sidebar and the reader then show its status without repeating the action.
+    /// The reader then shows its status without repeating the action.
     func listOffersRecovery(for id: UUID) -> Bool {
         guard !isDistractionFree, offlineLibraryIDs.contains(id) else { return false }
         switch middlePane {
@@ -180,11 +180,6 @@ extension AppStore {
         guard offlineLibraryIDs.contains(id), noteDrafts.active == nil, !isPresentingWhatsNew, !sourceEditor.isEditing else { return false }
         guard let note = currentDocumentID else { return restingReader == .reconnect(id) }
         return note.libraryID == id && loadedDocument == nil && !listOffersRecovery(for: id)
-    }
-
-    /// The sidebar keeps the action whenever neither other pane shows it.
-    func sidebarOffersRecovery(for id: UUID) -> Bool {
-        offlineLibraryIDs.contains(id) && !listOffersRecovery(for: id) && !readerOffersRecovery(for: id)
     }
 
     /// Looks for the original folder at its saved path. Never changes its registration or agent access.

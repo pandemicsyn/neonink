@@ -303,7 +303,7 @@ final class AgentUILogicTests: XCTestCase {
         )
     }
 
-    func testSidebarDescribesAccessAsItIsNowAndOnlyWarnsAboutFolders() {
+    func testLibraryMenuDescribesAccessAsItIsNow() {
         func access(
             _ status: MCPGrantStatus, offline: Bool = false, error: String? = nil, enabled: Bool = true, paused: Bool = false, serving: Bool = true
         ) -> AgentServicePresentation.LibraryAccess {
@@ -320,22 +320,21 @@ final class AgentUILogicTests: XCTestCase {
         XCTAssertEqual(access(.active(.readWrite), paused: true, serving: false).summary, "Agent access paused · Read & Write when you resume")
         XCTAssertEqual(access(.active(.readWrite), enabled: false, serving: false).summary, "Agent server off · Read & Write when you turn it on")
         XCTAssertEqual(access(.active(.readOnly), serving: false).summary, "Agent server not running · Read Only when it starts")
-        XCTAssertNil(access(.active(.readWrite), paused: true, serving: false).warning)
-        XCTAssertNil(access(.active(.readWrite), enabled: false, serving: false).warning)
+        XCTAssertFalse(access(.active(.readWrite), paused: true, serving: false).folderBlocked)
+        XCTAssertFalse(access(.active(.readWrite), enabled: false, serving: false).folderBlocked)
 
         let unavailable = "Agent access paused · Folder unavailable"
         XCTAssertEqual(access(.inactiveRootUnavailable(configuredLevel: .readOnly)).summary, unavailable)
-        XCTAssertEqual(access(.inactiveRootUnavailable(configuredLevel: .readOnly)).warning, "Folder unavailable")
-        // The row already says Offline.
+        XCTAssertTrue(access(.inactiveRootUnavailable(configuredLevel: .readOnly)).folderBlocked)
         for status in [MCPGrantStatus.active(.readOnly), .inactiveRootUnavailable(configuredLevel: .readOnly)] {
             XCTAssertEqual(access(status, offline: true).summary, unavailable)
-            XCTAssertNil(access(status, offline: true).warning)
         }
         // A different folder stays blocked however the server is doing.
         for (serving, offline) in [(true, false), (false, false), (true, true)] {
             let replaced = access(.invalidatedRootMismatch(configuredLevel: .readWrite), offline: offline, serving: serving)
-            XCTAssertEqual(replaced.summary, "Agent access blocked · This isn’t the folder you shared")
-            XCTAssertEqual(replaced.warning, "Agents blocked")
+            XCTAssertEqual(replaced.summary, "Agent access is blocked because this folder was replaced")
+            XCTAssertEqual(replaced.spoken, replaced.summary)
+            XCTAssertTrue(replaced.folderBlocked)
         }
         XCTAssertEqual(access(.off, error: "Corrupt grant store").summary, "Agent access blocked · Check Settings → Agents")
     }
@@ -357,7 +356,7 @@ final class AgentUILogicTests: XCTestCase {
         let replaced = UI.folderNote(
             grantStatus: .invalidatedRootMismatch(configuredLevel: .readWrite), isOffline: true, storeErrorMessage: nil
         )
-        XCTAssertTrue(replaced?.contains("isn’t the folder you shared") == true)
+        XCTAssertTrue(replaced?.hasPrefix("Agent access is blocked because this folder was replaced.") == true)
         XCTAssertFalse(replaced?.contains("resumes") == true)
 
         func research(offline: Bool = false, limit: Bool = false, serving: Bool) -> String {

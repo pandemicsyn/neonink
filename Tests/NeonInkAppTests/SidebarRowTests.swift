@@ -51,8 +51,8 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
         for width in [110, 126, 150, 246] as [CGFloat] {
             let row = measure(long, count: "12,480", width: width)
             XCTAssertEqual(row.count, 0, "The count leaves before the name shortens at \(width)")
-            XCTAssertGreaterThan(row.name, width - 42)
-            XCTAssertLessThanOrEqual(row.name, width - 28, "The menu needs 22 points and a gap")
+            XCTAssertGreaterThan(row.name, width - 38)
+            XCTAssertLessThanOrEqual(row.name, width - 24, "The menu needs 18 points inside the row’s edge, and a gap")
             // A count becoming a progress ring, or going away, leaves the name alone.
             XCTAssertEqual(row.name, measure(long, count: "…", width: width).name, accuracy: 0.5)
             XCTAssertEqual(row.name, measure(long, count: nil, width: width).name, accuracy: 0.5)
@@ -91,16 +91,21 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
                 let focused = await waitUntil { store.focusedLibraryItem == target }
                 XCTAssertTrue(focused, "\(path) at \(width)")
                 try await settle(host)
+                XCTAssertNil(try changes(before, pixels(host)), "Focus from a click adds nothing")
+                XCTAssertEqual(rowMenus(in: host).count, 0)
+                try press(.keyDown, in: store)
+                try await settle(host)
                 XCTAssertEqual(rowMenus(in: host).count, 1, "\(path) at \(width)")
                 let after = try pixels(host)
                 let changed = try XCTUnwrap(changes(before, after))
                 XCTAssertTrue(changed.trailing, "The menu replaces the count at \(width)")
                 XCTAssertFalse(changed.name, "\(path.isEmpty ? "Field Notes" : path) moved at \(width)")
+                try press(.leftMouseDown, in: store)
             }
         }
     }
 
-    /// Clicking a row can leave SwiftUI without a focused view while the outline stays on that row.
+    /// SwiftUI can lose its focused view while the store keeps the row for file commands.
     func testTheMenuFollowsTheOutlinedRow() async throws {
         let workspace = try makeTempDirectory(prefix: "SidebarOutline")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -112,6 +117,7 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
         let window = window(SidebarView(store: store), width: 220)
         defer { window.close() }
         let host = try XCTUnwrap(window.contentView)
+        try press(.keyDown, in: store)
         var positions: [CGFloat] = []
         for path in ["", "Coastal walks"] {
             store.setItemFocus(LibraryTarget(id: DocumentID(libraryID: library.id, relativePath: path), folder: true), active: true)
@@ -146,6 +152,7 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
         }
         for path in ["", "Coastal walks"] {
             // Focus shows where each menu belongs.
+            try press(.keyDown, in: store)
             let target = LibraryTarget(id: DocumentID(libraryID: library.id, relativePath: path), folder: true)
             store.setItemFocus(target, active: true)
             try await settle(host)
@@ -167,9 +174,9 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
     /// Changes only the counts, so any difference to the left of them means a name gave way.
     func testRealRowsGiveNamesPriorityOverCounts() async throws {
         let long = "Community Garden Planning and Seed Exchange"
-        // The second library gives “docs” a long path to tell it apart.
+        // The second library gives “docs” a long location, which matters more than its count.
         let cases: [(name: String, twin: Bool, blocked: Bool, folder: String?, showsCount: Bool)] = [
-            ("Field Notes", false, false, nil, true), (long, false, false, nil, false), ("docs", true, false, nil, true),
+            ("Field Notes", false, false, nil, true), (long, false, false, nil, false), ("docs", true, false, nil, false),
             ("Studio", false, true, nil, true), ("Journal", false, false, "Ideas", true), ("Journal", false, false, long, false)
         ]
         for item in cases {
@@ -220,15 +227,28 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
         let workspace = try makeTempDirectory(prefix: "SidebarOpenMenu")
         defer { try? FileManager.default.removeItem(at: workspace) }
         let library = LibraryRecord(displayName: "Field Notes", rootPath: "/missing/Field Notes")
-        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        let journal = LibraryRecord(displayName: "Journal", rootPath: "/missing/Journal")
+        let other = LibraryTarget(id: DocumentID(libraryID: journal.id, relativePath: ""), folder: true)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library, journal])
         defer { store.shutdownMonitoring() }
         store.folderTreesByLibrary[library.id] = [FolderNode(libraryID: library.id, name: "Coastal walks", relativePath: "Coastal walks", children: [], documentCount: 4)]
         store.expandedLibraryIDs.insert(library.id)
         let window = window(SidebarView(store: store), width: 220)
         defer { window.close() }
         let host = try XCTUnwrap(window.contentView)
+        try press(.keyDown, in: store)
         for path in ["", "Coastal walks"] {
             let target = LibraryTarget(id: DocumentID(libraryID: library.id, relativePath: path), folder: true)
+            store.setItemFocus(target, active: true)
+            try await settle(host)
+            // The menu bar and other rows post the same notifications.
+            let unrelated = NSMenu()
+            NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: unrelated)
+            store.invalidateItemFocus()
+            try await settle(host)
+            XCTAssertEqual(rowMenus(in: host).count, 0, "\(path) kept its button for another menu")
+            NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: unrelated)
+
             store.setItemFocus(target, active: true)
             try await settle(host)
             let menu = try XCTUnwrap(rowMenus(in: host).first)
@@ -237,6 +257,17 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
             store.invalidateItemFocus()
             try await settle(host)
             XCTAssertTrue(rowMenus(in: host).first === menu, "\(path) kept its button")
+            NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: unrelated)
+            NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: unrelated)
+            try await settle(host)
+            XCTAssertTrue(rowMenus(in: host).first === menu, "Another menu closing leaves \(path) alone")
+            // Another row’s menu can come and go while this one is open.
+            store.setItemFocus(other, active: true)
+            try await settle(host)
+            XCTAssertEqual(rowMenus(in: host).count, 2, path)
+            store.invalidateItemFocus()
+            try await settle(host)
+            XCTAssertTrue(rowMenus(in: host).first === menu, "\(path) lost its button to another row")
             NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu.menu)
             try await settle(host)
             XCTAssertEqual(rowMenus(in: host).count, 0, path)
@@ -252,6 +283,89 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
             try await settle(host)
             XCTAssertEqual(rowMenus(in: host).count, 0, "\(path) kept a menu without an outline")
         }
+    }
+
+    /// A problem changes the end of its own row. It never adds a line or moves the rows below.
+    func testRowsKeepOneHeightAndOnlyMissingFoldersAreMarked() async throws {
+        let workspace = try makeTempDirectory(prefix: "SidebarHeights")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let libraries = ["Travel Drive", "Journal"].map { LibraryRecord(displayName: $0, rootPath: "/missing/\($0)") }
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: libraries)
+        defer { store.shutdownMonitoring() }
+        let id = libraries[0].id
+        for width in [200, 240, 320] as [CGFloat] {
+            store.offlineLibraryIDs = []
+            store.mcpGrantStatusesByLibrary = [:]
+            store.selectSidebar(.allLibraries)
+            let window = window(SidebarView(store: store), width: width)
+            defer { window.close() }
+            let host = try XCTUnwrap(window.contentView)
+            try await settle(host)
+            let plain = try pixels(host)
+
+            store.mcpGrantStatusesByLibrary[id] = .invalidatedRootMismatch(configuredLevel: .readWrite)
+            try await settle(host)
+            XCTAssertNil(try changedRows(plain, pixels(host)), "Blocked agent access stays in the menu and Settings")
+
+            store.selectSidebar(.library(id))
+            try await settle(host)
+            // All Libraries loses its selection too, so look below it.
+            let selected = try XCTUnwrap(changedRows(plain, pixels(host), from: 100))
+            XCTAssertEqual(selected.count, 28, "Selected at \(width)")
+
+            store.selectSidebar(.allLibraries)
+            store.offlineLibraryIDs = [id]
+            try await settle(host)
+            let offline = try XCTUnwrap(changedRows(plain, pixels(host)))
+            XCTAssertTrue(selected.contains(offline.lowerBound) && selected.contains(offline.upperBound - 1), "Offline at \(width)")
+
+            store.selectSidebar(.library(id))
+            try await settle(host)
+            XCTAssertEqual(try changedRows(plain, pixels(host), from: 100), selected, "Selecting an offline library at \(width)")
+        }
+    }
+
+    func testLocationsShortenBeforeNamesButStayVisible() {
+        func widths(_ name: String, _ place: String, in width: CGFloat) -> Widths {
+            let widths = Widths()
+            let window = window(SidebarNameLayout {
+                Text(name).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { widths.name = $0 }
+                Text(place).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { widths.count = $0 }
+            }.lineLimit(1).frame(width: width), width: width)
+            defer { window.close() }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            return widths
+        }
+        let ideal = widths("Recipes", "Home", in: 600)
+        XCTAssertGreaterThan(ideal.count, 20)
+        let narrow = widths("Recipes", "Home", in: 108)
+        XCTAssertEqual(narrow.name, ideal.name, accuracy: 0.5)
+        XCTAssertEqual(narrow.count, ideal.count, accuracy: 0.5)
+        let path = widths("Recipes", "northwind-and-company/website", in: 108)
+        XCTAssertEqual(path.name, ideal.name, accuracy: 0.5)
+        XCTAssertGreaterThan(path.count, 30)
+        XCTAssertGreaterThan(widths("Community Garden Planning", "northwind-and-company", in: 108).count, 25)
+    }
+
+    func testOnlyTypingShowsKeyboardFocus() throws {
+        let feedback = ItemFeedback()
+        XCTAssertFalse(feedback.showsFocus)
+        try feedback.noteInput(event(.keyDown, modifiers: .command))
+        XCTAssertFalse(feedback.showsFocus, "Copying from a clicked row adds no outline")
+        try feedback.noteInput(event(.keyDown))
+        XCTAssertTrue(feedback.showsFocus)
+        try feedback.noteInput(event(.leftMouseDown))
+        XCTAssertFalse(feedback.showsFocus)
+    }
+
+    private func press(_ type: NSEvent.EventType, in store: AppStore) throws { try store.itemFeedback.noteInput(event(type)) }
+
+    private func event(_ type: NSEvent.EventType, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try XCTUnwrap(type == .keyDown
+            ? NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
+                               characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48)
+            : NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
+                                 eventNumber: 0, clickCount: 1, pressure: 1))
     }
 
     /// The first menu button is Add Library.
@@ -274,8 +388,25 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
     }
 
     private func differs(_ before: NSBitmapImageRep, _ after: NSBitmapImageRep, _ x: Int, _ y: Int) -> Bool {
-        guard let a = before.colorAt(x: x, y: y), let b = after.colorAt(x: x, y: y) else { return false }
-        return abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent) > 0.06
+        // Read the bytes. Asking for an NSColor at every pixel takes seconds.
+        guard let a = before.bitmapData, let b = after.bitmapData, after.bitsPerSample == 8, !after.isPlanar,
+              before.bytesPerRow == after.bytesPerRow, before.bitsPerPixel == after.bitsPerPixel else { return false }
+        let start = y * after.bytesPerRow + x * after.bitsPerPixel / 8
+        return (0..<after.samplesPerPixel).reduce(0) { $0 + abs(Int(a[start + $1]) - Int(b[start + $1])) } > 15
+    }
+
+    /// The range of points from the top that changed.
+    private func changedRows(_ before: NSBitmapImageRep, _ after: NSBitmapImageRep, from top: Int = 0) -> Range<Int>? {
+        let scale = after.pixelsHigh / Int(after.size.height)
+        let rows = (top..<Int(after.size.height)).filter { y in
+            (y * scale..<(y + 1) * scale).contains { row in
+                if let a = before.bitmapData, let b = after.bitmapData, before.bytesPerRow == after.bytesPerRow,
+                   memcmp(a + row * after.bytesPerRow, b + row * after.bytesPerRow, after.bytesPerRow) == 0 { return false }
+                return (0..<after.pixelsWide).contains { differs(before, after, $0, row) }
+            }
+        }
+        guard let first = rows.first, let last = rows.last else { return nil }
+        return first..<(last + 1)
     }
 
     /// Finds the focused row by its outline, then compares what’s inside it.

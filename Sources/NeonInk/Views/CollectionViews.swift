@@ -92,17 +92,15 @@ struct CollectionRow: View {
         let selected = store.middlePane == .documents && store.documentScope == .collection(search.id)
         let colors = store.activeColors
         SidebarSelectableRow(isSelected: selected, colors: colors, action: open) {
-            HStack(spacing: 7) {
-                Image(systemName: "folder.badge.gearshape").frame(width: 16)
-                    .foregroundStyle(selected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
-                    .accessibilityHidden(true)
-                Text(search.name).lineLimit(1).foregroundStyle(colors.text.swiftUIColor)
-                Spacer(minLength: 0)
-            }
-            .font(.system(size: 13, weight: .medium))
-            .padding(.horizontal, 8).padding(.vertical, 6)
+            SidebarRowContent(symbol: "folder.badge.gearshape", title: search.name, isSelected: selected, colors: colors)
         }
         .focusable()
+        .focusEffectDisabled()
+        .overlay {
+            if focused, store.itemFeedback.showsFocus {
+                RoundedRectangle(cornerRadius: 7).strokeBorder(colors.accent.swiftUIColor, lineWidth: 2).allowsHitTesting(false)
+            }
+        }
         .focused($focused)
         .contextMenu { actions }
         // Tab focuses this wrapper, so the inner button never sees these keys.
