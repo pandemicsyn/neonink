@@ -264,6 +264,10 @@ public struct ReviewInboxView: View {
                 footer(receipt: receipt, target: target)
             }
         }
+        // The split view also measures this column when very narrow, where a
+        // warning wraps into a tall strip. Without a minimum of zero, that
+        // height pushes every column out of the window.
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
         .background(colors.listBackground.swiftUIColor)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(currentVisible.indices.contains(keyboardSelection.index)
