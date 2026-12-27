@@ -339,6 +339,179 @@ extension LibraryChangeMonitorReliabilityTests {
         await monitor.shutdown()
     }
 
+    func testRetriesProbeOnlyTheFileThatFailedDuringHashing() async throws {
+        let root = try makeAutoCleaningTempDirectory()
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let siblings = (0..<16).map { "Note-\($0).md" }
+        let last = "Z/Last.md"
+        for name in siblings + [last] { try writeUTF8("old", to: name, in: root) }
+
+        let failing = Mutex(false)
+        let scans = Mutex(0)
+        let reads = Mutex<[String]>([])
+        let scanner = LibrarySnapshotScanner(beforeOpenRootForTesting: { scans.withLock { $0 += 1 } }, beforeHashForTesting: { path in
+            reads.withLock { $0.append(path) }
+            if path == last, failing.withLock({ $0 }) { throw POSIXError(.EIO) }
+        })
+        let monitor = LibraryChangeMonitor(scanner: scanner, eventSource: Source())
+        let first = try await monitor.startMonitoring(library).get().snapshot
+        let events = await monitor.events(for: library.id, replayLatest: false)
+        failing.withLock { $0 = true }
+        guard case .failure(.unreadable) = await monitor.rescan(libraryID: library.id) else {
+            return XCTFail("A read failure must preserve the complete inventory")
+        }
+        let unavailable = try await receive(events).first
+        guard case .unavailable(_, .unreadable) = unavailable else { return XCTFail("Expected a read failure") }
+
+        try writeUTF8("changed", to: siblings[0], in: root)
+        scans.withLock { $0 = 0 }
+        reads.withLock { $0.removeAll() }
+        for _ in 0..<4 { await monitor.retryNowForTesting(libraryID: library.id) }
+        XCTAssertEqual(scans.withLock { $0 }, 0)
+        XCTAssertEqual(reads.withLock { $0 }, Array(repeating: last, count: 4))
+        let preserved = await monitor.snapshot(for: library.id)
+        XCTAssertEqual(preserved, first)
+
+        failing.withLock { $0 = false }
+        reads.withLock { $0.removeAll() }
+        await monitor.retryNowForTesting(libraryID: library.id)
+        let recovered = try await receive(events).first
+        XCTAssertEqual(scans.withLock { $0 }, 1)
+        // The first read probes the failed chunk. The full scan then verifies every revision.
+        XCTAssertEqual(reads.withLock { $0 }, [last] + siblings + [last])
+        XCTAssertEqual(recovered?.reconciliation?.modified.map(\.relativePath), [siblings[0]])
+        XCTAssertEqual(recovered?.reconciliation?.removed, [])
+        await monitor.shutdown()
+    }
+
+    func testManualRefreshCancelsAnInFlightReadProbe() async throws {
+        let root = try makeAutoCleaningTempDirectory()
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("old", to: "Note.md", in: root)
+        let started = expectation(description: "Automatic retry reached the failed read")
+        let cancelled = expectation(description: "The new scan cancelled the probe")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let attempts = Mutex(0)
+        let scanner = LibrarySnapshotScanner(beforeHashForTesting: { _ in
+            let attempt = attempts.withLock { $0 += 1; return $0 }
+            if attempt == 1 { throw POSIXError(.EIO) }
+            if attempt == 2 {
+                started.fulfill()
+                XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+                XCTAssertTrue(Task.isCancelled)
+                cancelled.fulfill()
+                throw POSIXError(.EIO)
+            }
+        })
+        let monitor = LibraryChangeMonitor(scanner: scanner, eventSource: Source())
+        guard case .failure(.unreadable) = await monitor.startMonitoring(library) else {
+            return XCTFail("Expected a failed initial scan")
+        }
+        await fulfillment(of: [started], timeout: 5)
+        try writeUTF8("new", to: "Note.md", in: root)
+        let refreshed = try await monitor.rescan(libraryID: library.id).get().snapshot
+        release.signal()
+        await fulfillment(of: [cancelled], timeout: 5)
+        XCTAssertEqual(refreshed.documents.values.first?.revision, sha256("new"))
+        let error = await monitor.unavailableError(for: library.id)
+        XCTAssertNil(error)
+        XCTAssertEqual(attempts.withLock { $0 }, 3)
+        await monitor.shutdown()
+    }
+
+    func testDeniedLookupSkipsDiscoveryUntilTheParentIsSearchableAgain() async throws {
+        guard geteuid() != 0 else { throw XCTSkip("Requires permissions to be enforced") }
+        let root = try makeAutoCleaningTempDirectory()
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let file = try writeUTF8("protected", to: "Nested/Last.md", in: root)
+        let directory = file.deletingLastPathComponent()
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path) }
+        let scans = Mutex(0)
+        let scanner = LibrarySnapshotScanner(beforeOpenRootForTesting: { scans.withLock { $0 += 1 } })
+        let monitor = LibraryChangeMonitor(scanner: scanner, eventSource: Source())
+        let first = try await monitor.startMonitoring(library).get().snapshot
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        guard case .failure(.unreadable) = await monitor.rescan(libraryID: library.id) else {
+            return XCTFail("Expected a denied leaf")
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: directory.path)
+        var info = stat()
+        let result = lstat(file.path, &info)
+        let code = errno
+        XCTAssertEqual(result, -1)
+        XCTAssertTrue(code == EACCES || code == EPERM)
+        scans.withLock { $0 = 0 }
+        for _ in 0..<3 { await monitor.retryNowForTesting(libraryID: library.id) }
+        XCTAssertEqual(scans.withLock { $0 }, 0)
+        let preserved = await monitor.snapshot(for: library.id)
+        XCTAssertEqual(preserved, first)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+        try FileManager.default.removeItem(at: file)
+        await monitor.retryNowForTesting(libraryID: library.id)
+        XCTAssertEqual(scans.withLock { $0 }, 1)
+        let error = await monitor.unavailableError(for: library.id)
+        let current = await monitor.snapshot(for: library.id)
+        XCTAssertNil(error)
+        XCTAssertTrue(current?.documents.isEmpty == true)
+        await monitor.shutdown()
+    }
+
+    func testFailedReadProbeRechecksAConcurrentRemovalEvictionOrRootSwap() async throws {
+        enum Change { case removal, eviction, rootSwap }
+        for change in [Change.removal, .eviction, .rootSwap] {
+            let workspace = try makeAutoCleaningTempDirectory()
+            let root = workspace.appending(path: "Notes")
+            let file = try writeUTF8("original", to: "Test.md", in: root)
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let failing = Mutex(false)
+            let probing = Mutex(false)
+            let evicted = Mutex(false)
+            let drive = ICloudDrive(metadata: { url in
+                let offloaded = url.lastPathComponent == "Test.md" && evicted.withLock { $0 }
+                return ICloudMetadata(isUbiquitous: true, availability: offloaded ? .cloudOnly : .local)
+            }, startDownload: { _ in XCTFail("A retry must never request a download") })
+            let scanner = LibrarySnapshotScanner(beforeHashForTesting: { path in
+                XCTAssertEqual(path, "Test.md")
+                guard failing.withLock({ $0 }) else { return }
+                if probing.withLock({ $0 }) {
+                    switch change {
+                    case .removal: try FileManager.default.removeItem(at: file)
+                    case .eviction: evicted.withLock { $0 = true }
+                    case .rootSwap:
+                        try FileManager.default.moveItem(at: root, to: workspace.appending(path: "Away"))
+                        try writeUTF8("replacement", to: "Other.md", in: root)
+                    }
+                }
+                throw POSIXError(.EIO)
+            })
+            let monitor = LibraryChangeMonitor(scanner: scanner, eventSource: Source())
+            let first = try await monitor.startMonitoring(library).get().snapshot
+            failing.withLock { $0 = true }
+            guard case .failure(.unreadable) = await monitor.rescan(libraryID: library.id) else {
+                return XCTFail("Expected a failed scan")
+            }
+            probing.withLock { $0 = true }
+            await ICloudDrive.$current.withValue(drive) { await monitor.retryNowForTesting(libraryID: library.id) }
+            let error = await monitor.unavailableError(for: library.id)
+            let current = await monitor.snapshot(for: library.id)
+            switch change {
+            case .removal:
+                XCTAssertNil(error)
+                XCTAssertTrue(current?.documents.isEmpty == true)
+                XCTAssertTrue(current?.pendingPaths.isEmpty == true)
+            case .eviction:
+                XCTAssertNil(error)
+                XCTAssertEqual(current?.pendingPaths["Test.md"]?.lastRevision, sha256("original"))
+            case .rootSwap:
+                XCTAssertEqual(error, .folderUnavailable(root.path))
+                XCTAssertEqual(current, first)
+            }
+            await monitor.shutdown()
+        }
+    }
+
     func testRetryDiscoversAnOffloadedFileOrAncestorWithoutOpeningTheDeniedFile() async throws {
         guard geteuid() != 0 else { throw XCTSkip("Requires permissions to be enforced") }
         for offloaded in ["Last.md", "Nested"] {
@@ -527,6 +700,93 @@ extension LibraryChangeMonitorReliabilityTests {
             XCTAssertEqual(source.observations.withLock { $0.count }, canReplay ? 2 : 1)
             await monitor.shutdown()
         }
+    }
+
+    func testFailedWatcherStartsRetryAttachmentBeforeOneFullVerification() async throws {
+        for canReplay in [true, false] {
+            let root = try makeAutoCleaningTempDirectory()
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let paths = ["A.md", "B.md", "C.md"]
+            for path in paths { try writeUTF8("original", to: path, in: root) }
+            let source = Source(eventID: canReplay ? 42 : nil) { attempt in
+                guard attempt == 5 else { return false }
+                do { try writeUTF8("during attachment", to: "B.md", in: root) }
+                catch { XCTFail(error.localizedDescription) }
+                return true
+            }
+            let scans = Mutex(0)
+            let hashes = Mutex<[String]>([])
+            let scanner = LibrarySnapshotScanner(afterDiscoveryForTesting: { scans.withLock { $0 += 1 } },
+                                                 beforeHashForTesting: { path in hashes.withLock { $0.append(path) } })
+            let monitor = LibraryChangeMonitor(configuration: .init(debounceInterval: .zero), scanner: scanner, eventSource: source)
+            let first = try await monitor.startMonitoring(library).get().snapshot
+            let events = await monitor.events(for: library.id, replayLatest: false)
+            try writeUTF8("while unwatched", to: "A.md", in: root)
+            scans.withLock { $0 = 0 }
+            hashes.withLock { $0.removeAll() }
+            for _ in 0..<3 { await monitor.retryNowForTesting(libraryID: library.id) }
+            XCTAssertEqual(source.observations.withLock { $0.count }, 4)
+            XCTAssertEqual(scans.withLock { $0 }, 0)
+            XCTAssertEqual(hashes.withLock { $0 }, [])
+            let preserved = await monitor.snapshot(for: library.id)
+            XCTAssertEqual(preserved, first)
+
+            // Even when a poll is due, attach before scanning so a source with
+            // no history needs just one verification of the unwatched interval.
+            await monitor.retryNowForTesting(libraryID: library.id, now: canReplay ? .now : .now + .seconds(61))
+            let verified = try await receive(events).first
+            XCTAssertEqual(verified?.reconciliation?.modified.map(\.relativePath), ["A.md", "B.md"])
+            XCTAssertEqual(scans.withLock { $0 }, 1)
+            XCTAssertEqual(hashes.withLock { $0 }, paths)
+            await monitor.retryNowForTesting(libraryID: library.id, now: .now + .seconds(120))
+            XCTAssertEqual(source.observations.withLock { $0.count }, 5)
+            XCTAssertEqual(scans.withLock { $0 }, 1)
+
+            let watcher = try XCTUnwrap(source.observations.withLock { $0.last })
+            try writeUTF8("watched", to: "C.md", in: root)
+            watcher.callback(.rescanPaths(["C.md"]))
+            let watched = try await receive(events).first
+            XCTAssertEqual(watched?.reconciliation?.modified.map(\.relativePath), ["C.md"])
+            await monitor.shutdown()
+        }
+    }
+
+    func testExtendedWatcherOutagePollsForChangesAndChecksTheRootOnEveryRetry() async throws {
+        let workspace = try makeAutoCleaningTempDirectory()
+        let root = workspace.appending(path: "Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("old", to: "A.md", in: root)
+        try writeUTF8("other", to: "B.md", in: root)
+        let source = Source { _ in false }
+        let hashes = Mutex<[String]>([])
+        let scanner = LibrarySnapshotScanner(beforeHashForTesting: { path in hashes.withLock { $0.append(path) } })
+        let monitor = LibraryChangeMonitor(scanner: scanner, eventSource: source)
+        _ = try await monitor.startMonitoring(library).get()
+        let events = await monitor.events(for: library.id, replayLatest: false)
+        for value in ["new", "end"] {
+            try writeUTF8(value, to: "A.md", in: root)
+            hashes.withLock { $0.removeAll() }
+            await monitor.retryNowForTesting(libraryID: library.id)
+            XCTAssertEqual(hashes.withLock { $0 }, [])
+            await monitor.retryNowForTesting(libraryID: library.id, now: .now + .seconds(61))
+            let polled = try await receive(events).first
+            XCTAssertEqual(polled?.reconciliation?.modified.map(\.relativePath), ["A.md"])
+            XCTAssertEqual(hashes.withLock { $0 }, ["A.md", "B.md"])
+        }
+        let last = await monitor.snapshot(for: library.id)
+        let attempts = source.observations.withLock { $0.count }
+        XCTAssertEqual(attempts, 5, "A due poll should not attempt to start the same watcher twice")
+        try FileManager.default.moveItem(at: root, to: workspace.appending(path: "Moved"))
+        try writeUTF8("unrelated", to: "Other.md", in: root)
+        hashes.withLock { $0.removeAll() }
+        await monitor.retryNowForTesting(libraryID: library.id)
+        let offline = try await receive(events).first
+        XCTAssertEqual(offline, .unavailable(libraryID: library.id, error: .folderUnavailable(root.path)))
+        XCTAssertEqual(source.observations.withLock { $0.count }, attempts)
+        XCTAssertEqual(hashes.withLock { $0 }, [])
+        let preserved = await monitor.snapshot(for: library.id)
+        XCTAssertEqual(preserved, last)
+        await monitor.shutdown()
     }
 
     func testRetiredWatcherCannotInvalidateItsSuccessorWithinOneSession() async throws {

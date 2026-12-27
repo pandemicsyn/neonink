@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import os
 
@@ -95,7 +94,7 @@ public actor LibraryChangeMonitor {
     private var nextEventSequence: UInt64 = 0
 
     private struct ActiveScan {
-        let task: Task<Result<LibrarySnapshot, LibraryScanError>, Never>
+        let task: Task<LibrarySnapshotScanner.ScanAttempt, Never>
         let dirtyPaths: Set<String>?
         let isReplacement: Bool
     }
@@ -117,6 +116,8 @@ public actor LibraryChangeMonitor {
         var pendingColdStartBaseline: LibraryBaseline?
         var unavailableError: LibraryScanError?
         var unavailableRoot: LibraryRootIdentity?
+        var failedRead: LibrarySnapshotScanner.FailedRead?
+        var nextUnwatchedScan: ContinuousClock.Instant?
         var latestEvent: (sequence: UInt64, update: LibraryChangeUpdate)?
         var retryTask: Task<Void, Never>?
         var retryDelay: Duration = .milliseconds(500)
@@ -177,10 +178,11 @@ public actor LibraryChangeMonitor {
     init(
         configuration: LibraryChangeMonitorConfiguration = LibraryChangeMonitorConfiguration(),
         scanner: LibrarySnapshotScanner,
+        eventSource: (any LibraryEventSource)? = nil,
         deliverLiveEvents: Bool = true
     ) {
         self.configuration = configuration
-        self.eventSource = defaultLibraryEventSource(configuration: configuration)
+        self.eventSource = eventSource ?? defaultLibraryEventSource(configuration: configuration)
         self.scanner = scanner
         self.deliverLiveEvents = deliverLiveEvents
     }
@@ -259,10 +261,10 @@ public actor LibraryChangeMonitor {
 
     var subscriberCountForTesting: Int { subscribers.count }
 
-    func retryNowForTesting(libraryID: UUID) async {
+    func retryNowForTesting(libraryID: UUID, now: ContinuousClock.Instant = .now) async {
         guard let state = states[libraryID], let pending = state.retryTask else { return }
         pending.cancel()
-        await retry(libraryID: libraryID, generation: state.generation)
+        await retry(libraryID: libraryID, generation: state.generation, now: now)
     }
 
     private func emit(
@@ -626,7 +628,8 @@ public actor LibraryChangeMonitor {
         allowReplacement: Bool = false,
         preScanEventIDForWatcher: UInt64?,
         alwaysEmitUnavailable: Bool,
-        launchBaseline: LibraryBaseline? = nil
+        launchBaseline: LibraryBaseline? = nil,
+        isUnwatchedPoll: Bool = false
     ) async -> Result<LibraryScanOutcome, LibraryScanError> {
         guard var state = states[libraryID], state.generation == expectedGeneration else {
             return .failure(.cancelled)
@@ -657,13 +660,13 @@ public actor LibraryChangeMonitor {
         }
         state.pendingRequiresDiscovery = false
         let scanTask = Task { [scanner] in
-            await scanner.scanSnapshot(for: library, reusing: cache, requiringRoot: library.rootIdentity)
+            await scanner.scanAttempt(for: library, reusing: cache, requiringRoot: library.rootIdentity)
         }
         let isReplacement = if case .replacement = cache { true } else { false }
         state.activeScan = ActiveScan(task: scanTask, dirtyPaths: dirtyRelativePaths, isReplacement: isReplacement)
         states[libraryID] = state
 
-        var scanResult = await withTaskCancellationHandler {
+        let attempt = await withTaskCancellationHandler {
             await scanTask.value
         } onCancel: {
             scanTask.cancel()
@@ -673,7 +676,8 @@ public actor LibraryChangeMonitor {
             return .failure(.cancelled)
         }
         updatedState.activeScan = nil
-        let resubscribing = updatedState.watcher == nil && eventSource != nil
+        let resubscribing = updatedState.watcher == nil || updatedState.nextUnwatchedScan != nil
+        var scanResult = attempt.result
         if Task.isCancelled {
             scanResult = .failure(.cancelled)
         } else if cache != nil, updatedState.pendingNeedsFullScan, scanResult != .failure(.cancelled) {
@@ -689,7 +693,8 @@ public actor LibraryChangeMonitor {
                 alwaysEmitUnavailable: alwaysEmitUnavailable
             )
         } else if case .success(var snapshot) = scanResult {
-            if let root = verifyObservation(state: &updatedState, snapshot: snapshot, sinceEventID: preScanEventIDForWatcher) {
+            if let root = verifyObservation(state: &updatedState, snapshot: snapshot, sinceEventID: preScanEventIDForWatcher,
+                                            startIfNeeded: !isUnwatchedPoll) {
                 snapshot.verifiedRootIdentity = root
                 scanResult = .success(snapshot)
             } else {
@@ -729,6 +734,7 @@ public actor LibraryChangeMonitor {
             let reasonChanged = updatedState.unavailableError != error || updatedState.unavailableRoot != live
             updatedState.unavailableError = error
             updatedState.unavailableRoot = live
+            updatedState.failedRead = attempt.failedRead
             states[libraryID] = updatedState
 
             if alwaysEmitUnavailable || reasonChanged {
@@ -741,6 +747,10 @@ public actor LibraryChangeMonitor {
             let wasUnavailable = (updatedState.unavailableError != nil)
             updatedState.unavailableError = nil
             updatedState.unavailableRoot = nil
+            updatedState.failedRead = nil
+            // A failed stream start leaves no source of invalidations. Poll at a
+            // slower cadence even if the stream never becomes available.
+            updatedState.nextUnwatchedScan = updatedState.watcher == nil && eventSource != nil ? .now + .seconds(60) : nil
             if updatedState.watcher != nil { updatedState.retryDelay = .milliseconds(500) }
             snapshot.monitorVersion = updatedState.nextVersion
 
@@ -821,17 +831,37 @@ public actor LibraryChangeMonitor {
         states[libraryID] = state
     }
 
-    private func retry(libraryID: UUID, generation: UUID) async {
+    private func retry(libraryID: UUID, generation: UUID, now: ContinuousClock.Instant = .now) async {
         guard !Task.isCancelled, let previous = states[libraryID], previous.generation == generation else { return }
-        let denied = if case .unreadable(let path) = previous.unavailableError {
-            await Self.accessStillDenied(at: path, in: previous.library)
+        let stillUnreadable = if case .unreadable(let path) = previous.unavailableError {
+            await scanner.stillUnreadable(at: path, in: previous.library, failedRead: previous.failedRead)
         } else { false }
         // A manual refresh, new event or reconnect can supersede the probe.
-        guard !Task.isCancelled, var state = states[libraryID], state.generation == generation else { return }
+        guard !Task.isCancelled, var state = states[libraryID], state.generation == generation,
+              state.retryTask == previous.retryTask, state.activeScan == nil else { return }
         state.retryTask = nil
-        if denied {
+        if stillUnreadable {
             states[libraryID] = state
             scheduleRetry(libraryID: libraryID)
+            return
+        }
+        // A valid snapshot with only a missing watcher needs no discovery for
+        // each failed attachment. Once attached, close the gap with fresh hashes.
+        if state.watcher == nil, state.unavailableError == nil, !state.pendingNeedsFullScan, !state.hasPendingEventRescan,
+           let deadline = state.nextUnwatchedScan, let snapshot = state.currentSnapshot,
+           verifyObservation(state: &state, snapshot: snapshot, sinceEventID: eventSource?.currentEventID()) != nil,
+           state.watcher == nil {
+            states[libraryID] = state
+            if now < deadline {
+                scheduleRetry(libraryID: libraryID)
+            } else {
+                // The root was valid but attachment just failed. Verify it again
+                // after polling without a second stream start on this retry.
+                _ = await executeScan(
+                    libraryID: libraryID, expectedGeneration: generation, dirtyRelativePaths: nil,
+                    preScanEventIDForWatcher: nil, alwaysEmitUnavailable: false, isUnwatchedPoll: true
+                )
+            }
             return
         }
         state.debounceTask?.cancel()
@@ -841,39 +871,6 @@ public actor LibraryChangeMonitor {
         await runDebouncedRescanIfReady(libraryID: libraryID, generation: generation)
     }
 
-    /// Only a confirmed, persistent denial can postpone discovery. A vanished
-    /// file, a new placeholder or a changed root all need a fresh inventory.
-    @concurrent
-    private static func accessStillDenied(at path: String, in library: LibraryRecord) async -> Bool {
-        (try? ICloudDrive.withoutMaterializing {
-            let url = URL(fileURLWithPath: path, isDirectory: false)
-            guard let identity = library.rootIdentity,
-                  let relative = LibraryFileSystem.relativePath(from: library.rootURL, to: url), !relative.isEmpty,
-                  let root = try? PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: identity) else { return false }
-            defer { root.close() }
-
-            // Discovery prunes an offloaded folder before it reaches the denied leaf.
-            let base = URL(fileURLWithPath: root.realPath, isDirectory: true)
-            guard ICloudDrive.current.metadata(at: base).isLocal else { return false }
-            var candidate = ""
-            for component in LibraryFileSystem.pathComponents(relative) {
-                candidate = candidate.isEmpty ? component : candidate + "/" + component
-                var info = stat()
-                guard fstatat(root.fd, candidate, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0,
-                      info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0 else { return false }
-                let directory = info.st_mode & S_IFMT == S_IFDIR
-                guard directory || (candidate == relative && info.st_mode & S_IFMT == S_IFREG) else { return false }
-                let status = ICloudDrive.current.metadata(at: base.appendingPathComponent(candidate, isDirectory: directory))
-                if !directory, status.availability == .inaccessible { return true }
-                guard status.isLocal else { return false }
-            }
-            let fd = Darwin.openat(root.fd, relative, O_RDONLY | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH | O_NONBLOCK | O_CLOEXEC)
-            guard fd >= 0 else { return errno == EACCES || errno == EPERM }
-            Darwin.close(fd)
-            return false
-        }) ?? false
-    }
-
     private func verifiedRoot(for library: LibraryRecord) -> LibraryRootIdentity? {
         guard let live = try? ICloudDrive.withoutMaterializing({ LibraryRootIdentity.capture(at: library.rootURL) }),
               library.rootIdentity?.matches(live) != false else { return nil }
@@ -881,14 +878,14 @@ public actor LibraryChangeMonitor {
     }
 
     private func verifyObservation(
-        state: inout LibraryMonitorState, snapshot: LibrarySnapshot, sinceEventID: UInt64?
+        state: inout LibraryMonitorState, snapshot: LibrarySnapshot, sinceEventID: UInt64?, startIfNeeded: Bool = true
     ) -> LibraryRootIdentity? {
         let library = state.library
         let rootPath = snapshot.rootPath
         guard let live = verifiedRoot(for: library), live.filesystemIdentity == snapshot.scannedRootIdentity,
               LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL).path == rootPath else { return nil }
         state.library.rootIdentity = library.rootIdentity ?? live
-        guard let eventSource else { return live }
+        guard startIfNeeded, let eventSource else { return live }
         if state.watcher != nil, state.watchedRootPath == rootPath, state.watchedRootIdentity == live.filesystemIdentity {
             return live
         }

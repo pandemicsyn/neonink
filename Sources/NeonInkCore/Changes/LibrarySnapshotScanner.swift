@@ -184,13 +184,119 @@ public struct LibrarySnapshotScanner: Sendable {
     func scanSnapshot(
         for library: LibraryRecord, reusing cache: RevisionCache?, requiringRoot: LibraryRootIdentity? = nil
     ) async -> Result<LibrarySnapshot, LibraryScanError> {
-        guard !Task.isCancelled else { return .failure(.cancelled) }
+        await scanAttempt(for: library, reusing: cache, requiringRoot: requiringRoot).result
+    }
+
+    /// A read can fail well past the first block of a file that opened successfully.
+    /// Retain only the failed request, never its bytes or an open descriptor.
+    struct FailedRead: Sendable {
+        let file: DocumentFileStat
+        let offset: off_t
+
+        /// Cover one failed hash chunk even for a custom chunk size. Keep the
+        /// buffer bounded and never reread the prefix or compute a digest here.
+        func retry(on fd: Int32, chunkSize: Int) throws {
+            var buffer = [UInt8](repeating: 0, count: min(chunkSize, DocumentRevisionHasher.defaultChunkSize))
+            var done = 0
+            while done < chunkSize {
+                try Task.checkCancellation()
+                let amount = min(buffer.count, chunkSize - done)
+                let read = Darwin.pread(fd, &buffer, amount, offset + off_t(done))
+                if read < 0 {
+                    let code = errno
+                    if code == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+                }
+                if read == 0 { return }
+                done += read
+            }
+        }
+    }
+
+    /// Only a confirmed, persistent failure can postpone discovery. A vanished
+    /// file, a new placeholder or a changed root all need a fresh inventory.
+    @concurrent
+    func stillUnreadable(at path: String, in library: LibraryRecord, failedRead: FailedRead?) async -> Bool {
+        (try? ICloudDrive.withoutMaterializing {
+            let url = URL(fileURLWithPath: path, isDirectory: false)
+            guard !Task.isCancelled, let identity = library.rootIdentity,
+                  let relative = LibraryFileSystem.relativePath(from: library.rootURL, to: url), !relative.isEmpty,
+                  let root = try? PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: identity) else { return false }
+            defer { root.close() }
+
+            func blocked(_ code: Int32) -> Bool { code == EACCES || code == EPERM || code == EIO }
+
+            // Discovery prunes an offloaded folder before it reaches the denied leaf.
+            enum Target { case blocked, changed, local }
+            let base = URL(fileURLWithPath: root.realPath, isDirectory: true)
+            func target() -> Target {
+                guard ICloudDrive.current.metadata(at: base).isLocal else { return .changed }
+                var candidate = ""
+                for component in LibraryFileSystem.pathComponents(relative) {
+                    guard !Task.isCancelled else { return .changed }
+                    candidate = candidate.isEmpty ? component : candidate + "/" + component
+                    var info = stat()
+                    guard fstatat(root.fd, candidate, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0 else {
+                        return blocked(errno) ? .blocked : .changed
+                    }
+                    guard info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0 else { return .changed }
+                    let directory = info.st_mode & S_IFMT == S_IFDIR
+                    guard directory || (candidate == relative && info.st_mode & S_IFMT == S_IFREG) else { return .changed }
+                    if candidate == relative, let failedRead, DocumentFileStat(info, writeGeneration: nil) != failedRead.file {
+                        return .changed
+                    }
+                    let status = ICloudDrive.current.metadata(at: base.appendingPathComponent(candidate, isDirectory: directory))
+                    if !directory, status.availability == .inaccessible { return .blocked }
+                    guard status.isLocal else { return .changed }
+                }
+                return .local
+            }
+
+            switch target() {
+            case .blocked: return true
+            case .changed: return false
+            case .local: break
+            }
+            let fd = Darwin.openat(root.fd, relative, O_RDONLY | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else { return blocked(errno) }
+            defer { Darwin.close(fd) }
+            var opened = stat()
+            guard fstat(fd, &opened) == 0 else { return blocked(errno) }
+            guard let failedRead, !Task.isCancelled, opened.st_mode & S_IFMT == S_IFREG,
+                  opened.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0,
+                  DocumentFileStat(opened, writeGeneration: nil) == failedRead.file else { return false }
+
+            do {
+                try LocalFileAccess.withContents(of: fd, or: POSIXError(.EIO)) {
+                    try Task.checkCancellation()
+                    try beforeHashForTesting?(relative)
+                    try failedRead.retry(on: fd, chunkSize: chunkSize)
+                }
+                return false
+            } catch {
+                let failure = error as NSError
+                guard !Task.isCancelled, failure.domain == NSPOSIXErrorDomain, blocked(Int32(clamping: failure.code)),
+                      let live = LibraryRootIdentity.capture(at: library.rootURL), identity.matches(live) else { return false }
+                // A provider can evict a file even between opening it and reading.
+                return target() == .local
+            }
+        }) ?? false
+    }
+
+    typealias ScanAttempt = (result: Result<LibrarySnapshot, LibraryScanError>, failedRead: FailedRead?)
+
+    func scanAttempt(
+        for library: LibraryRecord, reusing cache: RevisionCache?, requiringRoot: LibraryRootIdentity?
+    ) async -> ScanAttempt {
+        guard !Task.isCancelled else { return (.failure(.cancelled), nil) }
         let drive = ICloudDrive.current
-        let worker = Task.detached(priority: .utility) {
+        let worker = Task.detached(priority: .utility) { () -> ScanAttempt in
             ICloudDrive.$current.withValue(drive) {
-                (try? ICloudDrive.withoutMaterializing {
-                    performBlockingScan(library: library, cache: cache, requiringRoot: requiringRoot)
+                var failedRead: FailedRead?
+                let result = (try? ICloudDrive.withoutMaterializing {
+                    performBlockingScan(library: library, cache: cache, requiringRoot: requiringRoot, failedRead: &failedRead)
                 }) ?? .failure(.unreadable(library.rootPath))
+                return (result, failedRead)
             }
         }
         return await withTaskCancellationHandler {
@@ -201,7 +307,7 @@ public struct LibrarySnapshotScanner: Sendable {
     }
 
     private func performBlockingScan(
-        library: LibraryRecord, cache: RevisionCache?, requiringRoot: LibraryRootIdentity?
+        library: LibraryRecord, cache: RevisionCache?, requiringRoot: LibraryRootIdentity?, failedRead: inout FailedRead?
     ) -> Result<LibrarySnapshot, LibraryScanError> {
         guard !Task.isCancelled else { return .failure(.cancelled) }
         let scanStartedAt = Date()
@@ -366,6 +472,10 @@ public struct LibrarySnapshotScanner: Sendable {
                 return .failure(.cancelled)
             } catch {
                 if deferContent(availability()) { continue }
+                let offset = Darwin.lseek(openedFile.fd, 0, SEEK_CUR)
+                if offset >= 0 {
+                    failedRead = FailedRead(file: DocumentFileStat(openedFile.info, writeGeneration: nil), offset: offset)
+                }
                 // Fail the scan on non-transient per-file permission/I/O errors so partial results
                 // are never reconciled as deletions against either a live snapshot or cold-start baseline.
                 return .failure(.unreadable(fileURL.path))
