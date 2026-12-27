@@ -124,7 +124,9 @@ final class LiveFolding {
         endArrival()
         guard active, let view, let text = view.textStorage?.mutableString, offset < text.length else { return }
         let label = text.paragraphRange(for: NSRange(location: offset, length: 0)).location
-        arrival = (label, SectionArrivalCue(in: view), false)
+        let cue = SectionArrivalCue(in: view)
+        cue.onDismiss = { [weak self] in self?.schedule() }
+        arrival = (label, cue, false)
         schedule()
     }
 
@@ -132,10 +134,11 @@ final class LiveFolding {
         guard let arrival else { return }
         self.arrival = nil
         arrival.cue.remove()
-        guard view?.foldFilter?.reservedLabel != nil else { return }
-        // This can run while TextKit is processing an edit.
+        // This can run while TextKit is processing an edit, which may also
+        // replace the filter. Keep it until its heading is back to normal.
+        guard let filter = view?.foldFilter, filter.reservedLabel != nil else { return }
         DispatchQueue.main.async { [weak self] in
-            if self?.arrival == nil { self?.view?.foldFilter?.reservedLabel = nil }
+            if self?.arrival == nil || self?.arrival?.label != filter.reservedLabel { filter.reserveSpace(at: nil) }
         }
     }
 
@@ -401,10 +404,12 @@ final class LiveFolding {
             lines: lines, column: origin.x...(origin.x + max(0, view.textContainer?.size.width ?? 0)),
             rtl: layout.baseWritingDirection(at: fragment.rangeInElement.location) == .rightToLeft, title: FoldButton.label(for: source)
         )
-        if body != nil, arrival.cue.offersSection, view.foldFilter?.reservedLabel == nil, SectionArrivalCue.needsReservedSpace(for: heading) {
+        let needsSpace = body != nil && arrival.cue.offersSection && SectionArrivalCue.needsReservedSpace(for: heading)
+        let reserved = needsSpace ? arrival.label : nil
+        if let filter = view.foldFilter, filter.reservedLabel != reserved {
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.arrival?.label == arrival.label, let filter = self.view?.foldFilter else { return }
-                filter.reservedLabel = arrival.label
+                guard let self, self.arrival?.label == arrival.label, self.view?.foldFilter === filter else { return }
+                filter.reserveSpace(at: reserved)
                 schedule()
             }
         }

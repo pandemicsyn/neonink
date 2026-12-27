@@ -151,6 +151,74 @@ final class SectionArrivalTests: XCTestCase, AppStoreFactoryTestSupport {
         }
     }
 
+    func testEscapeReturnsTheReservedSpaceInRead() async throws {
+        try await withReader("# Start\n\ntext\n\n# A much longer destination heading for a narrow window\n\nsecret\n\n# End\n\nlast", width: 300, height: 700) { reader in
+            reader.state.foldAll()
+            reader.coordinator.applyViewUpdate(reader.make(nil, 0, reader.controller))
+            let end = (reader.document.attributedString.string as NSString).range(of: "End").location
+            let normal = try XCTUnwrap(reader.coordinator.lineY(end))
+            await reader.go(.headingID(reader.document.headings[1].id))
+            XCTAssertGreaterThan(try XCTUnwrap(reader.coordinator.lineY(end)), normal + 20)
+            let button = try XCTUnwrap(reader.button)
+            let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: reader.window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+            button.keyDown(with: key)
+            XCTAssertNil(reader.button)
+            XCTAssertEqual(try XCTUnwrap(reader.coordinator.lineY(end)), normal, accuracy: 0.5)
+            XCTAssertFalse(reader.text.string.contains("secret"))
+        }
+    }
+
+    func testLiveReturnsTheReservedSpace() async throws {
+        let title = "# A much longer destination heading for a narrow window"
+        for (others, action) in [(false, "open"), (true, "open"), (true, "dismiss"), (true, "edit"), (true, "widen")] {
+            let source = "# Start\n\ntext\n\n\(title)\n\nsecret\n\n# End\n\nlast"
+            let view = MarkdownSourceTextView.makeTextKit2Editor()
+            view.frame = CGRect(x: 0, y: 0, width: 300, height: 900)
+            view.textContainerInset = NSSize(width: 28, height: 20)
+            view.replaceDocumentTextWithoutUndo(source, selection: .init(), clearUndoStack: true)
+            let root = FileManager.default.temporaryDirectory
+            view.setPresentation(.init(fileURL: root.appendingPathComponent("Note.md"), libraryRoot: root), theme: AppearancePreferences.default.snapshot(for: .light))
+            let id = DocumentID(libraryID: UUID(), relativePath: "Note.md")
+            let state = MarkdownFoldState()
+            state.update(id, source: source, dialect: .init(), editing: true)
+            await state.pending?.value
+            let folding = LiveFolding(view: view, state: state, documentID: id) { _ in }
+            view.folding = folding
+            folding.sync()
+            let heading = (source as NSString).range(of: title).location
+            func settle() async throws {
+                for _ in 0..<5 {
+                    let layout = try XCTUnwrap(view.textLayoutManager)
+                    layout.ensureLayout(for: layout.documentRange)
+                    folding.updateButtons()
+                    await Self.turn()
+                }
+            }
+            func spacing() throws -> CGFloat {
+                let content = try XCTUnwrap(view.textContentStorage), layout = try XCTUnwrap(view.textLayoutManager)
+                let offset = (view.string as NSString).range(of: title).location
+                let location = try XCTUnwrap(content.location(content.documentRange.location, offsetBy: offset))
+                let paragraph = try XCTUnwrap(layout.textLayoutFragment(for: location)?.textElement as? NSTextParagraph)
+                return (paragraph.attributedString.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacing ?? 0
+            }
+            view.setSelectedRange(NSRange(location: heading, length: 0))
+            if others { folding.performFold(.all) } else { folding.performFold(.current) }
+            folding.arrive(at: heading)
+            try await settle()
+            let button = try XCTUnwrap(folding.arrivalButton)
+            XCTAssertEqual(try spacing(), SectionArrivalCue.reservedHeight, action)
+            switch action {
+            case "open": button.performClick(nil)
+            case "dismiss": button.onDismiss?()
+            case "edit": view.insertText("x", replacementRange: NSRange(location: 0, length: 0))
+            default: view.setFrameSize(NSSize(width: 1_400, height: 900))
+            }
+            try await settle()
+            XCTAssertEqual(try spacing(), 0, "\(action), other folds: \(others)")
+            XCTAssertEqual(folding.arrivalButton != nil, action == "widen")
+        }
+    }
+
     func testLiveOffersTheSameActionWithoutTakingFocusOrChangingTheNote() async throws {
         let source = "# Start\n\ntext\n\n# A much longer destination heading for a narrow window\n\nsecret\n\n# End\n\nlast"
         for width in [CGFloat(300), 900] {

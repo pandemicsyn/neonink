@@ -26,6 +26,8 @@ final class SectionArrivalCue {
 
     let button = ShowSectionButton()
     private let highlight = ArrivalHighlightView()
+    /// The heading can give up any space it kept for the button.
+    var onDismiss: (() -> Void)?
     private weak var view: NSTextView?
     private var fade: Task<Void, Never>?
     private var highlighted = true
@@ -34,7 +36,10 @@ final class SectionArrivalCue {
 
     init(in view: NSTextView) {
         self.view = view
-        button.onDismiss = { [weak self] in self?.withdrawButton() }
+        button.onDismiss = { [weak self] in
+            self?.withdrawButton()
+            self?.onDismiss?()
+        }
         fade = Task { [weak self] in
             do { try await Task.sleep(for: Self.highlightDuration) } catch { return }
             self?.endHighlight()

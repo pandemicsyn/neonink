@@ -149,6 +149,39 @@ final class LivePreviewListTests: XCTestCase {
         XCTAssertLessThan(clock.duration(to: .now), .seconds(5))
     }
 
+    func testDeletingAcrossTheStartOfAListRestylesWhatIsLeft() async throws {
+        let source = "Some words before the list.\n\n- parent\n\n    - sub\n"
+        try await withEditor(source) { editor in
+            XCTAssertFalse(isCode(try editor.line("sub"), "sub"))
+            let end = NSMaxRange((source as NSString).range(of: "- "))
+            editor.view.insertText("", replacementRange: NSRange(location: 0, length: end))
+            await Task.yield()
+            XCTAssertEqual(editor.view.string, "parent\n\n    - sub\n")
+            XCTAssertTrue(isCode(try editor.line("sub"), "sub"))
+        }
+    }
+
+    func testVeryLongListsAreSearchedOnceInEitherDirection() {
+        for gap in ["\n", "\n\n"] {
+            let text = "- parent" + gap + String(repeating: "    - child" + gap, count: LivePreviewLists.limit / 4) as NSString
+            var lines: [NSRange] = []
+            var cursor = 0
+            while cursor < text.length {
+                lines.append(text.paragraphRange(for: NSRange(location: cursor, length: 0)))
+                cursor = NSMaxRange(lines[lines.count - 1])
+            }
+            var results: [[LivePreviewLists.Context?]] = []
+            for order in [lines, lines.reversed()] {
+                let lists = LivePreviewLists()
+                let found = order.map { lists.context(at: $0, in: text, isFenced: { _ in false }) }
+                XCTAssertLessThan(lists.searchedLines, lines.count * 3, gap.debugDescription)
+                XCTAssertLessThanOrEqual(lists.parseCount, 2)
+                results.append(order.first?.location == 0 ? found : found.reversed())
+            }
+            XCTAssertEqual(results[0], results[1], "Scrolling direction can’t change how a line looks")
+        }
+    }
+
     func testNestedTasksToggleOnlyTheirMarker() async throws {
         let source = "- parent\n    - [ ] child\n"
         try await withEditor(source) { editor in

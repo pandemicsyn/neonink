@@ -20,7 +20,9 @@ extension SelectableReaderView.Coordinator {
     func arrive(at heading: String) {
         endArrival()
         guard let textView, !parent.isSourceMode else { return }
-        arrival = ReaderArrival(heading: heading, documentID: parent.documentID, revision: parent.sourceRevision, cue: SectionArrivalCue(in: textView))
+        let cue = SectionArrivalCue(in: textView)
+        cue.onDismiss = { [weak self] in self?.updateFoldButtons() }
+        arrival = ReaderArrival(heading: heading, documentID: parent.documentID, revision: parent.sourceRevision, cue: cue)
     }
 
     func endArrival() {

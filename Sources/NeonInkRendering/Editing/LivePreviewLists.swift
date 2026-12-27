@@ -25,12 +25,15 @@ final class LivePreviewLists {
     /// Bounds a parse on the main thread. A longer run keeps the line-local rule.
     static let limit = 64 * 1024
     private var blocks: [Block] = []
-    private var unresolved: NSRange?
+    /// Lines already searched without finding a place to start. Scrolling a very
+    /// long list in either direction then skips them instead of searching again.
+    private var barren = NSRange(location: 0, length: 0)
     private(set) var parseCount = 0
+    private(set) var searchedLines = 0
 
     func reset() {
         blocks.removeAll()
-        unresolved = nil
+        barren.length = 0
     }
 
     /// Returns nil when the line has no useful context and should be read alone.
@@ -56,16 +59,8 @@ final class LivePreviewLists {
     private func block(at line: NSRange, in text: NSString, isFenced: (Int) -> Bool) -> Block? {
         let next = index(after: line.location)
         if next > 0, NSLocationInRange(line.location, blocks[next - 1].range) { return blocks[next - 1] }
-        // Don't search back through the same oversized run for every line.
-        if let run = unresolved, line.location >= run.location, line.location <= NSMaxRange(run) {
-            if line.location == NSMaxRange(run) { unresolved?.length += line.length }
-            return nil
-        }
         guard let start = start(of: line, in: text, isFenced: isFenced),
-              let end = end(from: start, containing: line, in: text, isFenced: isFenced) else {
-            unresolved = line
-            return nil
-        }
+              let end = end(from: start, containing: line, in: text, isFenced: isFenced) else { return nil }
         let range = NSRange(location: start, length: end - start)
         let block = Block(range: range, lines: parse(text.substring(with: range)))
         blocks.insert(block, at: next)
@@ -97,12 +92,26 @@ final class LivePreviewLists {
 
     private func start(of line: NSRange, in text: NSString, isFenced: (Int) -> Bool) -> Int? {
         var current = line
+        var searched = NSRange(location: line.location, length: 0)
+        defer {
+            if searched.length > 0 {
+                let touches = searched.location <= NSMaxRange(barren) && barren.location <= NSMaxRange(searched)
+                barren = barren.length > 0 && touches ? NSUnionRange(barren, searched) : searched
+            }
+        }
         while line.location - current.location <= Self.limit {
+            if NSLocationInRange(current.location, barren), barren.location < current.location {
+                current = text.paragraphRange(for: NSRange(location: barren.location, length: 0))
+                searched = NSUnionRange(searched, NSRange(location: current.location, length: NSMaxRange(line) - current.location))
+                continue
+            }
+            searchedLines += 1
             let previous = current.location > 0 ? text.paragraphRange(for: NSRange(location: current.location - 1, length: 0)) : nil
             if previous == nil || Self.startsBlock(current, after: previous, in: text), !isFenced(current.location) {
                 return current.location
             }
             guard let previous else { return nil }
+            searched = NSRange(location: current.location, length: NSMaxRange(line) - current.location)
             current = previous
         }
         return nil
@@ -166,7 +175,7 @@ final class LivePreviewLists {
     /// Changing a marker or indentation can restyle the lines below it. Returns
     /// only the span whose meaning changed. Ordinary typing returns nil.
     func didEdit(_ text: NSString, range: NSRange, delta: Int, isFenced: (Int) -> Bool) -> NSRange? {
-        unresolved = nil
+        barren.length = 0
         guard !blocks.isEmpty else { return nil }
         let lines = text.paragraphRange(for: range)
         let oldEnd = NSMaxRange(range) - delta
@@ -191,7 +200,7 @@ final class LivePreviewLists {
         var changed: NSRange?
         for old in before {
             // Lines inside the edit are laid out again by TextKit.
-            let below = max(old.range.location + (old.range.location >= oldEnd ? delta : 0), NSMaxRange(lines))
+            let below = max(old.range.location + delta, NSMaxRange(lines))
             let above = min(lines.location, NSMaxRange(old.range))
             for (first, end, shift) in [(old.range.location, above, 0), (below, min(text.length, NSMaxRange(old.range) + delta), delta)] {
                 var cursor = first

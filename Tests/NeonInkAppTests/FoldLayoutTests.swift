@@ -179,6 +179,24 @@ final class FoldLayoutTests: XCTestCase, AppStoreFactoryTestSupport {
         XCTAssertGreaterThan(paragraph, item + 4)
     }
 
+    func testFoldingTheSectionAroundAFoldedListUpdatesTheSpacing() async throws {
+        let source = "## One\n\n- Item\n  - child\n\n## Two\n\nbody\n"
+        func position(first: Bool) async throws -> CGFloat {
+            let view = try await live(source)
+            let folding = try XCTUnwrap(view.folding)
+            let regions = try XCTUnwrap(folding.state.model?.regions)
+            if first {
+                folding.toggle(try XCTUnwrap(regions.first { $0.kind == .listItem }).id)
+                layout(view)
+            }
+            folding.toggle(regions[0].id)
+            layout(view)
+            return try capitals(view, "Two").middle
+        }
+        let nested = try await position(first: true), direct = try await position(first: false)
+        XCTAssertEqual(nested, direct, accuracy: 0.5)
+    }
+
     func testEditingAnOpenedBodyRemovesTheFoldedSpacing() async throws {
         let source = "- One\n  - child\n\n## Two\n\nbody\n"
         let view = try await live(source)

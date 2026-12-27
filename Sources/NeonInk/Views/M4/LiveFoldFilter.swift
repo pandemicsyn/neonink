@@ -60,11 +60,13 @@ final class LiveFoldFilter: NSObject, @MainActor NSTextContentStorageDelegate {
     }
 
     /// A folded heading without room beside it for Show Section.
-    var reservedLabel: Int? {
-        didSet {
-            guard oldValue != reservedLabel else { return }
-            for case let offset? in [oldValue, reservedLabel] { refreshParagraph(at: offset) }
-        }
+    private(set) var reservedLabel: Int?
+
+    func reserveSpace(at label: Int?) {
+        guard reservedLabel != label else { return }
+        let changed = [reservedLabel, label]
+        reservedLabel = label
+        for case let offset? in changed { refreshParagraph(at: offset) }
     }
 
     /// Folding also hides the blank lines at the end of a section. Give the next
@@ -88,6 +90,8 @@ final class LiveFoldFilter: NSObject, @MainActor NSTextContentStorageDelegate {
 
     private static func headingLevel(_ line: NSRange, in text: NSMutableString) -> Int? {
         let content = text.substring(with: NSRange(location: line.location, length: min(line.length, 12))).drop(while: { $0 == " " })
+        // Four columns make it code.
+        guard text.substring(with: NSRange(location: line.location, length: min(line.length, 4))) != "    " else { return nil }
         let level = content.prefix(while: { $0 == "#" }).count
         if (1...6).contains(level) {
             let rest = content.dropFirst(level)
@@ -179,7 +183,8 @@ final class LiveFoldFilter: NSObject, @MainActor NSTextContentStorageDelegate {
         for span in previous where !hidden.contains(where: { $0.lowerBound <= span.lowerBound && $0.upperBound >= span.upperBound }) {
             refreshParagraphs(in: span.lowerBound..<span.upperBound + 1)
         }
-        for span in hidden where !previous.contains(where: { $0.upperBound == span.upperBound }) { refreshParagraph(at: span.upperBound) }
+        for span in hidden where !previous.contains(span) { refreshParagraph(at: span.upperBound) }
+        if hidden.isEmpty { reserveSpace(at: nil) }
         view.needsDisplay = true
     }
 
@@ -217,6 +222,7 @@ final class LiveFoldFilter: NSObject, @MainActor NSTextContentStorageDelegate {
         guard let last = hidden.last, edit.location < last.upperBound else { return }
         let delta = storage.changeInLength
         let oldEnd = NSMaxRange(edit) - delta
+        if let label = reservedLabel, oldEnd <= label { reservedLabel = label + delta }
         var opened = Set<MarkdownFoldID>()
         bodies = bodies.compactMap { body in
             if edit.location >= body.range.upperBound { return body }
