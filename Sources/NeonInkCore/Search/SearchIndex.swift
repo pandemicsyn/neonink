@@ -162,50 +162,49 @@ public actor SearchIndex {
     }
 
     public func upsert(_ record: SearchRecord) throws {
-        synchronizedLibraries[record.libraryID] = nil
         try database.transaction {
             try replace(record)
         }
+        synchronizedLibraries[record.libraryID] = nil
     }
 
     public func upsert(_ records: [SearchRecord]) throws {
         guard !records.isEmpty else { return }
-        for record in records { synchronizedLibraries[record.libraryID] = nil }
         try database.transaction {
             for record in records {
                 try replace(record)
             }
         }
+        for record in records { synchronizedLibraries[record.libraryID] = nil }
     }
 
     public func delete(libraryID: UUID, relativePath: String) throws {
-        synchronizedLibraries[libraryID] = nil
         try database.transaction {
             try erase(libraryID, relativePath)
         }
+        synchronizedLibraries[libraryID] = nil
     }
 
     public func removeLibrary(_ libraryID: UUID) throws {
-        synchronizedLibraries[libraryID] = nil
         try database.transaction {
             try database.run("DELETE FROM documents WHERE library = ?", [libraryID.uuidString])
         }
+        synchronizedLibraries[libraryID] = nil
     }
 
     /// Atomically replaces all indexed documents for a single library without affecting other libraries.
     public func replaceLibrary(_ libraryID: UUID, records: [SearchRecord]) throws {
-        synchronizedLibraries[libraryID] = nil
         try database.transaction {
             try database.run("DELETE FROM documents WHERE library = ?", [libraryID.uuidString])
             for record in records where record.libraryID == libraryID {
                 try replace(record)
             }
         }
+        synchronizedLibraries[libraryID] = nil
     }
 
     /// Removes indexed documents belonging to libraries outside `allowedLibraryIDs`.
     public func pruneLibraries(keeping allowedLibraryIDs: Set<UUID>) throws {
-        synchronizedLibraries = synchronizedLibraries.filter { allowedLibraryIDs.contains($0.key) }
         try database.transaction {
             if allowedLibraryIDs.isEmpty {
                 try database.run("DELETE FROM documents")
@@ -218,14 +217,15 @@ public actor SearchIndex {
                 sortedIDs
             )
         }
+        synchronizedLibraries = synchronizedLibraries.filter { allowedLibraryIDs.contains($0.key) }
     }
 
     /// Clears all indexed documents, FTS entries, and backlinks.
     public func reset() throws {
-        synchronizedLibraries.removeAll()
         try database.transaction {
             try database.run("DELETE FROM documents")
         }
+        synchronizedLibraries.removeAll()
     }
 
     /// Replaces the entire index across all libraries. Last duplicate wins.
@@ -651,11 +651,12 @@ public actor SearchIndex {
     }
 
     func performRebuild(_ populate: () throws -> Void) throws {
-        synchronizedLibraries.removeAll()
         try database.transaction {
             try database.run("DELETE FROM documents")
             try populate()
         }
+        // A rollback leaves both the previous rows and their coverage valid.
+        synchronizedLibraries.removeAll()
         // Only a committed, full rebuild makes the replacement safe to reuse on launch.
         if let pendingRecoveryID {
             self.pendingRecoveryID = try SearchDatabase.pendingRecovery(at: databaseURL, completing: pendingRecoveryID)

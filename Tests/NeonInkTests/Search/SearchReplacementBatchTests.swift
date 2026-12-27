@@ -284,6 +284,30 @@ struct SearchReplacementBatchTests {
         try await checkAgainstRebuild(index, library: library, targets: ["A.md", "B.md"])
     }
 
+    @Test func `a rolled back rebuild keeps coverage until the committed replacement can be confirmed`() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        var library = try seed(workspace)
+        library.pendingCollectionIndex = UUID()
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let before = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+        _ = try await index.syncLibrary(library, snapshot: before)
+        let revisions = try await index.indexedRevisions(for: library.id)
+        #expect(await index.hasIndexedReplacement(library))
+        // Confirming the replacement has to wait behind this actor transaction.
+        let connection = try SearchDatabase(url: index.databaseURL)
+        try connection.run("CREATE TRIGGER fail_rebuild BEFORE DELETE ON documents BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        await #expect(throws: SearchDatabaseError.self) { try await index.rebuild(libraries: [library]) }
+        await #expect(throws: SearchDatabaseError.self) { try await index.delete(libraryID: library.id, relativePath: "A.md") }
+        #expect(try await index.indexedRevisions(for: library.id) == revisions)
+        #expect(await index.hasIndexedReplacement(library))
+        let generation = await index.synchronizedLibraries[library.id]?.generation
+        #expect(generation === before.inventoryGeneration)
+        try connection.run("DROP TRIGGER fail_rebuild")
+        try await index.reset()
+        #expect(await !index.hasIndexedReplacement(library))
+    }
+
     @Test func `an empty scan cannot certify a replacement or another scope`() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }

@@ -270,7 +270,6 @@ public extension SearchIndex {
         forceReindex: Bool = false,
         revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
     ) throws -> Bool {
-        synchronizedLibraries[library.id] = nil
         let normalizedInputPath = normalizeRelativePath(relativePath)
 
         func deleteAndRefreshBacklinks(_ targetPath: String) throws -> Bool {
@@ -288,6 +287,7 @@ public extension SearchIndex {
                     excludingSourcePaths: []
                 )
             }
+            synchronizedLibraries[library.id] = nil
             return false
         }
 
@@ -352,6 +352,7 @@ public extension SearchIndex {
         let existingRevision = try indexedRevision(libraryID: library.id, relativePath: canonicalPath)
         if !forceReindex, existingRevision == revision {
             try updateModification(item.id, to: item.modifiedAt)
+            synchronizedLibraries[library.id] = nil
             return false
         }
 
@@ -378,6 +379,7 @@ public extension SearchIndex {
                 )
             }
         }
+        synchronizedLibraries[library.id] = nil
         return true
     }
 
