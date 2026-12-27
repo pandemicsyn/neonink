@@ -640,7 +640,7 @@ struct SidebarView: View {
                             }
                         }
 
-                        if isOffline, !store.listOffersRecovery(for: library.id) {
+                        if store.sidebarOffersRecovery(for: library.id) {
                             HStack(spacing: 6) {
                                 Spacer().frame(width: 20)
                                 Button {

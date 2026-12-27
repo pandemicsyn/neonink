@@ -88,7 +88,7 @@ extension AppStore {
         if let library = offlineLibrary(id.libraryID) {
             return .offline(library, listOffersRecovery: listOffersRecovery(for: id.libraryID))
         }
-        if hasPendingReaderOpen || scanningLibraryIDs.contains(id.libraryID) { return .checking }
+        if hasPendingReaderOpen || scanningLibraryIDs.contains(id.libraryID) || reconnecting[id.libraryID] != nil { return .checking }
         // The folder is back and holds this note. Its load starts once the scan finishes publishing.
         if isPublishingSnapshot(for: id.libraryID), latestSnapshotsByLibrary[id.libraryID]?.documents[id] != nil {
             return .checking
@@ -116,11 +116,23 @@ extension AppStore {
         }
     }
 
+    /// The reader can offer recovery too when no note is selected. Keep the sidebar quiet then as well.
+    func sidebarOffersRecovery(for id: UUID) -> Bool {
+        offlineLibraryIDs.contains(id) && !listOffersRecovery(for: id) && restingReader != .reconnect(id)
+    }
+
     /// Looks for the original folder at its saved path. Never changes its registration or agent access.
     func refreshOfflineLibraries(_ ids: [UUID]) {
         for id in ids where offlineLibraryIDs.contains(id) && !scanningLibraryIDs.contains(id) {
-            scanLibrary(id: id, onFailure: { [weak self] in
+            scanLibrary(id: id, onFinish: { [weak self] found in
                 guard let self, let library = offlineLibrary(id) else { return }
+                if found {
+                    // A readable folder can still be the wrong one. Repeat why it stays offline.
+                    guard let blocked = blockedMismatchedRootByLibrary[id], let record = self.library(for: id) else { return }
+                    if case .matched = LibraryRootIdentity.evaluateReconnect(for: record, candidateURL: record.rootURL).match { return }
+                    showBanner(blocked.message, kind: .warning)
+                    return
+                }
                 showBanner("Neon Ink still can’t reach “\(library.name)”. Connect its drive or choose Reconnect Folder.", kind: .warning)
             })
         }

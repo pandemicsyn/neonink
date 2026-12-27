@@ -104,6 +104,61 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         XCTAssertEqual(store.selectedSidebar.libraryID, trip.other.id)
     }
 
+    func testReconnectFolderLeavesAnotherLibrarySelected() async throws {
+        let (store, trip) = try await relaunchOffline()
+        store.selectedSidebar = .folder(libraryID: trip.other.id, relativePath: "Drafts")
+        store.reconnectLibrary(id: trip.library.id, to: trip.away)
+        // The reader never blames the file while its folder is still being reconnected.
+        let states = await unloadedStates(of: trip.note, in: store)
+        XCTAssertFalse(states.contains(.missing))
+        XCTAssertEqual(store.loadedDocument?.id, trip.note)
+        XCTAssertEqual(store.selectedSidebar.libraryID, trip.other.id)
+        XCTAssertTrue(store.reconnecting.isEmpty)
+    }
+
+    /// Observes every main actor turn until the note opens.
+    private func unloadedStates(of note: DocumentID, in store: AppStore) async -> [UnloadedNote] {
+        var states: [UnloadedNote] = []
+        let deadline = Date().addingTimeInterval(5)
+        while store.loadedDocument == nil, Date() < deadline {
+            // A load in flight has its own view.
+            if !store.isLoadingDocument {
+                let state = store.unloadedNote(note)
+                if states.last != state { states.append(state) }
+            }
+            await Task.yield()
+        }
+        await store.lastMonitoringTask?.value
+        return states
+    }
+
+    func testRefreshExplainsAReplacementUntilTheOriginalIsBack() async throws {
+        let (store, trip) = try await relaunchOffline()
+        // An unsaved draft must never move to an unrelated folder.
+        _ = try await store.editorDraftStore.save(EditorDraft(
+            documentID: trip.note, baseRawData: Data("# Fresh Snow\n".utf8), editedText: "# Fresh Snow\n\nDraft\n", version: 1
+        ))
+        _ = try writeUTF8("# Someone else\n", to: "Other.md", in: trip.root)
+        for _ in 0..<2 {
+            store.banners.dismissBanner()
+            store.refreshOfflineLibraries([trip.library.id])
+            let explained = await waitUntil {
+                store.statusBanner != nil && store.statusBanner?.message == store.blockedMismatchedRootByLibrary[trip.library.id]?.message
+                    && store.scanningLibraryIDs.isEmpty
+            }
+            XCTAssertTrue(explained)
+            XCTAssertEqual(store.offlineLibrary(trip.library.id)?.unverified, true)
+        }
+        try FileManager.default.moveItem(at: trip.root, to: trip.workspace.appendingPathComponent("Replacement"))
+        try FileManager.default.moveItem(at: trip.away, to: trip.root)
+        store.banners.dismissBanner()
+        store.refreshOfflineLibraries([trip.library.id])
+        let back = await waitUntil { store.offlineLibraryIDs.isEmpty }
+        XCTAssertTrue(back)
+        XCTAssertNil(store.statusBanner)
+        XCTAssertNotEqual(store.mcpGrantStatus(for: trip.library.id), .off)
+    }
+
     func testReconnectFolderReopensTheNoteAndTurnsOffAgentAccess() async throws {
         let (store, trip) = try await relaunchOffline()
         XCTAssertTrue(store.reconnectPanelMessage(for: trip.library.id).contains("turns off agent access"))
@@ -145,6 +200,14 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         defer { store.shutdownMonitoring() }
         XCTAssertFalse(store.listOffersRecovery(for: away.id))
         store.offlineLibraryIDs = [away.id]
+
+        // With nothing open or listed, the reader offers recovery in All Libraries.
+        store.selectedSidebar = .allLibraries
+        XCTAssertEqual(store.restingReader, .reconnect(away.id))
+        XCTAssertFalse(store.sidebarOffersRecovery(for: away.id))
+        store.currentDocumentID = DocumentID(libraryID: away.id, relativePath: "Fresh Snow.md")
+        XCTAssertTrue(store.sidebarOffersRecovery(for: away.id))
+        store.currentDocumentID = nil
 
         store.selectedSidebar = .library(away.id)
         XCTAssertTrue(store.listOffersRecovery(for: away.id))

@@ -25,7 +25,7 @@ struct OfflineLibraryActions: View {
                 .overlay { if isRefreshing { ProgressView().controlSize(.mini) } }
         }
         .fixedSize()
-        .help("Look for the folder in the same place. Agent access stays the same.")
+        .help("Look for the folder in the same place." + (libraries.accessWarning == nil ? "" : " Agent access stays the same."))
         .accessibilityLabel(libraries.single.map { "Refresh \($0.name)" } ?? "Refresh offline libraries")
         .accessibilityValue(isRefreshing ? "Checking" : "")
         if let library = libraries.single {

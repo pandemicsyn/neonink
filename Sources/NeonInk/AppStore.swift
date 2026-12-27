@@ -491,6 +491,8 @@ public final class AppStore {
     var libraryBaselines: [UUID: LibraryBaseline] = [:]
     private let snapshots = LibrarySnapshotCoordinator()
     var snapshotRevision: UInt64 { snapshots.revision }
+    /// Reconnects that haven't finished reopening the selected note. Two can overlap for one library.
+    private(set) var reconnecting: [UUID: Int] = [:]
     func isPublishingSnapshot(for id: UUID) -> Bool { snapshots.applying[id, default: 0] > 0 }
     var latestSnapshotsByLibrary: [UUID: LibrarySnapshot] {
         get { snapshots.latest }
@@ -1859,8 +1861,13 @@ public final class AppStore {
         let generation = monitoringGeneration
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(id)
+        reconnecting[id, default: 0] += 1
         lastMonitoringTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                let remaining = self.reconnecting[id, default: 1] - 1
+                self.reconnecting[id] = remaining > 0 ? remaining : nil
+            }
             @MainActor func currentRegistration() -> LibraryRecord? {
                 guard !Task.isCancelled, self.monitoringGeneration == generation,
                       self.cleanReplacementResetState[id] != .needsReviewResetAndBaseline,
@@ -1905,10 +1912,10 @@ public final class AppStore {
                         return
                     }
                     if outcome.snapshot.documents[current] != nil {
-                        self.openDocument(current, recordHistory: false, userInitiated: false)
+                        self.openDocument(current, recordHistory: false, keepMiddlePane: !self.isReviewInboxSelected, userInitiated: false)
                     } else if let renamedTarget = outcome.reconciliation?.renamed[current],
                               outcome.snapshot.documents[renamedTarget] != nil {
-                        self.openDocument(renamedTarget, recordHistory: false, userInitiated: false)
+                        self.openDocument(renamedTarget, recordHistory: false, keepMiddlePane: !self.isReviewInboxSelected, userInitiated: false)
                     } else if previousRootIdentity?.matches(candidateIdentity) != true {
                         // Without a verified match, this path may name an unrelated file.
                         self.clearActiveDocument()
@@ -2106,7 +2113,7 @@ public final class AppStore {
     }
 
     public func scanLibrary(
-        id: UUID, openRestoredDocumentIfCurrent: Bool = false, forceFullHash: Bool = true, onFailure: (@MainActor () -> Void)? = nil
+        id: UUID, openRestoredDocumentIfCurrent: Bool = false, forceFullHash: Bool = true, onFinish: (@MainActor (_ found: Bool) -> Void)? = nil
     ) {
         guard library(for: id) != nil else { return }
         let generation = monitoringGeneration
@@ -2137,7 +2144,11 @@ public final class AppStore {
                 return
             }
             self.trackNewNoteScan(result)
-            if case .failure(let error) = result, error != .cancelled { onFailure?() }
+            switch result {
+            case .success: onFinish?(true)
+            case .failure(.cancelled): break
+            case .failure: onFinish?(false)
+            }
             // Redundant rescans may emit no event. Keep the first scan visible until its inventory arrives.
             if case .success = result, self.latestSnapshotsByLibrary[id] != nil {
                 self.scanningLibraryIDs.remove(id)
