@@ -47,14 +47,18 @@ public struct LibraryChangeUpdate: Sendable {
            applied.number >= version.number { return nil }
         guard var snapshot = change.snapshot else { return change }
         if let previous, previous.libraryID == libraryID {
-            if let predecessor, predecessor == previous.monitorVersion, !isRecovery, !previous.hasSubscriberCloudHistory {
-                return change
-            }
             // An independently scanned snapshot can be newer than this queued delivery.
             if previous.monitorVersion == nil, previous.capturedAt >= snapshot.capturedAt { return nil }
             if case .baseline = change, !isRecovery { return change }
-            if let oldRoot = previous.scannedRootIdentity, oldRoot != snapshot.scannedRootIdentity {
+            // The device number can change on remount, or be reused by a different
+            // volume. Only use the UUID when both observations verified the root.
+            if let oldRoot = previous.verifiedRootIdentity, let newRoot = snapshot.verifiedRootIdentity {
+                guard oldRoot.matches(newRoot) else { return .baseline(snapshot) }
+            } else if let oldRoot = previous.scannedRootIdentity, oldRoot != snapshot.scannedRootIdentity {
                 return .baseline(snapshot)
+            }
+            if let predecessor, predecessor == previous.monitorVersion, !isRecovery, !previous.hasSubscriberCloudHistory {
+                return change
             }
             let baseline = LibraryBaseline(reconciling: previous, with: snapshot)
             snapshot.recoverCloudHistory(from: baseline)
@@ -79,11 +83,8 @@ private extension LibrarySnapshot {
         // A revision seen only by the monitor must not hide an intervening edit.
         let latest = pendingPaths
         rememberCloudHistory(from: baseline)
-        pendingPaths.merge(latest) { known, newer in
-            var entry = newer
-            entry.lastRevision = known.lastRevision ?? newer.lastRevision
-            return entry
-        }
+        // Keep each revision paired with the identity seen by that subscriber.
+        pendingPaths.merge(latest) { known, newer in known.lastRevision == nil ? newer : known }
         // Until the listings agree, the monitor's next delta can still miss a
         // previously known child or its last downloaded revision.
         hasSubscriberCloudHistory = pendingPaths != latest

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import os
 
@@ -257,6 +258,12 @@ public actor LibraryChangeMonitor {
     }
 
     var subscriberCountForTesting: Int { subscribers.count }
+
+    func retryNowForTesting(libraryID: UUID) async {
+        guard let state = states[libraryID], let pending = state.retryTask else { return }
+        pending.cancel()
+        await retry(libraryID: libraryID, generation: state.generation)
+    }
 
     private func emit(
         _ event: LibraryChangeEvent, predecessor: LibraryChangeVersion? = nil,
@@ -667,13 +674,27 @@ public actor LibraryChangeMonitor {
         }
         updatedState.activeScan = nil
         let resubscribing = updatedState.watcher == nil && eventSource != nil
-        if Task.isCancelled || (cache != nil && updatedState.pendingNeedsFullScan) {
-            // A loss of history during an incremental scan also invalidates the
-            // cache that scan already used. Publish only the pending full scan.
+        if Task.isCancelled {
             scanResult = .failure(.cancelled)
-        } else if case .success(let snapshot) = scanResult,
-                  !verifyObservation(state: &updatedState, snapshot: snapshot, sinceEventID: preScanEventIDForWatcher) {
-            scanResult = .failure(.folderUnavailable(library.rootPath))
+        } else if cache != nil, updatedState.pendingNeedsFullScan, scanResult != .failure(.cancelled) {
+            // Lost history invalidates this pass. Keep the caller waiting for the
+            // full result, since a successful no-op won't send another event.
+            updatedState.debounceTask?.cancel()
+            updatedState.debounceTask = nil
+            _ = updatedState.takePendingPaths(forceFullHash: true)
+            states[libraryID] = updatedState
+            return await executeScan(
+                libraryID: libraryID, expectedGeneration: expectedGeneration, dirtyRelativePaths: nil,
+                preScanEventIDForWatcher: updatedState.watcher == nil ? eventSource?.currentEventID() : nil,
+                alwaysEmitUnavailable: alwaysEmitUnavailable
+            )
+        } else if case .success(var snapshot) = scanResult {
+            if let root = verifyObservation(state: &updatedState, snapshot: snapshot, sinceEventID: preScanEventIDForWatcher) {
+                snapshot.verifiedRootIdentity = root
+                scanResult = .success(snapshot)
+            } else {
+                scanResult = .failure(.folderUnavailable(library.rootPath))
+            }
         }
 
         let finalResult: Result<LibraryScanOutcome, LibraryScanError>
@@ -801,13 +822,56 @@ public actor LibraryChangeMonitor {
     }
 
     private func retry(libraryID: UUID, generation: UUID) async {
+        guard !Task.isCancelled, let previous = states[libraryID], previous.generation == generation else { return }
+        let denied = if case .unreadable(let path) = previous.unavailableError {
+            await Self.accessStillDenied(at: path, in: previous.library)
+        } else { false }
+        // A manual refresh, new event or reconnect can supersede the probe.
         guard !Task.isCancelled, var state = states[libraryID], state.generation == generation else { return }
         state.retryTask = nil
+        if denied {
+            states[libraryID] = state
+            scheduleRetry(libraryID: libraryID)
+            return
+        }
         state.debounceTask?.cancel()
         state.hasPendingEventRescan = true
         state.pendingNeedsFullScan = true
         states[libraryID] = state
         await runDebouncedRescanIfReady(libraryID: libraryID, generation: generation)
+    }
+
+    /// Only a confirmed, persistent denial can postpone discovery. A vanished
+    /// file, a new placeholder or a changed root all need a fresh inventory.
+    @concurrent
+    private static func accessStillDenied(at path: String, in library: LibraryRecord) async -> Bool {
+        (try? ICloudDrive.withoutMaterializing {
+            let url = URL(fileURLWithPath: path, isDirectory: false)
+            guard let identity = library.rootIdentity,
+                  let relative = LibraryFileSystem.relativePath(from: library.rootURL, to: url), !relative.isEmpty,
+                  let root = try? PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: identity) else { return false }
+            defer { root.close() }
+
+            // Discovery prunes an offloaded folder before it reaches the denied leaf.
+            let base = URL(fileURLWithPath: root.realPath, isDirectory: true)
+            guard ICloudDrive.current.metadata(at: base).isLocal else { return false }
+            var candidate = ""
+            for component in LibraryFileSystem.pathComponents(relative) {
+                candidate = candidate.isEmpty ? component : candidate + "/" + component
+                var info = stat()
+                guard fstatat(root.fd, candidate, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0,
+                      info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0 else { return false }
+                let directory = info.st_mode & S_IFMT == S_IFDIR
+                guard directory || (candidate == relative && info.st_mode & S_IFMT == S_IFREG) else { return false }
+                let status = ICloudDrive.current.metadata(at: base.appendingPathComponent(candidate, isDirectory: directory))
+                if !directory, status.availability == .inaccessible { return true }
+                guard status.isLocal else { return false }
+            }
+            let fd = Darwin.openat(root.fd, relative, O_RDONLY | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else { return errno == EACCES || errno == EPERM }
+            Darwin.close(fd)
+            return false
+        }) ?? false
     }
 
     private func verifiedRoot(for library: LibraryRecord) -> LibraryRootIdentity? {
@@ -818,15 +882,15 @@ public actor LibraryChangeMonitor {
 
     private func verifyObservation(
         state: inout LibraryMonitorState, snapshot: LibrarySnapshot, sinceEventID: UInt64?
-    ) -> Bool {
+    ) -> LibraryRootIdentity? {
         let library = state.library
         let rootPath = snapshot.rootPath
         guard let live = verifiedRoot(for: library), live.filesystemIdentity == snapshot.scannedRootIdentity,
-              LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL).path == rootPath else { return false }
+              LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL).path == rootPath else { return nil }
         state.library.rootIdentity = library.rootIdentity ?? live
-        guard let eventSource else { return true }
+        guard let eventSource else { return live }
         if state.watcher != nil, state.watchedRootPath == rootPath, state.watchedRootIdentity == live.filesystemIdentity {
-            return true
+            return live
         }
 
         state.stopWatcher()
@@ -848,7 +912,7 @@ public actor LibraryChangeMonitor {
         guard verifiedRoot(for: state.library)?.filesystemIdentity == live.filesystemIdentity,
               LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL).path == rootPath else {
             watcher?.stop()
-            return false
+            return nil
         }
         if let watcher {
             state.watcher = watcher
@@ -861,6 +925,6 @@ public actor LibraryChangeMonitor {
                 state.hasPendingEventRescan = true
             }
         }
-        return true
+        return live
     }
 }

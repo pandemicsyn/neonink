@@ -586,6 +586,7 @@ final class LibraryReplacementBatchTests: XCTestCase {
                        ids(["Local.md", "Other.md"], in: library))
         XCTAssertTrue(local.snapshot.pendingPaths.isEmpty)
         XCTAssertTrue(local.snapshot.listedFolderMoves(from: returned.snapshot.baseline).isEmpty)
+        XCTAssertEqual(local.reconciliation?.renamed, [:])
         XCTAssertEqual(local.reconciliation?.modified.map(\.relativePath), ["Local.md"])
         await monitor.shutdown()
     }

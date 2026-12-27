@@ -221,6 +221,8 @@ public struct LibrarySnapshot: Equatable, Sendable {
 
     /// Ordering for in-process delivery only. Standalone scans and persisted baselines have no session.
     public internal(set) var monitorVersion: LibraryChangeVersion?
+    /// Captured by the monitor after matching the registration and the scanner's pinned directory.
+    var verifiedRootIdentity: LibraryRootIdentity?
     /// The subscriber may know more about an unavailable folder than the monitor did.
     var hasSubscriberCloudHistory = false
     /// Identity of the directory pinned during discovery. Synthetic snapshots may omit it.
@@ -255,11 +257,36 @@ public struct LibrarySnapshot: Equatable, Sendable {
         }
     }
 
+    /// A file may have left its parent before the parent moved or was offloaded.
+    /// Let the file's own identity resolve that move, even if its old name was reused.
+    private func unobservedChildren(from prior: LibraryBaseline) -> Set<String> {
+        // A surviving hard link at its original path isn't evidence of a move.
+        var arrivals = Set<FilesystemIdentity>()
+        for (id, document) in documents {
+            if let identity = document.filesystemIdentity, prior.documents[id]?.filesystemIdentity != identity {
+                arrivals.insert(identity)
+            }
+        }
+        arrivals.formUnion(pendingPaths.values.compactMap { $0.identity?.filesystemIdentity })
+        var paths = Set<String>()
+        for (path, entry) in prior.pendingPaths {
+            if let identity = entry.lastKnownIdentity, arrivals.contains(identity) { continue }
+            paths.insert(path)
+        }
+        if !unlistedFolders.isEmpty {
+            for (id, document) in prior.documents where documents[id] == nil {
+                if let identity = document.filesystemIdentity, arrivals.contains(identity) { continue }
+                paths.insert(id.relativePath)
+            }
+        }
+        return paths
+    }
+
     mutating func rememberCloudHistory(from prior: LibraryBaseline) {
         guard prior.libraryID == libraryID else { return }
         // Descendants of an offloaded directory are unknown, not deleted. Do not display stale names.
         if !unlistedFolders.isEmpty {
-            let paths = Set(prior.documents.keys.map(\.relativePath)).union(prior.pendingPaths.keys)
+            let paths = unobservedChildren(from: prior)
             for folder in unlistedFolders {
                 let previousFolder = folderIdentities[folder].flatMap { identity in
                     prior.unlistedIdentities.first { $0.value == identity && !folders.contains($0.key) }?.key
@@ -279,7 +306,16 @@ public struct LibrarySnapshot: Equatable, Sendable {
         for path in pendingPaths.keys {
             let id = DocumentID(libraryID: libraryID, relativePath: path)
             let source = sources[id] ?? id
-            pendingPaths[path]?.lastRevision = prior.documents[source]?.revision ?? prior.pendingPaths[source.relativePath]?.lastRevision
+            let file = prior.documents[source]
+            let pending = prior.pendingPaths[source.relativePath]
+            pendingPaths[path]?.lastRevision = file?.revision ?? pending?.lastRevision
+            if cloudDocuments[id] == nil, unavailableDocuments[id] == nil {
+                // An unlisted child has no current identity. Preserve the last
+                // observation so a later listing can contradict a folder move.
+                let known = file?.filesystemIdentity ?? pending?.lastKnownIdentity
+                pendingPaths[path]?.lastSystemNumber = known?.systemNumber
+                pendingPaths[path]?.lastFileNumber = known?.fileNumber
+            }
         }
     }
 
@@ -298,15 +334,17 @@ public struct LibrarySnapshot: Equatable, Sendable {
         // Re-derive moves from this particular predecessor. A stored move into an
         // unlisted folder could name the wrong source after a delivery gap.
         var renames: [DocumentID: DocumentID] = [:]
-        for (old, new) in listedFolderMoves(from: prior) {
-            var paths = Set(prior.pendingPaths.keys)
-            if unlistedFolders.contains(new) {
-                // The subscriber may have missed the offload as well as the move.
-                paths.formUnion(prior.documents.keys.map(\.relativePath))
-            }
+        let moves = listedFolderMoves(from: prior)
+        func destination(of path: String, from old: String, to new: String) -> DocumentID? {
+            guard let suffix = LibraryFileSystem.pathSuffix(path, afterFolderPrefix: old + "/") else { return nil }
+            return DocumentID(libraryID: libraryID, relativePath: new + "/" + suffix)
+        }
+        let paths = moves.isEmpty ? [] : unobservedChildren(from: prior)
+        for (old, new) in moves {
             for path in paths {
-                guard let suffix = LibraryFileSystem.pathSuffix(path, afterFolderPrefix: old + "/") else { continue }
-                let target = DocumentID(libraryID: libraryID, relativePath: new + "/" + suffix)
+                // A subscriber can miss both the offload and the folder move.
+                guard unlistedFolders.contains(new) || prior.pendingPaths[path] != nil else { continue }
+                guard let target = destination(of: path, from: old, to: new) else { continue }
                 guard prior.documents[target] == nil, prior.pendingPaths[target.relativePath] == nil,
                       documents[target] != nil || isAwaitingContent(target) else { continue }
                 renames[DocumentID(libraryID: libraryID, relativePath: path)] = target
@@ -319,7 +357,7 @@ public struct LibrarySnapshot: Equatable, Sendable {
         var old = prior.documents.compactMapValues(\.filesystemIdentity)
         var new = documents.compactMapValues(\.filesystemIdentity)
         for (path, entry) in prior.pendingPaths {
-            old[DocumentID(libraryID: libraryID, relativePath: path)] = entry.identity?.filesystemIdentity
+            old[DocumentID(libraryID: libraryID, relativePath: path)] = entry.lastKnownIdentity
         }
         for (path, entry) in pendingPaths {
             new[DocumentID(libraryID: libraryID, relativePath: path)] = entry.identity?.filesystemIdentity
@@ -331,10 +369,16 @@ public struct LibrarySnapshot: Equatable, Sendable {
                   let target = targets.first?.key, source.format == target.format,
                   documents[source] == nil, pendingPaths[source.relativePath] == nil,
                   prior.documents[target] == nil, prior.pendingPaths[target.relativePath] == nil else { continue }
-            let before = prior.pendingPaths[source.relativePath]?.identity
+            let before = prior.pendingPaths[source.relativePath]
             let after = pendingPaths[target.relativePath]?.identity
             guard before != nil || after != nil else { continue }
-            if let before, let after, before != after { continue }
+            if let placeholder = before?.identity, let after, placeholder != after { continue }
+            if let before, before.identity == nil {
+                // An older inode alone can't prove ownership after an unlisted
+                // interval. Require the same revision or a verified parent move.
+                let sameRevision = before.lastRevision.map { documents[target]?.revision == $0 } == true
+                guard sameRevision || moves.contains(where: { destination(of: source.relativePath, from: $0.key, to: $0.value) == target }) else { continue }
+            }
             renames[source] = target
         }
         return renames
@@ -393,6 +437,14 @@ public struct LibraryBaseline: Equatable, Codable, Sendable {
     struct PendingEntry: Codable, Equatable, Sendable {
         var lastRevision: String?
         var identity: CloudFileIdentity?
+        var lastSystemNumber: UInt64?
+        var lastFileNumber: UInt64?
+
+        var lastKnownIdentity: FilesystemIdentity? {
+            if let identity { return identity.filesystemIdentity }
+            guard let lastSystemNumber, let lastFileNumber else { return nil }
+            return FilesystemIdentity(systemNumber: lastSystemNumber, fileNumber: lastFileNumber)
+        }
     }
 
     private(set) var pendingPaths: [String: PendingEntry] = [:]

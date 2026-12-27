@@ -209,6 +209,49 @@ extension LibraryChangeMonitorReliabilityTests {
         await monitor.shutdown()
     }
 
+    func testRecoveryRecognizesTheVerifiedVolumeAfterRemountAndRejectsOtherRoots() async throws {
+        let root = try makeAutoCleaningTempDirectory()
+        let file = try writeUTF8("original", to: "Before.md", in: root)
+        let live = try XCTUnwrap(LibraryRootIdentity.capture(at: root))
+        guard let volume = live.volumeUUID else { throw XCTSkip("Remount recognition needs a volume UUID") }
+        let original = LibraryRootIdentity(systemNumber: live.systemNumber &+ 1, fileNumber: live.fileNumber, volumeUUID: volume)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path, rootIdentity: original)
+        let old = DocumentID(libraryID: library.id, relativePath: "Before.md")
+        let new = DocumentID(libraryID: library.id, relativePath: "After.md")
+        let monitor = LibraryChangeMonitor(eventSource: nil)
+        let first = try await monitor.startMonitoring(library).get().snapshot
+        XCTAssertEqual(first.verifiedRootIdentity, live)
+        let note = try XCTUnwrap(first.documents[old])
+        try FileManager.default.moveItem(at: file, to: root.appending(path: new.relativePath))
+        let current = try await monitor.reconnectLibrary(library).get().snapshot
+        XCTAssertEqual(current.verifiedRootIdentity, live)
+        let updates = try await receive(monitor.updates(for: library.id))
+        let replay = try XCTUnwrap(updates.first)
+
+        // Simulate the subscriber's last delivery on the prior mount. The
+        // file's device changed too, so its unique revision confirms the move.
+        let inode = try XCTUnwrap(note.filesystemIdentity?.fileNumber)
+        func previous(_ identity: LibraryRootIdentity, verified: Bool = true) -> LibrarySnapshot {
+            let prior = DocumentSnapshot(item: note.item, revision: note.revision,
+                                         filesystemIdentity: .init(systemNumber: identity.systemNumber, fileNumber: inode))
+            var snapshot = LibrarySnapshot(libraryID: library.id, rootPath: first.rootPath, capturedAt: first.capturedAt,
+                                           documents: [old: prior], scannedRootIdentity: identity.filesystemIdentity)
+            snapshot.monitorVersion = first.monitorVersion
+            if verified { snapshot.verifiedRootIdentity = identity }
+            return snapshot
+        }
+        let recovered = await replay.event(after: previous(original))
+        XCTAssertEqual(recovered?.reconciliation?.renamed, [old: new])
+        XCTAssertEqual(recovered?.reconciliation?.removed, [])
+        let otherVolume = LibraryRootIdentity(filesystemIdentity: live.filesystemIdentity, volumeUUID: UUID().uuidString)
+        let otherFolder = LibraryRootIdentity(systemNumber: live.systemNumber, fileNumber: live.fileNumber &+ 1, volumeUUID: volume)
+        for unrelated in [previous(otherVolume), previous(otherFolder), previous(original, verified: false)] {
+            let event = await replay.event(after: unrelated)
+            XCTAssertEqual(event, .baseline(current))
+        }
+        await monitor.shutdown()
+    }
+
     func testPermissionRestorationRecoversACompleteColdAndLiveScanWithoutAWatcherCallback() async throws {
         guard geteuid() != 0 else { throw XCTSkip("Requires permissions to be enforced") }
         for coldStart in [true, false] {
@@ -248,6 +291,118 @@ extension LibraryChangeMonitorReliabilityTests {
             XCTAssertEqual(recovered?.snapshot?.documents[sibling]?.revision, sha256("new"))
             if coldStart {
                 guard case .coldStart = recovered else { return XCTFail("Lost the cold-start baseline") }
+            }
+            await monitor.shutdown()
+        }
+    }
+
+    func testRetriesProbeTheDeniedFileBeforeHashingReadableSiblingsAgain() async throws {
+        guard geteuid() != 0 else { throw XCTSkip("Requires permissions to be enforced") }
+        let root = try makeAutoCleaningTempDirectory()
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let siblings = (0..<32).map { "Note-\($0).md" }
+        for path in siblings { try writeUTF8("old", to: path, in: root) }
+        let denied = try writeUTF8("protected", to: "Z/Last.md", in: root)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: denied.path) }
+
+        let discoveries = Mutex(0)
+        let hashes = Mutex<[String]>([])
+        let scanner = LibrarySnapshotScanner(afterDiscoveryForTesting: { discoveries.withLock { $0 += 1 } },
+                                             beforeHashForTesting: { path in hashes.withLock { $0.append(path) } })
+        let monitor = LibraryChangeMonitor(scanner: scanner, deliverLiveEvents: false)
+        let before = try await monitor.startMonitoring(library).get().snapshot
+        let events = await monitor.events(for: library.id, replayLatest: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: denied.path)
+        hashes.withLock { $0.removeAll() }
+        let failed = await monitor.rescan(libraryID: library.id)
+        guard case .failure(.unreadable) = failed else { return XCTFail("Expected a failed scan") }
+        XCTAssertEqual(hashes.withLock { $0 }, siblings)
+        let failure = try await receive(events).first
+        guard case .unavailable(_, .unreadable) = failure else { return XCTFail("Missing permission failure") }
+
+        discoveries.withLock { $0 = 0 }
+        hashes.withLock { $0.removeAll() }
+        try writeUTF8("changed", to: siblings[0], in: root)
+        for _ in 0..<3 { await monitor.retryNowForTesting(libraryID: library.id) }
+        XCTAssertEqual(discoveries.withLock { $0 }, 0)
+        XCTAssertEqual(hashes.withLock { $0 }, [])
+        let preserved = await monitor.snapshot(for: library.id)
+        XCTAssertEqual(preserved, before)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: denied.path)
+        await monitor.retryNowForTesting(libraryID: library.id)
+        let recovered = try await receive(events).first
+        XCTAssertEqual(discoveries.withLock { $0 }, 1)
+        XCTAssertEqual(hashes.withLock { $0 }, siblings + ["Z/Last.md"])
+        XCTAssertEqual(recovered?.reconciliation?.modified.map(\.relativePath), [siblings[0]])
+        XCTAssertEqual(recovered?.reconciliation?.removed, [])
+        await monitor.shutdown()
+    }
+
+    func testRetryDiscoversAnOffloadedFileOrAncestorWithoutOpeningTheDeniedFile() async throws {
+        guard geteuid() != 0 else { throw XCTSkip("Requires permissions to be enforced") }
+        for offloaded in ["Last.md", "Nested"] {
+            let root = try makeAutoCleaningTempDirectory()
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let denied = try writeUTF8("protected", to: "Nested/Last.md", in: root)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: denied.path) }
+            try writeUTF8("readable", to: "Local.md", in: root)
+            let opens = Mutex<[String]>([])
+            let scanner = LibrarySnapshotScanner(beforeOpenFileForTesting: { path in opens.withLock { $0.append(path) } })
+            let monitor = LibraryChangeMonitor(scanner: scanner, deliverLiveEvents: false)
+            _ = try await monitor.startMonitoring(library).get()
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: denied.path)
+            guard case .failure(.unreadable) = await monitor.rescan(libraryID: library.id) else {
+                return XCTFail("Expected a failed scan")
+            }
+            opens.withLock { $0.removeAll() }
+            let drive = ICloudDrive(metadata: { url in
+                ICloudMetadata(isUbiquitous: true, availability: url.lastPathComponent == offloaded ? .cloudOnly : .local)
+            }, startDownload: { _ in XCTFail("A retry must never request a download") })
+            await ICloudDrive.$current.withValue(drive) { await monitor.retryNowForTesting(libraryID: library.id) }
+            let error = await monitor.unavailableError(for: library.id)
+            let recovered = await monitor.snapshot(for: library.id)
+            XCTAssertNil(error)
+            XCTAssertEqual(opens.withLock { $0 }, ["Local.md"])
+            XCTAssertEqual(recovered?.pendingPaths["Nested/Last.md"]?.lastRevision, sha256("protected"))
+            await monitor.shutdown()
+        }
+    }
+
+    func testRetryCannotFollowTheDeniedPathThroughANewRootOrSymlink() async throws {
+        guard geteuid() != 0 else { throw XCTSkip("Requires permissions to be enforced") }
+        for swapRoot in [false, true] {
+            let workspace = try makeAutoCleaningTempDirectory()
+            let root = workspace.appending(path: "Notes")
+            let nested = root.appending(path: "Nested")
+            let away = workspace.appending(path: "Moved")
+            let file = try writeUTF8("private", to: "Nested/Note.md", in: root)
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let monitor = LibraryChangeMonitor(scanner: LibrarySnapshotScanner(), deliverLiveEvents: false)
+            let before = try await monitor.startMonitoring(library).get().snapshot
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+            guard case .failure(.unreadable) = await monitor.rescan(libraryID: library.id) else {
+                return XCTFail("Expected a failed scan")
+            }
+            try FileManager.default.moveItem(at: swapRoot ? root : nested, to: away)
+            if swapRoot {
+                try writeUTF8("unrelated", to: "Nested/Note.md", in: root)
+            } else {
+                try FileManager.default.createSymbolicLink(at: nested, withDestinationURL: away)
+            }
+            let drive = ICloudDrive { url in
+                XCTAssertNotEqual(url.lastPathComponent, "Note.md", "The probe inspected an unauthorized file")
+                return ICloudMetadata(isUbiquitous: false, availability: .local)
+            }
+            await ICloudDrive.$current.withValue(drive) { await monitor.retryNowForTesting(libraryID: library.id) }
+            let error = await monitor.unavailableError(for: library.id)
+            let current = await monitor.snapshot(for: library.id)
+            if swapRoot {
+                XCTAssertEqual(error, .folderUnavailable(root.path))
+                XCTAssertEqual(current, before)
+            } else {
+                XCTAssertNil(error)
+                XCTAssertTrue(current?.documents.isEmpty == true)
             }
             await monitor.shutdown()
         }
@@ -436,6 +591,50 @@ extension LibraryChangeMonitorReliabilityTests {
 }
 
 extension LibraryChangeMonitorReliabilityTests {
+    func testDirectoryEventDuringAnUnchangedRefreshReturnsTheFullPassWithoutPublishingAnEcho() async throws {
+        let root = try makeAutoCleaningTempDirectory()
+        try writeUTF8("one", to: "A.md", in: root)
+        try writeUTF8("two", to: "Nested/B.md", in: root)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let started = expectation(description: "The incremental refresh completed discovery")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let pause = Mutex(false)
+        let hashes = Mutex<[String]>([])
+        let scanner = LibrarySnapshotScanner(afterDiscoveryForTesting: {
+            if pause.withLock({ requested in defer { requested = false }; return requested }) {
+                started.fulfill()
+                XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+            }
+        }, beforeHashForTesting: { path in hashes.withLock { $0.append(path) } })
+        let monitor = LibraryChangeMonitor(configuration: .init(debounceInterval: .seconds(60)), scanner: scanner, deliverLiveEvents: false)
+        let first = try await monitor.startMonitoring(library).get().snapshot
+        hashes.withLock { $0.removeAll() }
+        pause.withLock { $0 = true }
+        let refresh = Task { await monitor.rescan(libraryID: library.id, forceFullHash: false) }
+        await fulfillment(of: [started], timeout: 5)
+        await monitor.ingestRawFSEventsForTesting(
+            [.init(path: root.appending(path: "Nested").path, flags: UInt32(kFSEventStreamEventFlagItemIsDir))],
+            libraryID: library.id
+        )
+        release.signal()
+        let result = try await refresh.value.get()
+        XCTAssertEqual(result.reconciliation, .empty(libraryID: library.id))
+        XCTAssertEqual(result.snapshot.monitorVersion, first.monitorVersion)
+        XCTAssertEqual(hashes.withLock { $0.sorted() }, ["A.md", "Nested/B.md"])
+        XCTAssertFalse(result.snapshot.scanGeneration === first.scanGeneration)
+        XCTAssertTrue(result.snapshot.inventoryGeneration === first.inventoryGeneration)
+
+        // The caller and the subscriber can both accept the next verified batch.
+        try writeUTF8("new", to: "A.md", in: root)
+        let edited = try await monitor.reconcileEditorSave(libraryID: library.id, dirtyRelativePaths: ["A.md"]).get()
+        for previous in [first, result.snapshot] {
+            XCTAssertEqual(edited.reconciliation?.verifiedReplacementIDs(from: previous, to: edited.snapshot),
+                           [DocumentID(libraryID: library.id, relativePath: "A.md")])
+        }
+        await monitor.shutdown()
+    }
+
     func testHistoryDropDuringAReplacementOnlyPublishesTheFullyVerifiedInventory() async throws {
         let root = try makeAutoCleaningTempDirectory()
         let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
@@ -464,9 +663,10 @@ extension LibraryChangeMonitorReliabilityTests {
         let unchanged = await monitor.snapshot(for: library.id)
         XCTAssertEqual(unchanged, first)
         release.signal()
-        let cancelled = await save.value
-        XCTAssertEqual(cancelled, .failure(.cancelled))
+        let verified = try await save.value.get()
+        XCTAssertFalse(try XCTUnwrap(verified.reconciliation).isReplacement)
         let recovered = try await receive(stream).first
+        XCTAssertEqual(recovered?.snapshot, verified.snapshot)
         XCTAssertEqual(recovered?.reconciliation?.modified.map(\.relativePath), ["A.md", "B.md"])
         XCTAssertEqual(recovered?.snapshot?.monitorVersion?.number, 2)
         await monitor.shutdown()
