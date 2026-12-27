@@ -102,6 +102,13 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.commands[-1][:2], ("hdiutil", "detach"))
         self.verify_installer.assert_not_called()
 
+    def test_images_mount_outside_the_build_folder(self):
+        release.create_disk_image(self.root / "image", self.root / "test.dmg")
+        attach = next(c for c in self.commands if c[:2] == ("hdiutil", "attach"))
+        mount = attach[attach.index("-mountpoint") + 1]
+        self.assertFalse(mount.is_relative_to(self.root))
+        self.assertIn(("hdiutil", "detach", "-quiet", mount), self.commands)
+
     def test_layout_requires_artwork_and_custom_icon_flag(self):
         release.create_disk_image(self.root / "image", self.root / "test.dmg")
         mount = self.root / "image"
