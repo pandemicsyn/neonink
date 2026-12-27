@@ -4,13 +4,17 @@ import NeonInkCore
 public enum WorkspaceDocumentList {
     public static func documents(
         in selectedSidebar: SidebarSelection, filter listFilterQuery: String,
-        libraries: [LibraryRecord], documentsByLibrary: [UUID: [DocumentItem]], favorites: Set<DocumentID> = [],
+        libraries: [LibraryRecord], documentsByLibrary: [UUID: [DocumentItem]], favorites: Set<DocumentID> = [], collection: Set<DocumentID> = [],
         libraryLabels: [UUID: String] = [:]
     ) -> [DocumentItem] {
         let baseItems: [DocumentItem]
         switch selectedSidebar {
         case .allLibraries:
             baseItems = libraries.flatMap { documentsByLibrary[$0.id] ?? [] }
+        case .collection:
+            baseItems = libraries.flatMap { library in
+                (documentsByLibrary[library.id] ?? []).filter { collection.contains($0.id) }
+            }
         case .favorites:
             baseItems = libraries.flatMap { library in
                 (documentsByLibrary[library.id] ?? []).filter { favorites.contains($0.id) }

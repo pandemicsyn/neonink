@@ -96,18 +96,32 @@ public final class AppStore {
 
     var creation: FolderCreationDraft?
     public var folderTreesByLibrary: [UUID: [FolderNode]] = [:]
-    public var offlineLibraryIDs: Set<UUID> = [] { didSet { validateNoteLocations() } }
+    public var offlineLibraryIDs: Set<UUID> = [] {
+        didSet {
+            validateNoteLocations()
+            if oldValue != offlineLibraryIDs { refreshCollection() }
+        }
+    }
+
     public var scanningLibraryIDs: Set<UUID> = []
 
+    let collectionResults = CollectionResults()
+    package private(set) var savedSearches: [SavedSearch] = []
     var favorites: [DocumentID: DocumentFavorite] = [:]
     var trashedFavorites: [DocumentID: DocumentFavorite] = [:]
     public var selectedSidebar: SidebarSelection = .allLibraries {
-        didSet { if selectedSidebar != oldValue { leaveItemContext() } }
+        didSet {
+            if selectedSidebar != oldValue {
+                leaveItemContext()
+                refreshCollection(reset: true)
+            }
+        }
     }
 
     public var middlePane: WorkspaceMiddlePane = .documents {
         didSet {
             guard middlePane != oldValue else { return }
+            refreshCollection()
             leaveItemContext()
             if middlePane != .documents { noteDrafts.park() }
             if middlePane == .recentlyChanged {
@@ -131,6 +145,8 @@ public final class AppStore {
 
     var itemFeedback = ItemFeedback()
     var focusedLibraryItem: LibraryTarget?
+    var focusedCollection: UUID?
+    var collectionRequest: CollectionRequest?
     @ObservationIgnored var pendingFolderFocus: Task<Void, Never>?
     var organizingItem = false
     var lastTrashedItem: LibraryItemPlan.TrashReceipt?
@@ -228,6 +244,7 @@ public final class AppStore {
     public var currentDocumentID: DocumentID? {
         didSet {
             if currentDocumentID != oldValue {
+                retainCollectionRow(currentDocumentID)
                 if newNoteTitle?.id != currentDocumentID { newNoteTitle = nil }
                 wikiTask?.cancel()
                 linkFeedback.clear()
@@ -470,6 +487,7 @@ public final class AppStore {
 
     var libraryBaselines: [UUID: LibraryBaseline] = [:]
     private let snapshots = LibrarySnapshotCoordinator()
+    var snapshotRevision: UInt64 { snapshots.revision }
     var latestSnapshotsByLibrary: [UUID: LibrarySnapshot] {
         get { snapshots.latest }
         set { snapshots.latest = newValue }
@@ -510,7 +528,7 @@ public final class AppStore {
     var mcpCatchUpRescanAttemptsByLibrary: [UUID: [String: Int]] = [:]
     var humanSaveRescanTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var humanSavePendingDirtyPaths: [UUID: Set<String>] = [:]
-    @ObservationIgnored var blockedMismatchedRootByLibrary: [UUID: M4BlockedRootState] = [:]
+    var blockedMismatchedRootByLibrary: [UUID: M4BlockedRootState] = [:]
     @ObservationIgnored var cleanReplacementResetState: [UUID: M4CleanReplacementResetStage] = [:]
     @ObservationIgnored var cleanReplacementResetTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var blockedStopMonitoringTasks: [UUID: Task<Void, Never>] = [:]
@@ -597,6 +615,7 @@ public final class AppStore {
         )
         self.libraries = snapshot.libraries
         self.selectedSidebar = snapshot.selectedSidebar
+        self.savedSearches = snapshot.savedSearches
         self.favorites = snapshot.favorites
         self.currentDocumentID = snapshot.currentDocument
         if let id = snapshot.currentDocument, let mode = snapshot.currentMarkdownMode.flatMap(MarkdownWorkspaceMode.init(rawValue:)) {
@@ -633,6 +652,7 @@ public final class AppStore {
         find.searchableText = { [weak self] in self?.searchableReaderText() }
         welcomeFlow.onComplete = { [weak self] in self?.saveImmediately() }
         configureSearchSessionCallbacks()
+        refreshCollection(reset: true)
         refreshMCPAccessState()
         if upgradeStateChanged, loadResult != .invalid, self.didLoadAuthoritativeStateOnLaunch || autoLaunchRestore {
             scheduleSave()
@@ -809,6 +829,7 @@ public final class AppStore {
         monitorEventsTask = nil
         monitoringReadyTask?.cancel()
         monitoringReadyTask = nil
+        collectionResults.cancel()
         searchSession.cancelPendingQueries()
         for task in humanSaveRescanTasks.values {
             task.cancel()
@@ -1153,7 +1174,9 @@ public final class AppStore {
         history.remap(renamed)
 
         guard let move = SnapshotDocumentRename(currentDocumentID, renamed: renamed, in: snapshot) else { return nil }
+        let retained = collectionResults.retained == move.source
         currentDocumentID = move.target
+        if retained { collectionResults.moveRetainedRow(from: move.source, to: move.target) }
         if let receipt = deferredReadReceipt, receipt.documentID == move.source {
             deferredReadReceipt = move.remap(receipt)
         }
@@ -1183,13 +1206,27 @@ public final class AppStore {
         return sourceEditor.resumeMode
     }
 
+    func commitSavedSearches(_ next: [SavedSearch]) throws {
+        let previous = activeCollection
+        let removing = previous.map { search in !next.contains { $0.id == search.id } } ?? false
+        try persistStateSnapshot(libraries: libraries, selectedSidebar: removing ? .allLibraries : selectedSidebar, currentDocument: currentDocumentID,
+                                 libraryBaselines: libraryBaselines, collections: next)
+        savedSearches = next
+        if removing { reconcileSidebar(.allLibraries) }
+        else if let previous, let current = activeCollection,
+                previous.scope != current.scope || previous.reading != current.reading ||
+                !previous.query.utf8.elementsEqual(current.query.utf8) {
+            refreshCollection(reset: true)
+        }
+    }
+
     func persistStateSnapshot(
         libraries: [LibraryRecord],
         selectedSidebar: SidebarSelection,
         currentDocument: DocumentID?,
-        libraryBaselines: [UUID: LibraryBaseline]
+        libraryBaselines: [UUID: LibraryBaseline], collections: [SavedSearch]? = nil
     ) throws {
-        persistTask?.cancel()
+        if collections == nil { persistTask?.cancel() }
         if let workspaceError { throw workspaceError }
         var snapshot = AppStateSnapshot(
             libraries: libraries,
@@ -1202,6 +1239,7 @@ public final class AppStore {
             lastSeenAppVersion: whatsNewUpgradeState.lastSeenAppVersion,
             pendingWhatsNewVersion: whatsNewUpgradeState.pendingWhatsNewVersion
         )
+        snapshot.savedSearches = collections ?? savedSearches
         snapshot.pendingLibraryRemovals = pendingLibraryRemovals
         if currentDocument == currentDocumentID {
             snapshot.currentMarkdownMode = currentMarkdownMode?.rawValue
@@ -1247,6 +1285,7 @@ public final class AppStore {
     private func configureSearchSessionCallbacks() {
         searchSession.onRebuildingStateChange = { [weak self] isRebuilding in
             self?.isRebuildingSearchIndex = isRebuilding
+            self?.refreshCollection()
             if !isRebuilding { self?.tagInventoryRevision &+= 1 }
         }
         searchSession.onSearchStateChange = { [weak self] state in
@@ -1382,6 +1421,7 @@ public final class AppStore {
             onSynced: { [weak self] in
                 guard let self else { return }
                 self.tagInventoryRevision &+= 1
+                self.refreshCollection()
                 if self.isSearchSelected && !self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.executeSearchNow()
                 }
@@ -2060,7 +2100,8 @@ public final class AppStore {
         WorkspaceDocumentList.documents(
             in: documentScope, filter: listFilterQuery, libraries: libraries, documentsByLibrary: documentsByLibrary,
             favorites: documentScope == .favorites ? Set(favorites.keys.filter(isFavorite)) : [],
-            libraryLabels: documentScope == .favorites && !listFilterQuery.isEmpty
+            collection: collectionIDs,
+            libraryLabels: (documentScope == .favorites || activeCollection != nil) && !listFilterQuery.isEmpty
                 ? Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, libraryLabel(for: $0.id)) }) : [:]
         )
     }
@@ -3053,6 +3094,7 @@ public final class AppStore {
     public func openFind() {
         pendingFolderFocus?.cancel()
         focusedLibraryItem = nil
+        focusedCollection = nil
         if sourceEditor.isEditing {
             sourceEditor.find(.showFindPanel)
             return

@@ -15,6 +15,12 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
     public var libraries: [LibraryRecord]
     package var pendingLibraryRemovals: Set<UUID> = []
     public var selectedSidebar: SidebarSelection
+    package var savedSearches: [SavedSearch] = []
+    private struct Entry: Decodable {
+        let search: SavedSearch?
+        init(from decoder: Decoder) { search = try? SavedSearch(from: decoder) }
+    }
+
     package var favorites: [DocumentID: DocumentFavorite] = [:]
     public var currentDocument: DocumentID?
     package var currentMarkdownMode: String?
@@ -58,6 +64,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         case libraries
         case pendingLibraryRemovals
         case selectedSidebar
+        case savedSearches, selectedCollection
         case favorites
         case currentDocument
         case currentMarkdownMode
@@ -75,6 +82,20 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         self.libraries = try container.decodeIfPresent([LibraryRecord].self, forKey: .libraries) ?? []
         pendingLibraryRemovals = try container.decodeIfPresent(Set<UUID>.self, forKey: .pendingLibraryRemovals) ?? []
         self.selectedSidebar = try container.decodeIfPresent(SidebarSelection.self, forKey: .selectedSidebar) ?? .allLibraries
+        if let entries = try? container.decode([Entry].self, forKey: .savedSearches) {
+            var seen = Set<UUID>()
+            for entry in entries {
+                guard var search = entry.search else { continue }
+                search.name = search.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if search.valid(among: savedSearches), seen.insert(search.id).inserted { savedSearches.append(search) }
+            }
+        }
+        if let id = try? container.decode(UUID.self, forKey: .selectedCollection), savedSearches.contains(where: { $0.id == id }) {
+            selectedSidebar = .collection(id)
+        }
+        if case .collection(let id) = selectedSidebar, !savedSearches.contains(where: { $0.id == id }) {
+            selectedSidebar = .allLibraries
+        }
         favorites = (try? container.decode([DocumentID: DocumentFavorite].self, forKey: .favorites)) ?? [:]
         self.currentDocument = try container.decodeIfPresent(DocumentID.self, forKey: .currentDocument)
         currentMarkdownMode = try? container.decode(String.self, forKey: .currentMarkdownMode)
@@ -105,7 +126,14 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(libraries, forKey: .libraries)
         if !pendingLibraryRemovals.isEmpty { try container.encode(pendingLibraryRemovals, forKey: .pendingLibraryRemovals) }
-        try container.encode(selectedSidebar, forKey: .selectedSidebar)
+        if case .collection(let id) = selectedSidebar {
+            // Earlier versions reject the entire workspace on an unfamiliar sidebar case.
+            try container.encode(SidebarSelection.allLibraries, forKey: .selectedSidebar)
+            try container.encode(id, forKey: .selectedCollection)
+        } else {
+            try container.encode(selectedSidebar, forKey: .selectedSidebar)
+        }
+        if !savedSearches.isEmpty { try container.encode(savedSearches, forKey: .savedSearches) }
         if !favorites.isEmpty { try container.encode(favorites, forKey: .favorites) }
         try container.encodeIfPresent(currentDocument, forKey: .currentDocument)
         try container.encodeIfPresent(currentMarkdownMode, forKey: .currentMarkdownMode)
