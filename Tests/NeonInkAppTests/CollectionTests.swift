@@ -45,7 +45,7 @@ final class CollectionTests: XCTestCase {
             XCTAssertEqual(store.visibleDocuments.count, count)
         }
         let raw = "  has:task\tHAS:attachment  modified:2026-12-25..2026-12-27  "
-        var draft = SaveCollectionButton(store: store, query: raw, scope: .library(lib.id), draft: .constant(nil)).search
+        var draft = SaveCollectionButton(query: raw, scope: .library(lib.id), draft: .constant(nil)).search
         draft.name = "Pack"
         try store.saveCollection(draft)
         XCTAssertEqual(Array(try XCTUnwrap(persistence.load().savedSearches.first).query.utf8), Array(raw.utf8))

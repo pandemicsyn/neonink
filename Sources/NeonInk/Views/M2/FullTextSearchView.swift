@@ -265,6 +265,10 @@ public struct FullTextSearchView: View {
                 }
             }.padding(24).frame(width: 510)
         }
+        // Presented here, not from the scope bar, which goes away with the last library.
+        .sheet(item: $collectionDraft) { draft in
+            if let store { CollectionEditor(store: store, draft: draft) }
+        }
         .onChange(of: query) { localCursor = nil; visibleAnchor = nil }
         .onChange(of: scope) { localCursor = nil; visibleAnchor = nil }
         .onKeyPress(keys: [.upArrow, .downArrow]) { key in
@@ -445,8 +449,8 @@ public struct FullTextSearchView: View {
             .lineLimit(1)
             .frame(minWidth: 0, maxWidth: .infinity)
 
-            if let store {
-                SaveCollectionButton(store: store, query: query, scope: effectiveScope, draft: $collectionDraft)
+            if store != nil {
+                SaveCollectionButton(query: query, scope: effectiveScope, draft: $collectionDraft)
             }
             if !completing, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, case .results = state,
                resultCount > 0 || indexingProgress == nil {

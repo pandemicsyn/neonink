@@ -14,7 +14,6 @@ extension ReadingFilter.Status {
 }
 
 struct SaveCollectionButton: View {
-    let store: AppStore
     let query: String
     let scope: FullTextSearchScope
     @Binding var draft: SavedSearch?
@@ -45,7 +44,6 @@ struct SaveCollectionButton: View {
             }
         }
         .fixedSize()
-        .sheet(item: $draft) { CollectionEditor(store: store, draft: $0) }
     }
 }
 
