@@ -211,6 +211,24 @@ struct SearchExtractionAndSyncTests {
         }
     }
 
+    @Test func `phrase matches cannot cross heading boundaries`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            try writeUTF8("## Alpha\n\nUnrelated text\n\n## Beta", to: "Apart.md", in: root)
+            try writeUTF8("## Intro\n\n## Alpha Beta", to: "Together.md", in: root)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            _ = try await index.syncLibrary(library)
+            let query = "alpha be"
+            #expect(try await index.search(query, in: [library]).map(\.relativePath) == ["Together.md"])
+            #expect(try await index.matchCount(query, in: [library], allowedLibraryIDs: [library.id]) == 1)
+            let hits = try await index.searchWithSnippets(query, in: [library])
+            #expect(hits.map(\.matchedHeading) == ["Alpha Beta"])
+            #expect(hits.first?.snippet.contains("\u{E000}") == false)
+            #expect(try await index.search("\u{E000}", in: [library]).isEmpty)
+        }
+    }
+
     @Test func `empty headings reserve outline slugs in search results`() async throws {
         try await withTempWorkspace { workspace in
             let root = workspace.appendingPathComponent("Notes")

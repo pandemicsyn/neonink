@@ -237,11 +237,15 @@ public actor SearchIndex {
         }
     }
 
+    /// unicode61 indexes private-use scalars as tokens. Reserve one position
+    /// between headings so a phrase cannot span two unrelated sections.
+    private static let headingBoundary = "\u{E000}"
+
     /// FTS5 treats only the last token as a prefix when the star follows the closing quote.
     /// Keep all user input inside the quotes so it cannot introduce search operators.
     static func prefixPhrase(for query: String) -> String? {
         let input = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !input.isEmpty, !input.utf8.contains(0) else { return nil }
+        guard !input.isEmpty, !input.utf8.contains(0), !input.contains(headingBoundary) else { return nil }
         return "\"" + input.replacingOccurrences(of: "\"", with: "\"\"") + "\"*"
     }
 
@@ -304,7 +308,7 @@ public actor SearchIndex {
                 revision: SearchDatabase.text(statement, 2),
                 title: SearchDatabase.text(statement, 3)
             )
-            let rawHeadingSnippet = SearchDatabase.text(statement, 4)
+            let rawHeadingSnippet = SearchDatabase.text(statement, 4).replacingOccurrences(of: Self.headingBoundary, with: "")
             let rawBodySnippet = SearchDatabase.text(statement, 5)
 
             // A snippet can start halfway through a heading. Replay the reader's
@@ -366,7 +370,7 @@ public actor SearchIndex {
         endMarker: String
     ) -> (title: String, slug: String)? {
         var slugs = MarkdownSource.HeadingSlugs()
-        for line in raw.split(separator: "\n", omittingEmptySubsequences: false) {
+        for line in raw.split(separator: "\n", omittingEmptySubsequences: false) where line != headingBoundary {
             if line.contains(startMarker) {
                 let title = line.replacingOccurrences(of: startMarker, with: "").replacingOccurrences(of: endMarker, with: "")
                 return (title, slugs.next(for: title))
@@ -784,7 +788,7 @@ public actor SearchIndex {
             bindings: [
                 .int64(rowID),
                 .text(record.title),
-                .text(record.headings.joined(separator: "\n")),
+                .text(record.headings.joined(separator: "\n" + Self.headingBoundary + "\n")),
                 .text(record.body)
             ]
         )
@@ -844,7 +848,7 @@ public actor SearchIndex {
         let db = try SearchDatabase(url: databaseURL)
         try db.run("PRAGMA foreign_keys = ON")
 
-        let currentVersion: Int64 = 8
+        let currentVersion: Int64 = 9
         if verifyExisting {
             var checkResult: String?
             try db.run("PRAGMA quick_check(1)") { statement in

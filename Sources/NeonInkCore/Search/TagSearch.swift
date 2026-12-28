@@ -286,7 +286,7 @@ extension SearchIndex {
     private static func match(_ query: DocumentSearchQuery, scope: Set<UUID>, time: SearchTime) -> Match? {
         let phrase = prefixPhrase(for: query.text)
         let count = query.requiredTags.count + query.excludedTags.count + query.predicates.count
-        guard !scope.isEmpty, count <= 64, !query.text.utf8.contains(0),
+        guard !scope.isEmpty, count <= 64, query.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || phrase != nil,
               phrase != nil || count > 0 || query.untagged else { return nil }
         let placeholders = Array(repeating: "?", count: scope.count).joined(separator: ",")
         var clauses = ["d.library IN (\(placeholders))"]
