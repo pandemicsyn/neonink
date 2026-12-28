@@ -54,7 +54,7 @@ struct ReviewPrivateNoteRow: View {
                     .font(.caption2)
                     .foregroundStyle(colors.mutedText.swiftUIColor)
 
-                if ReviewAnnotationItem.privateNote(note).hasMenuActions(in: document.availability) { overflowMenu }
+                if document.availability.isAvailable { overflowMenu }
             }
 
             ReviewQuoteLinkRow(
@@ -143,7 +143,7 @@ struct ReviewPrivateNoteRow: View {
 
     private var overflowMenu: some View {
         Menu {
-            if note.canEdit && document.availability.isAvailable {
+            if document.availability.isAvailable {
                 Button(note.isHighlightOnly ? "Add Note Text…" : "Edit Note…") {
                     send(.begin)
                 }
@@ -155,7 +155,7 @@ struct ReviewPrivateNoteRow: View {
                 }
             }
 
-            if note.canDelete && document.availability.isAvailable {
+            if document.availability.isAvailable {
                 Divider()
                 Button("Delete…", role: .destructive) {
                     send(.requestDelete)
@@ -284,7 +284,7 @@ struct ReviewSharedThreadRow: View {
                     .font(.caption2)
                     .foregroundStyle(colors.mutedText.swiftUIColor)
 
-                if ReviewAnnotationItem.sharedThread(thread).hasMenuActions(in: document.availability) { overflowMenu }
+                if document.availability.isAvailable { overflowMenu }
             }
 
             ReviewQuoteLinkRow(
@@ -330,7 +330,7 @@ struct ReviewSharedThreadRow: View {
             .padding(.top, 1)
 
             HStack(spacing: 12) {
-                if thread.canReply && document.availability.isAvailable && replyDraft?.isExpanded != true {
+                if document.availability.isAvailable && replyDraft?.isExpanded != true {
                     Button {
                         send(.begin)
                     } label: {
@@ -342,7 +342,7 @@ struct ReviewSharedThreadRow: View {
                     .accessibilityLabel("Reply to shared thread")
                 }
 
-                if thread.canToggleResolution {
+                if document.availability.isAvailable {
                     Button {
                         send(.toggleResolved)
                     } label: {
@@ -542,7 +542,7 @@ struct ReviewSharedThreadRow: View {
 
     private var overflowMenu: some View {
         Menu {
-            if thread.canToggleResolution && document.availability.isAvailable {
+            if document.availability.isAvailable {
                 Button(thread.isResolved ? "Reopen Thread" : "Resolve Thread") {
                     send(.toggleResolved)
                 }
@@ -555,7 +555,7 @@ struct ReviewSharedThreadRow: View {
                 }
             }
 
-            if thread.canDelete && document.availability.isAvailable {
+            if document.availability.isAvailable {
                 Divider()
                 Button("Delete Thread…", role: .destructive) {
                     send(.requestDelete)

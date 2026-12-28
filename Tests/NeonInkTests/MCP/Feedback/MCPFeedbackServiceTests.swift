@@ -12,13 +12,8 @@ final class MCPFeedbackServiceTests: XCTestCase {
 
     @discardableResult
     private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> String {
-        let fileURL = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
         let data = Data(text.utf8)
-        try data.write(to: fileURL, options: .atomic)
+        try writeBytes(data, to: relativePath, in: root)
         return DocumentRevisionHasher.sha256Hex(data: data)
     }
 
@@ -356,11 +351,15 @@ final class MCPFeedbackServiceTests: XCTestCase {
 
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
+        // Escaped slashes would hide a leaked path from the checks below.
+        encoder.outputFormatting = [.withoutEscapingSlashes]
         let respAJSON = String(decoding: try encoder.encode(respA), as: UTF8.self)
         XCTAssertFalse(respAJSON.contains(secretPrivateNoteBody))
         XCTAssertFalse(respAJSON.contains("PRIVATE_PREFIX_CONTEXT"))
         XCTAssertFalse(respAJSON.contains("PRIVATE_SUFFIX_CONTEXT"))
         XCTAssertFalse(respAJSON.contains(workspace.path))
+        let leaked = String(decoding: try encoder.encode([workspace.path]), as: UTF8.self)
+        XCTAssertTrue(leaked.contains(workspace.path), "The check must detect a leaked path.")
 
         // libA sub/README.md returns ONLY threadASub.
         let respASub = try await service.getComments(
@@ -461,7 +460,7 @@ final class MCPFeedbackServiceTests: XCTestCase {
             maxThreadsLimit: 5,
             defaultMessagesPerThread: 2,
             maxMessagesPerThread: 4,
-            maxQuoteBytes: 64,
+            maxQuoteBytes: 65, // odd, so a raw byte cut would split a two-byte "é"
             maxMessageBodyBytes: 64
         )
         let service = MCPFeedbackService(
@@ -487,7 +486,7 @@ final class MCPFeedbackServiceTests: XCTestCase {
 
         // t1 quote and message list/body are bounded cleanly without splitting UTF-8 scalars.
         let firstThread = try XCTUnwrap(page1.threads.first)
-        XCTAssertLessThanOrEqual(firstThread.anchor.quote.utf8.count, 64)
+        XCTAssertEqual(firstThread.anchor.quote, String(repeating: "é", count: 32))
         XCTAssertEqual(firstThread.messageCount, 3)
         XCTAssertTrue(firstThread.messagesTruncated)
         XCTAssertEqual(firstThread.messages.count, 2)
@@ -518,6 +517,44 @@ final class MCPFeedbackServiceTests: XCTestCase {
         )
         XCTAssertEqual(openOnly.totalCount, 2)
         XCTAssertEqual(openOnly.threads.map(\.threadID), [t1.id, t3.id])
+        XCTAssertFalse(openOnly.hasMore)
+        XCTAssertTrue(openOnly.truncated, "Clipped content must set the flag without another page.")
+
+        // An accepted override replaces the default of two messages in either direction.
+        for (requested, expected) in [(1, Array(t1.messages.suffix(1))), (3, t1.messages)] {
+            let overridden = try await service.getComments(
+                MCPGetCommentsRequest(libraryID: lib.id, path: "plan.md", limit: 1, maxMessagesPerThread: requested)
+            )
+            let thread = try XCTUnwrap(overridden.threads.first)
+            XCTAssertEqual(thread.threadID, t1.id)
+            XCTAssertEqual(thread.messages.map(\.messageID), expected.map(\.id))
+            XCTAssertEqual(thread.messagesTruncated, requested == 1)
+        }
+
+        // A clipped quote, a clipped body and a shortened message list must each set the flag alone.
+        let long = String(repeating: "x", count: 80)
+        typealias Reply = (body: String, author: SharedCommentAuthor, createdAt: Date)
+        let laterReplies: [Reply] = [
+            ("Reply", .human, Date(timeIntervalSince1970: 201)),
+            ("Reply", .human, Date(timeIntervalSince1970: 202))
+        ]
+        let cases: [(path: String, quote: String, body: String, replies: [Reply], truncated: Bool)] = [
+            ("complete.md", "Quote", "Body", [], false),
+            ("quote.md", long, "Body", [], true),
+            ("body.md", "Quote", long, [], true),
+            ("messages.md", "Quote", "Body", laterReplies, true)
+        ]
+        for (path, quote, body, replies, truncated) in cases {
+            let revision = try writeUTF8("# Note\n", to: path, in: libRoot)
+            try await seedThread(
+                in: commentStore, libraryID: lib.id, relativePath: path, quote: quote, anchoredRevision: revision,
+                initialBody: body, createdAt: Date(timeIntervalSince1970: 200), extraReplies: replies
+            )
+            let response = try await service.getComments(MCPGetCommentsRequest(libraryID: lib.id, path: path, limit: limits.defaultThreadsLimit))
+            XCTAssertEqual(response.totalCount, 1, path)
+            XCTAssertFalse(response.hasMore, path)
+            XCTAssertEqual(response.truncated, truncated, path)
+        }
 
         // Invalid pagination bounds rejected cleanly before store access.
         do {
@@ -1021,49 +1058,28 @@ final class MCPFeedbackServiceTests: XCTestCase {
         }
 
         // Invalid expected_revision and empty/oversized reply body rejected before store mutation.
-        do {
-            _ = try await service.replyToComment(
-                MCPReplyToCommentRequest(
-                    libraryID: lib.id,
-                    path: "guide.md",
-                    expectedRevision: "NOT-A-SHA256",
-                    threadID: thread.id,
-                    body: "Hello"
+        let beforeMalformedBytes = try Data(contentsOf: commentStore.storageFileURL)
+        let malformedReplies = [
+            ("malformed expected_revision", "NOT-A-SHA256", "Hello"),
+            ("blank reply body", normalRev, "   \n\t  "),
+            ("NUL byte in reply body", normalRev, "contains\0nul")
+        ]
+        for (label, revision, body) in malformedReplies {
+            do {
+                _ = try await service.replyToComment(
+                    MCPReplyToCommentRequest(
+                        libraryID: lib.id,
+                        path: "guide.md",
+                        expectedRevision: revision,
+                        threadID: thread.id,
+                        body: body
+                    )
                 )
-            )
-            XCTFail("Expected invalidArguments for malformed expected_revision")
-        } catch let error as MCPFeedbackError {
-            XCTAssertEqual(error.code, .invalidArguments)
-        }
-
-        do {
-            _ = try await service.replyToComment(
-                MCPReplyToCommentRequest(
-                    libraryID: lib.id,
-                    path: "guide.md",
-                    expectedRevision: normalRev,
-                    threadID: thread.id,
-                    body: "   \n\t  "
-                )
-            )
-            XCTFail("Expected invalidArguments for blank reply body")
-        } catch let error as MCPFeedbackError {
-            XCTAssertEqual(error.code, .invalidArguments)
-        }
-
-        do {
-            _ = try await service.replyToComment(
-                MCPReplyToCommentRequest(
-                    libraryID: lib.id,
-                    path: "guide.md",
-                    expectedRevision: normalRev,
-                    threadID: thread.id,
-                    body: "contains\0nul"
-                )
-            )
-            XCTFail("Expected invalidArguments for NUL byte in reply body")
-        } catch let error as MCPFeedbackError {
-            XCTAssertEqual(error.code, .invalidArguments)
+                XCTFail("Expected invalidArguments for \(label)")
+            } catch let error as MCPFeedbackError {
+                XCTAssertEqual(error.code, .invalidArguments, label)
+            }
+            XCTAssertEqual(try Data(contentsOf: commentStore.storageFileURL), beforeMalformedBytes, label)
         }
 
         let smallBodyService = MCPFeedbackService(
@@ -1085,6 +1101,7 @@ final class MCPFeedbackServiceTests: XCTestCase {
         } catch let error as MCPFeedbackError {
             XCTAssertEqual(error.code, .payloadTooLarge)
         }
+        XCTAssertEqual(try Data(contentsOf: commentStore.storageFileURL), beforeMalformedBytes)
 
         // Pre-commit exclusion update inside write lock blocks reply without mutating store.
         let beforeExclusionBytes = try Data(contentsOf: commentStore.storageFileURL)
@@ -1367,8 +1384,11 @@ final class MCPFeedbackServiceTests: XCTestCase {
         XCTAssertFalse(jsonString.contains("PRIVATE_SUFFIX_CONTEXT"))
 
         // User library folder stays completely clean (zero Neon Ink metadata or locks inside library root).
-        let libraryContents = try FileManager.default.contentsOfDirectory(atPath: libRoot.path)
-        XCTAssertEqual(libraryContents, ["plans"])
+        XCTAssertEqual(try allEntries(in: libRoot), ["plans", "plans/migration.md"])
+        XCTAssertEqual(
+            DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: libRoot.appendingPathComponent("plans/migration.md"))),
+            rev
+        )
     }
 
     func testRealStoreRevocationDowngradeAndLifetimeEndWhileWaitingForWriteLock() async throws {
@@ -1798,6 +1818,65 @@ final class MCPFeedbackServiceTests: XCTestCase {
         XCTAssertEqual(persistedThread?.messages.count, 1)
     }
 
+    func testAccessRevokedDuringInLockRehashNeverDisclosesLiveRevision() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPFeedbackRehashRevoke")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
+        let libRoot = workspace.appendingPathComponent("Docs", isDirectory: true)
+        let docURL = libRoot.appendingPathComponent("plan.md", isDirectory: false)
+        let rev1 = try writeUTF8("# Plan\n\nVersion 1.\n", to: "plan.md", in: libRoot)
+        let edited = Data("# Plan\n\nSecret version 2.\n".utf8)
+        let rev2 = DocumentRevisionHasher.sha256Hex(data: edited)
+
+        let lib = makeLibrary(displayName: "Docs", root: libRoot)
+        try saveLibraries([lib], to: stateURL)
+        let accessStore = MCPAccessStore(stateURL: stateURL)
+        try accessStore.setAccessLevel(.readWrite, for: lib.id)
+        let commentStore = SharedCommentStore(stateURL: stateURL)
+        let thread = try await seedThread(
+            in: commentStore, libraryID: lib.id, relativePath: "plan.md", anchoredRevision: rev1
+        )
+        let baselineBytes = try Data(contentsOf: commentStore.storageFileURL)
+
+        // The in-lock grant check has already passed when the rehash starts, so only the check
+        // made just before reporting the conflict can keep the new revision private.
+        let rehashCount = OSAllocatedUnfairLock(initialState: 0)
+        let service = MCPFeedbackService(
+            accessStore: accessStore,
+            commentStore: commentStore,
+            hooks: MCPFeedbackHooks(
+                beforeStoreReply: { try edited.write(to: docURL, options: .atomic) },
+                onInLockFullRehash: {
+                    rehashCount.withLock { $0 += 1 }
+                    do {
+                        try accessStore.revokeAccess(for: lib.id)
+                    } catch {
+                        XCTFail("Could not revoke access during the rehash: \(error)")
+                    }
+                }
+            )
+        )
+        do {
+            _ = try await service.replyToComment(
+                MCPReplyToCommentRequest(
+                    libraryID: lib.id,
+                    path: "plan.md",
+                    expectedRevision: rev1,
+                    threadID: thread.id,
+                    body: "Must not learn the new revision."
+                )
+            )
+            XCTFail("Expected accessDenied when access is revoked during the rehash")
+        } catch let error as MCPFeedbackError {
+            XCTAssertEqual(error, .accessDenied)
+            XCTAssertNil(error.toolExecutionError.currentRevision)
+            assertNoLeak(error, forbiddenSubstrings: [workspace.path, lib.displayName, rev2])
+        }
+        XCTAssertEqual(rehashCount.withLock { $0 }, 1)
+        XCTAssertEqual(try Data(contentsOf: commentStore.storageFileURL), baselineBytes)
+    }
+
     func testRealStorePostCommitRevocationDoesNotLeakAndDirectBeforePersistAbort() async throws {
         let workspace = try makeTempDirectory(prefix: "MCPFeedbackPostCommitAndDirect")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -2042,18 +2121,25 @@ final class MCPFeedbackServiceTests: XCTestCase {
             initialBody: secretHumanComment
         )
 
-        // 1. Post-commit revocation via MCPLiveToolHandler:
-        //    - Reply commits durably
-        //    - `onFeedbackChange` STILL fires once for the canonical DocumentID
-        //    - Caller gets `access_denied` with ZERO disclosure of prior reviewer feedback.
-        do {
+        // Each case needs its own handler and notification log.
+        func makeHandler() -> (MCPLiveToolHandler, OSAllocatedUnfairLock<[DocumentID]>) {
             let notified = OSAllocatedUnfairLock(initialState: [DocumentID]())
-            var handler = MCPLiveToolHandler(
+            let handler = MCPLiveToolHandler(
                 accessStore: accessStore,
                 reviewQueue: MCPReviewQueue(stateURL: stateURL),
                 commentStore: commentStore,
                 onFeedbackChange: { id in notified.withLock { $0.append(id) } }
             )
+            return (handler, notified)
+        }
+
+        // 1. Post-commit revocation via MCPLiveToolHandler:
+        //    - Reply commits durably
+        //    - `onFeedbackChange` STILL fires once for the canonical DocumentID
+        //    - Caller gets `access_denied` with ZERO disclosure of prior reviewer feedback.
+        do {
+            let (liveHandler, notified) = makeHandler()
+            var handler = liveHandler
             handler.feedbackHooksForTesting = MCPFeedbackHooks(beforeReturnReply: {
                 try accessStore.revokeAccess(for: lib.id)
             })
@@ -2086,13 +2172,8 @@ final class MCPFeedbackServiceTests: XCTestCase {
         //    - Caller gets `invalid_path` with zero disclosure of prior feedback.
         try accessStore.setAccessLevel(.readWrite, for: lib.id)
         do {
-            let notified = OSAllocatedUnfairLock(initialState: [DocumentID]())
-            var handler = MCPLiveToolHandler(
-                accessStore: accessStore,
-                reviewQueue: MCPReviewQueue(stateURL: stateURL),
-                commentStore: commentStore,
-                onFeedbackChange: { id in notified.withLock { $0.append(id) } }
-            )
+            let (liveHandler, notified) = makeHandler()
+            var handler = liveHandler
             handler.feedbackHooksForTesting = MCPFeedbackHooks(beforeReturnReply: {
                 let excludedLib = LibraryRecord(
                     id: lib.id,
@@ -2132,14 +2213,9 @@ final class MCPFeedbackServiceTests: XCTestCase {
         //    - Reply commits durably and fires `onFeedbackChange` once
         //    - Caller receives `CancellationError`.
         do {
-            let notified = OSAllocatedUnfairLock(initialState: [DocumentID]())
+            let (liveHandler, notified) = makeHandler()
+            var handler = liveHandler
             let lifetime = MCPServiceLifetime()
-            var handler = MCPLiveToolHandler(
-                accessStore: accessStore,
-                reviewQueue: MCPReviewQueue(stateURL: stateURL),
-                commentStore: commentStore,
-                onFeedbackChange: { id in notified.withLock { $0.append(id) } }
-            )
             handler.lifetime = lifetime
             handler.feedbackHooksForTesting = MCPFeedbackHooks(beforeReturnReply: {
                 lifetime.invalidate()
@@ -2172,13 +2248,8 @@ final class MCPFeedbackServiceTests: XCTestCase {
         //      false `write_access_required` error, and `onFeedbackChange` fires once!
         try accessStore.setAccessLevel(.readWrite, for: lib.id)
         do {
-            let notified = OSAllocatedUnfairLock(initialState: [DocumentID]())
-            var handler = MCPLiveToolHandler(
-                accessStore: accessStore,
-                reviewQueue: MCPReviewQueue(stateURL: stateURL),
-                commentStore: commentStore,
-                onFeedbackChange: { id in notified.withLock { $0.append(id) } }
-            )
+            let (liveHandler, notified) = makeHandler()
+            var handler = liveHandler
             handler.feedbackHooksForTesting = MCPFeedbackHooks(beforeReturnReply: {
                 try accessStore.setAccessLevel(.readOnly, for: lib.id)
             })
@@ -2203,13 +2274,8 @@ final class MCPFeedbackServiceTests: XCTestCase {
         try accessStore.setAccessLevel(.readWrite, for: lib.id)
         let bytesBeforeInLockDowngrade = try Data(contentsOf: commentStore.storageFileURL)
         do {
-            let notified = OSAllocatedUnfairLock(initialState: [DocumentID]())
-            var handler = MCPLiveToolHandler(
-                accessStore: accessStore,
-                reviewQueue: MCPReviewQueue(stateURL: stateURL),
-                commentStore: commentStore,
-                onFeedbackChange: { id in notified.withLock { $0.append(id) } }
-            )
+            let (liveHandler, notified) = makeHandler()
+            var handler = liveHandler
             handler.feedbackHooksForTesting = MCPFeedbackHooks(beforeCommitReauthorize: {
                 try accessStore.setAccessLevel(.readOnly, for: lib.id)
             })
@@ -2254,6 +2320,25 @@ final class MCPFeedbackServiceTests: XCTestCase {
         return DocumentRevisionHasher.sha256Hex(data: data)
     }
 
+    /// Reads the volume's write generation count without the production reader, so a broken reader
+    /// cannot make the fast-path checks below skip themselves.
+    private func independentWriteGenerationCount(atPath path: String) -> UInt32? {
+        struct Reply {
+            var length: UInt32 = 0
+            var returned = attribute_set_t()
+            var generation: UInt32 = 0
+        }
+        var request = attrlist()
+        request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        request.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS) | attrgroup_t(ATTR_CMN_GEN_COUNT)
+        var reply = Reply()
+        let status = Darwin.getattrlist(path, &request, &reply, MemoryLayout<Reply>.size, UInt32(FSOPT_ATTR_CMN_EXTENDED))
+        guard status == 0,
+              reply.returned.commonattr & attrgroup_t(ATTR_CMN_GEN_COUNT) != 0,
+              reply.generation != 0 else { return nil }
+        return reply.generation
+    }
+
     func testInLockFastFingerprintSkipsRehashWhenUnchangedAndFallsBackSafely() async throws {
         let workspace = try makeTempDirectory(prefix: "MCPFeedbackFastFingerprint")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -2280,12 +2365,14 @@ final class MCPFeedbackServiceTests: XCTestCase {
         let lockURL = commentStore.lockFileURL
 
         // Detect whether this test volume supports kernel ATTR_CMN_GEN_COUNT (APFS/HFS+ on macOS does).
-        let supportsWriteGenCount: Bool = {
+        let volumeGeneration = independentWriteGenerationCount(atPath: docURL.path)
+        let supportsWriteGenCount = volumeGeneration != nil
+        do {
             let fd = Darwin.open(docURL.path, O_RDONLY | O_CLOEXEC)
-            guard fd >= 0 else { return false }
+            XCTAssertGreaterThanOrEqual(fd, 0)
             defer { _ = Darwin.close(fd) }
-            return PinnedFileAccess.dataWriteGenerationCount(forFD: fd) != nil
-        }()
+            XCTAssertEqual(PinnedFileAccess.dataWriteGenerationCount(forFD: fd), volumeGeneration)
+        }
 
         // 1. Unchanged file while waiting on write lock skips full SHA-256 re-hash inside lock.
         do {

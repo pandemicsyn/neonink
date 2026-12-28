@@ -57,8 +57,16 @@ final class WorkspaceReviewTests: XCTestCase {
         XCTAssertFalse(unapproved.approvalStatus.isApproved)
         let advanced = try await revisions.apply(.advance, to: first, state: state, expected: authority)
         XCTAssertNil(advanced)
+        let advancedBaseline = await revisions.baselineSnapshot(for: id)
+        let baseline = try XCTUnwrap(advancedBaseline)
+        XCTAssertEqual(baseline.text, "A")
+        XCTAssertEqual(baseline.metadata.authority, authority)
+        let afterAdvance = await revisions.reviewSnapshot(for: state)
+        XCTAssertFalse(afterAdvance.approvalStatus.isApproved)
         let restored = try await revisions.apply(.approve, to: first, state: state, expected: authority)
         XCTAssertNil(restored)
+        let reapproved = await revisions.reviewSnapshot(for: state)
+        XCTAssertTrue(reapproved.approvalStatus.isApproved)
 
         let otherID = DocumentID(libraryID: library.id, relativePath: "other.md")
         try Data("A".utf8).write(to: URL(fileURLWithPath: library.rootPath).appendingPathComponent(otherID.relativePath))
@@ -83,6 +91,60 @@ final class WorkspaceReviewTests: XCTestCase {
         XCTAssertNotNil(refused)
         let after = await revisions.reviewSnapshot(for: latest)
         XCTAssertFalse(after.approvalStatus.isApproved)
+    }
+
+    func testLateAutomaticSubmissionKeepsTheExplicitSessionInALegacyReceipt() async throws {
+        let library = try LibraryRecord(displayName: "Notes", rootPath: temporaryDirectory().path)
+        let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        try Data("A".utf8).write(to: URL(fileURLWithPath: library.rootPath).appendingPathComponent(id.relativePath))
+        let revision = try await WorkspaceDocument.read(id, in: library).document.contentRevision
+        let storage = try temporaryDirectory()
+        let inbox = try ReviewInboxStore(storageDirectoryURL: storage)
+        let queue = MCPReviewQueue(stateURL: storage.appendingPathComponent("state.json"))
+        _ = try await inbox.reconcile(ReviewLibrarySnapshot(libraryID: library.id, documents: [ReviewSnapshotDocument(
+            id: id, title: "Plan", format: id.format, contentRevision: revision,
+            fileSize: 1, modifiedAt: nil, filesystemIdentity: nil
+        )]))
+
+        func submit(_ metadata: ReviewSubmissionMetadata, automatic: Bool) throws -> Bool {
+            try queue.submit(
+                library: library, path: id.relativePath, revision: revision, requestedAt: Date(),
+                metadata: metadata, isAutomatic: automatic
+            )
+        }
+        // The app passes the metadata kept by the Inbox to the receipt in the same way.
+        func deliver() async throws -> (request: MCPReviewRequest, changed: Bool, metadata: ReviewSubmissionMetadata?) {
+            let pending = try queue.pendingRequests()
+            XCTAssertEqual(pending.count, 1)
+            let request = try XCTUnwrap(pending.first)
+            let result = try await inbox.applyValidatedSubmission(request)
+            let applied = try XCTUnwrap(result)
+            try queue.complete(request, resolution: applied.resolution, appliedMetadata: applied.appliedMetadata)
+            return (request, applied.changed, applied.appliedMetadata)
+        }
+
+        let original = ReviewSubmissionMetadata(
+            session: ReviewSessionReference(provider: "codex", id: "11111111-1111-4111-8111-111111111111")
+        )
+        let replacement = ReviewSubmissionMetadata(
+            session: ReviewSessionReference(provider: "claude", id: "22222222-2222-4222-8222-222222222222")
+        )
+        XCTAssertTrue(try submit(original, automatic: false))
+        let first = try await deliver()
+        XCTAssertTrue(first.changed)
+
+        // Older receipts have no fingerprint for the provider and ID together.
+        let receiptURL = queue.acknowledgedDirectoryURL.appendingPathComponent("\(first.request.id).json")
+        var receipt = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: receiptURL)) as? [String: Any])
+        receipt["metadata_hashes"] = ["session_provider": "old", "session_id": "old", "session": "legacy"]
+        try JSONSerialization.data(withJSONObject: receipt).write(to: receiptURL)
+
+        XCTAssertTrue(try submit(replacement, automatic: true))
+        let late = try await deliver()
+        XCTAssertFalse(late.changed)
+        XCTAssertEqual(late.metadata, original)
+        XCTAssertFalse(try submit(original, automatic: false), "The session already in the Inbox must not be queued again.")
+        XCTAssertTrue(try submit(replacement, automatic: false), "An explicit change of session must be queued.")
     }
 
     func testPrivateEditsNeverEnterSharedThread() async throws {

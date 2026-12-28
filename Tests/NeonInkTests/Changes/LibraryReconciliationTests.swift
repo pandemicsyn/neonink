@@ -1,6 +1,6 @@
 import CryptoKit
 import Foundation
-import NeonInkCore
+@testable import NeonInkCore
 import XCTest
 
 final class LibraryReconciliationTests: XCTestCase {
@@ -68,39 +68,49 @@ final class LibraryReconciliationTests: XCTestCase {
         XCTAssertEqual(DocumentRevisionHasher.sha256Hex(data: largeData), expectedLarge)
     }
 
-    func testStreamingSHA256RespectsTaskCancellation() async throws {
+    func testStreamingSHA256RejectsAnAlreadyCancelledTask() async throws {
         let root = try makeTempDirectory(prefix: "HasherCancel")
         defer { try? FileManager.default.removeItem(at: root) }
 
         let url = try writeBytes(Data(repeating: 0x41, count: 8192), to: "doc.md", in: root)
-        let task = Task<Result<String, Error>, Never> {
+        let preCancelled = Task<Result<String, Error>, Never> {
+            withUnsafeCurrentTask { $0?.cancel() }
             do {
-                let hash = try DocumentRevisionHasher.sha256Hex(ofFileAt: url, chunkSize: 1024)
-                return .success(hash)
+                return .success(try DocumentRevisionHasher.sha256Hex(ofFileAt: url, chunkSize: 1024))
             } catch {
                 return .failure(error)
             }
         }
-        task.cancel()
-        let result = await task.value
-        if case .failure(let error) = result {
-            XCTAssertEqual(error as? LibraryScanError, .cancelled)
-        } else {
-            // If the tiny file finished before cancellation took effect, test explicit pre-cancelled task.
-            let preCancelled = Task<Result<String, Error>, Never> {
-                withUnsafeCurrentTask { $0?.cancel() }
-                do {
-                    return .success(try DocumentRevisionHasher.sha256Hex(ofFileAt: url, chunkSize: 1024))
-                } catch {
-                    return .failure(error)
-                }
-            }
-            if case .failure(let err) = await preCancelled.value {
-                XCTAssertEqual(err as? LibraryScanError, .cancelled)
-            } else {
-                XCTFail("Expected cancelled task to throw LibraryScanError.cancelled")
-            }
+        guard case .failure(let error) = await preCancelled.value else {
+            return XCTFail("Expected cancelled task to throw LibraryScanError.cancelled")
         }
+        XCTAssertEqual(error as? LibraryScanError, .cancelled)
+    }
+
+    func testStreamingSHA256StopsBetweenChunksWhenCancelled() async throws {
+        let root = try makeTempDirectory(prefix: "HasherCancelMidRead")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let bytes = 8192
+        let handle = try FileHandle(forReadingFrom: writeBytes(Data(repeating: 0x41, count: bytes), to: "doc.md", in: root))
+        defer { try? handle.close() }
+        let descriptor = handle.fileDescriptor
+
+        // The callback runs on the hashing thread, so cancellation always lands between two reads.
+        let (error, chunks) = await Task { () -> (LibraryScanError?, Int) in
+            var chunks = 0
+            do {
+                _ = try DocumentRevisionHasher.sha256Hex(fileDescriptor: descriptor, chunkSize: 1024, maxBytes: bytes) {
+                    chunks += 1
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+                return (nil, chunks)
+            } catch {
+                return (error as? LibraryScanError, chunks)
+            }
+        }.value
+        XCTAssertEqual(error, .cancelled)
+        XCTAssertEqual(chunks, 1, "A cancelled hash must not read another chunk")
     }
 
     // MARK: - File Identity & Shared Exclusion Matching

@@ -494,7 +494,9 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertTrue(scrollView.isHidden)
         XCTAssertFalse(window.firstResponder === canvas)
         XCTAssertFalse(canvas.accessibilityPerformIncrement())
-        XCTAssertEqual(zoomInAction.handler?(), false)
+        for action in customActions where !["Toggle source", "Copy source"].contains(action.name) {
+            XCTAssertEqual(action.handler?(), false, action.name)
+        }
         let cmdC = try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,

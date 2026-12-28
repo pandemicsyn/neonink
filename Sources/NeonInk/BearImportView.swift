@@ -221,21 +221,25 @@ struct BearImportView: View {
                 Label(warning.message, systemImage: "exclamationmark.triangle")
                     .textSelection(.enabled)
                 DisclosureGroup("Details") {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(warning.details.indices, id: \.self) { index in
-                            Text(warning.details[index])
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 2)
+                    detailList(warning.details, spacing: 2)
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private func detailList(_ details: [String], spacing: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            ForEach(details.indices, id: \.self) { index in
+                Text(details[index])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 2)
     }
 
     private func problemView(_ notice: BearProblemNotice) -> some View {
@@ -257,16 +261,7 @@ struct BearImportView: View {
                 }
                 if !notice.details.isEmpty {
                     DisclosureGroup("Details", isExpanded: $showProblemDetails) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(notice.details.indices, id: \.self) { index in
-                                Text(notice.details[index])
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 2)
+                        detailList(notice.details, spacing: 4)
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)

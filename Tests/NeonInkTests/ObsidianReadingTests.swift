@@ -169,8 +169,7 @@ final class ObsidianReadingTests: XCTestCase {
                     for tail in ["%%" + newline + prefix + after, "%% " + after] {
                         let source = prefix + before + " %%" + newline + prefix + "note" + newline + prefix + tail
                         let result = dialect.projection(of: source).text
-                        XCTAssertTrue(result.hasPrefix(prefix + before + newline), result.debugDescription)
-                        XCTAssertTrue(result.hasSuffix(after))
+                        XCTAssertEqual(result, prefix + before + newline + prefix + after, source.debugDescription)
                     }
                 }
             }
@@ -221,7 +220,12 @@ final class ObsidianReadingTests: XCTestCase {
             }
         }
         let adjacent = try XCTUnwrap(fixture.load("> <br>\n> **bold**\n<br>\n**also bold**").parsedDocument)
-        XCTAssertFalse(DocumentLoader.flattenPlainText(adjacent).contains("*"))
+        func strongCount(_ node: MarkdownNode) -> Int { (node is StrongNode ? 1 : 0) + node.children.map(strongCount).reduce(0, +) }
+        let adjacentText = DocumentLoader.flattenPlainText(adjacent)
+        XCTAssertFalse(adjacentText.contains("*"))
+        let firstBold = try XCTUnwrap(adjacentText.range(of: "bold"))
+        XCTAssertNotNil(adjacentText.range(of: "also bold", range: firstBold.upperBound..<adjacentText.endIndex))
+        XCTAssertEqual(strongCount(adjacent), 2)
         XCTAssertTrue(try fixture.load("> %%\n> only\n> %%").onlyHiddenComments)
         let original = "before\u{2028}line\u{85}next\n\n<br>\n**bold**"
         let doc = try XCTUnwrap(fixture.load(original).parsedDocument)
@@ -355,6 +359,10 @@ final class ObsidianReadingTests: XCTestCase {
             }
             for range in ranges.comments {
                 if (ranges.code + ranges.math).contains(where: { $0.overlaps(range) }) { return XCTFail(source.debugDescription) }
+                // Line endings, indentation and quote markers may stay. The comment text may not.
+                if range.contains(where: { bytes[$0] > 32 && bytes[$0] != 62 && !removed.contains($0) }) {
+                    return XCTFail("Visible comment: " + source.debugDescription)
+                }
                 removed.subtract(range)
             }
             // A quote-only comment row also loses its structural quote prefix.

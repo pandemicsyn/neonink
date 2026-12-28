@@ -180,7 +180,7 @@ struct IsolatedHTMLPreviewView: View {
     private func secondaryActionButton(
         title: String,
         systemImage: String,
-        accessibilityLabel: String,
+        accessibilityLabel: String? = nil,
         accessibilityHint: String,
         action: @escaping () -> Void
     ) -> some View {
@@ -201,7 +201,7 @@ struct IsolatedHTMLPreviewView: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .accessibilityLabel(accessibilityLabel)
+        .accessibilityLabel(accessibilityLabel ?? title)
         .accessibilityHint(accessibilityHint)
     }
 
@@ -220,7 +220,6 @@ struct IsolatedHTMLPreviewView: View {
         secondaryActionButton(
             title: "Show in Finder",
             systemImage: "finder",
-            accessibilityLabel: "Show in Finder",
             accessibilityHint: "Show this HTML file in Finder without modifying it"
         ) {
             NSWorkspace.shared.activateFileViewerSelecting([documentURL])
@@ -231,7 +230,6 @@ struct IsolatedHTMLPreviewView: View {
         secondaryActionButton(
             title: "Open in Default App",
             systemImage: "arrow.up.forward.app",
-            accessibilityLabel: "Open in Default App",
             accessibilityHint: "Open this HTML file in its default macOS application"
         ) {
             NSWorkspace.shared.open(documentURL)

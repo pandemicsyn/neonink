@@ -46,7 +46,6 @@ public struct ReviewInboxView: View {
     private let canOpenExternalURL: (URL) -> Bool
     private let onOpenExternalURL: (URL) -> Bool
     private let onCopyToPasteboard: (String) -> Void
-    private let referenceDate: Date?
 
     @Environment(AppStore.self) private var store: AppStore?
     @State private var localCursor = DocumentListSelection<ReviewInboxRowItem>()
@@ -73,8 +72,7 @@ public struct ReviewInboxView: View {
         onRefreshLibraries: (([UUID]) -> Void)? = nil,
         canOpenExternalURL: ((URL) -> Bool)? = nil,
         onOpenExternalURL: ((URL) -> Bool)? = nil,
-        onCopyToPasteboard: ((String) -> Void)? = nil,
-        referenceDate: Date? = nil
+        onCopyToPasteboard: ((String) -> Void)? = nil
     ) {
         self.entries = entries
         self._filter = filter
@@ -103,7 +101,6 @@ public struct ReviewInboxView: View {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(value, forType: .string)
         }
-        self.referenceDate = referenceDate
     }
 
     private var effectiveScope: FullTextSearchScope {
@@ -523,8 +520,6 @@ public struct ReviewInboxView: View {
                 for: emptyKind,
                 place: offline == nil ? nil : OfflineLibraries.connectedScope(libraries)
             )
-        } else if let fixedDate = referenceDate {
-            rowsList(visible: visible, now: fixedDate)
         } else {
             TimelineView(.everyMinute) { context in
                 rowsList(visible: visible, now: context.date)

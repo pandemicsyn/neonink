@@ -124,7 +124,7 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
     private let configuration: MermaidSnapshotConfiguration
     private let ruleCompiler: ContentRuleCompiler
     private var resources: MermaidBundledResources?
-    private var webView: WKWebView?
+    private(set) var webView: WKWebView?
     // These rules cover only the fixed Mermaid bundle. Each replacement view
     // installs them before it can navigate, even after a cancelled bootstrap.
     private var compiledContentRuleList: WKContentRuleList?

@@ -19,52 +19,91 @@ final class DesktopBridgeTests: XCTestCase {
         await bridge.receive(Data("bad\n{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"ping\"}\n".utf8))
         await bridge.finish()
         let lines = replies.withLock { $0 }
-        XCTAssertEqual(lines.count, 5)
+        var outcomes: [String] = []
         for line in lines {
             XCTAssertEqual(line.filter { $0 == 10 }.count, 1)
             XCTAssertEqual(line.last, 10)
-            _ = try JSONSerialization.jsonObject(with: line)
+            let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: line) as? [String: Any])
+            if let error = reply["error"] as? [String: Any] {
+                XCTAssertTrue(reply["id"] is NSNull)
+                outcomes.append("error \(try XCTUnwrap(error["code"] as? Int))")
+            } else {
+                XCTAssertNotNil(reply["result"])
+                try outcomes.append((reply["id"] as? String).map { "string \($0)" } ?? "number \(XCTUnwrap(reply["id"] as? Int))")
+            }
         }
-        XCTAssertTrue(String(decoding: lines.last ?? Data(), as: UTF8.self).contains("\"x\""))
+        // Bad JSON, an invalid request, the ping split across two reads, the oversized line, then the last ping.
+        XCTAssertEqual(outcomes, ["error -32700", "error -32600", "number 1", "error -32600", "string x"])
     }
 
-    func testConcurrentCancellationEOFAndUnknownOutcomeNeverRetry() async {
-        let starts = AsyncStream<String>.makeStream()
-        let responses = AsyncStream<Data>.makeStream()
-        let cancelled = AsyncStream<Void>.makeStream()
+    func testConcurrentCancellationEOFAndUnknownOutcomeNeverRetry() async throws {
+        let listStarted = [XCTestExpectation(description: "First list started"), XCTestExpectation(description: "Second list started")]
+        let listCancelled = [XCTestExpectation(description: "First list cancelled"), XCTestExpectation(description: "Second list cancelled")]
+        let callStarted = XCTestExpectation(description: "Tool call started")
+        let replied = XCTestExpectation(description: "Tool call replied")
+        let output = Mutex<[Data]>([])
+        let lists = Mutex(0)
         let calls = Mutex(0)
-        let bridge = DesktopBridge(connection: { (4567, String(repeating: "A", count: 43)) },
-                                   output: { responses.continuation.yield($0) }, send: { request in
-                                       let method = request.value(forHTTPHeaderField: "Mcp-Method") ?? ""
-                                       starts.continuation.yield(method)
-                                       if method == "tools/list" {
-                                           do { try await Task.sleep(for: .seconds(5)) } catch { cancelled.continuation.yield(()) }
-                                       } else { calls.withLock { $0 += 1 } }
-                                       throw URLError(.networkConnectionLost)
-                                   })
-        var started = starts.stream.makeAsyncIterator()
-        var stopped = cancelled.stream.makeAsyncIterator()
-        var replies = responses.stream.makeAsyncIterator()
+        // Holds the last request's error until the bridge has finished, even though its task is cancelled.
+        // Every wait before the gate opens is bounded, so a missed cancellation fails instead of hanging.
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let release = Task { for await _ in gate.stream { break } }
+        var bridge: DesktopBridge? = DesktopBridge(
+            connection: { (4567, String(repeating: "A", count: 43)) },
+            output: { data in
+                output.withLock { $0.append(data) }
+                replied.fulfill()
+            },
+            send: { request in
+                if request.value(forHTTPHeaderField: "Mcp-Method") == "tools/list" {
+                    let attempt = lists.withLock { count in
+                        defer { count += 1 }
+                        return count
+                    }
+                    if attempt < 2 {
+                        listStarted[attempt].fulfill()
+                        do { try await Task.sleep(for: .seconds(5)) } catch { listCancelled[attempt].fulfill() }
+                    }
+                    if attempt == 1 { await release.value }
+                } else {
+                    calls.withLock { $0 += 1 }
+                    callStarted.fulfill()
+                }
+                throw URLError(.networkConnectionLost)
+            }
+        )
         let list = Data("{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\",\"id\":1}\n".utf8)
-        await bridge.receive(list)
-        _ = await started.next()
-        await bridge.receive(Data("""
+        await bridge?.receive(list)
+        await fulfillment(of: [listStarted[0]], timeout: 5)
+        await bridge?.receive(Data("""
         {"jsonrpc":"2.0","method":"tools/call","id":"1","params":{"name":"create_document","arguments":{}}}
         {"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}
 
         """.utf8))
-        _ = await stopped.next()
-        _ = await started.next()
-        let line = await replies.next()
-        XCTAssertTrue(String(decoding: line ?? Data(), as: UTF8.self).contains("before trying again"))
+        await fulfillment(of: [listCancelled[0], callStarted, replied], timeout: 5)
+        await bridge?.receive(list)
+        await fulfillment(of: [listStarted[1]], timeout: 5)
+        await bridge?.finish()
+        await fulfillment(of: [listCancelled[1]], timeout: 5)
+
+        // Each request's task keeps the bridge alive. Once the bridge is gone, every request has
+        // ended and nothing more can be written.
+        weak let released = bridge
+        bridge = nil
+        XCTAssertNotNil(released, "The last request must still be running when the bridge finishes.")
+        gate.continuation.finish()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while released != nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertNil(released, "Every request must end after the bridge finishes.")
+
+        let written = try output.withLock { $0 }.map { try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? [String: Any]) }
+        XCTAssertEqual(written.count, 1, "Cancelled requests must not reply, even after the bridge finishes.")
+        XCTAssertEqual(written.first?["id"] as? String, "1")
+        let message = (written.first?["error"] as? [String: Any])?["message"] as? String
+        XCTAssertEqual(message?.contains("before trying again"), true)
         XCTAssertEqual(calls.withLock { $0 }, 1)
-        await bridge.receive(list)
-        _ = await started.next()
-        await bridge.finish()
-        _ = await stopped.next()
-        responses.continuation.finish()
-        let extra = await replies.next()
-        XCTAssertNil(extra)
+        XCTAssertEqual(lists.withLock { $0 }, 2)
     }
 
     func testWireConstantsMatchServerSDKAndDefaultProfile() {

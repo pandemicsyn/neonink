@@ -699,11 +699,6 @@ package enum MCPMarkdownSectionParser {
         guard !rawHeadings.isEmpty else { return [] }
 
         let lastDocLine = lines.last?.lineNumber ?? 1
-        var lineByNumber: [Int: UTF8Line] = [:]
-        lineByNumber.reserveCapacity(lines.count)
-        for line in lines {
-            lineByNumber[line.lineNumber] = line
-        }
 
         var sections: [MCPOutlineSection] = []
         sections.reserveCapacity(rawHeadings.count)
@@ -758,7 +753,7 @@ package enum MCPMarkdownSectionParser {
             let preview = extractSectionPreview(
                 fromLine: current.headingEndLine + 1,
                 throughLine: immediateBodyEndLine,
-                lineByNumber: lineByNumber
+                lines: lines
             )
 
             sections.append(
@@ -786,11 +781,11 @@ package enum MCPMarkdownSectionParser {
     private static func extractSectionPreview(
         fromLine startLine: Int,
         throughLine endLine: Int,
-        lineByNumber: [Int: UTF8Line]
+        lines: [UTF8Line]
     ) -> String {
         guard startLine <= endLine else { return "" }
-        for lineNumber in startLine...endLine {
-            guard let line = lineByNumber[lineNumber] else { continue }
+        // splitUTF8Lines numbers every line consecutively from one.
+        for line in lines[(startLine - 1)..<endLine] {
             let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
             if parseFenceOpening(line.text) != nil { continue }

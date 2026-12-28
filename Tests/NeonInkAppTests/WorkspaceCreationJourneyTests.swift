@@ -262,7 +262,7 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         let impact = try LinkImpact(plan: plan)
         let repair = try XCTUnwrap(impact.rows.first { $0.replacement != nil })
         store.selectSidebar(.folder(libraryID: library.id, relativePath: "West"))
-        let outcome = try await store.commitReviewedMove(plan) { [state] openNote in
+        let outcome = try await store.commitReviewedWrites(in: plan.library.id, moving: plan) { [state] openNote in
             let result = try impact.execute([repair.id], stateURL: state, openNote: openNote)
             // Let a monitor scan arrive before the move returns its receipt.
             _ = await store.changeMonitor.rescan(libraryID: library.id, forceFullHash: true)

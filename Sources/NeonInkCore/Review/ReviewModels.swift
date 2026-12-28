@@ -491,6 +491,19 @@ public struct ReviewDocumentState: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
+extension ReviewDocumentState {
+    /// Newest first by the dates each list chooses, then by library and path.
+    func isListedBefore(_ other: Self, date: Date, otherDate: Date) -> Bool {
+        if date != otherDate {
+            return date > otherDate
+        }
+        if id.libraryID.uuidString != other.id.libraryID.uuidString {
+            return id.libraryID.uuidString < other.id.libraryID.uuidString
+        }
+        return id.relativePath.localizedStandardCompare(other.id.relativePath) == .orderedAscending
+    }
+}
+
 public enum ReviewInboxFilter: Equatable, Hashable, Sendable {
     /// Active pending review items (`presence == .present`, status `.unread` or `.readPendingReview`).
     case pending

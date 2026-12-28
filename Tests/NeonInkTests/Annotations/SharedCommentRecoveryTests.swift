@@ -10,9 +10,7 @@ final class SharedCommentRecoveryTests: XCTestCase {
         let doc = DocumentID(libraryID: UUID(), relativePath: "plan.md")
         let other = DocumentID(libraryID: UUID(), relativePath: doc.relativePath)
         let anotherPath = DocumentID(libraryID: doc.libraryID, relativePath: "other.md")
-        let anchor = try XCTUnwrap(TextQuoteAnchor.capture(
-            in: "Plan", range: NSRange(location: 0, length: 4), surface: .renderedMarkdown, revision: "original"
-        ))
+        let anchor = try captureAnchor(in: "Plan", substring: "Plan", revision: "original")
         let thread = try await store.startThread(documentID: doc, anchor: anchor, body: "Feedback")
         try await store.applyReconciliation(tombstones: [doc: "deleted"])
         for (id, revision) in [(other, "deleted"), (anotherPath, "deleted"), (doc, "original")] {

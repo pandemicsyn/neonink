@@ -19,9 +19,7 @@ final class MCPWriteServiceTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let base = FileManager.default.temporaryDirectory
-            .appendingPathComponent("NeonInkMCPWriteTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let base = try makeAutoCleaningTempDirectory(prefix: "NeonInkMCPWriteTests")
         tempRoot = base
 
         libraryRoot = base.appendingPathComponent("Library", isDirectory: true)
@@ -39,132 +37,33 @@ final class MCPWriteServiceTests: XCTestCase {
         )
     }
 
-    override func tearDownWithError() throws {
-        if let tempRoot {
-            try? FileManager.default.removeItem(at: tempRoot)
-        }
-        try super.tearDownWithError()
-    }
-
     private func writeBytes(_ data: Data, relativePath: String, in root: URL? = nil) throws -> URL {
-        let base = root ?? libraryRoot!
-        let url = base.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: url, options: .atomic)
-        return url
+        try NeonInkTests.writeBytes(data, to: relativePath, in: root ?? libraryRoot!)
     }
 
     private func writeUTF8(_ text: String, relativePath: String, in root: URL? = nil) throws -> URL {
         try writeBytes(Data(text.utf8), relativePath: relativePath, in: root)
     }
 
-    /// Real UTF-8 byte-range Markdown section fixture resolver (ATX headings outside fenced code blocks).
-    /// Section IDs have the form `"rev:<sha256>:heading:<exact title>"` or `"idx:<zero-based-index>"`.
+    /// Resolves a level-two heading in an LF fixture by `"rev:<sha256>:heading:<exact title>"`.
+    /// `"idx:0"` covers the whole file for fixtures with a single heading.
     private static func fixtureResolveSection(in data: Data, sectionID: String) throws -> Range<Int> {
-        let sections = extractSections(in: data)
-        if sectionID.hasPrefix("idx:"), let index = Int(sectionID.dropFirst(4)) {
-            guard sections.indices.contains(index) else {
-                throw TestResolverError.sectionNotFound(sectionID)
-            }
-            return sections[index].range
+        if sectionID == "idx:0" { return 0..<data.count }
+        let prefix = "rev:\(DocumentRevisionHasher.sha256Hex(data: data)):heading:"
+        guard sectionID.hasPrefix(prefix) else { throw TestResolverError.sectionNotFound(sectionID) }
+        let heading = "## \(sectionID.dropFirst(prefix.count))"
+
+        var headings: [(line: String, start: Int)] = []
+        var offset = 0
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.hasPrefix("## ") { headings.append((String(line), offset)) }
+            offset += line.utf8.count + 1
         }
-
-        let currentRev = DocumentRevisionHasher.sha256Hex(data: data)
-        let revPrefix = "rev:\(currentRev):heading:"
-        if sectionID.hasPrefix(revPrefix) {
-            let title = String(sectionID.dropFirst(revPrefix.count))
-            let matches = sections.filter { $0.title == title }
-            if matches.isEmpty {
-                throw TestResolverError.sectionNotFound(sectionID)
-            }
-            if matches.count > 1 {
-                throw TestResolverError.ambiguousSection(sectionID)
-            }
-            return matches[0].range
-        }
-
-        throw TestResolverError.sectionNotFound(sectionID)
-    }
-
-    private struct FixtureSection {
-        let level: Int
-        let title: String
-        let range: Range<Int>
-    }
-
-    private static func extractSections(in data: Data) -> [FixtureSection] {
-        let bytes = Array(data)
-        let count = bytes.count
-        var lineStarts: [Int] = []
-        var lineEnds: [Int] = []
-        var pos = 0
-        while pos < count {
-            lineStarts.append(pos)
-            var end = pos
-            while end < count && bytes[end] != 0x0A && bytes[end] != 0x0D {
-                end += 1
-            }
-            lineEnds.append(end)
-            if end < count {
-                if bytes[end] == 0x0D && end + 1 < count && bytes[end + 1] == 0x0A {
-                    pos = end + 2
-                } else {
-                    pos = end + 1
-                }
-            } else {
-                pos = end
-            }
-        }
-
-        var headings: [(level: Int, title: String, startByte: Int)] = []
-        var inFence = false
-        for i in 0..<lineStarts.count {
-            let start = lineStarts[i]
-            let end = lineEnds[i]
-            // Strip optional UTF-8 BOM on line 0
-            let effectiveStart = (i == 0 && end - start >= 3 &&
-                bytes[start] == 0xEF && bytes[start + 1] == 0xBB && bytes[start + 2] == 0xBF)
-                ? start + 3 : start
-            let line = String(decoding: bytes[effectiveStart..<end], as: UTF8.self)
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                inFence.toggle()
-                continue
-            }
-            guard !inFence else { continue }
-            var level = 0
-            for ch in line {
-                if ch == "#" {
-                    level += 1
-                } else {
-                    break
-                }
-            }
-            if (1...6).contains(level), line.count > level {
-                let afterHashes = line.dropFirst(level)
-                if afterHashes.first == " " || afterHashes.first == "\t" {
-                    let title = afterHashes.trimmingCharacters(in: .whitespaces)
-                    headings.append((level: level, title: title, startByte: effectiveStart))
-                }
-            }
-        }
-
-        var result: [FixtureSection] = []
-        for idx in 0..<headings.count {
-            let current = headings[idx]
-            var endByte = count
-            for nextIdx in (idx + 1)..<headings.count {
-                if headings[nextIdx].level <= current.level {
-                    endByte = headings[nextIdx].startByte
-                    break
-                }
-            }
-            result.append(FixtureSection(level: current.level, title: current.title, range: current.startByte..<endByte))
-        }
-        return result
+        let matches = headings.indices.filter { headings[$0].line == heading }
+        guard let match = matches.first else { throw TestResolverError.sectionNotFound(sectionID) }
+        guard matches.count == 1 else { throw TestResolverError.ambiguousSection(sectionID) }
+        let end = match + 1 < headings.count ? headings[match + 1].start : data.count
+        return headings[match].start..<end
     }
 
     // MARK: - Public Signature & Contract Tests
@@ -182,11 +81,12 @@ final class MCPWriteServiceTests: XCTestCase {
         ) throws -> MCPWriteResult = MCPWriteService.apply
 
         let lib = library!
+        let content = "# Welcome\n\nCreated via 8-param API.\n"
         let result = try applyRef(
             lib,
             "notes/welcome.md",
             nil,
-            "# Welcome\n\nCreated via 8-param API.\n",
+            content,
             nil,
             true,
             Self.fixtureResolveSection,
@@ -199,8 +99,7 @@ final class MCPWriteServiceTests: XCTestCase {
         XCTAssertEqual(result.path, "notes/welcome.md")
         XCTAssertEqual(result.format, .markdown)
         XCTAssertNil(result.previousRevision)
-        XCTAssertEqual(result.revision.count, 64)
-        XCTAssertEqual(result.revision, result.revision.lowercased())
+        XCTAssertEqual(result.revision, sha256(content))
         XCTAssertEqual(try allEntries(in: libraryRoot), [])
     }
 
@@ -299,102 +198,41 @@ final class MCPWriteServiceTests: XCTestCase {
         let htmlURL = try writeUTF8("<html><body>Hi</body></html>\n", relativePath: "report.html")
         let htmlRev = DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: htmlURL))
 
-        // 1. Create (nil revision) with sectionID -> invalidOperation
-        XCTAssertThrowsError(
-            try MCPWriteService.apply(
-                library: lib,
-                path: "new.md",
-                expectedRevision: nil,
-                content: "# New\n",
-                sectionID: "idx:0",
-                preview: false,
-                stateURL: stateURL,
-                resolveSection: Self.fixtureResolveSection,
-                reauthorize: { lib }
-            )
-        ) { error in
-            guard case MCPWriteError.invalidOperation = error else {
-                return XCTFail("Expected invalidOperation, got \(error)")
+        func assertInvalid(
+            _ scenario: String, path: String, revision: String?, content: String, sectionID: String?, line: UInt = #line
+        ) {
+            XCTAssertThrowsError(
+                try MCPWriteService.apply(
+                    library: lib,
+                    path: path,
+                    expectedRevision: revision,
+                    content: content,
+                    sectionID: sectionID,
+                    preview: false,
+                    stateURL: stateURL,
+                    resolveSection: Self.fixtureResolveSection,
+                    reauthorize: { lib }
+                ),
+                scenario,
+                line: line
+            ) { error in
+                guard case MCPWriteError.invalidOperation = error else {
+                    return XCTFail("\(scenario): expected invalidOperation, got \(error)", line: line)
+                }
             }
         }
 
-        // 2. Markdown edit without sectionID -> invalidOperation (complete replacement is HTML-only)
-        XCTAssertThrowsError(
-            try MCPWriteService.apply(
-                library: lib,
-                path: "doc.md",
-                expectedRevision: mdRev,
-                content: "# Replaced\n",
-                sectionID: nil,
-                preview: false,
-                stateURL: stateURL,
-                resolveSection: Self.fixtureResolveSection,
-                reauthorize: { lib }
-            )
-        ) { error in
-            guard case MCPWriteError.invalidOperation = error else {
-                return XCTFail("Expected invalidOperation, got \(error)")
-            }
-        }
+        assertInvalid("Create with a section ID", path: "new.md", revision: nil, content: "# New\n", sectionID: "idx:0")
+        // Complete replacement is HTML-only.
+        assertInvalid("Markdown edit without a section ID", path: "doc.md", revision: mdRev, content: "# Replaced\n", sectionID: nil)
+        assertInvalid(
+            "HTML edit with a section ID",
+            path: "report.html", revision: htmlRev, content: "<html><body>New</body></html>\n", sectionID: "idx:0"
+        )
+        assertInvalid("Blank revision", path: "report.html", revision: "   ", content: "<html></html>", sectionID: nil)
+        assertInvalid("Empty section ID", path: "doc.md", revision: mdRev, content: "## Intro\n", sectionID: "")
 
-        // 3. HTML edit WITH sectionID -> invalidOperation
-        XCTAssertThrowsError(
-            try MCPWriteService.apply(
-                library: lib,
-                path: "report.html",
-                expectedRevision: htmlRev,
-                content: "<html><body>New</body></html>\n",
-                sectionID: "idx:0",
-                preview: false,
-                stateURL: stateURL,
-                resolveSection: Self.fixtureResolveSection,
-                reauthorize: { lib }
-            )
-        ) { error in
-            guard case MCPWriteError.invalidOperation = error else {
-                return XCTFail("Expected invalidOperation, got \(error)")
-            }
-        }
-
-        // 4. Empty expectedRevision -> invalidOperation
-        XCTAssertThrowsError(
-            try MCPWriteService.apply(
-                library: lib,
-                path: "report.html",
-                expectedRevision: "   ",
-                content: "<html></html>",
-                sectionID: nil,
-                preview: false,
-                stateURL: stateURL,
-                resolveSection: Self.fixtureResolveSection,
-                reauthorize: { lib }
-            )
-        ) { error in
-            guard case MCPWriteError.invalidOperation = error else {
-                return XCTFail("Expected invalidOperation, got \(error)")
-            }
-        }
-
-        // 5. Empty sectionID -> invalidOperation
-        XCTAssertThrowsError(
-            try MCPWriteService.apply(
-                library: lib,
-                path: "doc.md",
-                expectedRevision: mdRev,
-                content: "## Intro\n",
-                sectionID: "",
-                preview: false,
-                stateURL: stateURL,
-                resolveSection: Self.fixtureResolveSection,
-                reauthorize: { lib }
-            )
-        ) { error in
-            guard case MCPWriteError.invalidOperation = error else {
-                return XCTFail("Expected invalidOperation, got \(error)")
-            }
-        }
-
-        // 6. Edit missing file -> fileNotFound
+        // Editing a missing file -> fileNotFound
         XCTAssertThrowsError(
             try MCPWriteService.apply(
                 library: lib,
@@ -438,7 +276,10 @@ final class MCPWriteServiceTests: XCTestCase {
         XCTAssertFalse(previewResult.applied)
         XCTAssertEqual(previewResult.operation, .replaceSection)
         XCTAssertEqual(previewResult.previousRevision, initialRev)
-        XCTAssertNotEqual(previewResult.revision, initialRev)
+        XCTAssertEqual(
+            previewResult.revision,
+            sha256("# Plan\n\n## Rollout\n\nStep 1.\nStep 2: Rollback plan.\n\n## Metrics\n\nLatency.\n")
+        )
         XCTAssertTrue(previewResult.diff.hasChanges)
         XCTAssertGreaterThan(previewResult.diff.addedLines, 0)
         XCTAssertTrue(previewResult.diff.unifiedDiff.contains("+Step 2: Rollback plan."))
@@ -487,6 +328,8 @@ final class MCPWriteServiceTests: XCTestCase {
 
         XCTAssertTrue(result.diff.truncated)
         XCTAssertLessThanOrEqual(result.diff.unifiedDiff.utf8.count, 300)
+        XCTAssertTrue(result.diff.unifiedDiff.hasPrefix("--- /dev/null\n+++ b/large.md\n"), result.diff.unifiedDiff)
+        XCTAssertTrue(result.diff.unifiedDiff.contains("\n+Line 1: synthetic benchmark payload for diff truncation.\n"))
         XCTAssertEqual(result.diff.addedLines, 200)
     }
 
@@ -675,7 +518,7 @@ final class MCPWriteServiceTests: XCTestCase {
         // Contains multi-byte emoji "🚀" (4 bytes) and CRLF
         let doc = "# Hi 🚀\r\nBody\r\n"
         let data = Data(doc.utf8)
-        _ = try writeBytes(data, relativePath: "bounds.md")
+        let fileURL = try writeBytes(data, relativePath: "bounds.md")
         let rev = DocumentRevisionHasher.sha256Hex(data: data)
 
         // Find index inside multi-byte UTF-8 sequence for 🚀
@@ -686,8 +529,10 @@ final class MCPWriteServiceTests: XCTestCase {
             0..<0,                       // empty
             -1..<data.count,             // before start
             0..<(data.count + 1),        // past end
-            (emojiStart + 1)..<data.count, // splits UTF-8 codepoint
-            0..<crlfIndex                // splits CRLF
+            (emojiStart + 1)..<data.count, // starts inside a UTF-8 codepoint
+            0..<(emojiStart + 1),        // ends inside a UTF-8 codepoint
+            crlfIndex..<data.count,      // starts inside CRLF
+            0..<crlfIndex                // ends inside CRLF
         ]
 
         for badRange in badRanges {
@@ -704,9 +549,10 @@ final class MCPWriteServiceTests: XCTestCase {
                     reauthorize: { lib }
                 )
             ) { error in
-                XCTAssertEqual(error as? MCPWriteError, .invalidSectionRange(sectionID: "bad-sec"))
+                XCTAssertEqual(error as? MCPWriteError, .invalidSectionRange(sectionID: "bad-sec"), "\(badRange)")
             }
         }
+        XCTAssertEqual(try Data(contentsOf: fileURL), data)
     }
 
     // MARK: - Bounded Input Tests
@@ -752,14 +598,15 @@ final class MCPWriteServiceTests: XCTestCase {
                 reauthorize: { lib }
             )
         ) { error in
-            guard case MCPWriteError.inputTooLarge(_, let limit) = error else {
-                return XCTFail("Expected inputTooLarge, got \(error)")
-            }
-            XCTAssertEqual(limit, 100)
+            XCTAssertEqual(
+                error as? MCPWriteError, .inputTooLarge(actualBytes: existingLarge.utf8.count, limitBytes: 100)
+            )
         }
 
         // 3. Resulting spliced file exceeds maxFileBytes
-        let existingSmall = "# H\n" + String(repeating: "y", count: 60) + "\n## S\na\n"
+        let untouched = "# H\n" + String(repeating: "y", count: 60) + "\n"
+        let existingSmall = untouched + "## S\na\n"
+        let replacement = "## S\n" + String(repeating: "z", count: 55) + "\n"
         let smallURL = try writeUTF8(existingSmall, relativePath: "grows.md")
         let smallRev = DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: smallURL))
         XCTAssertThrowsError(
@@ -767,7 +614,7 @@ final class MCPWriteServiceTests: XCTestCase {
                 library: lib,
                 path: "grows.md",
                 expectedRevision: smallRev,
-                content: "## S\n" + String(repeating: "z", count: 55) + "\n",
+                content: replacement,
                 sectionID: "rev:\(smallRev):heading:S",
                 preview: false,
                 stateURL: stateURL,
@@ -776,11 +623,10 @@ final class MCPWriteServiceTests: XCTestCase {
                 reauthorize: { lib }
             )
         ) { error in
-            guard case MCPWriteError.inputTooLarge(let actual, let limit) = error else {
-                return XCTFail("Expected inputTooLarge, got \(error)")
-            }
-            XCTAssertGreaterThan(actual, 100)
-            XCTAssertEqual(limit, 100)
+            XCTAssertEqual(
+                error as? MCPWriteError,
+                .inputTooLarge(actualBytes: untouched.utf8.count + replacement.utf8.count, limitBytes: 100)
+            )
         }
     }
 
@@ -1050,7 +896,8 @@ final class MCPWriteServiceTests: XCTestCase {
             reauthorize: { lib }
         )
 
-        let data = try JSONEncoder().encode(result)
+        // The server's encoder leaves slashes unescaped, so a leaked path would appear as plain text.
+        let data = try MCPJSONCodec.encodeCompact(result)
         let jsonString = String(decoding: data, as: UTF8.self)
         let jsonObject = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
 
@@ -1074,6 +921,8 @@ final class MCPWriteServiceTests: XCTestCase {
         // Must never contain host paths
         XCTAssertFalse(jsonString.contains(libraryRoot.path))
         XCTAssertFalse(jsonString.contains(tempRoot.path))
+        let leaked = try MCPJSONCodec.encodeCompact(["unified_diff": "+\(libraryRoot.path)"])
+        XCTAssertTrue(String(decoding: leaked, as: UTF8.self).contains(libraryRoot.path), "The check must detect a leaked path.")
 
         // Check conflict JSON encoding too
         let conflict = MCPWriteConflict(

@@ -134,9 +134,7 @@ public final class SearchSessionController {
         let token = searchQueryToken
 
         guard !trimmed.isEmpty else {
-            if !isRebuildingSearchIndex {
-                setSearchState(.idle)
-            }
+            setIdleIfNotRebuilding()
             return nil
         }
         if isRebuildingSearchIndex {
@@ -254,6 +252,12 @@ public final class SearchSessionController {
 
         let task = Task { [weak self] in
             guard let self else { return }
+            @MainActor func isCurrent() -> Bool {
+                !Task.isCancelled
+                    && self.backlinksQueryToken == token
+                    && !self.isRebuildingSearchIndex
+                    && currentDocumentProvider() == docID
+            }
             do {
                 let rawResults = try await self.coordinator.backlinks(
                     libraryID: docID.libraryID,
@@ -261,12 +265,7 @@ public final class SearchSessionController {
                     in: connectedLibs,
                     allowedLibraryIDs: [docID.libraryID]
                 )
-                guard !Task.isCancelled,
-                      self.backlinksQueryToken == token,
-                      !self.isRebuildingSearchIndex,
-                      currentDocumentProvider() == docID else {
-                    return
-                }
+                guard isCurrent() else { return }
                 let filtered = rawResults.filter { result in
                     !LibraryFileSystem.isPathExcluded(
                         relativePath: result.relativePath,
@@ -280,24 +279,14 @@ public final class SearchSessionController {
                 )
                 self.setBacklinksState(.loaded(rows))
             } catch let dbError as SearchDatabaseError where dbError.isCorruption {
-                guard !Task.isCancelled,
-                      self.backlinksQueryToken == token,
-                      !self.isRebuildingSearchIndex,
-                      currentDocumentProvider() == docID else {
-                    return
-                }
+                guard isCurrent() else { return }
                 if let onCorruptionDetected = self.onCorruptionDetected {
                     onCorruptionDetected()
                 } else {
                     self.setBacklinksState(.unavailable("Choose File → Rebuild Search, then try again. \(dbError.message)"))
                 }
             } catch {
-                guard !Task.isCancelled,
-                      self.backlinksQueryToken == token,
-                      !self.isRebuildingSearchIndex,
-                      currentDocumentProvider() == docID else {
-                    return
-                }
+                guard isCurrent() else { return }
                 self.setBacklinksState(.unavailable("Could not query backlinks: \(error.localizedDescription)"))
             }
         }

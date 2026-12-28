@@ -17,30 +17,24 @@ final class MCPServerProtocolTests: XCTestCase {
         let legacy = try JSONDecoder().decode(MCPGetBacklinksResponse.self, from: Data(old.utf8))
         XCTAssertNil(legacy.targetRevision)
         XCTAssertFalse(legacy.incomplete)
-        XCTAssertEqual(legacy.backlinks.first?.references, [])
+        let legacyItem = try XCTUnwrap(legacy.backlinks.first)
+        XCTAssertEqual(legacyItem.references, [])
+        XCTAssertEqual(legacyItem.linkText, "Plan.md")
+        XCTAssertNil(legacyItem.sourceRevision)
+        XCTAssertFalse(legacyItem.referencesTruncated)
         let item = MCPBacklinkItem(libraryID: id, sourcePath: "Index.md", sourceTitle: "Index", sourceRevision: "source",
                                    references: [.init(rawHref: "[[Plan]]", fragment: nil, line: 7, context: "See [[Plan]]")], referencesTruncated: true)
         let response = MCPGetBacklinksResponse(libraryID: id, path: "Plan.md", backlinks: [item], truncated: false,
                                                targetRevision: "target", incomplete: true)
-        XCTAssertEqual(try JSONDecoder().decode(MCPGetBacklinksResponse.self, from: JSONEncoder().encode(response)), response)
+        let encoded = try JSONEncoder().encode(response)
+        XCTAssertEqual(try JSONDecoder().decode(MCPGetBacklinksResponse.self, from: encoded), response)
+        // A round trip cannot detect a renamed key.
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let rawItem = try XCTUnwrap((raw["backlinks"] as? [[String: Any]])?.first)
+        XCTAssertEqual(rawItem["references_truncated"] as? Bool, true)
     }
 
     // MARK: - Helpers
-
-    private func connectStatelessClient(
-        to server: MCP.Server,
-        mode: MCP.Client.ProtocolMode = .stateless(version: MCP.Version.v2026_07_28)
-    ) async throws -> MCP.Client {
-        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        try await server.start(transport: serverTransport)
-        let client = MCP.Client(
-            name: "test-client",
-            version: "1.0.0",
-            configuration: MCP.Client.Configuration(protocolMode: mode)
-        )
-        try await client.connect(transport: clientTransport)
-        return client
-    }
 
     private func decodeHTTPJSON(_ response: MCP.HTTPResponse) throws -> [String: MCP.Value] {
         let data = try XCTUnwrap(response.bodyData, "Expected non-empty HTTP JSON body.")
@@ -85,8 +79,9 @@ final class MCPServerProtocolTests: XCTestCase {
 
     func testAutomaticAndStatelessClientsConnectAt20260728() async throws {
         for mode in [MCP.Client.ProtocolMode.automatic, .stateless(version: MCP.Version.v2026_07_28)] {
-            let server = try await NeonInkMCPTools.makeServer(handler: FakeMCPToolHandler())
-            let client = try await connectStatelessClient(to: server, mode: mode)
+            let (server, client) = try await connectClient(
+                handler: FakeMCPToolHandler(), clientName: "test-client", mode: mode
+            )
             let info = await client.connectionInfo
             XCTAssertEqual(info?.isStateless, true)
             XCTAssertEqual(info?.protocolVersion, MCP.Version.v2026_07_28)
@@ -272,6 +267,33 @@ final class MCPServerProtocolTests: XCTestCase {
             "reply_to_comment"
         ]
 
+        let expectedRequired: [String: Set<String>] = [
+            "list_libraries": [],
+            "list_documents": ["library_id"],
+            "list_tags": [],
+            "search": ["query"],
+            "research_web": ["library_id", "query", "objective"],
+            "get_metadata": ["library_id", "path"],
+            "get_outline": ["library_id", "path"],
+            "read_document": ["library_id", "path"],
+            "read_section": ["library_id", "path", "section_id"],
+            "get_backlinks": ["library_id", "path"],
+            "create_document": ["library_id", "path", "content"],
+            "update_section": ["library_id", "path", "section_id", "content"],
+            "replace_report": ["library_id", "path", "expected_revision", "content"],
+            "request_review": ["library_id", "path", "expected_revision"],
+            "get_comments": ["library_id", "path"],
+            "reply_to_comment": ["library_id", "path", "expected_revision", "thread_id", "body"]
+        ]
+        // Repeating any of these can spend credits, conflict or add content again.
+        let nonIdempotentTools: Set<String> = [
+            "research_web",
+            "create_document",
+            "update_section",
+            "replace_report",
+            "reply_to_comment"
+        ]
+
         for toolValue in toolsJSON {
             let obj = try XCTUnwrap(toolValue.objectValue)
             let name = try XCTUnwrap(obj["name"]?.stringValue)
@@ -295,9 +317,18 @@ final class MCPServerProtocolTests: XCTestCase {
                 expectedDestructive,
                 "Unexpected destructiveHint for tool '\(name)'"
             )
+            XCTAssertEqual(
+                annotations["idempotentHint"]?.boolValue,
+                name == "request_review" || (!writeTools.contains(name) && name != "research_web"),
+                "Unexpected idempotentHint for tool '\(name)'"
+            )
             XCTAssertEqual(annotations["openWorldHint"]?.boolValue, name == "research_web")
+            XCTAssertEqual(
+                annotations["idempotentHint"]?.boolValue,
+                !nonIdempotentTools.contains(name),
+                "Unexpected idempotentHint for tool '\(name)'"
+            )
             if name == "research_web" {
-                XCTAssertEqual(annotations["idempotentHint"]?.boolValue, false)
                 XCTAssertTrue(schema["required"]?.arrayValue?.contains(.string("objective")) == true)
                 XCTAssertEqual(
                     schema["properties"]?.objectValue?["objective"]?.objectValue?["description"]?.stringValue,
@@ -306,6 +337,11 @@ final class MCPServerProtocolTests: XCTestCase {
             }
 
             let properties = try XCTUnwrap(schema["properties"]?.objectValue)
+            let requiredNames = Set((schema["required"]?.arrayValue ?? []).compactMap(\.stringValue))
+            XCTAssertEqual(requiredNames, expectedRequired[name], "Unexpected required arguments for tool '\(name)'")
+            for requiredName in requiredNames {
+                XCTAssertNotNil(properties[requiredName]?.objectValue, "Missing schema for '\(name).\(requiredName)'")
+            }
             if name == "read_section" || name == "update_section" {
                 XCTAssertNil(properties["expected_revision"])
                 let required = try XCTUnwrap(schema["required"]?.arrayValue)
@@ -398,6 +434,25 @@ final class MCPServerProtocolTests: XCTestCase {
             try decodeHTTPJSON(cursorResp)["error"]?.objectValue?["code"]?.intValue,
             MCP.MCPError.Code.invalidParams.rawValue
         )
+    }
+
+    func testLibrariesResourceReadsOverStatelessHTTP() async throws {
+        let server = try await NeonInkMCPTools.makeServer(handler: FakeMCPToolHandler())
+        let transport = MCP.StatelessHTTPServerTransport()
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        let uri = "neonink://libraries"
+        let request = try makeStatelessPOST(id: 1, method: MCP.ReadResource.name, params: ["uri": .string(uri)])
+        XCTAssertEqual(request.headers[MCP.HTTPHeaderName.mcpName], uri)
+        let response = await transport.handleRequest(request)
+        XCTAssertEqual(response.statusCode, 200)
+        let envelope = try decodeHTTPJSON(response)
+        XCTAssertNil(envelope["error"])
+        let contents = try XCTUnwrap(envelope["result"]?.objectValue?["contents"]?.arrayValue)
+        XCTAssertEqual(contents.count, 1)
+        XCTAssertEqual(contents.first?.objectValue?["uri"]?.stringValue, uri)
+        XCTAssertEqual(contents.first?.objectValue?["text"]?.stringValue?.contains("Project Docs"), true)
     }
 
     func testWriteAndReviewToolSchemasExposeOptionalMetaAndSessionGuidance() async throws {

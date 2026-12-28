@@ -7,7 +7,7 @@ import WebKit
 import XCTest
 
 @MainActor
-final class HTMLPreviewSettingsTests: XCTestCase {
+final class HTMLPreviewSettingsTests: XCTestCase, BoolWaitUntilTestSupport {
     func testOpenReportTracksAppStorageAcrossTogglesAndRevisions() async throws {
         let suite = "app.neonink.tests.html.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -120,5 +120,85 @@ final class HTMLPreviewSettingsTests: XCTestCase {
         try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
         host.rootView = try report("other", at: second)
         _ = try await expectPage("other", replacing: current)
+    }
+
+    func testRetryButtonLoadsARestoredReportInAFreshView() async throws {
+        let suite = "app.neonink.tests.html.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let report = root.appending(path: "report.html")
+        var state = IsolatedHTMLPreviewState.idle
+        var finished: [URL] = []
+        let host = NSHostingView(rootView: IsolatedHTMLPreviewView(
+            documentURL: report, libraryRootURL: root, contentRevision: "one",
+            themeSnapshot: AppearancePreferences.default.snapshot(for: .light),
+            onBlockedNavigation: { _ in }, onViewSource: {},
+            onStateChange: { state = $0 },
+            onDocumentNavigationDidFinish: { url, _ in finished.append(url) }
+        ).defaultAppStorage(defaults))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 460),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        // SwiftUI publishes its accessibility tree only while an assistive client is active.
+        func setAssistiveClientActive(_ active: Bool) {
+            NSApplication.shared.perform(
+                NSSelectorFromString("accessibilitySetValue:forAttribute:"),
+                with: NSNumber(value: active), with: "AXEnhancedUserInterface" as NSString
+            )
+        }
+        setAssistiveClientActive(true)
+        defer { setAssistiveClientActive(false) }
+
+        func page(in view: NSView) -> IsolatedHTMLWebView? {
+            (view as? IsolatedHTMLWebView) ?? view.subviews.lazy.compactMap(page(in:)).first
+        }
+        // SwiftUI's nodes answer the accessibility methods without declaring NSAccessibilityProtocol.
+        func button(_ label: String, in element: Any) -> AnyObject? {
+            let element = element as AnyObject
+            if element.accessibilityRole?() == .button, element.accessibilityLabel?() == label { return element }
+            return (element.accessibilityChildren?() ?? []).lazy.compactMap { button(label, in: $0) }.first
+        }
+
+        // The report is missing, so the preview offers Retry.
+        var retry: AnyObject?
+        let offered = await waitUntil(timeout: 10) {
+            host.layoutSubtreeIfNeeded()
+            guard case .failed = state else { return false }
+            retry = button("Retry Isolated Preview", in: host)
+            return retry != nil
+        }
+        XCTAssertTrue(offered, "No Retry button after \(state)")
+        let press = try XCTUnwrap(retry)
+        let failedPage = try XCTUnwrap(page(in: host))
+        let oldDelegate = try XCTUnwrap(failedPage.navigationDelegate)
+        XCTAssertEqual(finished, [])
+
+        // Only the press may start another attempt. The address, revision and script setting stay the same.
+        try "<title>Restored</title>".write(to: report, atomically: true, encoding: .utf8)
+        XCTAssertEqual(press.accessibilityPerformPress?(), true)
+        let loaded = await waitUntil(timeout: 10) {
+            host.layoutSubtreeIfNeeded()
+            if case .loaded = state { return !finished.isEmpty }
+            return false
+        }
+        XCTAssertTrue(loaded, "Retry left the preview at \(state)")
+        let freshPage = try XCTUnwrap(page(in: host))
+        XCTAssertFalse(freshPage === failedPage)
+        XCTAssertFalse(freshPage.configuration.websiteDataStore === failedPage.configuration.websiteDataStore)
+        XCTAssertNil(failedPage.navigationDelegate)
+        XCTAssertFalse(freshPage.navigationDelegate === oldDelegate)
+        XCTAssertEqual(finished, [report])
     }
 }

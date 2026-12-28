@@ -59,10 +59,17 @@ final class MarkdownFoldsTests: XCTestCase {
     func testNestedFingerprintsIncludeChildBodyAndFollowingSiblings() async throws {
         let text = "# Root\n- Parent\n  - Child\n- Sibling\n# Next\nother"
         let original = try await MarkdownFolds.parse(text)
+        XCTAssertEqual(original.regions.map { slice(text, $0.label) }, ["# Root\n", "- Parent\n", "# Next\n"])
         let ids = Set(original.regions.map(\.id))
-        for word in ["Child", "Sibling", "other"] {
-            let revised = try await MarkdownFolds.parse(text.replacingOccurrences(of: word, with: "changed"))
-            XCTAssertEqual(revised.restored(ids).count, word == "Child" ? 1 : 2)
+        for (word, kept) in [
+            ("Child", ["# Next\n"]),
+            ("Sibling", ["- Parent\n", "# Next\n"]),
+            ("other", ["# Root\n", "- Parent\n"])
+        ] {
+            let source = text.replacingOccurrences(of: word, with: "changed")
+            let revised = try await MarkdownFolds.parse(source)
+            let restored = revised.restored(ids)
+            XCTAssertEqual(revised.regions.filter { restored.contains($0.id) }.map { slice(source, $0.label) }, kept, word)
         }
     }
 
@@ -191,6 +198,8 @@ final class MarkdownFoldsTests: XCTestCase {
         XCTAssertEqual(Set(same).count, 2)
         XCTAssertTrue(Set(same).isDisjoint(with: before))
         let edited = try await ids("intro\n" + a + a)
+        XCTAssertEqual(edited.count, 2)
+        XCTAssertEqual(Set(edited).count, 2)
         XCTAssertTrue(Set(same).isDisjoint(with: edited))
     }
 
@@ -250,8 +259,17 @@ final class MarkdownFoldsTests: XCTestCase {
         let overwrite = LibraryRenameAnchorCarryover.carryOver(documentFolds: folds, lastDocumentPath: nil, renamed: [a: b], libraryID: library.id)
         XCTAssertEqual(overwrite.documentFolds?["B.md"], [ids[0]])
         XCTAssertEqual(overwrite.documentFolds?["A.md"], [])
-        for i in 0..<128 { folds["\(i)"] = [ids[0]] }
+        // A library keeps folds for 128 notes and drops the oldest first.
+        for i in 0..<126 { folds["\(i)"] = [ids[0]] }
+        XCTAssertEqual(folds["A.md"], [ids[0]])
+        XCTAssertEqual(folds["B.md"], [ids[1]])
+        folds["126"] = [ids[0]]
         XCTAssertTrue(folds["A.md"].isEmpty)
+        XCTAssertEqual(folds["B.md"], [ids[1]])
+        folds["127"] = [ids[0]]
+        XCTAssertTrue(folds["B.md"].isEmpty)
+        XCTAssertEqual(folds["0"], [ids[0]])
+        XCTAssertEqual(folds["127"], [ids[0]])
         folds["big"] = Set((0..<300).map { MarkdownFoldID(Data(String(format: "%032d", $0).utf8)) })
         XCTAssertEqual(folds["big"].count, 256)
         folds["big"] = []

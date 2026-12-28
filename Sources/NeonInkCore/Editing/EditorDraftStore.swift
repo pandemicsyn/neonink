@@ -477,22 +477,15 @@ public actor EditorDraftStore {
 
         switch inspectDraftMetadata(for: documentID) {
         case .valid(let existing):
-            let currentFloor = max(versionHighWaterByDocumentID[documentID] ?? 0, existing.version)
-            versionHighWaterByDocumentID[documentID] = currentFloor
-
-            if let upToVersion {
-                if currentFloor > upToVersion {
-                    return .ignoredStale(currentVersion: currentFloor)
-                }
-                try removeRegularDraftFile(named: fileName, fullPath: targetURL.path)
-                recordHighWater(upToVersion, for: documentID)
-                evictValidatedBase(for: documentID)
-                return .discarded(previousVersion: existing.version)
-            } else {
-                try removeRegularDraftFile(named: fileName, fullPath: targetURL.path)
-                evictValidatedBase(for: documentID)
-                return .discarded(previousVersion: existing.version)
+            // Inspection already raised the floor to at least existing.version.
+            let currentFloor = versionHighWaterByDocumentID[documentID] ?? 0
+            if let upToVersion, currentFloor > upToVersion {
+                return .ignoredStale(currentVersion: currentFloor)
             }
+            try removeRegularDraftFile(named: fileName, fullPath: targetURL.path)
+            if let upToVersion { recordHighWater(upToVersion, for: documentID) }
+            evictValidatedBase(for: documentID)
+            return .discarded(previousVersion: existing.version)
 
         case .missing:
             let currentFloor = versionHighWaterByDocumentID[documentID] ?? 0

@@ -87,6 +87,19 @@ final class WorkspaceLibrarySearchTests: XCTestCase {
         let session = try SearchSessionController(coordinator: SearchIndexCoordinator(
             databaseURL: directory().appendingPathComponent("search.sqlite")
         ))
+        func plans(_ library: LibraryRecord) -> [DocumentID] {
+            ["docs/sub/Plan.md", "docs-old/Plan.md"].map { DocumentID(libraryID: library.id, relativePath: $0) }
+        }
+        // Every note has the same name and text, so give each its own date.
+        var dates: [DocumentID: Date] = [:]
+        for (library, first) in [(a, 0), (b, 2)] {
+            for (offset, id) in plans(library).enumerated() {
+                let date = Date(timeIntervalSince1970: Double(1_700_000_000 + (first + offset) * 86400))
+                try FileManager.default.setAttributes([.modificationDate: date],
+                                                      ofItemAtPath: library.rootURL.appendingPathComponent(id.relativePath).path)
+                dates[id] = date
+            }
+        }
         let docs = try [a.id: LibraryFileSystem.scanLibrary(a).get(), b.id: LibraryFileSystem.scanLibrary(b).get()]
         var pending = Set([a.id, b.id])
         func sync(_ library: LibraryRecord, baseline: Bool) async {
@@ -97,25 +110,27 @@ final class WorkspaceLibrarySearchTests: XCTestCase {
             ).value
             XCTAssertTrue(completed)
         }
-        func check(_ ids: [UUID], offline: Set<UUID> = []) async {
+        func check(_ expected: [DocumentID], offline: Set<UUID> = []) async {
             await session.searchWorkspace(
                 query: "sharedneedle", scope: .allLibraries, libraries: [a, b],
                 offlineLibraryIDs: offline, documentsByLibrary: docs
             )?.value
             guard case .results(let rows) = session.searchState else { return XCTFail("Search did not settle") }
-            XCTAssertEqual(rows.map(\.documentID.libraryID).sorted { $0.uuidString < $1.uuidString },
-                           ids.sorted { $0.uuidString < $1.uuidString })
+            XCTAssertEqual(rows.count, expected.count)
+            XCTAssertEqual(Set(rows.map(\.documentID)), Set(expected))
+            for row in rows { XCTAssertEqual(row.modifiedAt, dates[row.documentID], row.documentID.relativePath) }
         }
         await sync(a, baseline: true)
         await sync(b, baseline: true)
         XCTAssertEqual(pending, [a.id, b.id])
-        await check([a.id, a.id], offline: [b.id])
+        await check(plans(a), offline: [b.id])
         var changed = a
         changed.exclusions = ["docs"]
         await sync(changed, baseline: false)
         XCTAssertEqual(pending, [b.id])
+        let remaining = [DocumentID(libraryID: a.id, relativePath: "docs-old/Plan.md")] + plans(b)
         // Query with the old rules to verify that SQLite itself dropped the excluded row.
-        await check([a.id, b.id, b.id])
+        await check(remaining)
         do {
             _ = try await session.openWorkspaceIndex(isCurrent: { false }, membership: {
                 XCTFail("A stale launch must not read membership")
@@ -123,12 +138,12 @@ final class WorkspaceLibrarySearchTests: XCTestCase {
             })
             XCTFail("Expected cancellation")
         } catch is CancellationError {}
-        await check([a.id, b.id, b.id])
+        await check(remaining)
         _ = try await session.openWorkspaceIndex(isCurrent: { true }, membership: { ([], nil) })
         _ = try await session.openWorkspaceIndex(isCurrent: { true }, membership: { ([a], [b]) })
-        await check([a.id, b.id, b.id])
+        await check(remaining)
         _ = try await session.openWorkspaceIndex(isCurrent: { true }, membership: { ([b], []) })
-        await check([b.id, b.id])
+        await check(plans(b))
         _ = try await session.openWorkspaceIndex(isCurrent: { true }, membership: { ([], []) })
         await check([])
     }

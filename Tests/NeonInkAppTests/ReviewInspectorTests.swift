@@ -281,15 +281,9 @@ final class ReviewInspectorTests: XCTestCase {
         XCTAssertTrue(ReviewInspectorState(isLoading: true).isLoadingDocument)
         XCTAssertFalse(ReviewInspectorState.empty.isLoadingDocument)
         XCTAssertFalse(ReviewInspectorState(document: makeDocument(), isLoading: true).isLoadingDocument)
-        let items: [ReviewAnnotationItem] = [
-            .privateNote(.init(id: UUID(), quote: "A", timestampLabel: "Now")),
-            .sharedThread(.init(id: UUID(), quote: "B", messages: [], updatedAtLabel: "Now"))
-        ]
-        for item in items {
-            XCTAssertTrue(item.hasMenuActions(in: .available))
-            XCTAssertFalse(item.hasMenuActions(in: .unavailable(reason: "Offline")))
-            XCTAssertFalse(item.hasMenuActions(in: .staleOnDisk(detail: "Changed")))
-        }
+        XCTAssertTrue(ReviewDocumentAvailability.available.isAvailable)
+        XCTAssertFalse(ReviewDocumentAvailability.unavailable(reason: "Offline").isAvailable)
+        XCTAssertFalse(ReviewDocumentAvailability.staleOnDisk(detail: "Changed").isAvailable)
         let statuses: [ReviewAnchorStatus] = [.attached(locationLabel: "Locating…"), .ambiguous(matchCount: 2),
                                               .missing(), .unavailable(detail: "Too long")]
         for status in statuses {
@@ -698,6 +692,13 @@ final class ReviewInspectorTests: XCTestCase {
         XCTAssertTrue(store.isAwaitingDeleteConfirmation(target: note.target, documentID: doc.documentID))
         XCTAssertTrue(store.canConfirmDelete(target: note.target, state: state))
 
+        // The document must still be available and still hold that exact kind of annotation.
+        let offline = makeDocument(availability: .unavailable(reason: "Offline"), items: doc.items)
+        XCTAssertFalse(store.canConfirmDelete(target: note.target, state: ReviewInspectorState(document: offline)))
+        let sameIDThread = ReviewSharedThreadItem(id: noteID, quote: "Key metric", messages: [], updatedAtLabel: "Now")
+        let replaced = makeDocument(items: [.sharedThread(sameIDThread)])
+        XCTAssertFalse(store.canConfirmDelete(target: note.target, state: ReviewInspectorState(document: replaced)))
+
         let deleteOp = UUID()
         XCTAssertEqual(
             store.prepareConfirmDeleteAction(target: note.target, state: state, operationID: deleteOp),
@@ -714,6 +715,13 @@ final class ReviewInspectorTests: XCTestCase {
         )
         store.reconcile(with: doneState)
         XCTAssertFalse(store.isAwaitingDeleteConfirmation(target: note.target, documentID: doc.documentID))
+    }
+
+    func testRevisionLabelTrimsShortensAndFallsBackToGeneration() {
+        XCTAssertEqual(ReviewRevisionToken(revision: " a1b2c3d4e5 ", revisionGeneration: 1).displayLabel, "a1b2c3d")
+        XCTAssertEqual(ReviewRevisionToken(revision: "abc", revisionGeneration: 1).displayLabel, "abc")
+        XCTAssertEqual(ReviewRevisionToken(revision: " ", revisionGeneration: 4).displayLabel, "rev 4")
+        XCTAssertNotEqual(Self.rev1, Self.rev1Reverted)
     }
 
     // MARK: - Version Header: Exact Approval, Invalidation & Separate Read/Reviewed
@@ -740,11 +748,8 @@ final class ReviewInspectorTests: XCTestCase {
                 approvedAtLabel: "Yesterday",
                 detail: nil
             ),
-            canApproveCurrentRevision: true,
             readingStatus: .unread,
-            inboxReviewStatus: .pendingReview,
-            canMarkRead: true,
-            canMarkInboxReviewed: true
+            inboxReviewStatus: .pendingReview
         )
         let doc = makeDocument(version: invalidatedVersion)
         let state = ReviewInspectorState(document: doc)
@@ -837,12 +842,8 @@ final class ReviewInspectorTests: XCTestCase {
             baselineOptions: [selectedOption, selectableOption],
             canAdvanceBaselineToCurrent: true,
             approval: .approved(revision: Self.rev2, approvedAtLabel: "Just now", canRevoke: true),
-            canApproveCurrentRevision: false,
             readingStatus: .read,
-            inboxReviewStatus: .reviewed,
-            canMarkRead: false,
-            canMarkInboxReviewed: false,
-            canReopenInboxReview: true
+            inboxReviewStatus: .reviewed
         )
         let approvedDoc = makeDocument(version: approvedVersion)
         let approvedState = ReviewInspectorState(document: approvedDoc)

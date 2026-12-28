@@ -268,18 +268,12 @@ public enum WhatsNewReleaseNotes {
             plugins: [NeutralizeImagesPlugin()],
             limits: MarkdownParser.ResourceLimits(maximumInputBytes: DocumentLoader.defaultMaxRenderBytes)
         )
-        switch parser.parseOutcome(markdown) {
-        case .parsed(let documentNode, let diagnostics):
-            let outline = DocumentLoader.extractOutline(from: documentNode)
-            let diagnosticMessages = diagnostics.map { diag -> String in
-                switch diag {
-                case .inputTooLarge(let actual, let maxBytes):
-                    return "Input too large (\(actual) > \(maxBytes) bytes)."
-                case .maximumNestingDepthExceeded(let depth):
-                    return "Deeply nested Markdown truncated at depth \(depth)."
-                }
-            }
-            return LoadedDocument(
+        func loaded(
+            _ document: DocumentNode? = nil,
+            fallbackReason: DocumentFallbackReason? = nil,
+            diagnostics: [String]
+        ) -> LoadedDocument {
+            LoadedDocument(
                 id: documentID,
                 fileURL: sourceURL,
                 format: .markdown,
@@ -287,11 +281,15 @@ public enum WhatsNewReleaseNotes {
                 contentRevision: revision,
                 sourceText: markdown,
                 isTruncatedExcerpt: false,
-                parsedDocument: documentNode,
-                outline: outline,
-                fallbackReason: nil,
-                parseDiagnostics: diagnosticMessages
+                parsedDocument: document,
+                outline: document.map(DocumentLoader.extractOutline(from:)) ?? [],
+                fallbackReason: fallbackReason,
+                parseDiagnostics: diagnostics
             )
+        }
+        switch parser.parseOutcome(markdown) {
+        case .parsed(let documentNode, let diagnostics):
+            return loaded(documentNode, diagnostics: DocumentLoader.parsedDiagnosticMessages(diagnostics))
         case .rejected(let diagnostic):
             let fallback: DocumentFallbackReason
             let message: String
@@ -303,19 +301,7 @@ public enum WhatsNewReleaseNotes {
                 fallback = .readError("The document has too many nested sections.")
                 message = "Maximum nesting depth \(depth) exceeded."
             }
-            return LoadedDocument(
-                id: documentID,
-                fileURL: sourceURL,
-                format: .markdown,
-                fileSizeBytes: Int64(data.count),
-                contentRevision: revision,
-                sourceText: markdown,
-                isTruncatedExcerpt: false,
-                parsedDocument: nil,
-                outline: [],
-                fallbackReason: fallback,
-                parseDiagnostics: [message]
-            )
+            return loaded(fallbackReason: fallback, diagnostics: [message])
         }
     }
 

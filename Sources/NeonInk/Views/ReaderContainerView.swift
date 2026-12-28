@@ -45,14 +45,6 @@ struct ReaderContainerView: View {
         }
     }
 
-    private var isCompactToolbar: Bool {
-        ReaderWorkspaceLayout.isCompactToolbar(containerWidth: readerContainerWidth)
-    }
-
-    private func makeReviewSummary() -> ReaderWorkspaceReviewSummary {
-        ReaderWorkspaceReviewSummary(state: store.documentReview.state)
-    }
-
     private func makeWorkspaceCapabilities() -> ReaderWorkspaceCapabilities {
         ReaderWorkspaceCapabilities(
             hasDocument: store.currentDocumentID != nil && store.loadedDocument != nil,
@@ -230,8 +222,8 @@ struct ReaderContainerView: View {
     private var workspace: some View {
         let colors = store.activeColors
         let capabilities = makeWorkspaceCapabilities()
-        let reviewSummary = makeReviewSummary()
-        let isCompactToolbar = self.isCompactToolbar
+        let reviewSummary = ReaderWorkspaceReviewSummary(state: store.documentReview.state)
+        let isCompactToolbar = ReaderWorkspaceLayout.isCompactToolbar(containerWidth: readerContainerWidth)
 
         return VStack(spacing: 0) {
             if let receipt = store.readerReviewReceipt {
@@ -714,18 +706,7 @@ struct ReaderContainerView: View {
                     store.markCurrentDocumentRead()
                 } label: {
                     Text("Mark Read")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(colors.windowBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
+                        .bannerActionStyle(colors)
                 }
                 .buttonStyle(.plain)
                 .help("Mark the reloaded revision as read without marking it reviewed")
@@ -738,18 +719,7 @@ struct ReaderContainerView: View {
                     store.markCurrentDocumentReviewed(reviewState)
                 } label: {
                     Label("Mark Reviewed", systemImage: "checkmark.circle")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(colors.windowBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
+                        .bannerActionStyle(colors)
                 }
                 .buttonStyle(.plain)
                 .help(Self.reviewActionLabel(for: reviewState) + " This doesn’t approve the document.")
@@ -837,9 +807,7 @@ struct ReaderContainerView: View {
         guard audience == .privateNote ? document.canCreatePrivateNote : document.canCreateSharedComment else {
             return .unavailable
         }
-        guard let selection = state.activeSelectionForCurrentDocument,
-              selection.documentID == document.documentID,
-              selection.hasNonEmptyQuote else {
+        guard let selection = state.activeSelectionForCurrentDocument else {
             return .awaitingSelection
         }
         guard !draftSession.draftStore.isComposerInFlight(
@@ -1031,18 +999,7 @@ struct ReaderContainerView: View {
         colors: ThemePaletteColors
     ) -> some View {
         Label(title, systemImage: systemImage)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(colors.text.swiftUIColor)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(colors.windowBackground.swiftUIColor)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
-            )
+            .bannerActionStyle(colors)
     }
 
     // MARK: - Right Inspector (Outline + Backlinks + Review)
@@ -1318,22 +1275,7 @@ struct ReaderFindBar: View {
                 Button {
                     find.previous()
                 } label: {
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(
-                            !find.canNavigate
-                                ? colors.mutedText.swiftUIColor.opacity(0.4)
-                                : colors.text.swiftUIColor
-                        )
-                        .frame(width: 24, height: 22)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(colors.readerBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
+                    navigationIcon("chevron.up")
                 }
                 .buttonStyle(.plain)
                 .disabled(!find.canNavigate)
@@ -1343,22 +1285,7 @@ struct ReaderFindBar: View {
                 Button {
                     find.next()
                 } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(
-                            !find.canNavigate
-                                ? colors.mutedText.swiftUIColor.opacity(0.4)
-                                : colors.text.swiftUIColor
-                        )
-                        .frame(width: 24, height: 22)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(colors.readerBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
+                    navigationIcon("chevron.down")
                 }
                 .buttonStyle(.plain)
                 .disabled(!find.canNavigate)
@@ -1413,5 +1340,42 @@ struct ReaderFindBar: View {
             }
             return .handled
         }
+    }
+
+    private func navigationIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(
+                !find.canNavigate
+                    ? colors.mutedText.swiftUIColor.opacity(0.4)
+                    : colors.text.swiftUIColor
+            )
+            .frame(width: 24, height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(colors.readerBackground.swiftUIColor)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
+            )
+    }
+}
+
+private extension View {
+    func bannerActionStyle(_ colors: ThemePaletteColors) -> some View {
+        self
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(colors.text.swiftUIColor)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(colors.windowBackground.swiftUIColor)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
+            )
     }
 }

@@ -1,10 +1,10 @@
 import Foundation
 import NeonInkCore
-import NeonInkMCP
+@testable import NeonInkMCP
 import Synchronization
 
 /// Test-only injectable fake adapter implementing `MCPToolHandler`.
-/// Records every dispatched typed request for assertions and returns deterministic synthetic outputs.
+/// Records the typed requests that tests inspect and returns deterministic synthetic outputs.
 final class FakeMCPToolHandler: MCPToolHandler, Sendable {
     struct RecordedCalls: Sendable {
         var listLibraries: [MCPListLibrariesRequest] = []
@@ -12,9 +12,7 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
         var listDocuments: [MCPListDocumentsRequest] = []
         var search: [MCPSearchRequest] = []
         var getMetadata: [MCPGetMetadataRequest] = []
-        var getOutline: [MCPGetOutlineRequest] = []
         var readDocument: [MCPReadDocumentRequest] = []
-        var readSection: [MCPReadSectionRequest] = []
         var getBacklinks: [MCPGetBacklinksRequest] = []
         var createDocument: [MCPCreateDocumentRequest] = []
         var updateSection: [MCPUpdateSectionRequest] = []
@@ -116,6 +114,11 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
         )
     }
 
+    func researchWeb(libraryID: UUID, query: String, objective: String) async throws -> MCPResearchResponse {
+        try throwIfInjected()
+        return MCPResearchResponse([])
+    }
+
     func getMetadata(_ request: MCPGetMetadataRequest) async throws -> MCPGetMetadataResponse {
         state.withLock { $0.getMetadata.append(request) }
         try throwIfInjected()
@@ -126,7 +129,6 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
     }
 
     func getOutline(_ request: MCPGetOutlineRequest) async throws -> MCPGetOutlineResponse {
-        state.withLock { $0.getOutline.append(request) }
         try throwIfInjected()
         let format = DocumentFormat.from(fileExtension: (request.path as NSString).pathExtension) ?? .markdown
         return MCPGetOutlineResponse(
@@ -172,7 +174,6 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
     }
 
     func readSection(_ request: MCPReadSectionRequest) async throws -> MCPReadSectionResponse {
-        state.withLock { $0.readSection.append(request) }
         try throwIfInjected()
         let content = "## Rollout\n\nStep 1.\n"
         return MCPReadSectionResponse(

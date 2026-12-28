@@ -432,8 +432,7 @@ extension MCPHTTPListener {
             handledAnyRequest = true
 
             // 2. Inspect headers upfront for Expect / declared Content-Length / early rejections.
-            let duplicateSensitiveHeader = Self.findDuplicateSensitiveHeader(in: requestHead.headers)
-            let hasConflictingFraming = Self.hasConflictingContentLengthAndTransferEncoding(in: requestHead.headers)
+            let hasAmbiguousHeaders = Self.hasAmbiguousSensitiveHeaders(requestHead.headers.lazy.map { $0.name })
             let declaredContentLength = Self.parseSingleContentLength(in: requestHead.headers)
             let extractedPath = Self.extractSupportedPath(
                 from: requestHead.uri,
@@ -441,14 +440,18 @@ extension MCPHTTPListener {
             )
             let expectCheck = Self.inspectExpectHeader(in: requestHead.headers)
 
-            if expectCheck == .unsupported {
+            func reject(_ response: MCP.HTTPResponse) async {
                 _ = await Self.writeResponse(
-                    .error(statusCode: 417, .invalidRequest("Expectation Failed")),
+                    response,
                     for: requestHead,
                     on: channel,
                     forceClose: true,
                     writeTimeout: configuration.writeTimeout
                 )
+            }
+
+            if expectCheck == .unsupported {
+                await reject(.error(statusCode: 417, .invalidRequest("Expectation Failed")))
                 return
             }
 
@@ -459,33 +462,15 @@ extension MCPHTTPListener {
             // it does not stall waiting to upload; otherwise send 100 Continue.
             if expectCheck == .continue100 {
                 if bodyTooLarge {
-                    _ = await Self.writeResponse(
-                        .error(statusCode: 413, .invalidRequest("Request body too large")),
-                        for: requestHead,
-                        on: channel,
-                        forceClose: true,
-                        writeTimeout: configuration.writeTimeout
-                    )
+                    await reject(Self.bodyTooLargeResponse)
                     return
                 }
-                if duplicateSensitiveHeader != nil || hasConflictingFraming {
-                    _ = await Self.writeResponse(
-                        .error(statusCode: 400, .invalidRequest("Duplicate or conflicting sensitive header")),
-                        for: requestHead,
-                        on: channel,
-                        forceClose: true,
-                        writeTimeout: configuration.writeTimeout
-                    )
+                if hasAmbiguousHeaders {
+                    await reject(Self.ambiguousHeadersResponse)
                     return
                 }
                 if extractedPath == nil {
-                    _ = await Self.writeResponse(
-                        .error(statusCode: 404, .invalidRequest("Not Found")),
-                        for: requestHead,
-                        on: channel,
-                        forceClose: true,
-                        writeTimeout: configuration.writeTimeout
-                    )
+                    await reject(.error(statusCode: 404, .invalidRequest("Not Found")))
                     return
                 }
                 let continueHead = HTTPResponseHead(version: .http1_1, status: .continue)
@@ -500,13 +485,7 @@ extension MCPHTTPListener {
                 }
             } else if let declaredContentLength, declaredContentLength > maxDrainBytes {
                 // Declared body far exceeds drain window: reject immediately without reading.
-                _ = await Self.writeResponse(
-                    .error(statusCode: 413, .invalidRequest("Request body too large")),
-                    for: requestHead,
-                    on: channel,
-                    forceClose: true,
-                    writeTimeout: configuration.writeTimeout
-                )
+                await reject(Self.bodyTooLargeResponse)
                 return
             }
 
@@ -514,21 +493,15 @@ extension MCPHTTPListener {
             var bodyBuffer = ByteBuffer()
             var discardedBytes = 0
             var reachedEnd = false
-            var abortedOversizedRead = false
-            let responseClaimed = Mutex(false)
 
-            let bodyTimer = Task {
+            // Returns true after sending the timeout response. Every exit joins this
+            // task first, so the timeout and a normal response can never both be sent.
+            let bodyTimer = Task<Bool, Never> {
                 do {
                     try await Task.sleep(for: configuration.requestBodyTimeout)
                 } catch {
-                    return
+                    return false
                 }
-                let claimed = responseClaimed.withLock { alreadyClaimed -> Bool in
-                    if alreadyClaimed { return false }
-                    alreadyClaimed = true
-                    return true
-                }
-                guard claimed else { return }
                 _ = await Self.writeResponse(
                     .error(statusCode: 408, .invalidRequest("Request Timeout")),
                     for: requestHead,
@@ -537,6 +510,7 @@ extension MCPHTTPListener {
                     writeTimeout: configuration.writeTimeout
                 )
                 channel.close(promise: nil)
+                return true
             }
 
             do {
@@ -544,71 +518,46 @@ extension MCPHTTPListener {
                     switch part {
                     case .head:
                         bodyTimer.cancel()
-                        await bodyTimer.value
+                        _ = await bodyTimer.value
                         return
                     case .body(var chunk):
                         if bodyTooLarge {
                             discardedBytes += chunk.readableBytes
-                            if discardedBytes > maxDrainBytes {
-                                abortedOversizedRead = true
-                            }
                         } else if bodyBuffer.readableBytes + chunk.readableBytes > configuration.maxBodyBytes {
                             bodyTooLarge = true
                             discardedBytes = bodyBuffer.readableBytes + chunk.readableBytes
                             bodyBuffer.clear(minimumCapacity: 0)
-                            if discardedBytes > maxDrainBytes {
-                                abortedOversizedRead = true
-                            }
                         } else {
                             bodyBuffer.writeBuffer(&chunk)
                         }
                     case .end:
                         reachedEnd = true
                     }
-                    if reachedEnd || abortedOversizedRead {
+                    if reachedEnd || discardedBytes > maxDrainBytes {
                         break
                     }
                 }
             } catch {
                 bodyTimer.cancel()
-                await bodyTimer.value
+                _ = await bodyTimer.value
                 return
             }
             bodyTimer.cancel()
-            await bodyTimer.value
+            guard await !bodyTimer.value else { return }
 
-            let claimed = responseClaimed.withLock { alreadyClaimed -> Bool in
-                if alreadyClaimed { return false }
-                alreadyClaimed = true
-                return true
-            }
-            guard claimed else { return }
-
-            guard reachedEnd || abortedOversizedRead else {
+            guard reachedEnd || discardedBytes > maxDrainBytes else {
                 // Client disconnected before sending complete request body.
                 return
             }
 
             // 4. Enforce listener-level rejections before calling handler.
             if bodyTooLarge {
-                _ = await Self.writeResponse(
-                    .error(statusCode: 413, .invalidRequest("Request body too large")),
-                    for: requestHead,
-                    on: channel,
-                    forceClose: true,
-                    writeTimeout: configuration.writeTimeout
-                )
+                await reject(Self.bodyTooLargeResponse)
                 return
             }
 
-            if duplicateSensitiveHeader != nil || hasConflictingFraming {
-                _ = await Self.writeResponse(
-                    .error(statusCode: 400, .invalidRequest("Duplicate or conflicting sensitive header")),
-                    for: requestHead,
-                    on: channel,
-                    forceClose: true,
-                    writeTimeout: configuration.writeTimeout
-                )
+            if hasAmbiguousHeaders {
+                await reject(Self.ambiguousHeadersResponse)
                 return
             }
 
@@ -657,6 +606,15 @@ extension MCPHTTPListener {
         }
     }
 
+    /// Computed because building an error encodes its JSON body. Only rejected requests need one.
+    private static var bodyTooLargeResponse: MCP.HTTPResponse {
+        .error(statusCode: 413, .invalidRequest("Request body too large"))
+    }
+
+    private static var ambiguousHeadersResponse: MCP.HTTPResponse {
+        .error(statusCode: 400, .invalidRequest("Duplicate or conflicting sensitive header"))
+    }
+
     private enum ExpectHeaderState {
         case none
         case continue100
@@ -674,30 +632,18 @@ extension MCPHTTPListener {
         return .continue100
     }
 
-    private static func findDuplicateSensitiveHeader(in headers: HTTPHeaders) -> String? {
+    /// Rejects repeated sensitive headers and a Content-Length paired with
+    /// Transfer-Encoding, since either can make peers disagree about the request.
+    static func hasAmbiguousSensitiveHeaders(_ names: some Sequence<String>) -> Bool {
         var seen: Set<String> = []
-        for (name, _) in headers {
+        for name in names {
             let lower = name.lowercased()
             guard sensitiveSingleValuedHeaders.contains(lower) else { continue }
             if !seen.insert(lower).inserted {
-                return lower
+                return true
             }
         }
-        return nil
-    }
-
-    private static func hasConflictingContentLengthAndTransferEncoding(in headers: HTTPHeaders) -> Bool {
-        var hasContentLength = false
-        var hasTransferEncoding = false
-        for (name, _) in headers {
-            let lower = name.lowercased()
-            if lower == "content-length" {
-                hasContentLength = true
-            } else if lower == "transfer-encoding" {
-                hasTransferEncoding = true
-            }
-        }
-        return hasContentLength && hasTransferEncoding
+        return seen.contains("content-length") && seen.contains("transfer-encoding")
     }
 
     private static func parseSingleContentLength(in headers: HTTPHeaders) -> Int? {
@@ -776,35 +722,29 @@ extension MCPHTTPListener {
             headers.replaceOrAdd(name: "Connection", value: "keep-alive")
         }
 
-        // Normalize framing headers for RFC 9112 compliance.
+        // Normalize framing headers for RFC 9112 compliance. Only an HTTP/1.1 stream is chunked.
+        headers.remove(name: "Transfer-Encoding")
         switch response.body {
         case .empty:
             if !status.mayHaveResponseBody {
                 headers.remove(name: "Content-Length")
-                headers.remove(name: "Transfer-Encoding")
             } else if isHeadRequest {
-                headers.remove(name: "Transfer-Encoding")
                 if !headers.contains(name: "Content-Length") {
                     headers.replaceOrAdd(name: "Content-Length", value: "0")
                 }
             } else {
-                headers.remove(name: "Transfer-Encoding")
                 headers.replaceOrAdd(name: "Content-Length", value: "0")
             }
         case .data(let data):
             if !status.mayHaveResponseBody {
                 headers.remove(name: "Content-Length")
-                headers.remove(name: "Transfer-Encoding")
             } else {
-                headers.remove(name: "Transfer-Encoding")
                 headers.replaceOrAdd(name: "Content-Length", value: String(data.count))
             }
         case .stream:
             headers.remove(name: "Content-Length")
-            if suppressBody || isHTTP10 {
-                headers.remove(name: "Transfer-Encoding")
-            } else {
-                headers.replaceOrAdd(name: "Transfer-Encoding", value: "chunked")
+            if !suppressBody && !isHTTP10 {
+                headers.add(name: "Transfer-Encoding", value: "chunked")
             }
         }
 

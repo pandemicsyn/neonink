@@ -125,7 +125,10 @@ struct CloudLibraryTests {
             _ = try await index.syncLibrary(library, snapshot: first)
             let matches = try await index.search("auroraborealis", in: [library])
             #expect(matches.map(\.relativePath) == ["Local.md"])
-            _ = try await index.syncDocument(relativePath: "A.md", in: library)
+            #expect(try await index.syncDocument(relativePath: "A.md", in: library) == false)
+            // Check before rebuilding, which would drop a wrongly indexed row.
+            let synced = try await index.search("auroraborealis", in: [library])
+            #expect(synced.map(\.relativePath) == ["Local.md"])
             _ = try await index.rebuild(libraries: [library])
             let rebuilt = try await index.search("auroraborealis", in: [library])
             #expect(rebuilt.map(\.relativePath) == ["Local.md"])

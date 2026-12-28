@@ -75,7 +75,16 @@ final class LibraryCheckpointTests: XCTestCase {
         let persisted = try await checkpoints.load(for: library)
         XCTAssertEqual(persisted?.baseline, next)
         let last = baseline(library, ["b.md": "another", "Page.html": "HTML"])
+        try db.run("DELETE FROM audit")
+        try db.run("CREATE TABLE removals(path TEXT)")
+        try db.run("CREATE TRIGGER removed AFTER DELETE ON files BEGIN INSERT INTO removals VALUES (OLD.path); END")
         try await checkpoints.save(last, for: library, replacing: saved, previous: next)
+        updated = []
+        try db.run("SELECT path FROM audit") { updated.append(SQLiteConnection.text($0, 0)) }
+        XCTAssertEqual(updated, ["b.md"])
+        var removed: [String] = []
+        try db.run("SELECT path FROM removals") { removed.append(SQLiteConnection.text($0, 0)) }
+        XCTAssertEqual(removed.sorted(), ["Leaf/冬.md", "a.md"])
         let actual = try await reopened.load(for: library)
         XCTAssertEqual(actual?.baseline, last)
         XCTAssertEqual(try Data(contentsOf: persistence.fileURL), registry)
@@ -231,6 +240,16 @@ final class LibraryCheckpointTests: XCTestCase {
             XCTAssertEqual(complete?.baseline, inventory)
             try corrupt()
             try await store.remove(library.id)
+            // Read the rows directly. Loading repairs a damaged file, which would hide a skipped removal.
+            if FileManager.default.fileExists(atPath: url.path) {
+                for table in ["files", "checkpoints"] {
+                    var rows: Int64 = -1
+                    try SQLiteConnection(url: url).run("SELECT COUNT(*) FROM \(table) WHERE library=?", [library.id.uuidString]) {
+                        rows = SQLiteConnection.int64($0, 0)
+                    }
+                    XCTAssertEqual(rows, 0, "\(damage): \(table)")
+                }
+            }
             let reopened = try await LibraryCheckpointStore(persistence: persistence).load(for: library)
             XCTAssertNil(reopened)
         }

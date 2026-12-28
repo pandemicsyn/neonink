@@ -287,13 +287,8 @@ public enum ThemeJSONCodec {
         }
 
         let existingNames = ThemeCatalog.builtInThemes.map(\.name) + existingCustomThemes.map(\.name)
-        let normalizedExisting = Set(
-            existingNames.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-        )
-        let hasDuplicateName = normalizedExisting.contains(trimmedName.lowercased())
-        let suggestedName = hasDuplicateName
-            ? ThemeCatalog.uniqueCustomName(basedOn: trimmedName, existingNames: existingNames)
-            : trimmedName
+        let suggestedName = ThemeCatalog.uniqueCustomName(basedOn: trimmedName, existingNames: existingNames)
+        let hasDuplicateName = suggestedName != trimmedName
 
         let importedTheme = ThemeDefinition(
             id: "custom-\(UUID().uuidString.lowercased())",

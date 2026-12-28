@@ -106,6 +106,10 @@ private final class MockKeychainBackend: MCPKeychainBackend {
         state.withLock { $0.deleteOverride = status }
     }
 
+    func label(service: String, account: String) -> String? {
+        state.withLock { $0.items[ItemKey(service: service, account: account)]?.label }
+    }
+
     func itemCount() -> Int {
         state.withLock { $0.items.count }
     }
@@ -142,6 +146,14 @@ final class MCPTokenStoreTests: XCTestCase {
         XCTAssertNil(try general.load())
         _ = try general.replace()
         XCTAssertEqual(try helper.load(), secret)
+        // Keychain Access shows these names to the user.
+        for (store, label) in [
+            (general, "Neon Ink MCP HTTP Token"),
+            (server, "Neon Ink – Claude Desktop"),
+            (helper, "Neon Ink – Claude Desktop Helper")
+        ] {
+            XCTAssertEqual(backend.label(service: store.service, account: store.account), label)
+        }
         XCTAssertThrowsError(try helper.save("bad"))
         try helper.remove()
         XCTAssertNil(try helper.load())
@@ -217,11 +229,8 @@ final class MCPTokenStoreTests: XCTestCase {
         )
 
         let token = try store.replace()
-        XCTAssertEqual(token.utf8.count, 43)
-        XCTAssertTrue(token.contains("-") || token.contains("_"))
-        XCTAssertFalse(token.contains("+"))
-        XCTAssertFalse(token.contains("/"))
-        XCTAssertFalse(token.contains("="))
+        // Written out so an encoder that merges "-" and "_" cannot also change the expected value.
+        XCTAssertEqual(token, "-_v7-_v7-_v7-_v7-_v7-_____________________8")
         XCTAssertEqual(try store.load(), token)
     }
 
@@ -456,11 +465,11 @@ final class MCPTokenStoreTests: XCTestCase {
         XCTAssertEqual(addQuery[kSecAttrSynchronizable as String] as? Bool, false)
         XCTAssertEqual(addQuery[kSecValueData as String] as? Data, tokenData)
 
-        let updateQuery = SecurityKeychainBackend.updateQuery(service: service, account: account)
-        XCTAssertEqual(updateQuery[kSecClass as String] as? String, kSecClassGenericPassword as String)
-        XCTAssertEqual(updateQuery[kSecAttrService as String] as? String, service)
-        XCTAssertEqual(updateQuery[kSecAttrAccount as String] as? String, account)
-        XCTAssertEqual(updateQuery[kSecAttrSynchronizable as String] as? Bool, false)
+        let itemQuery = SecurityKeychainBackend.itemQuery(service: service, account: account)
+        XCTAssertEqual(itemQuery[kSecClass as String] as? String, kSecClassGenericPassword as String)
+        XCTAssertEqual(itemQuery[kSecAttrService as String] as? String, service)
+        XCTAssertEqual(itemQuery[kSecAttrAccount as String] as? String, account)
+        XCTAssertEqual(itemQuery[kSecAttrSynchronizable as String] as? Bool, false)
 
         let updateAttributes = SecurityKeychainBackend.updateAttributes(label: label, data: tokenData)
         XCTAssertEqual(updateAttributes[kSecAttrLabel as String] as? String, label)
@@ -469,12 +478,6 @@ final class MCPTokenStoreTests: XCTestCase {
             kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
         )
         XCTAssertEqual(updateAttributes[kSecValueData as String] as? Data, tokenData)
-
-        let deleteQuery = SecurityKeychainBackend.deleteQuery(service: service, account: account)
-        XCTAssertEqual(deleteQuery[kSecClass as String] as? String, kSecClassGenericPassword as String)
-        XCTAssertEqual(deleteQuery[kSecAttrService as String] as? String, service)
-        XCTAssertEqual(deleteQuery[kSecAttrAccount as String] as? String, account)
-        XCTAssertEqual(deleteQuery[kSecAttrSynchronizable as String] as? Bool, false)
     }
 
     func testErrorDescriptionsAreNonEmpty() throws {

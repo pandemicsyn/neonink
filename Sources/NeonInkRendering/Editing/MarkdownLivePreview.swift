@@ -149,13 +149,16 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             return
         }
         refresh(range)
-        if let content = view.textContentStorage,
-           let start = content.location(content.documentRange.location, offsetBy: range.location),
-           let end = content.location(start, offsetBy: range.length),
-           let changed = NSTextRange(location: start, end: end) {
-            view.textLayoutManager?.ensureLayout(for: changed)
-        }
+        ensureLayout(range, in: view)
         position.restore(in: view)
+    }
+
+    private func ensureLayout(_ range: NSRange, in view: NSTextView) {
+        guard let content = view.textContentStorage,
+              let start = content.location(content.documentRange.location, offsetBy: range.location),
+              let end = content.location(start, offsetBy: range.length),
+              let textRange = NSTextRange(location: start, end: end) else { return }
+        view.textLayoutManager?.ensureLayout(for: textRange)
     }
 
     /// Refresh only the paragraphs the caret enters and leaves. Keep a whole
@@ -184,12 +187,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             if let newTable { refresh(newTable) }
             if let anchor, let oldTable {
                 let tail = tables.tailRange(of: oldTable, in: source, viewportHeight: view.visibleRect.height)
-                if let content = view.textContentStorage,
-                   let start = content.location(content.documentRange.location, offsetBy: tail.location),
-                   let end = content.location(start, offsetBy: tail.length),
-                   let range = NSTextRange(location: start, end: end) {
-                    view.textLayoutManager?.ensureLayout(for: range)
-                }
+                ensureLayout(tail, in: view)
                 restoreTableCaret(at: next, viewportY: anchor)
             }
         } else if newTable != nil {

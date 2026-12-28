@@ -349,10 +349,7 @@ struct BearConversionPlan: Sendable {
         case .invalidEntry(let path):
             return BearProblemNotice(message: "Couldn’t read \(path). Check the export and keep each Markdown note under 4 MiB.")
         case .invalidSource:
-            return BearProblemNotice(
-                message: "We couldn’t read this export. Check that it contains Bear notes, or try a smaller export.",
-                details: [exportLimitsDetail]
-            )
+            return notice(for: BearImport.SourceIssue.unreadable)
         case .unsafePath:
             return BearProblemNotice(message: "Check permissions and avoid linked files. Choose a location outside the export.")
         case .write:

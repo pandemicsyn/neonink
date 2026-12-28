@@ -9,7 +9,8 @@ import XCTest
 /// explicit null handling, input bounds, structuredContent/text parity, error sanitization,
 /// shared feedback integration, and the subscribable `neonink://libraries` resource.
 final class NeonInkMCPToolsTests: XCTestCase {
-    private let sampleLibraryID = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
+    /// Letters make a wrongly uppercased ID visible on the wire.
+    private let sampleLibraryID = UUID(uuidString: "ABCDEF11-1111-4111-8111-111111111111")!
     private let sampleThreadID = FakeMCPToolHandler.sampleThreadID
     private let sampleRevision = String(repeating: "a", count: 64)
 
@@ -47,14 +48,20 @@ final class NeonInkMCPToolsTests: XCTestCase {
         let (server, client) = try await connectClient(handler: fake)
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        let libsResult = try await client.callTool(name: "list_libraries")
+        var exercisedTools: Set<String> = []
+        func callTool(name: String, arguments: [String: MCP.Value]? = nil) async throws -> MCP.CallTool.Result {
+            exercisedTools.insert(name)
+            return try await client.callTool(name: name, arguments: arguments)
+        }
+
+        let libsResult = try await callTool(name: "list_libraries")
         let libsPayload = try assertSuccessPayloadMatchesStructured(libsResult)
         let libs = try XCTUnwrap(libsPayload["libraries"]?.arrayValue)
         XCTAssertEqual(libs.count, 2)
         XCTAssertNil(libs[0].objectValue?["root_path"])
         XCTAssertEqual(libs[0].objectValue?["access_level"]?.stringValue, "read_write")
 
-        let docsResult = try await client.callTool(name: "list_documents", arguments: [
+        let docsResult = try await callTool(name: "list_documents", arguments: [
             "library_id": .string(sampleLibraryID.uuidString.uppercased()),
             "path_prefix": .string("plans/"),
             "format": .string("markdown"),
@@ -65,11 +72,12 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(docsPayload["library_id"]?.stringValue, sampleLibraryID.uuidString.lowercased())
         let firstDoc = try XCTUnwrap(docsPayload["documents"]?.arrayValue?.first?.objectValue)
         XCTAssertEqual(firstDoc["modified_at"]?.stringValue, "2025-12-19T10:40:00Z")
-        XCTAssertEqual(fake.recordedCalls.listDocuments.last?.pathPrefix, "plans")
-        XCTAssertEqual(fake.recordedCalls.listDocuments.last?.limit, 25)
-        XCTAssertEqual(fake.recordedCalls.listDocuments.last?.offset, 5)
+        XCTAssertEqual(
+            fake.recordedCalls.listDocuments,
+            [MCPListDocumentsRequest(libraryID: sampleLibraryID, pathPrefix: "plans", format: .markdown, limit: 25, offset: 5)]
+        )
 
-        let tagsResult = try await client.callTool(name: "list_tags", arguments: [
+        let tagsResult = try await callTool(name: "list_tags", arguments: [
             "library_id": .string(sampleLibraryID.uuidString), "prefix": .string("Tra"), "limit": .int(5), "offset": .int(2)
         ])
         let tags = try assertSuccessPayloadMatchesStructured(tagsResult)
@@ -78,7 +86,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(tags["incomplete"], .bool(true))
         XCTAssertEqual(fake.recordedCalls.listTags.last, .init(libraryID: sampleLibraryID, prefix: "Tra", limit: 5, offset: 2))
 
-        let searchResult = try await client.callTool(name: "search", arguments: [
+        let searchResult = try await callTool(name: "search", arguments: [
             "query": .string("rollback"),
             "limit": .int(10)
         ])
@@ -87,7 +95,16 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertNil(fake.recordedCalls.search.last?.libraryID)
         XCTAssertEqual(fake.recordedCalls.search.last?.limit, 10)
 
-        let metadataResult = try await client.callTool(name: "get_metadata", arguments: [
+        let researchResult = try await callTool(name: "research_web", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "query": .string("rollback guidance"),
+            "objective": .string("Find official documentation.")
+        ])
+        let research = try assertSuccessPayloadMatchesStructured(researchResult)
+        XCTAssertEqual(research["sources"], .array([]))
+        XCTAssertEqual(research["warning"]?.stringValue?.contains("Untrusted web content"), true)
+
+        let metadataResult = try await callTool(name: "get_metadata", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md")
         ])
@@ -97,7 +114,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(metadata["tags"]?.arrayValue, [.string("planning")])
         XCTAssertEqual(fake.recordedCalls.getMetadata.last?.path, "plans/migration.md")
 
-        let outlineResult = try await client.callTool(name: "get_outline", arguments: [
+        let outlineResult = try await callTool(name: "get_outline", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md")
         ])
@@ -105,7 +122,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(outlinePayload["revision"]?.stringValue, sampleRevision)
         XCTAssertEqual(outlinePayload["sections"]?.arrayValue?.count, 2)
 
-        let readDocResult = try await client.callTool(name: "read_document", arguments: [
+        let readDocResult = try await callTool(name: "read_document", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md"),
             "max_bytes": .int(4096)
@@ -114,7 +131,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(readDocPayload["revision"]?.stringValue, sampleRevision)
         XCTAssertEqual(fake.recordedCalls.readDocument.last?.maxBytes, 4096)
 
-        let readSecResult = try await client.callTool(name: "read_section", arguments: [
+        let readSecResult = try await callTool(name: "read_section", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md"),
             "section_id": .string("sec:\(sampleRevision):1")
@@ -122,7 +139,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         let readSecPayload = try assertSuccessPayloadMatchesStructured(readSecResult)
         XCTAssertEqual(readSecPayload["section_id"]?.stringValue, "sec:\(sampleRevision):1")
 
-        let backlinksResult = try await client.callTool(name: "get_backlinks", arguments: [
+        let backlinksResult = try await callTool(name: "get_backlinks", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md"),
             "limit": .int(15)
@@ -132,7 +149,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(fake.recordedCalls.getBacklinks.last?.limit, 15)
 
         // 8. create_document (default preview: true, then explicit preview: false)
-        let createPreviewResult = try await client.callTool(name: "create_document", arguments: [
+        let createPreviewResult = try await callTool(name: "create_document", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/new.md"),
             "content": .string("# New\n")
@@ -143,7 +160,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(createPreviewPayload["previous_revision"], .null)
         XCTAssertEqual(fake.recordedCalls.createDocument.last?.preview, true)
 
-        let createCommitResult = try await client.callTool(name: "create_document", arguments: [
+        let createCommitResult = try await callTool(name: "create_document", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/new.md"),
             "content": .string("# New\n"),
@@ -155,7 +172,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(fake.recordedCalls.createDocument.last?.preview, false)
 
         // 9. update_section (default preview: true, then explicit preview: false)
-        let updatePreviewResult = try await client.callTool(name: "update_section", arguments: [
+        let updatePreviewResult = try await callTool(name: "update_section", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md"),
             "section_id": .string("sec:\(sampleRevision):1"),
@@ -166,7 +183,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(updatePreviewPayload["applied"]?.boolValue, false)
         XCTAssertEqual(fake.recordedCalls.updateSection.last?.preview, true)
 
-        _ = try await client.callTool(name: "update_section", arguments: [
+        _ = try await callTool(name: "update_section", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md"),
             "section_id": .string("sec:\(sampleRevision):1"),
@@ -176,7 +193,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(fake.recordedCalls.updateSection.last?.preview, false)
 
         // 10. replace_report (default preview: true, then explicit preview: false)
-        let replacePreviewResult = try await client.callTool(name: "replace_report", arguments: [
+        let replacePreviewResult = try await callTool(name: "replace_report", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("reports/bench.html"),
             "expected_revision": .string(sampleRevision),
@@ -188,7 +205,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(replacePreviewPayload["format"]?.stringValue, "html")
         XCTAssertEqual(fake.recordedCalls.replaceReport.last?.preview, true)
 
-        _ = try await client.callTool(name: "replace_report", arguments: [
+        _ = try await callTool(name: "replace_report", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("reports/bench.html"),
             "expected_revision": .string(sampleRevision),
@@ -197,7 +214,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         ])
         XCTAssertEqual(fake.recordedCalls.replaceReport.last?.preview, false)
 
-        let reviewResult = try await client.callTool(name: "request_review", arguments: [
+        let reviewResult = try await callTool(name: "request_review", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("reports/bench.html"),
             "expected_revision": .string(sampleRevision)
@@ -208,7 +225,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(reviewPayload["revision"]?.stringValue, sampleRevision)
 
         // 12. get_comments (defaults + explicit options)
-        let defaultCommentsResult = try await client.callTool(name: "get_comments", arguments: [
+        let defaultCommentsResult = try await callTool(name: "get_comments", arguments: [
             "library_id": .string(sampleLibraryID.uuidString.uppercased()),
             "path": .string("plans/migration.md")
         ])
@@ -229,7 +246,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         let firstMessage = try XCTUnwrap(firstThread["messages"]?.arrayValue?.first?.objectValue)
         XCTAssertEqual(firstMessage["created_at"]?.stringValue, "2025-12-19T10:40:00Z")
 
-        let pagedCommentsResult = try await client.callTool(name: "get_comments", arguments: [
+        let pagedCommentsResult = try await callTool(name: "get_comments", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("reports/bench.html"),
             "include_resolved": .bool(false),
@@ -243,7 +260,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(fake.recordedCalls.getComments.last?.offset, 2)
         XCTAssertEqual(fake.recordedCalls.getComments.last?.maxMessagesPerThread, 5)
 
-        let replyResult = try await client.callTool(name: "reply_to_comment", arguments: [
+        let replyResult = try await callTool(name: "reply_to_comment", arguments: [
             "library_id": .string(sampleLibraryID.uuidString.uppercased()),
             "path": .string("plans/migration.md"),
             "expected_revision": .string(sampleRevision),
@@ -258,6 +275,8 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(replyMessageObj["body"]?.stringValue, "Added rollback steps in section 3.")
         XCTAssertEqual(fake.recordedCalls.replyToComment.last?.threadID, sampleThreadID)
         XCTAssertEqual(fake.recordedCalls.replyToComment.last?.expectedRevision, sampleRevision)
+
+        XCTAssertEqual(exercisedTools, Set(MCPToolName.allCases.map(\.rawValue)))
     }
 
     // MARK: - Explicit Null Handling
@@ -374,6 +393,13 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(fake.recordedCalls.replaceReport.last?.preview, true)
 
         // Required tool arguments set to null are rejected with invalid_arguments
+        let validReply: [String: MCP.Value] = [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path": .string("plans/migration.md"),
+            "expected_revision": .string(sampleRevision),
+            "thread_id": .string(sampleThreadID.uuidString),
+            "body": .string("Reply")
+        ]
         let nullRequiredCases: [(String, [String: MCP.Value])] = [
             ("list_documents", ["library_id": .null]),
             ("search", ["query": .null]),
@@ -395,51 +421,19 @@ final class NeonInkMCPToolsTests: XCTestCase {
             ("get_comments", [
                 "library_id": .string(sampleLibraryID.uuidString),
                 "path": .null
-            ]),
-            ("reply_to_comment", [
-                "library_id": .null,
-                "path": .string("plans/migration.md"),
-                "expected_revision": .string(sampleRevision),
-                "thread_id": .string(sampleThreadID.uuidString),
-                "body": .string("Reply")
-            ]),
-            ("reply_to_comment", [
-                "library_id": .string(sampleLibraryID.uuidString),
-                "path": .null,
-                "expected_revision": .string(sampleRevision),
-                "thread_id": .string(sampleThreadID.uuidString),
-                "body": .string("Reply")
-            ]),
-            ("reply_to_comment", [
-                "library_id": .string(sampleLibraryID.uuidString),
-                "path": .string("plans/migration.md"),
-                "expected_revision": .null,
-                "thread_id": .string(sampleThreadID.uuidString),
-                "body": .string("Reply")
-            ]),
-            ("reply_to_comment", [
-                "library_id": .string(sampleLibraryID.uuidString),
-                "path": .string("plans/migration.md"),
-                "expected_revision": .string(sampleRevision),
-                "thread_id": .null,
-                "body": .string("Reply")
-            ]),
-            ("reply_to_comment", [
-                "library_id": .string(sampleLibraryID.uuidString),
-                "path": .string("plans/migration.md"),
-                "expected_revision": .string(sampleRevision),
-                "thread_id": .string(sampleThreadID.uuidString),
-                "body": .null
             ])
         ]
-        for (toolName, args) in nullRequiredCases {
+        let nullReplyCases = ["library_id", "path", "expected_revision", "thread_id", "body"].map { key in
+            ("reply_to_comment", validReply.merging([key: .null]) { _, null in null })
+        }
+        for (toolName, args) in nullRequiredCases + nullReplyCases {
             let result = try await client.callTool(name: toolName, arguments: args)
             XCTAssertTrue(result.isError)
             XCTAssertNil(result.structuredContent)
             XCTAssertEqual(
                 try decodeToolPayloadText(result)["error"]?.objectValue?["code"]?.stringValue,
                 "invalid_arguments",
-                "Expected invalid_arguments for null required field on '\(toolName)'"
+                "Expected invalid_arguments for null required field on '\(toolName)' with args \(args)"
             )
         }
     }
@@ -520,6 +514,24 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertTrue(fake.recordedCalls.requestReview.isEmpty)
     }
 
+    func testEveryToolRejectsArgumentsMissingFromItsDiscoverySchema() async throws {
+        let (server, client) = try await connectClient(handler: FakeMCPToolHandler())
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        for tool in MCPToolCatalog.tools() {
+            let result = try await client.callTool(name: tool.name, arguments: ["zeta": .bool(true), "alpha": .bool(true)])
+            XCTAssertTrue(result.isError, tool.name)
+            let error = try XCTUnwrap(decodeToolPayloadText(result)["error"]?.objectValue)
+            XCTAssertEqual(error["code"]?.stringValue, "invalid_arguments", tool.name)
+            XCTAssertEqual(
+                error["message"]?.stringValue,
+                tool.name == "research_web"
+                    ? "Web research accepts only library_id, query and objective."
+                    : "Unknown argument: 'alpha'."
+            )
+        }
+    }
+
     func testStrictInputValidationAndBoundsReturnRecoverableToolErrors() async throws {
         let limits = MCPInputLimits(
             maxMessageBytes: 64 * 1024,
@@ -536,15 +548,33 @@ final class NeonInkMCPToolsTests: XCTestCase {
             maxMessagesPerThread: 5,
             maxReplyBodyBytes: 64
         )
+        let fake = FakeMCPToolHandler()
         let (server, client) = try await connectClient(
-            handler: FakeMCPToolHandler(),
+            handler: fake,
             configuration: MCPServerConfiguration(limits: limits)
         )
         defer { Task { await client.disconnect(); await server.stop() } }
 
+        // Exactly 32 UTF-8 bytes is allowed. The matching rejection is in the table below.
+        let longestPrefix = String(repeating: "é", count: 16)
+        let boundaryTags = try await client.callTool(name: "list_tags", arguments: ["prefix": .string(longestPrefix)])
+        XCTAssertFalse(boundaryTags.isError)
+        XCTAssertEqual(fake.recordedCalls.listTags.map(\.prefix), [longestPrefix])
+
         let deep = try await client.callTool(name: "search", arguments: ["query": .array([.object(["key": .array([.object([:])])])])])
         XCTAssertTrue(deep.isError)
         XCTAssertEqual(try decodeToolPayloadText(deep)["error"]?.objectValue?["message"]?.stringValue, "JSON nesting depth exceeds maximum limit of 4.")
+
+        let validReply: [String: MCP.Value] = [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path": .string("plan.md"),
+            "expected_revision": .string(sampleRevision),
+            "thread_id": .string(sampleThreadID.uuidString),
+            "body": .string("Addressed.")
+        ]
+        func reply(adding extra: [String: MCP.Value]) -> [String: MCP.Value] {
+            validReply.merging(extra) { _, added in added }
+        }
 
         let invalidToolCalls: [(String, [String: MCP.Value], String)] = [
             ("get_metadata", ["path": .string("plan.md")], "invalid_arguments"),
@@ -558,7 +588,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
             ("list_libraries", ["unexpected": .bool(true)], "invalid_arguments"),
             // Tag filters and discovery bounds
             ("list_tags", ["prefix": .string(" ")], "invalid_arguments"),
-            ("list_tags", ["prefix": .string(String(repeating: "é", count: 513))], "payload_too_large"),
+            ("list_tags", ["prefix": .string(String(repeating: "é", count: 17))], "payload_too_large"),
             ("list_tags", ["prefix": .int(1)], "invalid_arguments"),
             ("list_tags", ["library_id": .string("bad")], "invalid_arguments"),
             ("list_tags", ["limit": .int(51)], "invalid_arguments"),
@@ -742,38 +772,10 @@ final class NeonInkMCPToolsTests: XCTestCase {
                 "max_messages_per_thread": .int(6)
             ], "invalid_arguments"),
             // reply_to_comment strict validation, unknown/excess args (no resolution/approval/author/meta), and bounds
-            ("reply_to_comment", [
-                "library_id": .string(sampleLibraryID.uuidString),
-                "path": .string("plan.md"),
-                "expected_revision": .string(sampleRevision),
-                "thread_id": .string(sampleThreadID.uuidString),
-                "body": .string("Addressed."),
-                "resolve": .bool(true)
-            ], "invalid_arguments"),
-            ("reply_to_comment", [
-                "library_id": .string(sampleLibraryID.uuidString),
-                "path": .string("plan.md"),
-                "expected_revision": .string(sampleRevision),
-                "thread_id": .string(sampleThreadID.uuidString),
-                "body": .string("Addressed."),
-                "approve": .bool(true)
-            ], "invalid_arguments"),
-            ("reply_to_comment", [
-                "library_id": .string(sampleLibraryID.uuidString),
-                "path": .string("plan.md"),
-                "expected_revision": .string(sampleRevision),
-                "thread_id": .string(sampleThreadID.uuidString),
-                "body": .string("Addressed."),
-                "author": .string("human")
-            ], "invalid_arguments"),
-            ("reply_to_comment", [
-                "library_id": .string(sampleLibraryID.uuidString),
-                "path": .string("plan.md"),
-                "expected_revision": .string(sampleRevision),
-                "thread_id": .string(sampleThreadID.uuidString),
-                "body": .string("Addressed."),
-                "meta": .object(["title": .string("x")])
-            ], "invalid_arguments"),
+            ("reply_to_comment", reply(adding: ["resolve": .bool(true)]), "invalid_arguments"),
+            ("reply_to_comment", reply(adding: ["approve": .bool(true)]), "invalid_arguments"),
+            ("reply_to_comment", reply(adding: ["author": .string("human")]), "invalid_arguments"),
+            ("reply_to_comment", reply(adding: ["meta": .object(["title": .string("x")])]), "invalid_arguments"),
             ("reply_to_comment", [
                 "library_id": .string(sampleLibraryID.uuidString),
                 "path": .string("plan.md"),
@@ -898,11 +900,13 @@ final class NeonInkMCPToolsTests: XCTestCase {
         let sanitizedResult = try await leakyClient.callTool(name: "list_libraries")
         XCTAssertTrue(sanitizedResult.isError)
         XCTAssertNil(sanitizedResult.structuredContent)
-        let errorPayload = try decodeToolPayloadText(sanitizedResult)
-        let encoded = String(decoding: try JSONEncoder().encode(MCP.Value.object(errorPayload)), as: UTF8.self)
-        XCTAssertFalse(encoded.contains("PrivateDiary"))
-        XCTAssertFalse(encoded.contains("/Users/synthetic-user"))
-        XCTAssertEqual(errorPayload["error"]?.objectValue?["code"]?.stringValue, "internal_error")
+        // Compare the whole payload so no other field can carry the private path.
+        XCTAssertEqual(try decodeToolPayloadText(sanitizedResult), [
+            "error": .object([
+                "code": .string("internal_error"),
+                "message": .string("Internal server error.")
+            ])
+        ])
 
         // Resource read also sanitizes unexpected errors without leaking private paths
         do {
@@ -1039,9 +1043,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
     }
 
     func testStatelessHTTPToolCallEnvelopeAndLiveHandlerFailClosedByDefault() async throws {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("neonink-mcp-tools-live-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let tempDir = try makeTempDirectory(prefix: "neonink-mcp-tools-live")
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let stateURL = tempDir.appendingPathComponent("state.json", isDirectory: false)
@@ -1301,7 +1303,9 @@ final class NeonInkMCPToolsTests: XCTestCase {
                 "path": .string("plans/migration.md"),
                 "section_id": .string("sec:1"),
                 "content": .string("## H\n"),
-                "meta": .object(["session": .object(["token": .string(secretMarker)])])
+                "meta": .object(["session": .object([
+                    "provider": .string("codex"), "id": .string("safe"), "token": .string(secretMarker)
+                ])])
             ], "invalid_arguments"),
             ("replace_report", [
                 "library_id": .string(sampleLibraryID.uuidString),
@@ -1314,15 +1318,15 @@ final class NeonInkMCPToolsTests: XCTestCase {
             ("request_review", reviewArgs(meta: .object(["title": .int(1)])), "invalid_arguments"),
             ("request_review", reviewArgs(meta: .object(["message": .bool(true)])), "invalid_arguments"),
             ("request_review", reviewArgs(meta: .object(["agent": .array([])])), "invalid_arguments"),
-            ("request_review", reviewArgs(meta: .object(["session": .object(["provider": .int(9)])])), "invalid_arguments"),
-            ("request_review", reviewArgs(meta: .object(["session": .object(["id": .bool(false)])])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["provider": .int(9), "id": .string("safe")])])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["provider": .string("codex"), "id": .bool(false)])])), "invalid_arguments"),
             ("request_review", reviewArgs(meta: .object(["session": .object(["url": .object([:])])])), "invalid_arguments"),
             // NUL bytes rejected in all five supported metadata strings
             ("request_review", reviewArgs(meta: .object(["title": .string("a\0b")])), "invalid_arguments"),
             ("request_review", reviewArgs(meta: .object(["message": .string("a\0b")])), "invalid_arguments"),
             ("request_review", reviewArgs(meta: .object(["agent": .string("a\0b")])), "invalid_arguments"),
-            ("request_review", reviewArgs(meta: .object(["session": .object(["provider": .string("a\0b")])])), "invalid_arguments"),
-            ("request_review", reviewArgs(meta: .object(["session": .object(["id": .string("a\0b")])])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["provider": .string("a\0b"), "id": .string("safe")])])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["provider": .string("codex"), "id": .string("a\0b")])])), "invalid_arguments"),
             // session.url is rejected as an unknown key regardless of its value.
             ("request_review", reviewArgs(meta: .object(["session": .object(["url": .string("a\0b")])])), "invalid_arguments"),
             // All five strings exceed their byte limits here. Title also covers multibyte UTF-8.
@@ -1351,31 +1355,41 @@ final class NeonInkMCPToolsTests: XCTestCase {
                 "Validation error must never echo sensitive supplied values."
             )
         }
+
+        // Each session is otherwise complete, so the message must name the field that was rejected.
+        let sessionErrors: [([String: MCP.Value], String)] = [
+            (["provider": .int(9), "id": .string("safe")], "Argument 'meta.session.provider' must be a string."),
+            (["provider": .string("codex"), "id": .bool(false)], "Argument 'meta.session.id' must be a string."),
+            (["provider": .string("a\0b"), "id": .string("safe")], "Argument 'meta.session.provider' must not contain NUL bytes."),
+            (["provider": .string("codex"), "id": .string("a\0b")], "Argument 'meta.session.id' must not contain NUL bytes."),
+            (["provider": .string("codex"), "id": .string("safe"), "token": .string(secretMarker)], "Unknown argument: 'meta.session.token'.")
+        ]
+        for (session, expectedMessage) in sessionErrors {
+            let result = try await client.callTool(name: "request_review", arguments: reviewArgs(meta: .object(["session": .object(session)])))
+            XCTAssertTrue(result.isError)
+            XCTAssertEqual(try decodeToolPayloadText(result)["error"]?.objectValue?["message"]?.stringValue, expectedMessage)
+        }
+
+        // Only the valid boundary request may reach the handler.
+        XCTAssertEqual(fake.recordedCalls.requestReview.count, 1)
+        XCTAssertTrue(fake.recordedCalls.createDocument.isEmpty)
+        XCTAssertTrue(fake.recordedCalls.updateSection.isEmpty)
+        XCTAssertTrue(fake.recordedCalls.replaceReport.isEmpty)
     }
 
     // MARK: - Live Shared Feedback Integration (get_comments & reply_to_comment)
 
     func testLiveFeedbackToolsEnforceAccessPrivacyRevisionChecksAndOnFeedbackChangeWithoutInboxEvents() async throws {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("neonink-mcp-live-feedback-\(UUID().uuidString)", isDirectory: true)
+        let tempDir = try makeTempDirectory(prefix: "neonink-mcp-live-feedback")
         let sharedDir = tempDir.appendingPathComponent("SharedProject", isDirectory: true)
         let privateDir = tempDir.appendingPathComponent("PrivateDiary", isDirectory: true)
-        try FileManager.default.createDirectory(at: sharedDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: privateDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let planText = "# Migration Plan\n\nSwitch traffic over in one step.\n"
         let planData = Data(planText.utf8)
         let planRevision = DocumentRevisionHasher.sha256Hex(data: planData)
-        let planFileURL = sharedDir.appendingPathComponent("plans/migration.md", isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: planFileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try planData.write(to: planFileURL, options: .atomic)
-
-        let privateFileURL = privateDir.appendingPathComponent("diary.md", isDirectory: false)
-        try Data("# Private Diary\n\nTop secret entry.\n".utf8).write(to: privateFileURL, options: .atomic)
+        try writeBytes(planData, to: "plans/migration.md", in: sharedDir)
+        try writeUTF8("# Private Diary\n\nTop secret entry.\n", to: "diary.md", in: privateDir)
 
         let stateURL = tempDir.appendingPathComponent("AppState/state.json", isDirectory: false)
         let sharedLibrary = LibraryRecord(

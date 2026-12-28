@@ -114,6 +114,20 @@ public enum UTF16TextUtilities {
         var index = 0
         var lineNumber = 1
 
+        func appendLine(contentEnd: Int, ending: String, endingLength: Int) {
+            let contentRange = NSRange(location: lineStart, length: contentEnd - lineStart)
+            lines.append(
+                LineEntry(
+                    lineNumber: lineNumber,
+                    text: contentRange.length > 0 ? nsString.substring(with: contentRange) : "",
+                    lineEnding: ending,
+                    contentRange: contentRange,
+                    fullRange: NSRange(location: lineStart, length: contentRange.length + endingLength)
+                )
+            )
+            lineNumber += 1
+        }
+
         while index < totalLength {
             let unit = units[index]
             if unit == 0x0A || unit == 0x0D { // \n or \r
@@ -121,7 +135,6 @@ public enum UTF16TextUtilities {
                     return (lines, true)
                 }
 
-                let contentEnd = index
                 let endingLength: Int
                 let endingString: String
                 if unit == 0x0D && index + 1 < totalLength && units[index + 1] == 0x0A {
@@ -135,20 +148,7 @@ public enum UTF16TextUtilities {
                     endingString = "\n"
                 }
 
-                let contentRange = NSRange(location: lineStart, length: contentEnd - lineStart)
-                let fullRange = NSRange(location: lineStart, length: (contentEnd - lineStart) + endingLength)
-                let contentText = contentRange.length > 0 ? nsString.substring(with: contentRange) : ""
-
-                lines.append(
-                    LineEntry(
-                        lineNumber: lineNumber,
-                        text: contentText,
-                        lineEnding: endingString,
-                        contentRange: contentRange,
-                        fullRange: fullRange
-                    )
-                )
-                lineNumber += 1
+                appendLine(contentEnd: index, ending: endingString, endingLength: endingLength)
                 index += endingLength
                 lineStart = index
             } else {
@@ -161,17 +161,7 @@ public enum UTF16TextUtilities {
             if let maxLines, lines.count >= maxLines {
                 return (lines, true)
             }
-            let contentRange = NSRange(location: lineStart, length: totalLength - lineStart)
-            let contentText = nsString.substring(with: contentRange)
-            lines.append(
-                LineEntry(
-                    lineNumber: lineNumber,
-                    text: contentText,
-                    lineEnding: "",
-                    contentRange: contentRange,
-                    fullRange: contentRange
-                )
-            )
+            appendLine(contentEnd: totalLength, ending: "", endingLength: 0)
         }
 
         return (lines, false)
@@ -296,18 +286,16 @@ public enum UTF16TextUtilities {
 
     /// Extracts the first non-empty trimmed line (up to `maxLength` characters) from text.
     public static func firstMeaningfulLine(in text: String, maxLength: Int = 96) -> String? {
-        for rawLine in text.split(whereSeparator: \.isNewline) {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                return String(trimmed.prefix(maxLength))
-            }
-        }
-        return nil
+        firstMeaningful(in: text.split(whereSeparator: \.isNewline), maxLength: maxLength)
     }
 
     /// Extracts the last non-empty trimmed line (up to `maxLength` characters) from text.
     public static func lastMeaningfulLine(in text: String, maxLength: Int = 96) -> String? {
-        for rawLine in text.split(whereSeparator: \.isNewline).reversed() {
+        firstMeaningful(in: text.split(whereSeparator: \.isNewline).reversed(), maxLength: maxLength)
+    }
+
+    private static func firstMeaningful(in lines: some Sequence<Substring>, maxLength: Int) -> String? {
+        for rawLine in lines {
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 return String(trimmed.prefix(maxLength))
@@ -481,12 +469,9 @@ public struct AnchorDocumentSnapshot: Sendable {
         )
     }
 
-    func extractSnippet(atUTF16Offset offset: Int, in nsString: NSString) -> String {
-        let totalLength = nsString.length
-        guard totalLength > 0 else { return "" }
-
-        let safeOffset = UTF16TextUtilities.snapToCharacterBoundary(offset, in: nsString)
-        let forwardLength = min(160, totalLength - safeOffset)
+    /// `safeOffset` must already sit on a character boundary in `nsString`.
+    func extractSnippet(atUTF16Offset safeOffset: Int, in nsString: NSString) -> String {
+        let forwardLength = min(160, nsString.length - safeOffset)
         if forwardLength > 0 {
             let raw = UTF16TextUtilities.safeSubstring(
                 in: nsString,
@@ -592,9 +577,7 @@ public enum SourceHeadingExtractor {
         let (lines, _) = UTF16TextUtilities.splitLines(text)
         guard !lines.isEmpty else { return ([], nil, false) }
 
-        var results: [AnchorHeadingEntry] = []
-        var stack: [(level: Int, title: String)] = []
-        var pathCounts: [[String]: Int] = [:]
+        var headings = HeadingAccumulator()
 
         var scanner = HeadingLineScanner()
         let bodyStart = MarkdownMetadata.frontmatterRange(in: text)?.upperBound.utf16Offset(in: text) ?? 0
@@ -624,32 +607,14 @@ public enum SourceHeadingExtractor {
             let cleanedTitle = stripBasicMarkdownInlineSyntax(title(rawTitle))
             let displayTitle = cleanedTitle.isEmpty ? "Untitled Heading" : cleanedTitle
 
-            while let last = stack.last, last.level >= level {
-                stack.removeLast()
-            }
-            stack.append((level: level, title: displayTitle))
-            let path = stack.map(\.title)
-            let key = path.map { UTF16TextUtilities.normalizeForMatching($0) }
-            let occurrence = pathCounts[key, default: 0]
-            pathCounts[key] = occurrence + 1
-
-            results.append(
-                AnchorHeadingEntry(
-                    index: results.count,
-                    level: level,
-                    title: displayTitle,
-                    headingPath: path,
-                    utf16Range: line.contentRange,
-                    pathOccurrenceIndex: occurrence
-                )
-            )
+            headings.append(level: level, title: displayTitle, range: line.contentRange)
         }
 
-        let isHeadingLine = results.last.map { heading in
+        let isHeadingLine = headings.entries.last.map { heading in
             let start = heading.utf16Range.location
             return lineStart <= (setext[start]?.underlineStart ?? start)
         } ?? false
-        return (results, scanner.activeFence, isHeadingLine)
+        return (headings.entries, scanner.activeFence, isHeadingLine)
     }
 
     /// Extracts HTML `<h1>`–`<h6>` headings while skipping comments, `<script>`, and `<style>` blocks.
@@ -667,9 +632,7 @@ public enum SourceHeadingExtractor {
         let headingMatches = htmlHeadingRegex.matches(in: masked as String, range: fullRange)
         guard !headingMatches.isEmpty else { return [] }
 
-        var results: [AnchorHeadingEntry] = []
-        var stack: [(level: Int, title: String)] = []
-        var pathCounts: [[String]: Int] = [:]
+        var headings = HeadingAccumulator()
 
         for match in headingMatches {
             let matchRange = match.range
@@ -683,28 +646,39 @@ public enum SourceHeadingExtractor {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let displayTitle = plain.isEmpty ? "Untitled Heading" : plain
 
+            headings.append(level: level, title: displayTitle, range: matchRange)
+        }
+
+        return headings.entries
+    }
+
+    /// Builds heading paths in source order and numbers the ones that repeat.
+    private struct HeadingAccumulator {
+        private(set) var entries: [AnchorHeadingEntry] = []
+        private var stack: [(level: Int, title: String)] = []
+        private var pathCounts: [[String]: Int] = [:]
+
+        mutating func append(level: Int, title: String, range: NSRange) {
             while let last = stack.last, last.level >= level {
                 stack.removeLast()
             }
-            stack.append((level: level, title: displayTitle))
+            stack.append((level: level, title: title))
             let path = stack.map(\.title)
             let key = path.map { UTF16TextUtilities.normalizeForMatching($0) }
             let occurrence = pathCounts[key, default: 0]
             pathCounts[key] = occurrence + 1
 
-            results.append(
+            entries.append(
                 AnchorHeadingEntry(
-                    index: results.count,
+                    index: entries.count,
                     level: level,
-                    title: displayTitle,
+                    title: title,
                     headingPath: path,
-                    utf16Range: matchRange,
+                    utf16Range: range,
                     pathOccurrenceIndex: occurrence
                 )
             )
         }
-
-        return results
     }
 
     /// Groups non-empty consecutive lines into paragraph/block entries with UTF-16 ranges.

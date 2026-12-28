@@ -28,6 +28,16 @@ final class MCPHTMLTextExtractorTests: XCTestCase {
         XCTAssertEqual(links.map(\.context), ["fallback", String(repeating: "x", count: 160)])
     }
 
+    func testAnchorSourceLimitCountsScalarsUpToTheExactBoundary() {
+        for space in [" ", "\u{3000}"] {
+            let links = MCPHTMLTextExtractor.extractLinks(from: """
+            <a href="inside">\(String(repeating: space, count: 511))x</a>
+            <a href="outside">\(String(repeating: space, count: 512))x</a>
+            """)
+            XCTAssertEqual(links.map(\.context), ["x", "outside"], "U+\(space.unicodeScalars.map { String($0.value, radix: 16) })")
+        }
+    }
+
     func testTemplateDoesNotSplitHeadingOrLine() {
         let result = MCPHTMLTextExtractor.extract(from: """
         <h1>Title <template><h2>Hidden</h2></template> Suffix</h1>

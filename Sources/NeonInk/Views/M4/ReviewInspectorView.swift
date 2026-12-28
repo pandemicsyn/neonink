@@ -1048,23 +1048,20 @@ public struct ReviewInspectorView: View {
 
     private func emptyTitle(for filter: ReviewInspectorFilter) -> String {
         switch filter {
-        case .all: return "No notes or comments yet"
+        case .all, .needsAttention: return "No notes or comments yet"
         case .shared: return "No shared threads"
         case .privateNotes: return "No private notes"
-        case .needsAttention: return "All passages attached"
         }
     }
 
     private func emptyMessage(for filter: ReviewInspectorFilter) -> String {
         switch filter {
-        case .all:
+        case .all, .needsAttention:
             return "Select a passage in the document to save a private highlight, private note, or shared comment."
         case .shared:
             return "Shared comments stay distinct from private notes and let authorized agents respond in context."
         case .privateNotes:
             return "Private highlights and notes stay on this Mac and are never shared with agents."
-        case .needsAttention:
-            return "Every private note and shared comment matches its passage in the current revision."
         }
     }
 

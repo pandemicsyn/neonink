@@ -369,7 +369,8 @@ final class LibraryChangeMonitorTests: XCTestCase {
     private actor EventRecorder {
         private var buffer: [LibraryChangeEvent] = []
         private var waiters: [(id: UUID, continuation: CheckedContinuation<LibraryChangeEvent?, Never>)] = []
-        private var isFinished = false
+        /// True once the stream itself ended, or `stop()` was called.
+        private(set) var isFinished = false
         private var pumpTask: Task<Void, Never>?
 
         static func start(stream: AsyncStream<LibraryChangeEvent>) async -> EventRecorder {
@@ -481,6 +482,12 @@ final class LibraryChangeMonitorTests: XCTestCase {
         matching predicate: @escaping @Sendable (LibraryChangeEvent) -> Bool = { _ in true }
     ) async -> LibraryChangeEvent? {
         await nextEventCollectingSkipped(from: recorder, timeout: timeout, matching: predicate).event
+    }
+
+    private func assertNoRemovals(in events: [LibraryChangeEvent], line: UInt = #line) {
+        for event in events {
+            XCTAssertEqual(event.reconciliation?.removed ?? [], [], "A missing folder must never emit deletions: \(event)", line: line)
+        }
     }
 
     private func snapshotRawDirectory(at root: URL) throws -> [String: String] {
@@ -673,9 +680,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
         _ = try await monitor.startMonitoring(library).get()
 
         let baselineEvent = await nextEvent(from: recorder)
-        if case .baseline = baselineEvent {
-            // ok
-        } else {
+        if case .baseline = baselineEvent {} else {
             XCTFail("Expected initial .baseline event, got \(String(describing: baselineEvent))")
         }
 
@@ -765,7 +770,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
         // 5. Live file deletion.
         try FileManager.default.removeItem(at: libRoot.appendingPathComponent("a/b/c/Deep.md"))
         let deleteEvent = await nextEvent(from: recorder, timeout: .seconds(5))
-        guard case .updated(_, let deleteRec) = deleteEvent else {
+        guard case .updated(let deleteSnapshot, let deleteRec) = deleteEvent else {
             XCTFail("Expected .updated event with deleted a/b/c/Deep.md, got \(String(describing: deleteEvent))")
             await monitor.shutdown()
             await recorder.stop()
@@ -779,12 +784,19 @@ final class LibraryChangeMonitorTests: XCTestCase {
         // Confirm a no-op rescan emits no event and shutdown finishes with `.stopped` and no trailing duplicates.
         let noopRescan = try await monitor.rescan(libraryID: library.id, forceFullHash: true).get()
         XCTAssertEqual(noopRescan.reconciliation?.isEmpty, true)
+        XCTAssertEqual(noopRescan.snapshot.monitorVersion, deleteSnapshot.monitorVersion)
+        // Shutdown can discard a queued event, so the next edit must be the very next one delivered.
+        try writeUTF8("# Root after the rescan\n", to: "Root.md", in: libRoot)
+        let editEvent = await nextEvent(from: recorder, timeout: .seconds(5))
+        XCTAssertEqual(editEvent?.reconciliation?.modified, [id("Root.md")])
 
         await monitor.shutdown()
         let stoppedEvent = await nextEvent(from: recorder, timeout: .seconds(2))
         XCTAssertEqual(stoppedEvent, .stopped(libraryID: library.id))
         let trailingEvent = await nextEvent(from: recorder, timeout: .seconds(2))
         XCTAssertNil(trailingEvent, "No trailing events should arrive after shutdown")
+        let ended = await recorder.isFinished
+        XCTAssertTrue(ended, "Shutdown must end the stream")
         await recorder.stop()
     }
 
@@ -814,9 +826,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
 
         // Explicit rescan must fail with `.folderUnavailable` and preserve prior snapshot (no deletions!).
         let failedResult = await monitor.rescan(libraryID: library.id)
-        if case .failure(.folderUnavailable) = failedResult {
-            // expected
-        } else {
+        if case .failure(.folderUnavailable) = failedResult {} else {
             XCTFail("Expected .folderUnavailable, got \(failedResult)")
         }
 
@@ -825,13 +835,14 @@ final class LibraryChangeMonitorTests: XCTestCase {
         let offlineError = await monitor.unavailableError(for: library.id)
         XCTAssertNotNil(offlineError)
 
-        let unavailEvent = await nextEvent(from: recorder, timeout: .seconds(3)) { event in
+        let unavailable = await nextEventCollectingSkipped(from: recorder, timeout: .seconds(3)) { event in
             if case .unavailable(let libID, .folderUnavailable) = event {
                 return libID == library.id
             }
             return false
         }
-        XCTAssertNotNil(unavailEvent)
+        XCTAssertNotNil(unavailable.event)
+        assertNoRemovals(in: unavailable.skipped)
 
         // Edit one file at the moved location while disconnected.
         try writeUTF8("# Beta Revised While Disconnected\n", to: "sub/Beta.md", in: movedRoot)
@@ -890,9 +901,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
         let recorder = await EventRecorder.start(stream: monitor.events(for: libID))
 
         let startResult = await monitor.startMonitoring(offlineLibrary, baseline: savedBaseline)
-        if case .failure(.folderUnavailable) = startResult {
-            // expected
-        } else {
+        if case .failure(.folderUnavailable) = startResult {} else {
             XCTFail("Expected .folderUnavailable on offline cold start")
         }
 
@@ -940,9 +949,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
 
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: libRoot.path)
         let failed = await monitor.rescan(libraryID: library.id)
-        if case .failure(.unreadable) = failed {
-            // expected
-        } else {
+        if case .failure(.unreadable) = failed {} else {
             XCTFail("Expected .unreadable, got \(failed)")
         }
         let snapshotAfterUnreadable = await monitor.snapshot(for: library.id)
@@ -1057,6 +1064,8 @@ final class LibraryChangeMonitorTests: XCTestCase {
         await monitor.shutdown()
         let strayA = await nextEvent(from: recorderA, timeout: .seconds(2))
         XCTAssertNil(strayA, "Stopped library A must not emit updates after stopMonitoring")
+        let endedA = await recorderA.isFinished
+        XCTAssertTrue(endedA, "Shutdown must end a stopped library's stream")
         await recorderA.stop()
         await recorderB.stop()
     }
@@ -1071,7 +1080,15 @@ final class LibraryChangeMonitorTests: XCTestCase {
         }
 
         let library = LibraryRecord(displayName: "MainTest", rootPath: libRoot.path)
-        let scanner = LibrarySnapshotScanner()
+        let ranOnMain = Mutex<[String: Bool]>([:])
+        let record: @Sendable (String) -> Void = { stage in
+            let isMain = Thread.isMainThread
+            ranOnMain.withLock { $0[stage] = $0[stage] == true || isMain }
+        }
+        let scanner = LibrarySnapshotScanner(
+            beforeOpenRootForTesting: { record("discovery") },
+            beforeHashForTesting: { _ in record("hashing") }
+        )
 
         // Invoke from @MainActor to confirm async scanning works seamlessly without blocking or crashing.
         let snapshot: LibrarySnapshot = try await MainActor.run {
@@ -1080,6 +1097,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
             }
         }.value
         XCTAssertEqual(snapshot.documents.count, 25)
+        XCTAssertEqual(ranOnMain.withLock { $0 }, ["discovery": false, "hashing": false])
 
         // Pre-cancelled task must return `.failure(.cancelled)` immediately.
         let cancelledResult = await Task<Result<LibrarySnapshot, LibraryScanError>, Never> {
@@ -1128,13 +1146,14 @@ final class LibraryChangeMonitorTests: XCTestCase {
         // Delete the root directory itself while FSEvents is actively watching (no manual rescan call).
         try FileManager.default.removeItem(at: libRoot)
 
-        let unavailableEvent = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
+        let unavailable = await nextEventCollectingSkipped(from: recorder, timeout: .seconds(5)) { event in
             if case .unavailable(let libID, .folderUnavailable) = event {
                 return libID == library.id
             }
             return false
         }
-        XCTAssertNotNil(unavailableEvent, "Removing watched root must automatically emit .unavailable")
+        XCTAssertNotNil(unavailable.event, "Removing watched root must automatically emit .unavailable")
+        assertNoRemovals(in: unavailable.skipped)
 
         // Snapshot must remain preserved and never replaced with an empty/deleted snapshot.
         let preserved = await monitor.snapshot(for: library.id)
@@ -1188,16 +1207,12 @@ final class LibraryChangeMonitorTests: XCTestCase {
         // 1. Make nested directory unreadable (0o000 -> enumerator errorHandler EACCES).
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: nestedDir.path)
 
-        if case .failure(.unreadable) = LibraryFileSystem.scanLibrary(library) {
-            // expected
-        } else {
+        if case .failure(.unreadable) = LibraryFileSystem.scanLibrary(library) {} else {
             XCTFail("Expected LibraryFileSystem.scanLibrary to fail with .unreadable for chmod 000 nested directory")
         }
 
         let lockedRescan = await monitor.rescan(libraryID: library.id)
-        if case .failure(.unreadable) = lockedRescan {
-            // expected
-        } else {
+        if case .failure(.unreadable) = lockedRescan {} else {
             XCTFail("Expected monitor.rescan to fail with .unreadable, got \(lockedRescan)")
         }
 
@@ -1221,16 +1236,12 @@ final class LibraryChangeMonitorTests: XCTestCase {
         // 2. Make nested directory readable but non-searchable (0o444 -> resourceValues EACCES on child).
         try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: nestedDir.path)
 
-        if case .failure(.unreadable) = LibraryFileSystem.scanLibrary(library) {
-            // expected
-        } else {
+        if case .failure(.unreadable) = LibraryFileSystem.scanLibrary(library) {} else {
             XCTFail("Expected LibraryFileSystem.scanLibrary to fail with .unreadable for chmod 444 nested directory")
         }
 
         let noSearchRescan = await monitor.rescan(libraryID: library.id)
-        if case .failure(.unreadable) = noSearchRescan {
-            // expected
-        } else {
+        if case .failure(.unreadable) = noSearchRescan {} else {
             XCTFail("Expected monitor.rescan to fail with .unreadable for chmod 444 nested directory, got \(noSearchRescan)")
         }
 
@@ -1314,9 +1325,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
 
         // Cold-start scan against saved baseline must fail with .unreadable rather than deleting Child.md.
         let coldResult = await scanner.scanAndReconcile(library, against: savedBaseline)
-        if case .failure(.unreadable) = coldResult {
-            // expected
-        } else {
+        if case .failure(.unreadable) = coldResult {} else {
             XCTFail("Expected cold-start scanAndReconcile to fail with .unreadable, got \(coldResult)")
         }
 

@@ -82,13 +82,12 @@ public struct RenderedMermaidDiagram: Identifiable, Equatable, Sendable {
         let lines = source.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && !$0.hasPrefix("%%") }
-        guard !lines.isEmpty else { return 0 }
-        let header = lines.first?.lowercased() ?? ""
+        guard let header = lines.first?.lowercased() else { return 0 }
         if header.hasPrefix("pie") { return min(max(220, ceil(width * 0.44)), 320) }
         let horiz = header.hasPrefix("flowchart lr") || header.hasPrefix("flowchart rl")
             || header.hasPrefix("graph lr") || header.hasPrefix("graph rl")
         let perLine: CGFloat = horiz ? 12 : (header.hasPrefix("gantt") ? 22 : 18)
-        return min(max(180, ceil(180 + CGFloat(lines.count) * perLine)), horiz ? 360 : 460)
+        return min(ceil(180 + CGFloat(lines.count) * perLine), horiz ? 360 : 460)
     }
 }
 
@@ -839,7 +838,6 @@ public enum MarkdownDocumentRenderer {
     ) {
         let colors = snapshot.colors
         let baseSize = CGFloat(snapshot.typography.fontSize)
-        let lineMultiple = CGFloat(snapshot.typography.lineSpacingMultiple)
         let codeFont = mkTheme.typography.codeBlock.font
 
         // Determine if MarkdownKit prepended an uppercased language label line.
@@ -900,7 +898,7 @@ public enum MarkdownDocumentRenderer {
             style.headIndent = 14
             style.tailIndent = -14
             style.lineBreakMode = .byWordWrapping
-            style.lineHeightMultiple = isLabel ? 1.0 : max(1.25, lineMultiple * 0.9)
+            style.lineHeightMultiple = isLabel ? 1.0 : mkTheme.typography.codeBlock.lineHeightMultiple
             style.paragraphSpacingBefore = isFirst ? 8 : 0
             if isLabel {
                 style.paragraphSpacing = mkTheme.codeBlock.labelParagraphSpacing
@@ -932,7 +930,7 @@ public enum MarkdownDocumentRenderer {
             trailingNewlineAttrs[.paragraphStyle] = mutable
         }
         let lines = max(1, attr.string.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count)
-        let lineH = max(14, ceil((codeFont.ascender - codeFont.descender + codeFont.leading) * max(1.25, CGFloat(snapshot.typography.lineSpacingMultiple) * 0.9)))
+        let lineH = max(14, ceil((codeFont.ascender - codeFont.descender + codeFont.leading) * mkTheme.typography.codeBlock.lineHeightMultiple))
         let spacerStyle = NSMutableParagraphStyle()
         spacerStyle.paragraphSpacing = CGFloat(snapshot.typography.fontSize) * 0.72
         let tinyFont = NSFont.systemFont(ofSize: 0.1)

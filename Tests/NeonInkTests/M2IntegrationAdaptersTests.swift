@@ -185,6 +185,13 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         let docID = DocumentID(libraryID: libID, relativePath: "plans/rollout.md")
         let t0 = Date(timeIntervalSince1970: 1_765_010_000)
 
+        func currentRows() async -> [ReviewInboxRowItem] {
+            await ReviewInboxPresentationAdapter.makeRowItems(
+                from: store.documents(in: libID, filter: .allPresent),
+                libraryNamesByID: [libID: "Platform"]
+            )
+        }
+
         // 1. Baseline scan: zero Inbox rows, zero pending, zero unread.
         _ = try await store.reconcile(
             ReviewLibrarySnapshot(
@@ -195,10 +202,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
                 capturedAt: t0
             )
         )
-        let baselineRows = await ReviewInboxPresentationAdapter.makeRowItems(
-            from: store.documents(in: libID, filter: .allPresent),
-            libraryNamesByID: [libID: "Platform"]
-        )
+        let baselineRows = await currentRows()
         XCTAssertTrue(baselineRows.isEmpty)
 
         // 2. Original agent submission enters Inbox as pending + unread.
@@ -225,10 +229,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
             return XCTFail("Expected .requested for initial submission, got \(sub1Outcome)")
         }
 
-        let pendingRows = await ReviewInboxPresentationAdapter.makeRowItems(
-            from: store.documents(in: libID, filter: .allPresent),
-            libraryNamesByID: [libID: "Platform"]
-        )
+        let pendingRows = await currentRows()
         let pendingStoreCounts = await store.counts(in: libID)
         let pendingPresentationCounts = ReviewInboxPresentation.counts(for: pendingRows)
         XCTAssertEqual(pendingStoreCounts.pending, 1)
@@ -246,10 +247,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         )
         XCTAssertTrue(readResult.isApplied)
 
-        let readPendingRows = await ReviewInboxPresentationAdapter.makeRowItems(
-            from: store.documents(in: libID, filter: .allPresent),
-            libraryNamesByID: [libID: "Platform"]
-        )
+        let readPendingRows = await currentRows()
         let readPendingCounts = ReviewInboxPresentation.counts(for: readPendingRows)
         XCTAssertEqual(readPendingCounts.needsReview, 1)
         XCTAssertEqual(readPendingCounts.unreadNeedsReview, 0)
@@ -282,10 +280,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         XCTAssertEqual(afterPersonalEditStoreCounts.readPendingReview, 0)
         XCTAssertEqual(afterPersonalEditStoreCounts.reviewed, 1)
 
-        let afterPersonalEditRows = await ReviewInboxPresentationAdapter.makeRowItems(
-            from: store.documents(in: libID, filter: .allPresent),
-            libraryNamesByID: [libID: "Platform"]
-        )
+        let afterPersonalEditRows = await currentRows()
         XCTAssertEqual(afterPersonalEditRows.count, 1)
         let editedRow = afterPersonalEditRows[0]
         let afterPersonalEditCounts = ReviewInboxPresentation.counts(for: afterPersonalEditRows)
@@ -340,10 +335,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         XCTAssertEqual(freshStoreCounts.unread, 1)
         XCTAssertEqual(freshStoreCounts.reviewed, 0)
 
-        let freshRows = await ReviewInboxPresentationAdapter.makeRowItems(
-            from: store.documents(in: libID, filter: .allPresent),
-            libraryNamesByID: [libID: "Platform"]
-        )
+        let freshRows = await currentRows()
         XCTAssertEqual(freshRows.count, 1)
         let freshRow = freshRows[0]
         let freshCounts = ReviewInboxPresentation.counts(for: freshRows)

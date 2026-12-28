@@ -33,8 +33,9 @@ private struct PersistedMCPAccessFile: Codable, Equatable, Sendable {
 private struct VerifiedDirectoryRoot: Equatable, Sendable {
     let normalizedRootPath: String
     let canonicalRootPath: String
-    let identity: FilesystemIdentity
     let rootIdentity: LibraryRootIdentity
+
+    var identity: FilesystemIdentity { rootIdentity.filesystemIdentity }
 }
 
 // MARK: - MCPAccessStore
@@ -257,14 +258,14 @@ public struct MCPAccessStore: Sendable {
     public func diagnostics(
         for libraries: [LibraryRecord], registered: [LibraryRecord]? = nil
     ) -> MCPAccessDiagnostics {
+        // Built only on failure. Healthy diagnostics tolerate repeated library IDs.
+        lazy var offStatuses = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, MCPGrantStatus.off) })
         let grants: [UUID: PersistedMCPAccessGrant]
         do {
             grants = try loadGrants()
         } catch let error as MCPAccessError {
-            let offStatuses = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, MCPGrantStatus.off) })
             return MCPAccessDiagnostics(statusByLibraryID: offStatuses, error: error)
         } catch {
-            let offStatuses = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, MCPGrantStatus.off) })
             return MCPAccessDiagnostics(statusByLibraryID: offStatuses, error: .invalidGrantState)
         }
 
@@ -273,10 +274,8 @@ public struct MCPAccessStore: Sendable {
             let persisted = try registered ?? loadRegisteredLibraries()
             persistedByID = Dictionary(uniqueKeysWithValues: persisted.map { ($0.id, $0) })
         } catch let error as MCPAccessError {
-            let offStatuses = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, MCPGrantStatus.off) })
             return MCPAccessDiagnostics(statusByLibraryID: offStatuses, error: error)
         } catch {
-            let offStatuses = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, MCPGrantStatus.off) })
             return MCPAccessDiagnostics(statusByLibraryID: offStatuses, error: .invalidState)
         }
 
@@ -538,7 +537,6 @@ public struct MCPAccessStore: Sendable {
         return VerifiedDirectoryRoot(
             normalizedRootPath: normalizedRootPath,
             canonicalRootPath: canonicalRootPath,
-            identity: canonicalIdentity,
             rootIdentity: rootIdentity
         )
     }

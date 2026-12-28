@@ -125,34 +125,38 @@ struct ThemePreviewCard: View {
     @ViewBuilder
     private var actions: some View {
         Text("\(groupTagText) · \(theme.appearance.displayName)")
-        Button("Select") {
-            onSelect()
-        }
-
-        Button(isPreviewing ? "Stop Previewing" : "Preview in Reader") {
-            onPreview()
-        }
+        Button("Select", action: onSelect)
+        Button(isPreviewing ? "Stop Previewing" : "Preview in Reader", action: onPreview)
 
         Divider()
 
-        Button(theme.isBuiltIn ? "Customize Copy…" : "Edit…") {
-            onEdit()
-        }
-
-        Button("Duplicate") {
-            onDuplicate()
-        }
-
-        Button("Export JSON…") {
-            onExport()
-        }
+        Button(theme.isBuiltIn ? "Customize Copy…" : "Edit…", action: onEdit)
+        Button("Duplicate", action: onDuplicate)
+        Button("Export JSON…", action: onExport)
 
         if let onDelete {
             Divider()
-            Button("Delete", role: .destructive) {
-                onDelete()
-            }
+            Button("Delete", role: .destructive, action: onDelete)
         }
+    }
+}
+
+struct ThemeAppearanceBadge: View {
+    let appearance: ThemeAppearance
+
+    var body: some View {
+        Label(
+            appearance.displayName,
+            systemImage: appearance == .light ? "sun.max.fill" : "moon.stars.fill"
+        )
+        .font(.caption.weight(.medium))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(
+            Capsule(style: .continuous)
+                .fill(Color.primary.opacity(0.07))
+        )
     }
 }
 

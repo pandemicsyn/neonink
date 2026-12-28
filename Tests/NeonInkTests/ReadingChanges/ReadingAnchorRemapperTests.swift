@@ -136,6 +136,14 @@ final class ReadingAnchorRemapperTests: XCTestCase {
         assertValidUTF16Boundary(remappedStateless.utf16Offset, in: currentRendered.attributedString.string)
     }
 
+    /// Fails when the anchor is missing or repeated, so an insertion can never silently change nothing.
+    private func inserting(
+        _ block: String, after anchor: String, in document: String, file: StaticString = #filePath, line: UInt = #line
+    ) -> String {
+        XCTAssertEqual(document.components(separatedBy: anchor).count, 2, "Expected one insertion point", file: file, line: line)
+        return document.replacingOccurrences(of: anchor, with: anchor + block)
+    }
+
     // MARK: - Repeated Passages & Repeated Headings
 
     func testInsertSectionAboveWithIdenticalRepeatedSnippetDisambiguatesCorrectOccurrence() {
@@ -158,8 +166,7 @@ final class ReadingAnchorRemapperTests: XCTestCase {
         """
 
         // Insert a brand-new section ABOVE Stage One that ALSO contains the exact same repeated sentence
-        let currentMarkdown = """
-        # Release Runbook
+        let currentMarkdown = inserting("""
 
         ## Preflight Notice
 
@@ -167,18 +174,7 @@ final class ReadingAnchorRemapperTests: XCTestCase {
         \(repeatedLine)
         Record the backup snapshot identifier.
 
-        ## Stage One
-
-        Prepare artifacts for staging verification.
-        \(repeatedLine)
-        Publish staging status to the team channel.
-
-        ## Stage Two
-
-        Deploy canary containers to production.
-        \(repeatedLine)
-        Monitor error budgets for fifteen minutes.
-        """
+        """, after: "# Release Runbook\n", in: priorMarkdown)
 
         let priorSnapshot = AnchorDocumentSnapshot.markdownSource(priorMarkdown)
         let currentSnapshot = AnchorDocumentSnapshot.markdownSource(currentMarkdown)
@@ -232,27 +228,13 @@ final class ReadingAnchorRemapperTests: XCTestCase {
         """
 
         // Insert a long block above both Checklist sections
-        let currentMarkdown = """
-        # Operations
+        let currentMarkdown = inserting("""
 
         ## Executive Context
 
         New introductory section shifting all repeated Checklist sections down significantly.
 
-        ## Checklist
-
-        Alpha preface.
-        \(repeatedItem)
-        Alpha epilogue.
-
-        ## Checklist
-
-        Beta preface.
-        \(repeatedItem)
-        Middle commentary separating identical items.
-        \(repeatedItem)
-        Beta epilogue.
-        """
+        """, after: "# Operations\n", in: priorMarkdown)
 
         let priorSnapshot = AnchorDocumentSnapshot.markdownSource(priorMarkdown)
         let currentSnapshot = AnchorDocumentSnapshot.markdownSource(currentMarkdown)
@@ -492,28 +474,14 @@ final class ReadingAnchorRemapperTests: XCTestCase {
         </html>
         """
 
-        let currentHTML = """
-        <!doctype html>
-        <html>
-        <head>
-          <title>Benchmark Report</title>
-          <style>/* <h2>Ignored Style Heading</h2> */ body { font-family: sans-serif; }</style>
-          <script>const fake = "<h2>Ignored Script Heading</h2>";</script>
-        </head>
-        <body>
-          <h1>Reader Benchmark Report</h1>
+        let currentHTML = inserting("""
           <!-- <h2>Commented Heading</h2> -->
           <section>
             <h2>Executive Highlights</h2>
             <p>Added high-level summary before the latency breakdown.</p>
           </section>
-          <h2>Latency Summary</h2>
-          \(targetHTMLParagraph)
-          <h2>Memory Profile</h2>
-          <p>Peak resident memory stayed below 85 MiB.</p>
-        </body>
-        </html>
-        """
+
+        """, after: "<h1>Reader Benchmark Report</h1>\n", in: priorHTML)
 
         let priorSnapshot = AnchorDocumentSnapshot.htmlSource(priorHTML)
         let currentSnapshot = AnchorDocumentSnapshot.htmlSource(currentHTML)
@@ -550,7 +518,7 @@ final class ReadingAnchorRemapperTests: XCTestCase {
         let targetSnapshot = AnchorDocumentSnapshot.markdownSource("# Title\n\nShort body paragraph.\n")
         let emptySnapshot = AnchorDocumentSnapshot.markdownSource("")
 
-        let staleAnchor = ReadingAnchor(
+        var staleAnchor = ReadingAnchor(
             headingPath: ["Missing"],
             snippet: "Deleted sentence",
             characterOffset: 99_999,
@@ -562,10 +530,32 @@ final class ReadingAnchorRemapperTests: XCTestCase {
         XCTAssertEqual(emptyResult.utf16Offset, 0)
         XCTAssertTrue(emptyResult.wasPassageRemoved)
 
-        let scrollFallback = ReadingAnchorRemapper.remap(anchor: staleAnchor, to: targetSnapshot)
-        XCTAssertEqual(scrollFallback.strategy, .scrollFractionFallback)
-        XCTAssertTrue(scrollFallback.wasPassageRemoved)
-        assertValidUTF16Boundary(scrollFallback.utf16Offset, in: targetSnapshot.text)
+        for (fraction, offset) in [(0.5, 15), (0.9, 27)] {
+            staleAnchor.scrollFraction = fraction
+            let scrollFallback = ReadingAnchorRemapper.remap(anchor: staleAnchor, to: targetSnapshot)
+            XCTAssertEqual(scrollFallback.strategy, .scrollFractionFallback)
+            XCTAssertTrue(scrollFallback.wasPassageRemoved)
+            XCTAssertEqual(scrollFallback.utf16Offset, offset)
+            assertValidUTF16Boundary(scrollFallback.utf16Offset, in: targetSnapshot.text)
+        }
+    }
+
+    func testMarkdownAndHTMLNumberRepeatedHeadingPathsTheSameWay() {
+        let titles = [(1, "Plan"), (3, "Risks"), (2, "Risks"), (3, "Cost"), (2, "risks"), (1, "Plan"), (2, "Risks")]
+        let markdown = titles.map { String(repeating: "#", count: $0) + " " + $1 }
+        let html = titles.map { "<h\($0)>\($1)</h\($0)>" }
+        for (lines, headings) in [
+            (markdown, SourceHeadingExtractor.extractMarkdownHeadings(from: markdown.joined(separator: "\n"))),
+            (html, SourceHeadingExtractor.extractHTMLHeadings(from: html.joined(separator: "\n")))
+        ] {
+            let text = lines.joined(separator: "\n") as NSString
+            XCTAssertEqual(headings.map(\.headingPath), [
+                ["Plan"], ["Plan", "Risks"], ["Plan", "Risks"], ["Plan", "Risks", "Cost"], ["Plan", "risks"], ["Plan"], ["Plan", "Risks"]
+            ])
+            XCTAssertEqual(headings.map(\.pathOccurrenceIndex), [0, 0, 1, 0, 2, 1, 3])
+            XCTAssertEqual(headings.map(\.index), Array(0..<7))
+            XCTAssertEqual(headings.map { text.substring(with: $0.utf16Range) }, lines)
+        }
     }
 
     func testSavedAnchorDoesNotAssumeFirstHeadingOccurrence() {

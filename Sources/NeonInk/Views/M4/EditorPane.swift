@@ -400,19 +400,15 @@ public struct EditorPane: View {
             }
         }()
 
-        let dotFill: Color? = {
-            switch state.saveState {
-            case .dirty: return colors.accent.swiftUIColor
-            case .failed: return .red
-            case .conflict: return .orange
-            case .clean, .saving, .saved: return nil
-            }
-        }()
+        let showsDot = switch state.saveState {
+        case .dirty, .failed, .conflict: true
+        case .clean, .saving, .saved: false
+        }
 
         return HStack(spacing: 4) {
-            if let dotFill {
+            if showsDot {
                 Circle()
-                    .fill(dotFill)
+                    .fill(tint)
                     .frame(width: 6, height: 6)
                     .accessibilityHidden(true)
             }
@@ -494,18 +490,7 @@ struct MarkdownFormattingControls: View {
 
     private var formattingControlGroup: some View {
         HStack(spacing: 3) {
-            formatButton(
-                systemImage: "bold",
-                command: .bold,
-                label: "Bold",
-                hint: "Wrap or unwrap selection as Markdown bold"
-            )
-            formatButton(
-                systemImage: "italic",
-                command: .italic,
-                label: "Italic",
-                hint: "Wrap or unwrap selection as Markdown italic"
-            )
+            boldAndItalicButtons
             formatButton(
                 systemImage: "chevron.left.forwardslash.chevron.right",
                 command: .inlineCode,
@@ -522,23 +507,14 @@ struct MarkdownFormattingControls: View {
             Menu {
                 headingMenuItems
             } label: {
-                HStack(spacing: 3) {
-                    Text("H")
-                        .font(.system(size: 11.5, weight: .bold, design: .serif))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
+                menuPill {
+                    HStack(spacing: 3) {
+                        Text("H")
+                            .font(.system(size: 11.5, weight: .bold, design: .serif))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
                 }
-                .foregroundStyle(
-                    isEditable
-                        ? colors.text.swiftUIColor
-                        : colors.mutedText.swiftUIColor.opacity(0.45)
-                )
-                .frame(height: 24)
-                .padding(.horizontal, 7)
-                .editorChromeSurface(
-                    fill: colors.readerBackground.swiftUIColor.opacity(0.6),
-                    border: colors.border.swiftUIColor
-                )
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -553,28 +529,10 @@ struct MarkdownFormattingControls: View {
 
     private var condensedFormattingControlGroup: some View {
         HStack(spacing: 3) {
-            formatButton(
-                systemImage: "bold",
-                command: .bold,
-                label: "Bold",
-                hint: "Wrap or unwrap selection as Markdown bold"
-            )
-            formatButton(
-                systemImage: "italic",
-                command: .italic,
-                label: "Italic",
-                hint: "Wrap or unwrap selection as Markdown italic"
-            )
+            boldAndItalicButtons
 
             Menu {
-                Button("Inline Code   ⌘E") {
-                    dispatchFormattingCommand(.inlineCode)
-                }
-                Button("Insert Link   ⇧⌘K") {
-                    dispatchFormattingCommand(.link)
-                }
-                Divider()
-                headingMenuItems
+                codeLinkAndHeadingMenuItems
             } label: {
                 formatMenuPillLabel(includeIcon: false)
             }
@@ -597,14 +555,7 @@ struct MarkdownFormattingControls: View {
             Button("Italic   ⌘I") {
                 dispatchFormattingCommand(.italic)
             }
-            Button("Inline Code   ⌘E") {
-                dispatchFormattingCommand(.inlineCode)
-            }
-            Button("Insert Link   ⇧⌘K") {
-                dispatchFormattingCommand(.link)
-            }
-            Divider()
-            headingMenuItems
+            codeLinkAndHeadingMenuItems
         } label: {
             formatMenuPillLabel(includeIcon: true)
         }
@@ -616,6 +567,34 @@ struct MarkdownFormattingControls: View {
         .accessibilityIdentifier("editor.toolbar.formatMenu")
         .accessibilityLabel("Markdown Formatting")
         .accessibilityHint("Apply bold, italic, inline code, link, or heading formatting")
+    }
+
+    @ViewBuilder
+    private var boldAndItalicButtons: some View {
+        formatButton(
+            systemImage: "bold",
+            command: .bold,
+            label: "Bold",
+            hint: "Wrap or unwrap selection as Markdown bold"
+        )
+        formatButton(
+            systemImage: "italic",
+            command: .italic,
+            label: "Italic",
+            hint: "Wrap or unwrap selection as Markdown italic"
+        )
+    }
+
+    @ViewBuilder
+    private var codeLinkAndHeadingMenuItems: some View {
+        Button("Inline Code   ⌘E") {
+            dispatchFormattingCommand(.inlineCode)
+        }
+        Button("Insert Link   ⇧⌘K") {
+            dispatchFormattingCommand(.link)
+        }
+        Divider()
+        headingMenuItems
     }
 
     @ViewBuilder
@@ -632,28 +611,34 @@ struct MarkdownFormattingControls: View {
     }
 
     private func formatMenuPillLabel(includeIcon: Bool) -> some View {
-        HStack(spacing: 4) {
-            if includeIcon {
-                Image(systemName: "textformat")
+        menuPill {
+            HStack(spacing: 4) {
+                if includeIcon {
+                    Image(systemName: "textformat")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                Text("Format")
                     .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
             }
-            Text("Format")
-                .font(.system(size: 11, weight: .medium))
-                .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 8, weight: .semibold))
         }
-        .foregroundStyle(
-            isEditable
-                ? colors.text.swiftUIColor
-                : colors.mutedText.swiftUIColor.opacity(0.45)
-        )
-        .frame(height: 24)
-        .padding(.horizontal, 7)
-        .editorChromeSurface(
-            fill: colors.readerBackground.swiftUIColor.opacity(0.6),
-            border: colors.border.swiftUIColor
-        )
+    }
+
+    private func menuPill(@ViewBuilder content: () -> some View) -> some View {
+        content()
+            .foregroundStyle(
+                isEditable
+                    ? colors.text.swiftUIColor
+                    : colors.mutedText.swiftUIColor.opacity(0.45)
+            )
+            .frame(height: 24)
+            .padding(.horizontal, 7)
+            .editorChromeSurface(
+                fill: colors.readerBackground.swiftUIColor.opacity(0.6),
+                border: colors.border.swiftUIColor
+            )
     }
 
     private func formatButton(

@@ -821,7 +821,10 @@ extension LibraryChangeMonitorReliabilityTests {
         let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
         try writeUTF8("before", to: "One.md", in: root)
         let monitor = LibraryChangeMonitor(configuration: .init(eventBufferLimit: 1), eventSource: nil)
+        let survivor = await monitor.events()
         let cancelled = await monitor.events()
+        let registered = await monitor.subscriberCountForTesting
+        XCTAssertEqual(registered, 2)
         let waiting = Task {
             var iterator = cancelled.makeAsyncIterator()
             return await iterator.next()
@@ -833,12 +836,11 @@ extension LibraryChangeMonitorReliabilityTests {
         // retain snapshots or force verification for a phantom slow subscriber.
         _ = await monitor.updates()
         let deadline = ContinuousClock.now + .seconds(3)
-        while await monitor.subscriberCountForTesting != 0, ContinuousClock.now < deadline {
+        while await monitor.subscriberCountForTesting != 1, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         let remaining = await monitor.subscriberCountForTesting
-        XCTAssertEqual(remaining, 0)
-        let survivor = await monitor.events()
+        XCTAssertEqual(remaining, 1, "Only the survivor should still be registered")
         _ = try await monitor.startMonitoring(library).get()
         try writeUTF8("after", to: "One.md", in: root)
         _ = try await monitor.rescan(libraryID: library.id).get()

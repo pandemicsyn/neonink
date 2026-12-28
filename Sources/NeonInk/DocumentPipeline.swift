@@ -49,11 +49,6 @@ final class DocumentPipeline {
         inboxReads.task?.cancel()
     }
 
-    private func cancelLoad() {
-        task?.cancel()
-        isLoading = false
-    }
-
     func reset() {
         invalidate()
         revision = nil
@@ -63,7 +58,8 @@ final class DocumentPipeline {
 
     private func invalidate() {
         token &+= 1
-        cancelLoad()
+        task?.cancel()
+        isLoading = false
         rendering.cancel()
         receipt = nil
         inboxReads.deferred = nil

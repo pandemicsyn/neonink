@@ -81,6 +81,13 @@ final class HTMLTextExtractionTests: XCTestCase {
         )
     }
 
+    func testLinksAndImagesUseTheirFirstMatchingAttribute() {
+        checkExtraction(
+            "<a src=Wrong.png title='>' href='First One.md' href=Second.md>A</a><img href=Wrong.md src=first.png src=\"second.png\"/>",
+            body: "A", links: ["First One.md"], images: ["first.png"]
+        )
+    }
+
     func testTextareaDecodesLiteralTextAndResumesAfterExactClosingTag() {
         let example = "<a href=Fake.md>A</a><img src=fake.png></textarea_extra>"
         checkExtraction(

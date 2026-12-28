@@ -18,12 +18,19 @@ final class ReviewAuthorityRecoveryTests: XCTestCase {
         let visible = ReviewLibrarySnapshot(libraryID: library, documents: [note])
         try await inbox.reconcile(visible, stageRenames: true)
         let original = DocumentRevisionAuthority(revision: "original", revisionGeneration: 41)
-        try await reviews.approveByHuman(documentID: note.id, expected: original, current: original)
+        let approvalResult = try await reviews.approveByHuman(documentID: note.id, expected: original, current: original,
+                                                              at: Date(timeIntervalSince1970: 1_700_000_000))
+        guard case .approved(let approval) = approvalResult else {
+            return XCTFail("Expected the original revision to be approved, got \(approvalResult)")
+        }
 
         // The private store observed both changes while the Inbox was unavailable.
-        try await reviews.observeRevision(documentID: note.id, current: .init(revision: "edit", revisionGeneration: 42))
+        let edited = DocumentRevisionAuthority(revision: "edit", revisionGeneration: 42)
+        let observedEdit = try await reviews.observeRevision(documentID: note.id, current: edited)
+        XCTAssertEqual(observedEdit, .observed(edited))
         let reverted = DocumentRevisionAuthority(revision: "original", revisionGeneration: 43)
-        try await reviews.observeRevision(documentID: note.id, current: reverted)
+        let observedRevert = try await reviews.observeRevision(documentID: note.id, current: reverted)
+        XCTAssertEqual(observedRevert, .observed(reverted))
         let surviving = await reviews.reconciliationMetadata(in: library)
         let excluded = ReviewLibrarySnapshot(libraryID: library, documents: [], activeExclusions: ["Plan.md"])
         let summary = try await inbox.reconcile(excluded, stageRenames: true, initialChanges: nil, previous: nil, surviving: surviving)
@@ -40,6 +47,8 @@ final class ReviewAuthorityRecoveryTests: XCTestCase {
         let state = await reopened.documentState(for: note.id)
         let current = try XCTUnwrap(state)
         XCTAssertEqual(DocumentRevisionAuthority(reviewState: current), reverted)
+        let status = await reviews.currentApprovalStatus(for: current)
+        XCTAssertEqual(status, .invalidatedByChange(previousApproval: approval, current: reverted))
         let before = await reviews.isRevisionApproved(for: current)
         XCTAssertFalse(before)
         try await reviews.approveByHuman(for: current, expected: reverted)
@@ -55,9 +64,11 @@ final class ReviewAuthorityRecoveryTests: XCTestCase {
         let snapshot = ReviewLibrarySnapshot(libraryID: library, documents: [pending, reviewed])
         try await inbox.reconcile(snapshot, stageRenames: true)
         let metadata = ReviewSubmissionMetadata(message: "Check the rollout")
+        let firstRead = Date(timeIntervalSince1970: 1_700_000_000)
+        let laterRead = firstRead.addingTimeInterval(1)
         for note in snapshot.documents {
             let request = try await inbox.applyReviewRequest(documentID: note.id, expectedRevision: "original", metadata: metadata)
-            _ = try await inbox.markRead(documentID: note.id, expectedRevision: "original", sourceText: "original")
+            _ = try await inbox.markRead(documentID: note.id, expectedRevision: "original", sourceText: "original", at: firstRead)
             if note.id == reviewed.id {
                 _ = try await inbox.markReviewed(documentID: note.id, expected: XCTUnwrap(request.documentState?.inboxTarget))
             }
@@ -84,7 +95,10 @@ final class ReviewAuthorityRecoveryTests: XCTestCase {
             XCTAssertEqual(retained?.matchesCurrentRevision, true)
             let repeated = try await reopened.applyReviewRequest(documentID: note.id, expectedRevision: "original", metadata: metadata)
             XCTAssertEqual(repeated, wasReviewed ? .alreadyReviewed(state) : .alreadyRequested(state))
-            _ = try await reopened.markRead(documentID: note.id, expectedRevision: "original")
+            let repeatedRead = try await reopened.markRead(documentID: note.id, expectedRevision: "original", at: laterRead)
+            XCTAssertTrue(repeatedRead.isApplied)
+            let reread = await reopened.documentState(for: note.id)
+            XCTAssertEqual(reread?.lastReadAt, laterRead)
         }
         let after = await reopened.history()
         XCTAssertEqual(after, history)
@@ -99,8 +113,12 @@ final class ReviewAuthorityRecoveryTests: XCTestCase {
         try await inbox.reconcile(initial, stageRenames: true)
         for note in initial.documents {
             let request = try await inbox.applyReviewRequest(documentID: note.id, expectedRevision: "original")
-            _ = try await inbox.markRead(documentID: note.id, expectedRevision: "original")
-            _ = try await inbox.markReviewed(documentID: note.id, expected: XCTUnwrap(request.documentState?.inboxTarget))
+            let read = try await inbox.markRead(documentID: note.id, expectedRevision: "original")
+            let reviewed = try await inbox.markReviewed(documentID: note.id, expected: XCTUnwrap(request.documentState?.inboxTarget))
+            XCTAssertTrue(read.isApplied)
+            XCTAssertTrue(reviewed.isApplied)
+            XCTAssertEqual(reviewed.documentState?.isCurrentRevisionRead, true)
+            XCTAssertEqual(reviewed.documentState?.isCurrentRevisionReviewed, true)
         }
         try await inbox.reconcile(.init(libraryID: library, documents: [edited, document("Reverted.md", "edit"), recreated]))
         let current = ReviewLibrarySnapshot(libraryID: library, documents: [document("Edited.md", "edit"), reverted, recreated])
@@ -119,6 +137,10 @@ final class ReviewAuthorityRecoveryTests: XCTestCase {
             XCTAssertEqual(state?.isCurrentRevisionReviewed, false)
             XCTAssertEqual(state?.isCurrentRevisionReviewRequested, false)
             XCTAssertEqual(state?.isModifiedSinceSubmission, true)
+            if note.id != recreated.id {
+                XCTAssertEqual(state?.lastReadRevision, "original")
+                XCTAssertEqual(state?.lastReviewedRevision, "original")
+            }
         }
     }
 }

@@ -235,19 +235,13 @@ struct ValidatedAnnotationReconciliation: Sendable {
     let overwrittenDestinations: Set<DocumentID>
     let tombstonedUnsupportedRenames: [DocumentID: String?]
 
-    var isEmpty: Bool {
-        deletes.isEmpty
-            && tombstones.isEmpty
-            && restores.isEmpty
-            && recreated.isEmpty
-            && renames.isEmpty
-            && overwrittenDestinations.isEmpty
-            && tombstonedUnsupportedRenames.isEmpty
-    }
+    var isEmpty: Bool { restores.isEmpty && hasNoOtherChanges }
 
-    var isRestoreOnly: Bool {
-        !restores.isEmpty
-            && deletes.isEmpty
+    var isRestoreOnly: Bool { !restores.isEmpty && hasNoOtherChanges }
+
+    /// Whether everything except `restores` is empty.
+    private var hasNoOtherChanges: Bool {
+        deletes.isEmpty
             && tombstones.isEmpty
             && recreated.isEmpty
             && renames.isEmpty
@@ -262,60 +256,45 @@ struct ValidatedAnnotationReconciliation: Sendable {
         recreated: Set<DocumentID> = [],
         renames: [DocumentID: DocumentID]
     ) throws -> ValidatedAnnotationReconciliation {
+        /// Skip paths the store can't persist. Malformed paths fail the whole batch.
+        func isPersistable(_ documentID: DocumentID) throws -> Bool {
+            switch AnnotationValidation.classifyDocumentID(documentID) {
+            case .valid: return true
+            case .unsupportedFilesystemPath: return false
+            case .malformed: throw AnnotationStoreError.invalidDocumentPath
+            }
+        }
+
         var validDeletes = Set<DocumentID>()
         validDeletes.reserveCapacity(deletes.count)
         for documentID in deletes {
-            switch AnnotationValidation.classifyDocumentID(documentID) {
-            case .valid:
-                validDeletes.insert(documentID)
-            case .unsupportedFilesystemPath:
-                continue
-            case .malformed:
-                throw AnnotationStoreError.invalidDocumentPath
-            }
+            guard try isPersistable(documentID) else { continue }
+            validDeletes.insert(documentID)
         }
 
         var validTombstones: [DocumentID: String] = [:]
         validTombstones.reserveCapacity(tombstones.count)
         for (documentID, revision) in tombstones {
-            switch AnnotationValidation.classifyDocumentID(documentID) {
-            case .valid:
-                try AnnotationValidation.validateRevision(revision)
-                validTombstones[documentID] = revision
-            case .unsupportedFilesystemPath:
-                continue
-            case .malformed:
-                throw AnnotationStoreError.invalidDocumentPath
-            }
+            guard try isPersistable(documentID) else { continue }
+            try AnnotationValidation.validateRevision(revision)
+            validTombstones[documentID] = revision
         }
 
         var validRestores: [DocumentID: String] = [:]
         validRestores.reserveCapacity(restores.count)
         for (documentID, revision) in restores {
-            switch AnnotationValidation.classifyDocumentID(documentID) {
-            case .valid:
-                try AnnotationValidation.validateRevision(revision)
-                if revision != DocumentRevisionHasher.emptyContentRevision {
-                    validRestores[documentID] = revision
-                }
-            case .unsupportedFilesystemPath:
-                continue
-            case .malformed:
-                throw AnnotationStoreError.invalidDocumentPath
+            guard try isPersistable(documentID) else { continue }
+            try AnnotationValidation.validateRevision(revision)
+            if revision != DocumentRevisionHasher.emptyContentRevision {
+                validRestores[documentID] = revision
             }
         }
 
         var validRecreated = Set<DocumentID>()
         validRecreated.reserveCapacity(recreated.count)
         for documentID in recreated {
-            switch AnnotationValidation.classifyDocumentID(documentID) {
-            case .valid:
-                validRecreated.insert(documentID)
-            case .unsupportedFilesystemPath:
-                continue
-            case .malformed:
-                throw AnnotationStoreError.invalidDocumentPath
-            }
+            guard try isPersistable(documentID) else { continue }
+            validRecreated.insert(documentID)
         }
 
         var effectiveRenames: [DocumentID: DocumentID] = [:]
@@ -400,7 +379,7 @@ struct ValidatedAnnotationReconciliation: Sendable {
         )
     }
 
-    func apply<Record: AnnotationSortableRecord & Codable & Equatable & Sendable>(
+    func apply<Record: AnnotationSortableRecord & Codable & Equatable>(
         activeRecords: [Record],
         existingTombstones: [PersistedAnnotationTombstone<Record>],
         documentID keyPath: WritableKeyPath<Record, DocumentID>,
@@ -682,10 +661,6 @@ struct AnnotationFileStorage: Sendable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return encoder
     }
-
-    static func makeDecoder() -> JSONDecoder {
-        JSONDecoder()
-    }
 }
 
 // MARK: - Internal Bounded Per-Actor Read Cache
@@ -697,7 +672,7 @@ struct AnnotationReadSnapshot<Record: Codable & Equatable & Sendable>: Sendable 
     private let recordsByDocument: [DocumentID: [Record]]?
 
     static var empty: Self {
-        Self(records: [], tombstones: [], recordsByDocument: [:])
+        Self(uncachedRecords: [])
     }
 
     init(
@@ -730,16 +705,6 @@ struct AnnotationReadSnapshot<Record: Codable & Equatable & Sendable>: Sendable 
         self.recordsByDocument = nil
     }
 
-    private init(
-        records: [Record],
-        tombstones: [PersistedAnnotationTombstone<Record>],
-        recordsByDocument: [DocumentID: [Record]]?
-    ) {
-        self.records = records
-        self.tombstones = tombstones
-        self.recordsByDocument = recordsByDocument
-    }
-
     func records(
         for documentID: DocumentID,
         documentID keyPath: KeyPath<Record, DocumentID>,
@@ -760,6 +725,15 @@ struct AnnotationReadSnapshot<Record: Codable & Equatable & Sendable>: Sendable 
             return recordsByDocument[documentID]?.first(where: predicate)
         }
         return records.first { $0[keyPath: keyPath] == documentID && predicate($0) }
+    }
+}
+
+extension AnnotationReadSnapshot where Record: AnnotationSortableRecord {
+    /// Active records in display order, optionally limited to one library.
+    func activeRecords(in libraryID: UUID?) -> [Record] {
+        AnnotationRecordSorting.sortForDisplay(
+            records.filter { libraryID == nil || $0.documentID.libraryID == libraryID }
+        )
     }
 }
 
@@ -798,7 +772,7 @@ struct AnnotationReadCache<Record: Codable & Equatable & Sendable>: Sendable {
             }
             if let cached = snapshot(matching: data) { return cached }
             clear()
-            recordDecode()
+            decodeCount += 1
             let (records, tombstones, completed) = try decode(data)
             var result = data.count <= maxCachedBytes
                 ? AnnotationReadSnapshot(records: records, tombstones: tombstones, documentID: documentID, sortForDisplay: sortForDisplay)
@@ -850,10 +824,6 @@ struct AnnotationReadCache<Record: Codable & Equatable & Sendable>: Sendable {
         entry = Entry(rawData: rawData, snapshot: snapshot)
     }
 
-    mutating func recordDecode() {
-        decodeCount += 1
-    }
-
     mutating func clear() {
         entry = nil
     }
@@ -874,7 +844,7 @@ struct AnnotationReadCache<Record: Codable & Equatable & Sendable>: Sendable {
 
 // MARK: - Internal Record Sorting
 
-protocol AnnotationSortableRecord {
+protocol AnnotationSortableRecord: Sendable {
     var id: UUID { get }
     var documentID: DocumentID { get }
     var createdAt: Date { get }
@@ -885,12 +855,14 @@ extension SharedCommentThread: AnnotationSortableRecord {}
 
 enum AnnotationRecordSorting {
     static func sortForDisplay<Record: AnnotationSortableRecord>(_ records: [Record]) -> [Record] {
-        records.sorted { lhs, rhs in
-            if lhs.createdAt != rhs.createdAt {
-                return lhs.createdAt < rhs.createdAt
-            }
-            return lhs.id.uuidString < rhs.id.uuidString
+        records.sorted(by: isCreatedBefore)
+    }
+
+    private static func isCreatedBefore<Record: AnnotationSortableRecord>(_ lhs: Record, _ rhs: Record) -> Bool {
+        if lhs.createdAt != rhs.createdAt {
+            return lhs.createdAt < rhs.createdAt
         }
+        return lhs.id.uuidString < rhs.id.uuidString
     }
 
     static func sortForStorage<Record: AnnotationSortableRecord>(_ records: [Record]) -> [Record] {
@@ -901,14 +873,11 @@ enum AnnotationRecordSorting {
             if lhs.documentID.relativePath != rhs.documentID.relativePath {
                 return lhs.documentID.relativePath < rhs.documentID.relativePath
             }
-            if lhs.createdAt != rhs.createdAt {
-                return lhs.createdAt < rhs.createdAt
-            }
-            return lhs.id.uuidString < rhs.id.uuidString
+            return isCreatedBefore(lhs, rhs)
         }
     }
 
-    static func sortTombstonesForStorage<Record: AnnotationSortableRecord & Codable & Equatable & Sendable>(
+    static func sortTombstonesForStorage<Record: AnnotationSortableRecord & Codable & Equatable>(
         _ tombstones: [PersistedAnnotationTombstone<Record>]
     ) -> [PersistedAnnotationTombstone<Record>] {
         tombstones.sorted { lhs, rhs in
@@ -921,10 +890,7 @@ enum AnnotationRecordSorting {
             if lhs.deletedRevision != rhs.deletedRevision {
                 return lhs.deletedRevision < rhs.deletedRevision
             }
-            if lhs.record.createdAt != rhs.record.createdAt {
-                return lhs.record.createdAt < rhs.record.createdAt
-            }
-            return lhs.record.id.uuidString < rhs.record.id.uuidString
+            return isCreatedBefore(lhs.record, rhs.record)
         }
     }
 }

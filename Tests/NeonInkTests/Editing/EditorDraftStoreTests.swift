@@ -15,7 +15,7 @@ final class EditorDraftStoreTests: XCTestCase {
         let noteURL = libraryRoot.appendingPathComponent("plan.md", isDirectory: false)
         let baseRaw = Data(SourceTextCodec.utf8BOM) + Data("# Migration\r\n\r\ncafe\u{0301}  \r\nDraft body".utf8)
         try baseRaw.write(to: noteURL, options: .atomic)
-        let libraryBefore = try directorySnapshot(at: libraryRoot)
+        let libraryBefore = try snapshotDirectoryInventory(at: libraryRoot)
 
         let stateURL = workspace.appendingPathComponent("AppSupport/NeonInk/state.json", isDirectory: false)
         let store = EditorDraftStore(stateURL: stateURL)
@@ -83,7 +83,36 @@ final class EditorDraftStoreTests: XCTestCase {
         let entries = try FileManager.default.contentsOfDirectory(atPath: store.draftsDirectoryURL.path)
         XCTAssertEqual(entries.count, 1)
         XCTAssertTrue(entries[0].hasSuffix(".draft.json"))
-        XCTAssertEqual(try directorySnapshot(at: libraryRoot), libraryBefore)
+        XCTAssertEqual(try snapshotDirectoryInventory(at: libraryRoot), libraryBefore)
+    }
+
+    func testLibraryInventoryNoticesFoldersAndLinksWithoutFileBytes() throws {
+        let library = try makeAutoCleaningTempDirectory(prefix: "LibraryInventory")
+        let empty = try snapshotDirectoryInventory(at: library)
+        XCTAssertTrue(empty.isEmpty)
+        try FileManager.default.createDirectory(at: library.appendingPathComponent(".neonink"), withIntermediateDirectories: false)
+        let folder = try snapshotDirectoryInventory(at: library)
+        XCTAssertEqual(Set(folder.keys), [".neonink"])
+        try FileManager.default.createSymbolicLink(
+            at: library.appendingPathComponent("link"), withDestinationURL: library.appendingPathComponent("missing")
+        )
+        try FileManager.default.createSymbolicLink(
+            at: library.appendingPathComponent(".neonink/child"), withDestinationURL: library.appendingPathComponent("missing")
+        )
+        let linked = try snapshotDirectoryInventory(at: library)
+        XCTAssertEqual(Set(linked.keys), [".neonink", "link", ".neonink/child"])
+        XCTAssertEqual(linked["link"], linked[".neonink/child"])
+    }
+
+    /// Names written by 1.0.0-beta.9: SHA-256 of the uppercase UUID, a NUL and the path exactly as spelled.
+    /// Kept as literals so the current naming code can't move them.
+    private enum BetaSlot {
+        static let libraryID = UUID(uuidString: "A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D")
+        /// The folder is precomposed and the file name decomposed.
+        static let mixedPath = "R\u{E9}sum\u{E9}/cafe\u{301}.md"
+        static let mixedName = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d.5b2b0ad1a8a41de58ac7d6d6622ba518645cc55bd7740c175d3083754d9dab42.draft.json"
+        static let swapPath = "swap/cafe\u{301}.md"
+        static let swapName = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d.5b462699d82ab21331e0fed6d908f9693357d5b481d205e83fb1290d0f48dd94.draft.json"
     }
 
     func testEquivalentSpellingsMigrateBetaDraftWithoutChangingTheStoredPath() async throws {
@@ -91,15 +120,15 @@ final class EditorDraftStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let state = root.appendingPathComponent("state.json")
         let store = EditorDraftStore(stateURL: state)
-        let id = DocumentID(libraryID: UUID(), relativePath: "Résumé/café.md")
-        let old = DocumentID(libraryID: id.libraryID, relativePath: "Résumé/cafe\u{301}.md")
+        let id = DocumentID(libraryID: try XCTUnwrap(BetaSlot.libraryID), relativePath: "Résumé/café.md")
+        let old = DocumentID(libraryID: id.libraryID, relativePath: BetaSlot.mixedPath)
         let identity = FilesystemIdentity(systemNumber: 1, fileNumber: 42)
         let draft = EditorDraft(documentID: old, baseRawData: Data(), editedText: "Unsaved", version: 4, baseFilesystemIdentity: identity)
         try await store.save(draft)
         let canonical = store.draftFileURL(for: id)
         XCTAssertEqual(canonical, store.draftFileURL(for: old))
         XCTAssertNotEqual(canonical, store.draftFileURL(for: DocumentID(libraryID: id.libraryID, relativePath: "Résumé/Café.md")))
-        let beta = store.draftsDirectoryURL.appendingPathComponent(EditorDraftStore.betaFileName(for: old))
+        let beta = store.draftsDirectoryURL.appendingPathComponent(BetaSlot.mixedName)
         try FileManager.default.moveItem(at: canonical, to: beta)
 
         let reopened = EditorDraftStore(stateURL: state)
@@ -555,8 +584,8 @@ final class EditorDraftStoreTests: XCTestCase {
         XCTAssertEqual(relocated.selection, draft.selection)
         XCTAssertEqual(relocated.version, 3)
 
-        let oldAfterRelocate = await store.loadDraft(for: oldID)
-        XCTAssertNil(oldAfterRelocate)
+        let oldAfterRelocate = await store.loadResult(for: oldID)
+        XCTAssertEqual(oldAfterRelocate, .missing)
         let newAfterRelocate = await store.loadDraft(for: newID)
         XCTAssertEqual(newAfterRelocate, relocated)
         let staleOldSave = try await store.save(draft)
@@ -595,10 +624,10 @@ final class EditorDraftStoreTests: XCTestCase {
         } else {
             XCTFail("Expected both chain moves to succeed: \(chainOutcomes)")
         }
-        let loadedA = await store.loadDraft(for: idA)
+        let loadedA = await store.loadResult(for: idA)
         let loadedB = await store.loadDraft(for: idB)
         let loadedC = await store.loadDraft(for: idC)
-        XCTAssertNil(loadedA)
+        XCTAssertEqual(loadedA, .missing)
         XCTAssertEqual(loadedB?.editedText, "From A")
         XCTAssertEqual(loadedC?.editedText, "From B")
 
@@ -708,11 +737,12 @@ final class EditorDraftStoreTests: XCTestCase {
         let intactX = await store.loadDraft(for: idX)
         let intactP = await store.loadDraft(for: idP)
         let intactQ = await store.loadDraft(for: idQ)
-        let missingTarget = await store.loadDraft(for: idTarget)
+        // Unlike loadDraft, loadResult tells an empty reservation from a vacant slot.
+        let missingTarget = await store.loadResult(for: idTarget)
         XCTAssertEqual(intactX, draftX)
         XCTAssertEqual(intactP, draftP)
         XCTAssertEqual(intactQ, draftQ)
-        XCTAssertNil(missingTarget)
+        XCTAssertEqual(missingTarget, .missing)
     }
 
     func testApplyRenamesHandlesThreeCycleAndValidSwapWithVersionProgression() async throws {
@@ -816,11 +846,11 @@ final class EditorDraftStoreTests: XCTestCase {
         let stillA = await store.loadDraft(for: idA)
         let stillB = await store.loadDraft(for: idB)
         let stillU = await store.loadDraft(for: idU)
-        let stillMissingV = await store.loadDraft(for: idV)
+        let stillMissingV = await store.loadResult(for: idV)
         XCTAssertEqual(stillA, draftA)
         XCTAssertEqual(stillB, draftB)
         XCTAssertEqual(stillU, draftU)
-        XCTAssertNil(stillMissingV)
+        XCTAssertEqual(stillMissingV, .missing)
         XCTAssertEqual(try Data(contentsOf: urlC), invalidPayload)
 
         // Swap where one partner is an existing invalid draft also fails closed without mutating either slot.
@@ -1155,9 +1185,9 @@ final class EditorDraftStoreTests: XCTestCase {
             let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
             let preCrashStore = EditorDraftStore(stateURL: stateURL)
 
-            let libraryID = UUID()
+            let libraryID = try XCTUnwrap(BetaSlot.libraryID)
             let baseRaw = Data("# Swap\n\nOriginal\n".utf8)
-            let idA = DocumentID(libraryID: libraryID, relativePath: "swap/cafe\u{301}.md")
+            let idA = DocumentID(libraryID: libraryID, relativePath: BetaSlot.swapPath)
             let idB = DocumentID(libraryID: libraryID, relativePath: "swap/b.md")
             let draftA = EditorDraft(documentID: idA, baseRawData: baseRaw, editedText: "Draft A edits", version: 2)
             let draftB = EditorDraft(documentID: idB, baseRawData: baseRaw, editedText: "Draft B edits", version: 3)
@@ -1189,7 +1219,7 @@ final class EditorDraftStoreTests: XCTestCase {
             let journalURL = preCrashStore.draftsDirectoryURL.appendingPathComponent(
                 try XCTUnwrap(preRestartEntries.first(where: EditorDraftStore.isSafeCycleJournalFileName))
             )
-            let betaName = EditorDraftStore.betaFileName(for: idA)
+            let betaName = BetaSlot.swapName
             let betaURL = preCrashStore.draftsDirectoryURL.appendingPathComponent(betaName)
             try FileManager.default.moveItem(at: preCrashStore.draftFileURL(for: idA), to: betaURL)
             let manifest = try String(contentsOf: journalURL, encoding: .utf8)
@@ -1470,6 +1500,7 @@ final class EditorDraftStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: staleTempURL.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: freshTempURL.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: userFileURL.path))
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: symlinkTempURL.path), outsideTarget.path)
         XCTAssertEqual(try Data(contentsOf: outsideTarget), Data("victim".utf8))
 
         // Explicit sweep with minimumAge 0 cleans the remaining fresh regular temp file, still sparing symlinks & user files.
@@ -1477,6 +1508,7 @@ final class EditorDraftStoreTests: XCTestCase {
         XCTAssertEqual(explicitSwept, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: freshTempURL.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: userFileURL.path))
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: symlinkTempURL.path), outsideTarget.path)
         XCTAssertEqual(try Data(contentsOf: outsideTarget), Data("victim".utf8))
     }
 
@@ -1570,21 +1602,33 @@ final class EditorDraftStoreTests: XCTestCase {
         let cachedAfterDiscard = await store.validatedBaseCacheCountForTesting()
         XCTAssertEqual(cachedAfterDiscard, 0)
 
-        // Cache stays bounded at defaultMaxValidatedBaseEntries across many distinct documents.
-        for idx in 0..<(EditorDraftStore.defaultMaxValidatedBaseEntries + 4) {
-            let otherDoc = DocumentID(libraryID: libraryID, relativePath: "bounded-\(idx).md")
-            let raw = Data("Document \(idx)\n".utf8)
+        // The cache fills to defaultMaxValidatedBaseEntries, then drops only the least recently used document.
+        func save(_ index: Int, version: UInt64) async throws -> Int {
+            await store.resetStorageMetricsForTesting()
             _ = try await store.save(
                 EditorDraft(
-                    documentID: otherDoc,
-                    baseRawData: raw,
-                    editedText: "Edited \(idx)",
-                    version: 1
+                    documentID: DocumentID(libraryID: libraryID, relativePath: "bounded-\(index).md"),
+                    baseRawData: Data("Document \(index)\n".utf8),
+                    editedText: "Edited \(index)",
+                    version: version
                 )
             )
+            return await store.storageMetrics.baseSHA256Hashes
         }
+        let limit = EditorDraftStore.defaultMaxValidatedBaseEntries
+        for index in 0..<limit { _ = try await save(index, version: 1) }
+        let filledCount = await store.validatedBaseCacheCountForTesting()
+        XCTAssertEqual(filledCount, limit)
+        let touched = try await save(0, version: 2)
+        XCTAssertEqual(touched, 0)
+        let added = try await save(limit, version: 1)
+        XCTAssertEqual(added, 1)
+        let retained = try await save(0, version: 3)
+        XCTAssertEqual(retained, 0, "Recently used bases stay cached")
+        let evicted = try await save(1, version: 2)
+        XCTAssertEqual(evicted, 1, "The least recently used base is checked again")
         let cachedCount = await store.validatedBaseCacheCountForTesting()
-        XCTAssertLessThanOrEqual(cachedCount, EditorDraftStore.defaultMaxValidatedBaseEntries)
+        XCTAssertEqual(cachedCount, limit)
 
         let purgedCount = try await store.purgeLibrary(libraryID)
         XCTAssertGreaterThan(purgedCount, 0)
@@ -1592,6 +1636,28 @@ final class EditorDraftStoreTests: XCTestCase {
         let cachedBytesAfterPurge = await store.validatedBaseCacheTotalBytesForTesting()
         XCTAssertEqual(cachedAfterPurge, 0)
         XCTAssertEqual(cachedBytesAfterPurge, 0)
+    }
+
+    func testValidatedBaseCacheStaysWithinItsByteLimit() async throws {
+        let workspace = try makeAutoCleaningTempDirectory(prefix: "DraftBaseByteLimit")
+        let store = EditorDraftStore(stateURL: workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false))
+        let libraryID = UUID()
+        let baseBytes = 6 * 1024 * 1024
+        XCTAssertGreaterThan(baseBytes * 3, EditorDraftStore.defaultMaxValidatedBaseTotalBytes)
+        for (index, byte) in [UInt8]([0x61, 0x62, 0x63]).enumerated() {
+            _ = try await store.save(
+                EditorDraft(
+                    documentID: DocumentID(libraryID: libraryID, relativePath: "large-\(index).md"),
+                    baseRawData: Data(repeating: byte, count: baseBytes),
+                    editedText: "Edited",
+                    version: 1
+                )
+            )
+        }
+        let count = await store.validatedBaseCacheCountForTesting()
+        let bytes = await store.validatedBaseCacheTotalBytesForTesting()
+        XCTAssertEqual(count, 2)
+        XCTAssertEqual(bytes, baseBytes * 2)
     }
 
     // MARK: - 10. Safe Per-Library Draft Presence Probe

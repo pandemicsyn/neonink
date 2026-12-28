@@ -1046,29 +1046,16 @@ enum PinnedFileAccess {
         var data = Data()
 
         while true {
-            let outcome = buffer.withUnsafeMutableBytes { rawBuffer -> (bytesRead: Int, err: Int32) in
-                guard let base = rawBuffer.baseAddress else { return (0, 0) }
-                while true {
-                    let count = Darwin.read(fd, base, rawBuffer.count)
-                    if count < 0 {
-                        let err = errno
-                        if err == EINTR {
-                            continue
-                        }
-                        return (-1, err)
-                    }
-                    return (count, 0)
-                }
-            }
+            let outcome = AppStateFileStorage.readChunk(from: fd, into: &buffer)
 
-            if outcome.bytesRead < 0 {
+            if outcome.count < 0 {
                 throw DocumentReadError.unreadableDocument(path: path)
             }
-            if outcome.bytesRead == 0 {
+            if outcome.count == 0 {
                 break
             }
 
-            let nextCount = data.count + outcome.bytesRead
+            let nextCount = data.count + outcome.count
             if nextCount > maxBytes {
                 throw DocumentReadError.fileTooLarge(
                     path: path,
@@ -1076,7 +1063,7 @@ enum PinnedFileAccess {
                     maxBytes: maxBytes
                 )
             }
-            data.append(buffer, count: outcome.bytesRead)
+            data.append(buffer, count: outcome.count)
         }
 
         return data

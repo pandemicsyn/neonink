@@ -241,7 +241,7 @@ public final class AppStore {
 
     @ObservationIgnored lazy var inbox = ReviewInboxController(store: reviewInboxStore) { [weak self] in
         guard let self else { return .init() }
-        return .init(documentID: currentDocumentID, loadedID: loadedDocument?.id, revision: currentDocumentRevision,
+        return .init(documentID: currentDocumentID, revision: currentDocumentRevision,
                      inboxVisible: isReviewInboxSelected && !isDistractionFree)
     }
 
@@ -462,10 +462,6 @@ public final class AppStore {
     public internal(set) var whatsNewRenderedDocument: RenderedMarkdownDocument?
     public internal(set) var whatsNewRenderedDocumentBinding: RenderedDocumentBinding?
     public internal(set) var whatsNewErrorMessage: String?
-    @ObservationIgnored var whatsNewSourceURLProvider: () -> URL? = {
-        WhatsNewReleaseNotes.resolveSourceURL()
-    }
-
     @ObservationIgnored var whatsNewRenderTask: Task<Void, Never>?
     @ObservationIgnored var whatsNewContentWidth: CGFloat?
 
@@ -1012,12 +1008,7 @@ public final class AppStore {
             }
             scanningLibraryIDs.remove(libraryID)
             offlineLibraryIDs.insert(libraryID)
-            libraryStateDidChange(libraryID)
-            invalidateRecentlyChangedItems(purgeStaleCache: true)
-            inbox.invalidate(libraryID: libraryID)
-            if libraries.allSatisfy({ offlineLibraryIDs.contains($0.id) }) {
-                reviewBaselineEstablished = false
-            }
+            invalidateOfflineLibrary(libraryID)
             // Never treat an unavailable library as empty: keep persisted `libraryBaselines[libraryID]`
             // intact and record disconnection in `ReviewInboxStore`.
             if let reviewInboxStore {
@@ -1034,13 +1025,7 @@ public final class AppStore {
             }
             await refreshReviewInboxFromStore()
             // Re-run active search / backlinks so disconnected library results never leak.
-            if isSearchSelected && !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                executeSearchNow()
-            }
-            if currentDocumentID?.libraryID == libraryID {
-                refreshBacklinksForCurrentDocument()
-            }
-            refreshMCPAccessState()
+            refreshAfterLibraryWentOffline(libraryID)
         }
     }
 
@@ -2121,11 +2106,7 @@ public final class AppStore {
             return
         }
 
-        let bookmark = try? canonical.bookmarkData(
-            options: [],
-            includingResourceValuesForKeys: nil,
-            relativeTo: nil
-        )
+        let bookmark = try? canonical.bookmarkData()
         let previousRootPath = libraries[index].rootPath
         let previousBookmark = libraries[index].bookmarkData
         let previousReset = libraries[index].pendingReviewReset
@@ -2463,12 +2444,12 @@ public final class AppStore {
 
     public func refreshAllLibraries() {
         for lib in libraries {
-            scanLibrary(id: lib.id, openRestoredDocumentIfCurrent: false)
+            scanLibrary(id: lib.id)
         }
     }
 
     public func scanLibrary(
-        id: UUID, openRestoredDocumentIfCurrent: Bool = false, forceFullHash: Bool = true, onFinish: (@MainActor (_ found: Bool) -> Void)? = nil
+        id: UUID, forceFullHash: Bool = true, onFinish: (@MainActor (_ found: Bool) -> Void)? = nil
     ) {
         guard library(for: id) != nil else { return }
         let generation = monitoringGeneration
@@ -2535,13 +2516,6 @@ public final class AppStore {
             }
             if !requested.isEmpty {
                 await self.finishEditorSaveScan(result, requested: requested)
-                guard !Task.isCancelled, self.monitoringGeneration == generation, self.library(for: id) != nil else { return }
-            }
-            if case .success = result,
-               openRestoredDocumentIfCurrent,
-               let current = self.currentDocumentID,
-               current.libraryID == id {
-                self.openDocument(current, recordHistory: false, userInitiated: false)
             }
         }
     }
@@ -3365,16 +3339,14 @@ public final class AppStore {
             }
             currentLiveAnchor = anchor
             activeHeadingID = rendered.activeHeading(atCharacterOffset: characterOffset)?.id
-            persistCurrentAnchor(for: docID)
         } else if presentationMode.isSourceMode, let loaded = loadedDocument {
             let sourceSnapshot = AnchorDocumentSnapshot.source(text: loaded.sourceText, format: loaded.format)
             let anchor = sourceSnapshot.makeReadingAnchor(atUTF16Offset: characterOffset, scrollFraction: scrollFraction)
             currentLiveAnchor = anchor
-            persistCurrentAnchor(for: docID)
         } else {
             currentLiveAnchor = ReadingAnchor(characterOffset: characterOffset, scrollFraction: scrollFraction)
-            persistCurrentAnchor(for: docID)
         }
+        persistCurrentAnchor(for: docID)
     }
 
     func closedFolds(for document: DocumentID) -> Set<MarkdownFoldID> {

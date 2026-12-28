@@ -179,18 +179,26 @@ final class M2AcceptanceTests: XCTestCase {
         XCTAssertEqual(try snapshotDirectoryInventory(at: alphaRoot), alphaDigestBefore)
         XCTAssertEqual(try snapshotDirectoryInventory(at: betaRoot), betaDigestBefore)
 
+        let reopenedCheckpoints = LibraryCheckpointStore(persistence: persistence)
+        let alphaRestored = try await reopenedCheckpoints.load(for: alphaLib)
+        XCTAssertEqual(alphaRestored?.baseline, alphaBase.snapshot.baseline)
+        let betaRestored = try await reopenedCheckpoints.load(for: betaLib)
+        XCTAssertEqual(betaRestored?.baseline, betaBase.snapshot.baseline)
+
         let reloadedState = persistence.load()
         XCTAssertEqual(reloadedState.libraries.first(where: { $0.id == alphaLib.id })?.lastDocumentID, rolloutID)
         let restored = try await ReadingPositionStore(databaseURL: persistence.positionsDatabaseURL).anchor(for: rolloutID)
         XCTAssertEqual(restored, anchor)
 
-        let reviewStateAfter = await reviewStore.documentState(for: rolloutID)
+        // The open store answers from memory. A second one has to read the saved history.
+        let reopenedReviews = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
+        let reviewStateAfter = await reopenedReviews.documentState(for: rolloutID)
         XCTAssertEqual(reviewStateAfter?.currentRevision, rolloutRev)
         XCTAssertEqual(reviewStateAfter?.isCurrentRevisionRead, true)
         XCTAssertEqual(reviewStateAfter?.isCurrentRevisionReviewed, true)
         XCTAssertEqual(reviewStateAfter?.isPendingInInbox, false)
         XCTAssertEqual(reviewStateAfter?.hasChangesSinceLastRead, false)
-        let retainedAfter = await reviewStore.retainedLastReadSource(for: rolloutID)
+        let retainedAfter = await reopenedReviews.retainedLastReadSource(for: rolloutID)
         XCTAssertEqual(retainedAfter?.revision, rolloutRev)
         XCTAssertEqual(retainedAfter?.text, rolloutV1)
         XCTAssertEqual(retainedAfter?.matchesCurrentRevision, true)
@@ -228,7 +236,8 @@ final class M2AcceptanceTests: XCTestCase {
         )
         XCTAssertTrue(initialBacklinks.isEmpty)
 
-        // Inject a brand-new file + incremental sync DURING an active rebuild -> MUST NOT be dropped!
+        // An incremental sync queued as a rebuild starts must not deadlock or be dropped.
+        let earlyDocID = DocumentID(libraryID: library.id, relativePath: "early-arrival.md")
         let targetID = DocumentID(libraryID: library.id, relativePath: "docs/target.md")
         let lateDocID = DocumentID(libraryID: library.id, relativePath: "late-arrival.md")
         let didInjectMidRebuild = Mutex(false)
@@ -240,17 +249,13 @@ final class M2AcceptanceTests: XCTestCase {
                 return true
             }
             guard shouldInject else { return }
-            try? Data("# Target\n\nTarget arrival during rebuild.\n".utf8).write(
-                to: libRoot.appendingPathComponent("docs/target.md"),
-                options: .atomic
-            )
             // Schedule an incremental sync while rebuild is in progress; coordinator must queue and drain it!
             let rec = LibraryReconciliation(
                 libraryID: library.id,
-                added: [targetID, lateDocID]
+                added: [earlyDocID]
             )
-            try? Data("# Late Arrival\n\nUnique midrebuildmarker phrase.\n".utf8).write(
-                to: libRoot.appendingPathComponent("late-arrival.md"),
+            try? Data("# Early Arrival\n\nUnique prescanmarker phrase.\n".utf8).write(
+                to: libRoot.appendingPathComponent("early-arrival.md"),
                 options: .atomic
             )
             try? await coordinator.enqueueSync(for: library, reconciliation: rec, forceFullSync: false)
@@ -265,11 +270,33 @@ final class M2AcceptanceTests: XCTestCase {
         async let rebuild2 = coordinator.rebuild(libraries: [library])
         _ = try await (rebuild1, rebuild2)
 
+        // Files that land after the last disk scan can only reach the index through the queued sync.
+        let sawPendingSync = Mutex(false)
+        await coordinator.setHooks(onRebuildDidScanDisk: {
+            try? Data("# Target\n\nTarget arrival during rebuild.\n".utf8).write(
+                to: libRoot.appendingPathComponent("docs/target.md"),
+                options: .atomic
+            )
+            try? Data("# Late Arrival\n\nUnique midrebuildmarker phrase.\n".utf8).write(
+                to: libRoot.appendingPathComponent("late-arrival.md"),
+                options: .atomic
+            )
+            let rec = LibraryReconciliation(libraryID: library.id, added: [targetID, lateDocID])
+            try? await coordinator.enqueueSync(for: library, reconciliation: rec, forceFullSync: false)
+            let pending = await coordinator.hasPendingWork(for: library.id)
+            sawPendingSync.withLock { $0 = pending }
+        })
+        _ = try await coordinator.rebuild(libraries: [library])
+        await coordinator.setHooks()
+        XCTAssertTrue(sawPendingSync.withLock { $0 }, "The late sync must queue behind the rebuild.")
+
         // Live SQLite file inode must stay identical (transactional rebuild, NOT unlinked!)
         let dbInodeAfter = try XCTUnwrap(LibraryFileSystem.fileIdentity(of: dbURL))
         XCTAssertEqual(dbInodeBefore, dbInodeAfter, "Normal rebuild must update transactionally without unlinking live SQLite DB.")
 
-        // Mid-rebuild arrival was NOT dropped and is immediately searchable!
+        // Neither arrival was dropped, and both are immediately searchable!
+        let earlyHits = try await coordinator.searchWithSnippets("prescanmarker", in: [library])
+        XCTAssertEqual(earlyHits.map(\.result.documentID), [earlyDocID])
         let midRebuildHits = try await coordinator.searchWithSnippets("midrebuildmarker", in: [library])
         XCTAssertEqual(midRebuildHits.map(\.result.documentID), [lateDocID])
 
@@ -325,6 +352,7 @@ final class M2AcceptanceTests: XCTestCase {
         _ = try writeUTF8("# Public\n\nShared quarantineword token.\n", to: "public.md", in: onlineRoot)
         _ = try writeUTF8("# Draft\n\nShared quarantineword token in [Public](../public.md).\n", to: "drafts/secret.md", in: onlineRoot)
         _ = try writeUTF8("# Offline Doc\n\nShared quarantineword token.\n", to: "offline.md", in: offlineRoot)
+        _ = try writeUTF8("# Source\n\nSee [Offline](offline.md).\n", to: "source.md", in: offlineRoot)
 
         var onlineLib = LibraryRecord(displayName: "Online", rootPath: onlineRoot.path, exclusions: LibraryRecord.defaultExclusions)
         let offlineLib = LibraryRecord(displayName: "Offline", rootPath: offlineRoot.path, exclusions: LibraryRecord.defaultExclusions)
@@ -336,6 +364,12 @@ final class M2AcceptanceTests: XCTestCase {
         // Exclude "drafts" in onlineLib and take offlineLib offline on disk
         onlineLib.exclusions.append("drafts")
         try await coordinator.enqueueSync(for: onlineLib, reconciliation: nil, forceFullSync: true)
+        let connectedBacklinks = try await coordinator.backlinks(
+            libraryID: offlineLib.id,
+            relativePath: "offline.md",
+            in: [onlineLib, offlineLib]
+        )
+        XCTAssertEqual(connectedBacklinks.map(\.relativePath), ["source.md"])
         try FileManager.default.moveItem(at: offlineRoot, to: parkedOffline)
 
         let hits = try await coordinator.searchWithSnippets("quarantineword", in: [onlineLib, offlineLib])

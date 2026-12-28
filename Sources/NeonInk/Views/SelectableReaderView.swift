@@ -774,7 +774,6 @@ struct SelectableReaderView: NSViewRepresentable {
                         ? textView.textStorage?.string
                         : nil
                     handleContentUpdate(
-                        previousSignature: previousSignature,
                         newSignature: contentSignature,
                         previousVisibleText: previousVisibleText,
                         newVisibleText: newVisibleText,
@@ -995,8 +994,7 @@ struct SelectableReaderView: NSViewRepresentable {
             reapplyTemporaryHighlights()
         }
 
-        func handleContentUpdate(
-            previousSignature: ContentSignature?,
+        private func handleContentUpdate(
             newSignature: ContentSignature,
             previousVisibleText: String?,
             newVisibleText: String?,
@@ -1007,15 +1005,10 @@ struct SelectableReaderView: NSViewRepresentable {
                 : (parent.effectiveRenderedDocument != nil)
 
             let isSameDocumentReflow: Bool = {
-                guard let previousSignature,
-                      hasLoadedDocumentContent,
+                // The caller passes the previous text only when the document,
+                // mode, format and revision are unchanged.
+                guard hasLoadedDocumentContent,
                       documentAvailable,
-                      previousSignature.documentID == newSignature.documentID,
-                      previousSignature.documentURL == newSignature.documentURL,
-                      previousSignature.isSourceMode == newSignature.isSourceMode,
-                      previousSignature.documentFormat == newSignature.documentFormat,
-                      previousSignature.sourceRevision == newSignature.sourceRevision,
-                      newSignature.sourceRevision != nil,
                       let previousVisibleText,
                       let newVisibleText,
                       previousVisibleText == newVisibleText else {
@@ -1070,9 +1063,7 @@ struct SelectableReaderView: NSViewRepresentable {
                     publishPreservedSelectionIfCurrent()
                 }
             } else if liveRange.length > 0 {
-                if !publishSelection(liveRange, in: storage, source: .live) {
-                    clearPublishedSelection()
-                }
+                publishSelection(liveRange, in: storage, source: .live)
             } else {
                 // First responder with an empty selection clears any stale focus-loss selection.
                 clearPublishedSelection()

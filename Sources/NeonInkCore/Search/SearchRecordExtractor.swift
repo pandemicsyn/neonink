@@ -43,10 +43,12 @@ public extension SearchRecord {
         var resolvedHrefs: [String: String] = [:]
 
         func recordLink(_ trimmed: String) {
-            if let wiki = WikiLink.decode(trimmed) {
-                let key = WikiIndex.candidateKey(wiki.path)
-                let candidate = SearchLinkCandidate(candidateTarget: key, rawHref: trimmed)
+            func addCandidate(_ target: String) {
+                let candidate = SearchLinkCandidate(candidateTarget: target, rawHref: trimmed)
                 if seenCandidates.insert(candidate).inserted { linkCandidates.append(candidate) }
+            }
+            if let wiki = WikiLink.decode(trimmed) {
+                addCandidate(WikiIndex.candidateKey(wiki.path))
                 return
             }
             let known = SearchLinkResolver.scannedTarget(trimmed, from: documentID, in: discoveredPaths)
@@ -56,10 +58,7 @@ public extension SearchRecord {
                     from: documentID,
                     in: library
                 ) {
-                    let candidate = SearchLinkCandidate(candidateTarget: candidateTarget, rawHref: trimmed)
-                    if seenCandidates.insert(candidate).inserted {
-                        linkCandidates.append(candidate)
-                    }
+                    addCandidate(candidateTarget)
                 }
             }
 
@@ -71,10 +70,7 @@ public extension SearchRecord {
                 return
             }
             resolvedHrefs[trimmed] = targetPath
-            let resolvedCandidate = SearchLinkCandidate(candidateTarget: targetPath, rawHref: trimmed)
-            if seenCandidates.insert(resolvedCandidate).inserted {
-                linkCandidates.append(resolvedCandidate)
-            }
+            addCandidate(targetPath)
             if seenLinks.insert(targetPath).inserted {
                 outboundLinks.append(targetPath)
             }
@@ -246,12 +242,7 @@ enum SearchLinkResolver {
         }
 
         let baseDir = sourceURL.deletingLastPathComponent().standardizedFileURL
-        let candidate: URL
-        if decodedPath.unicodeScalars.first == "/" {
-            candidate = canonicalRoot.appendingPathComponent(String(decodedPath.unicodeScalars.dropFirst())).standardizedFileURL
-        } else {
-            candidate = baseDir.appendingPathComponent(decodedPath).standardizedFileURL
-        }
+        let candidate = LibraryFileSystem.linkCandidate(for: decodedPath, root: canonicalRoot, base: baseDir)
 
         guard LibraryFileSystem.pathComponentsContain(root: canonicalRoot, candidate: candidate) else {
             return []
@@ -347,8 +338,9 @@ enum HTMLHeadContent {
 
 // MARK: - Script-Free HTML Record Extractor
 
+/// `MCPHTMLTextExtractor` shares the internal tag tables and scanner primitives.
 enum HTMLRecordExtractor {
-    private static let blockBreakTags: Set<String> = [
+    static let blockBreakTags: Set<String> = [
         "address", "article", "aside", "blockquote", "caption", "dd", "details",
         "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form",
         "header", "hr", "li", "main", "nav", "ol", "p", "pre", "section",
@@ -357,7 +349,7 @@ enum HTMLRecordExtractor {
 
     private static let cellSpaceTags: Set<String> = ["td", "th"]
 
-    private static let headingLevels: [String: Int] = [
+    static let headingLevels: [String: Int] = [
         "h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6
     ]
 
@@ -511,7 +503,7 @@ enum HTMLRecordExtractor {
             if nextScalar == "/" {
                 let nameStart = scalars.index(after: next)
                 let (tagName, afterName) = readTagName(from: nameStart, in: scalars)
-                index = parseTagAttributes(from: afterName, in: scalars).nextIndex
+                index = MCPHTMLTextExtractor.parseTagAttributes(from: afterName, in: scalars).nextIndex
 
                 switch tagName {
                 case "head" where templateDepth == 0:
@@ -535,7 +527,9 @@ enum HTMLRecordExtractor {
             // 4. Opening tag (`<name ...>`)
             if isASCIILetter(nextScalar) {
                 let (tagName, afterName) = readTagName(from: next, in: scalars)
-                let (hrefValue, isSelfClosing, afterTag) = parseTagAttributes(from: afterName, in: scalars, attribute: tagName == "img" ? "src" : "href")
+                let (hrefValue, isSelfClosing, afterTag) = MCPHTMLTextExtractor.parseTagAttributes(
+                    from: afterName, in: scalars, attribute: tagName == "img" ? "src" : "href"
+                )
                 index = afterTag
 
                 if headDepth > 0, templateDepth == 0, !HTMLHeadContent.tags.contains(tagName) {
@@ -628,11 +622,11 @@ enum HTMLRecordExtractor {
 
     // MARK: - Linear Scanner Primitives
 
-    private static func isASCIILetter(_ scalar: UnicodeScalar) -> Bool {
+    static func isASCIILetter(_ scalar: UnicodeScalar) -> Bool {
         (scalar.value >= 65 && scalar.value <= 90) || (scalar.value >= 97 && scalar.value <= 122)
     }
 
-    private static func isASCIIWhitespace(_ scalar: UnicodeScalar) -> Bool {
+    static func isASCIIWhitespace(_ scalar: UnicodeScalar) -> Bool {
         scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" || scalar == "\u{0C}"
     }
 
@@ -643,7 +637,7 @@ enum HTMLRecordExtractor {
         return scalar.value
     }
 
-    private static func readTagName(
+    static func readTagName(
         from start: String.UnicodeScalarView.Index,
         in scalars: String.UnicodeScalarView
     ) -> (String, String.UnicodeScalarView.Index) {
@@ -669,90 +663,6 @@ enum HTMLRecordExtractor {
         return scalars.endIndex
     }
 
-    private static func parseTagAttributes(
-        from start: String.UnicodeScalarView.Index,
-        in scalars: String.UnicodeScalarView, attribute: String? = nil
-    ) -> (href: String?, isSelfClosing: Bool, nextIndex: String.UnicodeScalarView.Index) {
-        let end = scalars.endIndex
-        var cursor = start
-        var href: String?
-        var isSelfClosing = false
-
-        while cursor < end {
-            while cursor < end && isASCIIWhitespace(scalars[cursor]) {
-                cursor = scalars.index(after: cursor)
-            }
-            guard cursor < end else { break }
-
-            let scalar = scalars[cursor]
-            if scalar == ">" {
-                return (href, isSelfClosing, scalars.index(after: cursor))
-            }
-            if scalar == "/" {
-                let afterSlash = scalars.index(after: cursor)
-                if afterSlash < end && scalars[afterSlash] == ">" {
-                    isSelfClosing = true
-                    return (href, isSelfClosing, scalars.index(after: afterSlash))
-                }
-                cursor = afterSlash
-                continue
-            }
-
-            let nameStart = cursor
-            while cursor < end {
-                let c = scalars[cursor]
-                if isASCIIWhitespace(c) || c == "=" || c == ">" || c == "/" {
-                    break
-                }
-                cursor = scalars.index(after: cursor)
-            }
-            let attrName = String(scalars[nameStart..<cursor]).lowercased()
-
-            while cursor < end && isASCIIWhitespace(scalars[cursor]) {
-                cursor = scalars.index(after: cursor)
-            }
-
-            var attrValue: String?
-            if cursor < end && scalars[cursor] == "=" {
-                cursor = scalars.index(after: cursor)
-                while cursor < end && isASCIIWhitespace(scalars[cursor]) {
-                    cursor = scalars.index(after: cursor)
-                }
-                if cursor < end {
-                    let quote = scalars[cursor]
-                    if quote == "\"" || quote == "'" {
-                        cursor = scalars.index(after: cursor)
-                        let valStart = cursor
-                        while cursor < end && scalars[cursor] != quote {
-                            cursor = scalars.index(after: cursor)
-                        }
-                        attrValue = String(scalars[valStart..<cursor])
-                        if cursor < end {
-                            cursor = scalars.index(after: cursor)
-                        }
-                    } else {
-                        let valStart = cursor
-                        while cursor < end {
-                            let c = scalars[cursor]
-                            if isASCIIWhitespace(c) || c == ">" {
-                                break
-                            }
-                            cursor = scalars.index(after: cursor)
-                        }
-                        // A trailing slash belongs to an unquoted value, even immediately before >.
-                        attrValue = String(scalars[valStart..<cursor])
-                    }
-                }
-            }
-
-            if attrName == attribute, href == nil, let attrValue {
-                href = attrValue
-            }
-        }
-
-        return (href, isSelfClosing, end)
-    }
-
     private static func scanRawTextUntilClosingTag(
         _ tagName: String,
         from start: String.UnicodeScalarView.Index,
@@ -770,7 +680,7 @@ enum HTMLRecordExtractor {
                     || scalars[afterNeedle] == ">"
                     || scalars[afterNeedle] == "/" {
                     let content = String(scalars[start..<cursor])
-                    let nextIndex = parseTagAttributes(from: afterNeedle, in: scalars).nextIndex
+                    let nextIndex = MCPHTMLTextExtractor.parseTagAttributes(from: afterNeedle, in: scalars).nextIndex
                     return (content, nextIndex)
                 }
             }
@@ -780,7 +690,7 @@ enum HTMLRecordExtractor {
         return (String(scalars[start..<end]), end)
     }
 
-    private static func matchesLiteral(
+    static func matchesLiteral(
         _ literal: String,
         at start: String.UnicodeScalarView.Index,
         in scalars: String.UnicodeScalarView
@@ -795,7 +705,7 @@ enum HTMLRecordExtractor {
         return true
     }
 
-    private static func matchesCaseInsensitive(
+    static func matchesCaseInsensitive(
         _ lowercaseLiteral: String,
         at start: String.UnicodeScalarView.Index,
         in scalars: String.UnicodeScalarView
@@ -810,7 +720,7 @@ enum HTMLRecordExtractor {
         return true
     }
 
-    private static func findLiteral(
+    static func findLiteral(
         _ literal: String,
         from start: String.UnicodeScalarView.Index,
         in scalars: String.UnicodeScalarView

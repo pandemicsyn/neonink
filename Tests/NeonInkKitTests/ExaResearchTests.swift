@@ -223,6 +223,10 @@ final class ExaResearchTests: XCTestCase {
         try service.revokeFolderGrant(for: id)
         live = LibraryRootIdentity(systemNumber: 1, fileNumber: 3)
         XCTAssertTrue(service.enabled(for: id))
+        XCTAssertFalse(service.agentsEnabled(for: id))
+        // A grant left on the old folder would refuse the reader too.
+        let results = try await service.search(query: "replacement", libraryID: id, requester: .reader)
+        XCTAssertEqual(results.count, 1)
         await denied(service, .agent(objective: "lookup"))
         try service.setEnabled(false, for: id)
         try service.revokeFolderGrant(for: id)
@@ -473,12 +477,12 @@ final class ExaResearchTests: XCTestCase {
     }
 
     func testProviderErrorsAreRedacted() async throws {
-        for status in [200, 301, 401, 429, 500] {
+        for status in [200, 301, 401, 403, 429, 500] {
             let client = ExaClient(transport: { _ in (Data("sensitive response".utf8), status) })
             do {
                 _ = try await client.perform(ExaRequest.search("test").request(key: "secret"))
                 XCTFail("Expected failure")
-            } catch { XCTAssertEqual(error as? ExaError, status == 401 ? .key : .unavailable) }
+            } catch { XCTAssertEqual(error as? ExaError, [401, 403].contains(status) ? .key : .unavailable, "\(status)") }
         }
     }
 }

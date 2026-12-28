@@ -303,7 +303,7 @@ final class HTMLPassageNativeOverlayTests: XCTestCase, HTMLPassageHarnessSupport
         XCTAssertEqual(overlay.highlightRects.map(\.rect), [nextRect])
 
         // The palette task runs after the queued clear, in the same generation.
-        let clear = Task { @MainActor in await selection.clearHighlights() }
+        let clear = Task { @MainActor in await selection.setHighlights([]) }
         bridge.syncSelectionController(selection, themeColors: AppearancePreferences.default.snapshot(for: .dark).colors)
         _ = try await clear.value.get()
         let refreshed = await waitUntil { probe.payloadCounts.count >= 3 }

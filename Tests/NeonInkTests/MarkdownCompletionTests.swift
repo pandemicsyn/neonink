@@ -131,7 +131,7 @@ final class MarkdownCompletionTests: XCTestCase {
         let catalog = CompletionCatalog(paths: paths, eligible: Set(paths), aliases: aliases, source: source)
         let index = WikiIndex(paths: paths)
         let rows = catalog.rows(for: "", limit: 100)
-        XCTAssertEqual(Set(rows.map(\.label)), Set(paths.prefix(7)))
+        XCTAssertEqual(rows.map(\.label).sorted(), paths.prefix(7).sorted())
         XCTAssertEqual(rows.first { $0.label == "Trip.md" }?.target, "/Trip")
         XCTAssertEqual(rows.first { $0.label == "B/Trip.md" }?.target, "B/Trip")
         XCTAssertEqual(rows.first { $0.label == "B/Road.md" }?.target, "B/Road")

@@ -19,7 +19,7 @@ public extension AppStore {
         isPresentingWhatsNew = true
         isDistractionFree = false
 
-        guard let sourceURL = whatsNewSourceURLProvider() else {
+        guard let sourceURL = WhatsNewReleaseNotes.resolveSourceURL() else {
             whatsNewDocument = nil
             whatsNewRenderedDocument = nil
             whatsNewRenderedDocumentBinding = nil

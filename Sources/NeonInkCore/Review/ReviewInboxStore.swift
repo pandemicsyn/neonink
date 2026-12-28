@@ -1095,11 +1095,7 @@ public actor ReviewInboxStore {
             record.lastReviewedRevision = nil
             record.lastReviewedGeneration = nil
             record.lastReviewedAt = nil
-        }
-
-        if record != storage.document(documentID) { updates.documents[documentID] = record }
-
-        if wasReviewed {
+            updates.documents[documentID] = record
             updates.history.append(ReviewHistoryEvent(
                 libraryID: documentID.libraryID,
                 documentID: documentID,
@@ -1203,11 +1199,8 @@ public actor ReviewInboxStore {
             metadata: normalizedIncoming
         )
 
-        if let existingChangedAt = record.lastChangedAt {
-            if date > existingChangedAt {
-                record.lastChangedAt = date
-            }
-        } else {
+        // A delayed request must not move the change time backward.
+        if record.lastChangedAt.map({ date > $0 }) ?? true {
             record.lastChangedAt = date
         }
 
@@ -1312,15 +1305,7 @@ public actor ReviewInboxStore {
         }
 
         results.sort { lhs, rhs in
-            let lhsDate = lhs.lastChangedAt ?? lhs.lastSeenAt
-            let rhsDate = rhs.lastChangedAt ?? rhs.lastSeenAt
-            if lhsDate != rhsDate {
-                return lhsDate > rhsDate
-            }
-            if lhs.id.libraryID.uuidString != rhs.id.libraryID.uuidString {
-                return lhs.id.libraryID.uuidString < rhs.id.libraryID.uuidString
-            }
-            return lhs.id.relativePath.localizedStandardCompare(rhs.id.relativePath) == .orderedAscending
+            lhs.isListedBefore(rhs, date: lhs.lastChangedAt ?? lhs.lastSeenAt, otherDate: rhs.lastChangedAt ?? rhs.lastSeenAt)
         }
         return results
     }
@@ -1382,47 +1367,33 @@ public actor ReviewInboxStore {
     // MARK: - Private Helpers
 
     private func validateSnapshot(_ snapshot: ReviewLibrarySnapshot) throws {
+        func requireSnapshotLibrary(_ id: DocumentID) throws {
+            guard id.libraryID == snapshot.libraryID else {
+                throw ReviewStoreError.invalidSnapshotLibraryMismatch(
+                    expected: snapshot.libraryID,
+                    actual: id.libraryID,
+                    documentID: id
+                )
+            }
+        }
+
         var seen = Set<DocumentID>()
         seen.reserveCapacity(snapshot.documents.count)
 
         for doc in snapshot.documents {
-            guard doc.id.libraryID == snapshot.libraryID else {
-                throw ReviewStoreError.invalidSnapshotLibraryMismatch(
-                    expected: snapshot.libraryID,
-                    actual: doc.id.libraryID,
-                    documentID: doc.id
-                )
-            }
+            try requireSnapshotLibrary(doc.id)
             if !seen.insert(doc.id).inserted {
                 throw ReviewStoreError.duplicateDocumentInSnapshot(doc.id)
             }
         }
 
         for (oldID, newID) in snapshot.renames {
-            guard oldID.libraryID == snapshot.libraryID else {
-                throw ReviewStoreError.invalidSnapshotLibraryMismatch(
-                    expected: snapshot.libraryID,
-                    actual: oldID.libraryID,
-                    documentID: oldID
-                )
-            }
-            guard newID.libraryID == snapshot.libraryID else {
-                throw ReviewStoreError.invalidSnapshotLibraryMismatch(
-                    expected: snapshot.libraryID,
-                    actual: newID.libraryID,
-                    documentID: newID
-                )
-            }
+            try requireSnapshotLibrary(oldID)
+            try requireSnapshotLibrary(newID)
         }
 
         for excludedID in snapshot.excludedDocumentIDs.union(snapshot.pendingDocumentIDs).union(snapshot.downloadedDocumentIDs) {
-            guard excludedID.libraryID == snapshot.libraryID else {
-                throw ReviewStoreError.invalidSnapshotLibraryMismatch(
-                    expected: snapshot.libraryID,
-                    actual: excludedID.libraryID,
-                    documentID: excludedID
-                )
-            }
+            try requireSnapshotLibrary(excludedID)
         }
     }
 

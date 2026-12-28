@@ -349,14 +349,6 @@ struct PersistedMCPReviewReceipt: Codable, Equatable, Sendable {
         ) != nil
     }
 
-    func missingFields(from metadata: ReviewSubmissionMetadata?) -> ReviewSubmissionMetadata? {
-        PersistedMCPReviewMetadataHashes.filterNovelFields(
-            existing: metadataHashes,
-            incoming: metadata,
-            preserveExisting: true
-        )
-    }
-
     func merged(
         with request: MCPReviewRequest,
         resolution: MCPReviewRequestResolution,

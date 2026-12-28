@@ -29,11 +29,12 @@ extension MCPArgumentValidator {
 
     static func validateAllowedKeys(
         _ arguments: [String: MCP.Value],
-        allowed: Set<String>
+        allowed: Set<String>,
+        prefix: String = ""
     ) throws {
         let unknown = arguments.keys.filter { !allowed.contains($0) }.sorted()
         if let first = unknown.first {
-            throw MCPArgumentValidationError("Unknown argument: '\(first)'.")
+            throw MCPArgumentValidationError("Unknown argument: '\(prefix)\(first)'.")
         }
     }
 
@@ -58,11 +59,7 @@ extension MCPArgumentValidator {
         guard let raw = arguments[key], raw != .null else {
             return nil
         }
-        guard case .string(let stringValue) = raw,
-              let uuid = UUID(uuidString: stringValue) else {
-            throw MCPArgumentValidationError("Argument '\(key)' must be a valid UUID string.")
-        }
-        return uuid
+        return try requiredUUID(key, in: arguments)
     }
 
     static func requiredRevision(
@@ -80,18 +77,23 @@ extension MCPArgumentValidator {
         return value
     }
 
-    static func requiredNonEmptyString(
-        _ key: String,
-        in arguments: [String: MCP.Value],
-        maxBytes: Int,
-        trimCheck: Bool = true
-    ) throws -> String {
+    private static func requiredString(_ key: String, in arguments: [String: MCP.Value]) throws -> String {
         guard let raw = arguments[key] else {
             throw MCPArgumentValidationError("Missing required argument '\(key)'.")
         }
         guard case .string(let value) = raw else {
             throw MCPArgumentValidationError("Argument '\(key)' must be a string.")
         }
+        return value
+    }
+
+    static func requiredNonEmptyString(
+        _ key: String,
+        in arguments: [String: MCP.Value],
+        maxBytes: Int,
+        trimCheck: Bool = true
+    ) throws -> String {
+        let value = try requiredString(key, in: arguments)
         return try validateNonEmptyString(value, key: key, maxBytes: maxBytes, trimCheck: trimCheck)
     }
 
@@ -100,21 +102,8 @@ extension MCPArgumentValidator {
         in arguments: [String: MCP.Value],
         maxBytes: Int
     ) throws -> String {
-        guard let raw = arguments[key] else {
-            throw MCPArgumentValidationError("Missing required argument '\(key)'.")
-        }
-        guard case .string(let value) = raw else {
-            throw MCPArgumentValidationError("Argument '\(key)' must be a string.")
-        }
-        if value.utf8.contains(0) {
-            throw MCPArgumentValidationError("Argument '\(key)' must not contain NUL bytes.")
-        }
-        if value.utf8.count > maxBytes {
-            throw MCPArgumentValidationError(
-                "Argument '\(key)' exceeds maximum size of \(maxBytes) UTF-8 bytes.",
-                code: .payloadTooLarge
-            )
-        }
+        let value = try requiredString(key, in: arguments)
+        try validateUTF8(value, key: key, maxBytes: maxBytes)
         return value
     }
 
@@ -124,12 +113,7 @@ extension MCPArgumentValidator {
         allowedFormats: MCPAllowedFormats,
         maxBytes: Int
     ) throws -> String {
-        guard let raw = arguments[key] else {
-            throw MCPArgumentValidationError("Missing required argument '\(key)'.")
-        }
-        guard case .string(let value) = raw else {
-            throw MCPArgumentValidationError("Argument '\(key)' must be a string.")
-        }
+        let value = try requiredString(key, in: arguments)
         return try validateDocumentPath(
             value,
             key: key,
@@ -250,10 +234,7 @@ extension MCPArgumentValidator {
             throw MCPArgumentValidationError("Argument '\(key)' must be an object.")
         }
 
-        let unknownMetaKeys = metaObject.keys.filter { !allowedReviewMetadataKeys.contains($0) }.sorted()
-        if let firstUnknown = unknownMetaKeys.first {
-            throw MCPArgumentValidationError("Unknown argument: '\(key).\(firstUnknown)'.")
-        }
+        try validateAllowedKeys(metaObject, allowed: allowedReviewMetadataKeys, prefix: "\(key).")
 
         let title = try optionalMetadataString(
             "title",
@@ -280,10 +261,7 @@ extension MCPArgumentValidator {
                 throw MCPArgumentValidationError("Argument '\(key).session' must be an object.")
             }
 
-            let unknownSessionKeys = sessionObject.keys.filter { !allowedReviewSessionKeys.contains($0) }.sorted()
-            if let firstUnknown = unknownSessionKeys.first {
-                throw MCPArgumentValidationError("Unknown argument: '\(key).session.\(firstUnknown)'.")
-            }
+            try validateAllowedKeys(sessionObject, allowed: allowedReviewSessionKeys, prefix: "\(key).session.")
 
             let provider = try optionalMetadataString(
                 "provider",
@@ -326,15 +304,7 @@ extension MCPArgumentValidator {
         guard case .string(let value) = raw else {
             throw MCPArgumentValidationError("Argument '\(qualifiedKey)' must be a string.")
         }
-        if value.utf8.contains(0) {
-            throw MCPArgumentValidationError("Argument '\(qualifiedKey)' must not contain NUL bytes.")
-        }
-        if value.utf8.count > maxBytes {
-            throw MCPArgumentValidationError(
-                "Argument '\(qualifiedKey)' exceeds maximum size of \(maxBytes) UTF-8 bytes.",
-                code: .payloadTooLarge
-            )
-        }
+        try validateUTF8(value, key: qualifiedKey, maxBytes: maxBytes)
         return value
     }
 }

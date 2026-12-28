@@ -343,20 +343,7 @@ enum PinnedDocumentWriteTransaction {
             case .missing:
                 break
             case .regularFile:
-                let freshRevision = try DocumentWritePathGuard.streamRevisionOfRegularFile(
-                    in: verifiedParentDir.fd,
-                    fileName: target.fileName,
-                    relativePath: target.relativePath
-                )
-                throw DocumentWriteError.conflict(
-                    DocumentWriteConflict(
-                        libraryID: library.id,
-                        path: target.relativePath,
-                        reason: .alreadyExists,
-                        expectedRevision: nil,
-                        currentRevision: freshRevision
-                    )
-                )
+                throw try makeExistingFileConflictError(libraryID: library.id, parentFD: verifiedParentDir.fd, target: target)
             }
         } else {
             let revalidated = try DocumentWritePathGuard.readRegularFileBounded(
@@ -559,20 +546,7 @@ enum PinnedDocumentWriteTransaction {
                 case .missing:
                     break
                 case .regularFile:
-                    let existingRevision = try DocumentWritePathGuard.streamRevisionOfRegularFile(
-                        in: parentDir.fd,
-                        fileName: target.fileName,
-                        relativePath: target.relativePath
-                    )
-                    throw DocumentWriteError.conflict(
-                        DocumentWriteConflict(
-                            libraryID: libraryID,
-                            path: target.relativePath,
-                            reason: .alreadyExists,
-                            expectedRevision: nil,
-                            currentRevision: existingRevision
-                        )
-                    )
+                    throw try makeExistingFileConflictError(libraryID: libraryID, parentFD: parentDir.fd, target: target)
                 }
             }
 
@@ -802,46 +776,36 @@ enum PinnedDocumentWriteTransaction {
             relativePath: target.relativePath
         ) {
         case .regularFile:
-            let freshRevision = try DocumentWritePathGuard.streamRevisionOfRegularFile(
-                in: parentFD,
-                fileName: target.fileName,
-                relativePath: target.relativePath
-            )
-            return DocumentWriteError.conflict(
-                DocumentWriteConflict(
-                    libraryID: libraryID,
-                    path: target.relativePath,
-                    reason: .alreadyExists,
-                    expectedRevision: nil,
-                    currentRevision: freshRevision
-                )
-            )
+            return try makeExistingFileConflictError(libraryID: libraryID, parentFD: parentFD, target: target)
         case .missing:
             return DocumentWriteError.ioFailure(operation: "rename", errno: EEXIST)
         }
     }
 
+    /// Hash the file again at each phase, through that phase's own parent descriptor.
+    private static func makeExistingFileConflictError(
+        libraryID: UUID,
+        parentFD: Int32,
+        target: ValidatedWriteTarget
+    ) throws -> DocumentWriteError {
+        let freshRevision = try DocumentWritePathGuard.streamRevisionOfRegularFile(
+            in: parentFD,
+            fileName: target.fileName,
+            relativePath: target.relativePath
+        )
+        return DocumentWriteError.conflict(
+            DocumentWriteConflict(
+                libraryID: libraryID,
+                path: target.relativePath,
+                reason: .alreadyExists,
+                expectedRevision: nil,
+                currentRevision: freshRevision
+            )
+        )
+    }
+
     private static func writeAll(_ data: Data, to fd: Int32) throws {
-        guard !data.isEmpty else { return }
-        let errorCode: Int32 = data.withUnsafeBytes { rawBuffer in
-            guard let base = rawBuffer.baseAddress else { return 0 }
-            var offset = 0
-            let total = rawBuffer.count
-            while offset < total {
-                let written = Darwin.write(fd, base.advanced(by: offset), total - offset)
-                if written < 0 {
-                    let err = errno
-                    if err == EINTR { continue }
-                    return err
-                }
-                if written == 0 {
-                    return EIO
-                }
-                offset += written
-            }
-            return 0
-        }
-        if errorCode != 0 {
+        if let errorCode = AppStateFileStorage.writeAllBytes(data, to: fd) {
             throw DocumentWriteError.ioFailure(operation: "write", errno: errorCode)
         }
     }

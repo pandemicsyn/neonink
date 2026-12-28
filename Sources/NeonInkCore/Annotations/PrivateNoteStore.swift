@@ -99,14 +99,7 @@ public actor PrivateNoteStore {
 
     /// Returns all active persisted private notes, optionally scoped to `libraryID`.
     public func allNotes(in libraryID: UUID? = nil) throws -> [PrivateNote] {
-        let persisted = try loadSnapshot().records
-        let filtered: [PrivateNote]
-        if let libraryID {
-            filtered = persisted.filter { $0.documentID.libraryID == libraryID }
-        } else {
-            filtered = persisted
-        }
-        return AnnotationRecordSorting.sortForDisplay(filtered)
+        try loadSnapshot().activeRecords(in: libraryID)
     }
 
     /// Synchronously inspects persisted private-note storage for any active or tombstoned records
@@ -369,7 +362,7 @@ public actor PrivateNoteStore {
     ) throws -> PrivateNotesPayload {
         let decoded: PersistedPrivateNotesFile
         do {
-            decoded = try AnnotationFileStorage.makeDecoder().decode(PersistedPrivateNotesFile.self, from: data)
+            decoded = try JSONDecoder().decode(PersistedPrivateNotesFile.self, from: data)
         } catch {
             throw AnnotationStoreError.corruptedStorage
         }

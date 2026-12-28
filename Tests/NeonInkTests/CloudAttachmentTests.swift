@@ -198,12 +198,12 @@ final class CloudAttachmentTests: XCTestCase {
         XCTAssertEqual(unavailable?.status, "File unavailable")
     }
 
-    func testMarkdownImageSyntaxReadsOnlyFilesThatMayBeImages() async throws {
+    func testMarkdownImageSyntaxDecodesOnlyFilesThatMayBeImages() async throws {
         let (root, context) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         let image = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         let bytes = try XCTUnwrap(image.representation(using: .png, properties: [:]))
-        // Valid image bytes would decode if the renderer still read these files.
+        // Valid image bytes would decode if the renderer treated these files as images. This can't show whether it read them.
         for name in ["Hook.stl", "Clip.mp4", "Archive.zip", "Guide.pdf", "Sky", "Sky.PNG", "Sky.unknownformat"] {
             try bytes.write(to: root.appendingPathComponent(name))
         }

@@ -99,7 +99,7 @@ public actor STLAssetWatcher {
     private var generation: UInt64 = 0
     private var parentSource: (any DispatchSourceFileSystemObject)?
     private var fileSource: (any DispatchSourceFileSystemObject)?
-    private var debounceTask: Task<Void, Never>?
+    private(set) var debounceTask: Task<Void, Never>?
     private var target: Target?
     private var baseline: Baseline?
     private var watchedParentIdentity: STLFileIdentity?
@@ -120,12 +120,10 @@ public actor STLAssetWatcher {
         debounceTask = nil
         parentSource?.cancel()
         parentSource = nil
-        fileSource?.cancel()
-        fileSource = nil
+        detachFileSource()
         target = nil
         baseline = nil
         watchedParentIdentity = nil
-        watchedFileIdentity = nil
         pendingFileWrite = false
         settleState = .idle
         onChange = nil
@@ -333,12 +331,12 @@ public actor STLAssetWatcher {
             baseline = .unavailable
             return refreshMissingFileParent(target, gen: gen)
         }
+        baseline = .present(inspection.stamp)
 
         if inspection.parentIdentity != watchedParentIdentity {
             if case .handles(let handles) = Self.openWatchHandles(for: target) {
                 installParentSource(fd: handles.parentFD, identity: handles.parentIdentity, generation: gen)
                 installFileSource(fd: handles.fileFD, identity: handles.fileIdentity, generation: gen)
-                baseline = .present(inspection.stamp)
                 let afterStamp = STLFileStamp.capture(fd: handles.fileFD)
                 return handles.fileIdentity != inspection.stamp.identity || afterStamp != inspection.stamp
             }
@@ -355,20 +353,16 @@ public actor STLAssetWatcher {
             ) {
             case .opened(let fileFD, let identity):
                 installFileSource(fd: fileFD, identity: identity, generation: gen)
-                baseline = .present(inspection.stamp)
                 return STLFileStamp.capture(fd: fileFD) != inspection.stamp
             case .targetMoved:
                 detachFileSource()
-                baseline = .present(inspection.stamp)
                 return true
             case .setupFailed:
                 detachFileSource()
-                baseline = .present(inspection.stamp)
                 return false
             }
         }
 
-        baseline = .present(inspection.stamp)
         return false
     }
 

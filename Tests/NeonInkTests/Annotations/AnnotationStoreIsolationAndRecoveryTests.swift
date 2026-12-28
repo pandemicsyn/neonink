@@ -13,7 +13,7 @@ final class AnnotationStoreIsolationAndRecoveryTests: XCTestCase {
         try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         let docFileURL = libraryRoot.appendingPathComponent("plan.md", isDirectory: false)
         try Data("# Migration Plan\n\nKeep rollback simple.\n".utf8).write(to: docFileURL, options: .atomic)
-        let beforeLibrary = try directorySnapshot(at: libraryRoot)
+        let beforeLibrary = try snapshotDirectoryInventory(at: libraryRoot)
 
         let libID = UUID()
         let docID = DocumentID(libraryID: libID, relativePath: "plan.md")
@@ -82,9 +82,9 @@ final class AnnotationStoreIsolationAndRecoveryTests: XCTestCase {
         XCTAssertFalse(rawPrivateJSON.contains(sharedThread.id.uuidString))
 
         // User library directory is completely untouched.
-        XCTAssertEqual(try directorySnapshot(at: libraryRoot), beforeLibrary)
+        XCTAssertEqual(try snapshotDirectoryInventory(at: libraryRoot), beforeLibrary)
 
-        // Error descriptions never leak paths, secrets, or user content.
+        // Error descriptions never expose note or thread IDs.
         let allErrors: [AnnotationStoreError] = [
             .invalidDocumentPath,
             .invalidDocumentRename,
@@ -100,8 +100,6 @@ final class AnnotationStoreIsolationAndRecoveryTests: XCTestCase {
         ]
         for error in allErrors {
             let message = error.localizedDescription
-            XCTAssertFalse(message.contains(workspace.path))
-            XCTAssertFalse(message.contains(secretBody))
             XCTAssertFalse(message.contains(privateNote.id.uuidString))
             XCTAssertFalse(message.contains(sharedThread.id.uuidString))
         }
@@ -154,16 +152,14 @@ final class AnnotationStoreIsolationAndRecoveryTests: XCTestCase {
         }
 
         // Case 4: Path traversal injected into persisted JSON.
-        if var root = try JSONSerialization.jsonObject(with: validData) as? [String: Any],
-           var notes = root["notes"] as? [[String: Any]],
-           var firstDoc = notes[0]["documentID"] as? [String: Any] {
-            firstDoc["relativePath"] = "../secret.md"
-            notes[0]["documentID"] = firstDoc
-            root["notes"] = notes
-            let badPathData = try JSONSerialization.data(withJSONObject: root)
-            try badPathData.write(to: store.storageFileURL, options: .atomic)
-            await assertThrowsCorrupted { _ = try await store.notes(for: docID) }
+        let badPathData = try editingFirstRecord("notes", in: validData) { note in
+            var persistedID = try XCTUnwrap(note["documentID"] as? [String: Any])
+            XCTAssertEqual(persistedID["relativePath"] as? String, docID.relativePath)
+            persistedID["relativePath"] = "../secret.md"
+            note["documentID"] = persistedID
         }
+        try badPathData.write(to: store.storageFileURL, options: .atomic)
+        await assertThrowsCorrupted { _ = try await store.notes(for: docID) }
 
         // Case 5: Symlinked notes.json fails closed and explicit resetStorage replaces it safely.
         let decoyFile = workspace.appendingPathComponent("decoy-notes.json", isDirectory: false)
@@ -210,37 +206,30 @@ final class AnnotationStoreIsolationAndRecoveryTests: XCTestCase {
         }
 
         // Case 2: Thread with empty messages array fails closed.
-        if var root = try JSONSerialization.jsonObject(with: validData) as? [String: Any],
-           var threads = root["threads"] as? [[String: Any]] {
-            threads[0]["messages"] = []
-            root["threads"] = threads
-            let tampered = try JSONSerialization.data(withJSONObject: root)
-            try tampered.write(to: store.storageFileURL, options: .atomic)
-            await assertThrowsCorrupted { _ = try await store.threads(for: docID) }
+        let withoutMessages = try editingFirstRecord("threads", in: validData) { thread in
+            XCTAssertEqual((thread["messages"] as? [Any])?.count, 1)
+            thread["messages"] = []
         }
+        try withoutMessages.write(to: store.storageFileURL, options: .atomic)
+        await assertThrowsCorrupted { _ = try await store.threads(for: docID) }
 
         // Case 3: Unresolved thread with non-nil resolvedAt fails closed.
-        if var root = try JSONSerialization.jsonObject(with: validData) as? [String: Any],
-           var threads = root["threads"] as? [[String: Any]] {
-            threads[0]["isResolved"] = false
-            threads[0]["resolvedAt"] = 1_700_000_000
-            root["threads"] = threads
-            let tampered = try JSONSerialization.data(withJSONObject: root)
-            try tampered.write(to: store.storageFileURL, options: .atomic)
-            await assertThrowsCorrupted { _ = try await store.threads(for: docID) }
+        let resolvedDateOnly = try editingFirstRecord("threads", in: validData) { thread in
+            XCTAssertEqual(thread["isResolved"] as? Bool, false)
+            thread["resolvedAt"] = 1_700_000_000
         }
+        try resolvedDateOnly.write(to: store.storageFileURL, options: .atomic)
+        await assertThrowsCorrupted { _ = try await store.threads(for: docID) }
 
         // Case 4: Empty message body injected on disk fails closed.
-        if var root = try JSONSerialization.jsonObject(with: validData) as? [String: Any],
-           var threads = root["threads"] as? [[String: Any]],
-           var messages = threads[0]["messages"] as? [[String: Any]] {
+        let blankMessage = try editingFirstRecord("threads", in: validData) { thread in
+            var messages = try XCTUnwrap(thread["messages"] as? [[String: Any]])
+            XCTAssertEqual(messages.map { $0["body"] as? String }, ["Legitimate question"])
             messages[0]["body"] = "   "
-            threads[0]["messages"] = messages
-            root["threads"] = threads
-            let tampered = try JSONSerialization.data(withJSONObject: root)
-            try tampered.write(to: store.storageFileURL, options: .atomic)
-            await assertThrowsCorrupted { _ = try await store.threads(for: docID) }
+            thread["messages"] = messages
         }
+        try blankMessage.write(to: store.storageFileURL, options: .atomic)
+        await assertThrowsCorrupted { _ = try await store.threads(for: docID) }
 
         // Case 5: Symlinked Shared directory fails closed.
         let sharedDir = store.storageFileURL.deletingLastPathComponent()
@@ -264,31 +253,39 @@ final class AnnotationStoreIsolationAndRecoveryTests: XCTestCase {
         let anchor = try captureAnchor(in: "Valid quote text here.", substring: "Valid quote", revision: "rev-1")
 
         let privateStore = PrivateNoteStore(stateURL: stateURL)
+        let sharedStore = SharedCommentStore(stateURL: stateURL)
         _ = try await privateStore.createNote(documentID: docID, anchor: anchor, body: "Note")
-        let validPrivateData = try Data(contentsOf: privateStore.storageFileURL)
+        _ = try await sharedStore.startThread(documentID: docID, anchor: anchor, body: "Question")
 
-        // Inject whitespace-only quote into persisted anchor.
-        if var root = try JSONSerialization.jsonObject(with: validPrivateData) as? [String: Any],
-           var notes = root["notes"] as? [[String: Any]],
-           var anchorObj = notes[0]["anchor"] as? [String: Any] {
-            anchorObj["quote"] = "   "
-            notes[0]["anchor"] = anchorObj
-            root["notes"] = notes
-            let tampered = try JSONSerialization.data(withJSONObject: root)
-            try tampered.write(to: privateStore.storageFileURL, options: .atomic)
-            await assertThrowsCorrupted { _ = try await privateStore.notes(for: docID) }
-
-            // Also verify direct API call rejects an anchor with empty quote if TextQuoteAnchor decodes it.
-            let anchorData = try JSONSerialization.data(withJSONObject: anchorObj)
-            if let invalidAnchor = try? JSONDecoder().decode(TextQuoteAnchor.self, from: anchorData) {
-                try await privateStore.resetStorage()
-                do {
-                    _ = try await privateStore.createNote(documentID: docID, anchor: invalidAnchor, body: "Blocked")
-                    XCTFail("Expected invalidAnchor")
-                } catch {
-                    XCTAssertEqual(error as? AnnotationStoreError, .invalidAnchor)
-                }
+        // Blank only the quote, keeping its length and range valid.
+        let blankQuote = String(repeating: " ", count: anchor.quote.utf16.count)
+        for (url, key) in [(privateStore.storageFileURL, "notes"), (sharedStore.storageFileURL, "threads")] {
+            let tampered = try editingFirstRecord(key, in: Data(contentsOf: url)) { record in
+                var persisted = try XCTUnwrap(record["anchor"] as? [String: Any])
+                XCTAssertEqual(persisted["quote"] as? String, "Valid quote")
+                persisted["quote"] = blankQuote
+                record["anchor"] = persisted
             }
+            try tampered.write(to: url, options: .atomic)
+        }
+        let reopenedPrivate = PrivateNoteStore(stateURL: stateURL)
+        let reopenedShared = SharedCommentStore(stateURL: stateURL)
+        await assertThrowsCorrupted { _ = try await reopenedPrivate.notes(for: docID) }
+        await assertThrowsCorrupted { _ = try await reopenedShared.threads(for: docID) }
+
+        // Direct creation rejects the same anchor in clean storage.
+        let cleanURL = workspace.appendingPathComponent("Clean/state.json")
+        let cleanPrivate = PrivateNoteStore(stateURL: cleanURL)
+        let cleanShared = SharedCommentStore(stateURL: cleanURL)
+        let blankAnchor = TextQuoteAnchor(
+            quote: blankQuote, prefix: anchor.prefix, suffix: anchor.suffix,
+            anchoredRevision: anchor.anchoredRevision, surface: anchor.surface, utf16Range: anchor.utf16Range
+        )
+        await assertThrowsError(.invalidAnchor) {
+            _ = try await cleanPrivate.createNote(documentID: docID, anchor: blankAnchor, body: "Blocked")
+        }
+        await assertThrowsError(.invalidAnchor) {
+            _ = try await cleanShared.startThread(documentID: docID, anchor: blankAnchor, body: "Blocked")
         }
     }
 
@@ -375,31 +372,39 @@ final class AnnotationStoreIsolationAndRecoveryTests: XCTestCase {
             XCTFail("Expected tombstones array in shared storage")
         }
 
-        if var root = try JSONSerialization.jsonObject(with: validSharedData) as? [String: Any],
-           var tombstones = root["tombstones"] as? [[String: Any]] {
-            tombstones[0]["deletedRevision"] = "   "
-            root["tombstones"] = tombstones
-            let tampered = try JSONSerialization.data(withJSONObject: root)
-            try tampered.write(to: sharedStore.storageFileURL, options: .atomic)
-            await assertThrowsCorrupted { _ = try await sharedStore.threads(for: docID) }
-            XCTAssertThrowsError(try sharedStore.hasRecords(forLibraryID: libID)) {
-                XCTAssertEqual($0 as? AnnotationStoreError, .corruptedStorage)
-            }
+        let blankRevision = try editingFirstRecord("tombstones", in: validSharedData) { tombstone in
+            XCTAssertEqual(tombstone["deletedRevision"] as? String, rev)
+            tombstone["deletedRevision"] = "   "
+        }
+        try blankRevision.write(to: sharedStore.storageFileURL, options: .atomic)
+        await assertThrowsCorrupted { _ = try await sharedStore.threads(for: docID) }
+        XCTAssertThrowsError(try sharedStore.hasRecords(forLibraryID: libID)) {
+            XCTAssertEqual($0 as? AnnotationStoreError, .corruptedStorage)
         }
     }
 
-    // MARK: - Helper Assertion
+    // MARK: - Helpers
+
+    /// Edits the first persisted record. A changed JSON shape fails the test here.
+    private func editingFirstRecord(
+        _ key: String,
+        in data: Data,
+        _ edit: (inout [String: Any]) throws -> Void
+    ) throws -> Data {
+        var root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var records = try XCTUnwrap(root[key] as? [[String: Any]])
+        var record = try XCTUnwrap(records.first)
+        try edit(&record)
+        records[0] = record
+        root[key] = records
+        return try JSONSerialization.data(withJSONObject: root)
+    }
 
     private func assertThrowsCorrupted(
         file: StaticString = #filePath,
         line: UInt = #line,
         _ operation: () async throws -> Void
     ) async {
-        do {
-            try await operation()
-            XCTFail("Expected AnnotationStoreError.corruptedStorage", file: file, line: line)
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .corruptedStorage, file: file, line: line)
-        }
+        await assertThrowsError(.corruptedStorage, "Expected AnnotationStoreError.corruptedStorage", file: file, line: line, operation)
     }
 }

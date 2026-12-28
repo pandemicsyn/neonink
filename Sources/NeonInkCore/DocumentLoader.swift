@@ -379,20 +379,25 @@ public enum DocumentLoader {
             }
 
         case .parsed(let documentNode, let diagnostics):
-            let diagnosticMessages = diagnostics.map { diag -> String in
-                switch diag {
-                case .inputTooLarge(let actual, let maxBytes):
-                    return "Input too large (\(actual) > \(maxBytes) bytes)."
-                case .maximumNestingDepthExceeded(let depth):
-                    return "Deeply nested Markdown truncated at depth \(depth)."
-                }
-            }
+            let diagnosticMessages = parsedDiagnosticMessages(diagnostics)
 
             if documentNode.children.isEmpty && !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return loaded(fallback: .emptyDocument, diagnostics: diagnosticMessages)
             }
 
             return loaded(document: documentNode, diagnostics: diagnosticMessages)
+        }
+    }
+
+    /// Messages for a document that still parsed. Rejections explain themselves separately.
+    static func parsedDiagnosticMessages(_ diagnostics: [MarkdownParser.Diagnostic]) -> [String] {
+        diagnostics.map { diagnostic in
+            switch diagnostic {
+            case .inputTooLarge(let actual, let maxBytes):
+                return "Input too large (\(actual) > \(maxBytes) bytes)."
+            case .maximumNestingDepthExceeded(let depth):
+                return "Deeply nested Markdown truncated at depth \(depth)."
+            }
         }
     }
 

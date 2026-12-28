@@ -98,17 +98,7 @@ extension MarkdownProjection {
     /// At a join the default mapping skips the entire gap. The exclusive end
     /// instead needs the first original position at that visible boundary.
     func originalFoldRange(_ visible: Range<Int>) -> Range<Int> {
-        let start = originalUTF16Offset(forVisible: visible.lowerBound)
-        guard !visible.isEmpty else { return start..<start }
-        var high = originalUTF16Offset(forVisible: visible.upperBound)
-        if visibleUTF16Offset(forOriginal: high - 1) < visible.upperBound { return start..<high }
-        var low = start
-        while high - low > 1 {
-            let mid = low + (high - low) / 2
-            if visibleUTF16Offset(forOriginal: mid) < visible.upperBound { low = mid }
-            else { high = mid }
-        }
-        return start..<high
+        MarkdownFolds.original(visible, map: originalUTF16Offset(forVisible:))
     }
 }
 

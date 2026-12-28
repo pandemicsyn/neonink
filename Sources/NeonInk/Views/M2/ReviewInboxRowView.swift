@@ -339,12 +339,6 @@ struct ReviewInboxRowView: View {
                     Label("Copy Codex Link", systemImage: "doc.on.doc")
                 }
 
-                Button {
-                    copyValue(action.safeSessionID, feedback: "Copied ID")
-                } label: {
-                    Label("Copy Session ID", systemImage: "doc.on.doc")
-                }
-
             case .copyClaudeResumeCommand(let command):
                 Button {
                     copyValue(command, feedback: "Copied")
@@ -352,18 +346,14 @@ struct ReviewInboxRowView: View {
                     Label("Copy Resume Command", systemImage: "doc.on.doc")
                 }
 
-                Button {
-                    copyValue(action.safeSessionID, feedback: "Copied ID")
-                } label: {
-                    Label("Copy Session ID", systemImage: "doc.on.doc")
-                }
+            case .copySessionID:
+                EmptyView()
+            }
 
-            case .copySessionID(let sessionID):
-                Button {
-                    copyValue(sessionID, feedback: "Copied")
-                } label: {
-                    Label("Copy Session ID", systemImage: "doc.on.doc")
-                }
+            Button {
+                copyValue(action.safeSessionID, feedback: action.onlyCopiesSessionID ? "Copied" : "Copied ID")
+            } label: {
+                Label("Copy Session ID", systemImage: "doc.on.doc")
             }
         }
     }
@@ -381,17 +371,7 @@ struct ReviewInboxRowView: View {
     private func resolvedConversationPresentation(
         for action: ReviewInboxConversationAction
     ) -> ResolvedConversationPresentation {
-        switch action.kind {
-        case .openInCodex(let url):
-            if canOpenExternalURL(url) {
-                return ResolvedConversationPresentation(
-                    title: action.primaryTitle,
-                    systemImage: action.primarySystemImage,
-                    helpText: action.primaryHelpText,
-                    accessibilityLabel: action.primaryAccessibilityLabel,
-                    accessibilityHint: action.primaryAccessibilityHint
-                )
-            }
+        if case .openInCodex(let url) = action.kind, !canOpenExternalURL(url) {
             return ResolvedConversationPresentation(
                 title: action.unavailableFallbackTitle ?? "Copy Codex Link",
                 systemImage: "doc.on.doc",
@@ -399,16 +379,14 @@ struct ReviewInboxRowView: View {
                 accessibilityLabel: action.unavailableAccessibilityLabel ?? action.primaryAccessibilityLabel,
                 accessibilityHint: action.unavailableAccessibilityHint ?? action.primaryAccessibilityHint
             )
-
-        case .copyClaudeResumeCommand, .copySessionID:
-            return ResolvedConversationPresentation(
-                title: action.primaryTitle,
-                systemImage: action.primarySystemImage,
-                helpText: action.primaryHelpText,
-                accessibilityLabel: action.primaryAccessibilityLabel,
-                accessibilityHint: action.primaryAccessibilityHint
-            )
         }
+        return ResolvedConversationPresentation(
+            title: action.primaryTitle,
+            systemImage: action.primarySystemImage,
+            helpText: action.primaryHelpText,
+            accessibilityLabel: action.primaryAccessibilityLabel,
+            accessibilityHint: action.primaryAccessibilityHint
+        )
     }
 
     private var conversationAccessibilityActionName: String? {

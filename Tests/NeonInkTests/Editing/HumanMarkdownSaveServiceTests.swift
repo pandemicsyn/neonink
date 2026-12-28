@@ -21,9 +21,7 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let base = FileManager.default.temporaryDirectory
-            .appendingPathComponent("NeonInkHumanSaveTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let base = try makeAutoCleaningTempDirectory(prefix: "NeonInkHumanSaveTests")
         tempRoot = base
 
         libraryRoot = base.appendingPathComponent("Library", isDirectory: true)
@@ -42,13 +40,6 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
             rootPath: libraryRoot.path,
             exclusions: LibraryRecord.defaultExclusions + ["private", "*.draft.md"]
         )
-    }
-
-    override func tearDownWithError() throws {
-        if let tempRoot {
-            try? FileManager.default.removeItem(at: tempRoot)
-        }
-        try super.tearDownWithError()
     }
 
     // MARK: - Helpers

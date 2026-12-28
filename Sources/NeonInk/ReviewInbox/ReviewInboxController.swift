@@ -8,7 +8,6 @@ import NeonInkKit
 final class ReviewInboxController {
     struct Selection {
         var documentID: DocumentID?
-        var loadedID: DocumentID?
         var revision: String?
         var inboxVisible = false
     }
@@ -68,11 +67,6 @@ final class ReviewInboxController {
 
     var visibleInbox: [ReviewInboxRowItem] {
         ReviewInboxPresentation.filteredEntries(entries, filter: filter, scopeLibraryID: scope.libraryID)
-    }
-
-    var currentSubmission: ReviewInboxRowItem? {
-        guard let id = selection.documentID, selection.loadedID == id, let rev = selection.revision else { return nil }
-        return entries.first { $0.documentID == id && $0.target.revision == rev }
     }
 
     func invalidate(libraryID: UUID) {

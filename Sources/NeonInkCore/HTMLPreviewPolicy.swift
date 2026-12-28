@@ -25,10 +25,7 @@ package struct IsolatedHTMLLoadTarget: Equatable {
               documentURL.query == nil, libraryRootURL.query == nil else { return nil }
 
         let canonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: libraryRootURL)
-        let canonicalDoc = URL(fileURLWithPath: documentURL.path)
-            .standardizedFileURL
-            .resolvingSymlinksInPath()
-            .standardizedFileURL
+        let canonicalDoc = LibraryFileSystem.canonicalDirectoryURL(for: URL(fileURLWithPath: documentURL.path))
 
         guard LibraryFileSystem.pathComponentsContain(root: canonicalRoot, candidate: canonicalDoc),
               canonicalDoc.path != canonicalRoot.path else {
@@ -71,14 +68,8 @@ public enum HTMLIsolation {
         }
 
         let canonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: libraryRootURL)
-        let canonicalDocument = URL(fileURLWithPath: documentURL.path)
-            .standardizedFileURL
-            .resolvingSymlinksInPath()
-            .standardizedFileURL
-        let canonicalTarget = URL(fileURLWithPath: url.path)
-            .standardizedFileURL
-            .resolvingSymlinksInPath()
-            .standardizedFileURL
+        let canonicalDocument = LibraryFileSystem.canonicalDirectoryURL(for: URL(fileURLWithPath: documentURL.path))
+        let canonicalTarget = LibraryFileSystem.canonicalDirectoryURL(for: URL(fileURLWithPath: url.path))
 
         guard LibraryFileSystem.pathComponentsContain(root: canonicalRoot, candidate: canonicalDocument),
               LibraryFileSystem.pathComponentsContain(root: canonicalRoot, candidate: canonicalTarget) else {

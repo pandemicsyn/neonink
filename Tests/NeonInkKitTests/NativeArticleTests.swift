@@ -136,7 +136,10 @@ final class NativeArticleTests: XCTestCase {
     }
 
     func testBounds() {
-        XCTAssertThrowsError(try NativeArticleExtractor.parse(Data(count: NativeArticleExtractor.byteLimit + 1), url: url))
+        let oversized = Data(repeating: 0x61, count: NativeArticleExtractor.byteLimit + 1)
+        XCTAssertThrowsError(try NativeArticleExtractor.parse(oversized, url: url)) {
+            XCTAssertEqual(($0 as? URLError)?.code, .dataLengthExceedsMaximum)
+        }
         XCTAssertThrowsError(try parse(String(repeating: "<div>", count: 150) + "Too deep"))
     }
 

@@ -695,17 +695,7 @@ public struct FullTextSearchView: View {
             .padding(20)
 
         case .searching:
-            VStack(spacing: 10) {
-                Spacer()
-                ProgressView()
-                    .controlSize(.regular)
-                Text("Searching…")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                Spacer()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(20)
+            M2ProgressStateView(label: Text("Searching…"), colors: colors)
 
         case .noMatches(let canBroadenToAllLibraries):
             let scopeName = scopedLibrary.map { "“\($0.displayName)”" } ?? "your libraries"

@@ -43,7 +43,6 @@ extension AppStore {
     var changedSinceReading: Set<DocumentID> { inbox.changedSinceReading }
     var inboxCursor: DocumentListSelection<ReviewInboxRowItem> { inbox.inboxCursor }
     var visibleInbox: [ReviewInboxRowItem] { inbox.visibleInbox }
-    var currentSubmission: ReviewInboxRowItem? { inbox.currentSubmission }
     var readerReviewReceipt: ReviewInboxRowItem? { inbox.readerReviewReceipt }
     var inboxReviewReceipt: ReviewInboxRowItem? { inbox.inboxReviewReceipt }
     var nextInboxTarget: ReviewInboxRowItem? { inbox.nextInboxTarget }

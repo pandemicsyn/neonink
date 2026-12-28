@@ -371,23 +371,12 @@ public struct MCPReviewQueue: Sendable {
             }
 
             if isAutomatic {
-                if !existingReceipt.isAutomatic {
-                    // Explicit request was already acknowledged for this same generation. Never
-                    // delete or downgrade the explicit receipt; only forward missing context.
-                    guard let missingMetadata = existingReceipt.missingFields(from: normalizedMetadata) else {
-                        return false
-                    }
-                    try writeJSONAtomically(
-                        makeAttempt(metadata: missingMetadata, isAutomatic: true),
-                        to: pendingURL
-                    )
-                    return true
-                }
-
+                // Never delete or downgrade an explicit receipt for this generation.
+                // A later automatic save can only add context it lacks.
                 guard let novelMetadata = PersistedMCPReviewMetadataHashes.filterNovelFields(
                     existing: existingReceipt.metadataHashes,
                     incoming: normalizedMetadata,
-                    preserveExisting: false
+                    preserveExisting: !existingReceipt.isAutomatic
                 ) else {
                     return false
                 }
@@ -711,9 +700,7 @@ public struct MCPReviewQueue: Sendable {
     static func validateRelativePath(_ rawPath: String, exclusions: [String]) throws -> String {
         guard !rawPath.isEmpty,
               !rawPath.contains("\0"),
-              !rawPath.contains("\\"),
-              !rawPath.hasPrefix("/"),
-              !rawPath.hasSuffix("/") else {
+              !rawPath.contains("\\") else {
             throw MCPReviewQueueError.invalidRelativePath
         }
 

@@ -57,16 +57,13 @@ struct ThemeEditorSheet: View {
 
         switch mode {
         case .createNew(let source, let useExtended):
-            let existingNames = ThemeCatalog.themes(
-                for: source.appearance,
-                customThemes: store.appearance.customThemes
-            ).map(\.name)
-            self.themeID = "custom-\(UUID().uuidString.lowercased())"
+            let copy = store.makeCustomCopy(of: source)
+            self.themeID = copy.id
             self.appearance = source.appearance
-            self.basePaletteID = source.isBuiltIn ? source.id : source.basePaletteID
+            self.basePaletteID = copy.basePaletteID
             self.headerTitle = "New \(source.appearance.displayName) Theme"
             self.headerSubtitle = "Based on \(source.name)"
-            _themeName = State(initialValue: ThemeCatalog.uniqueCustomName(basedOn: source.name, existingNames: existingNames))
+            _themeName = State(initialValue: copy.name)
             _landscape = State(initialValue: source.landscape)
             _overrides = State(initialValue: source.overrides)
             _previewExtendedPalette = State(initialValue: useExtended)
@@ -74,16 +71,13 @@ struct ThemeEditorSheet: View {
         case .edit(let theme, let useExtended):
             _landscape = State(initialValue: theme.landscape)
             if theme.isBuiltIn {
-                let existingNames = ThemeCatalog.themes(
-                    for: theme.appearance,
-                    customThemes: store.appearance.customThemes
-                ).map(\.name)
-                self.themeID = "custom-\(UUID().uuidString.lowercased())"
+                let copy = store.makeCustomCopy(of: theme)
+                self.themeID = copy.id
                 self.appearance = theme.appearance
-                self.basePaletteID = theme.id
+                self.basePaletteID = copy.basePaletteID
                 self.headerTitle = "Customize Copy"
                 self.headerSubtitle = "Creating a custom copy of \(theme.name)"
-                _themeName = State(initialValue: ThemeCatalog.uniqueCustomName(basedOn: theme.name, existingNames: existingNames))
+                _themeName = State(initialValue: copy.name)
                 _overrides = State(initialValue: theme.overrides)
                 _previewExtendedPalette = State(initialValue: useExtended)
             } else {
@@ -180,18 +174,7 @@ struct ThemeEditorSheet: View {
                     Text(headerTitle)
                         .font(.title3.weight(.semibold))
 
-                    Label(
-                        appearance.displayName,
-                        systemImage: appearance == .light ? "sun.max.fill" : "moon.stars.fill"
-                    )
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(Color.primary.opacity(0.07))
-                    )
+                    ThemeAppearanceBadge(appearance: appearance)
                 }
 
                 Text(headerSubtitle)
@@ -795,8 +778,7 @@ struct ThemeEditorSheet: View {
 
     private func resetColor(for role: ThemeColorRole) {
         guard overrides[role] != nil else { return }
-        pushUndoSnapshot()
-        lastEditedRole = nil
+        recordEdit(nil)
         overrides.removeValue(forKey: role)
         syncLivePreviewIfNeeded()
     }
@@ -804,8 +786,7 @@ struct ThemeEditorSheet: View {
     private func resetAllOverrides() {
         invalidEntries.removeAll()
         guard !overrides.isEmpty || landscape != nil else { return }
-        pushUndoSnapshot()
-        lastEditedRole = nil
+        recordEdit(nil)
         landscape = nil
         overrides.removeAll()
         syncLivePreviewIfNeeded()

@@ -639,6 +639,37 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         XCTAssertEqual(try activity.records().count, 5)
     }
 
+    func testRetirementAfterFinalAuthorizationLeavesTheReportUnchanged() async throws {
+        let harness = try await M4Harness.make(prefix: "RetiredBeforeRename")
+        defer { harness.cleanup() }
+        let file = harness.libraryRoot.appendingPathComponent("report.html")
+        let original = Data("<p>Original</p>".utf8)
+        try original.write(to: file)
+
+        // A save checks access when it starts, once it holds the lock and just before committing.
+        // The fourth check is the one made at the rename.
+        let checks = Mutex(0)
+        let submissions = AgentDocumentSubmissions(
+            accessStore: MCPAccessStore(stateURL: harness.stateURL), reviewQueue: harness.reviewQueue, limits: .default,
+            checkLifetime: {
+                let count = checks.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                if count == 4 { throw CancellationError() }
+            }
+        )
+        XCTAssertThrowsError(try submissions.write(
+            libraryID: harness.library.id, path: "report.html",
+            expectedRevision: DocumentRevisionHasher.sha256Hex(data: original),
+            content: "<p>Replacement</p>", sectionID: nil, preview: false, metadata: nil
+        )) { XCTAssertTrue($0 is CancellationError, "Unexpected error: \($0)") }
+        XCTAssertEqual(checks.withLock { $0 }, 4)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertTrue(try harness.reviewQueue.pendingRequests().isEmpty)
+        XCTAssertTrue(try AgentEditStore(stateURL: harness.stateURL).records().isEmpty)
+    }
+
     func testSaveBeforeEarlierAutomaticReviewLeavesOnlyTheLatestInInbox() async throws {
         var harness = try await M4Harness.make(prefix: "OverlappingSaves")
         defer { harness.cleanup() }

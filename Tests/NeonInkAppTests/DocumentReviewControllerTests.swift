@@ -511,7 +511,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         let missingHistory = presentation(nil)
         XCTAssertEqual(missingHistory.availability, .available)
         XCTAssertEqual(missingHistory.version.approval, .unavailable(reason: checking))
-        XCTAssertFalse(missingHistory.version.canApproveCurrentRevision)
+        XCTAssertFalse(missingHistory.version.approval.allowsFreshApproval)
         XCTAssertFalse(missingHistory.version.canAdvanceBaselineToCurrent)
 
         // The Inbox can still report a present file at the deleted generation.
@@ -525,7 +525,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         let deleted = await presentation(history.reviewSnapshot(for: state))
         XCTAssertEqual(deleted.availability, .available)
         XCTAssertEqual(deleted.version.approval, .unavailable(reason: DocumentReviewFormatting.presenceMessage(.deleted)))
-        XCTAssertFalse(deleted.version.canApproveCurrentRevision)
+        XCTAssertFalse(deleted.version.approval.allowsFreshApproval)
         XCTAssertFalse(deleted.version.canAdvanceBaselineToCurrent)
         let advance = try await history.advanceBaseline(for: state, expected: authority, sourceText: loaded.sourceText)
         XCTAssertEqual(advance, .rejected(.documentUnavailable(documentID: id, presence: .deleted)))
@@ -559,6 +559,9 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         let (store, reviewStore) = try makeStore(appSupportDir: appSupportDir, libraries: [library])
         let snap1 = try await reconcileLibrary(library, into: store)
         let revA = try XCTUnwrap(snap1.documents[docID]?.revision)
+        // Paths include folders and links. File bytes are compared separately.
+        let pathsBefore = try FileManager.default.subpathsOfDirectory(atPath: libraryDir.path).sorted()
+        let bytesBefore = try directorySnapshot(at: libraryDir)
 
         // Submit as agent review request so Inbox has a pending item.
         _ = try await reviewStore.applyReviewRequest(documentID: docID, expectedRevision: revA)
@@ -604,6 +607,11 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         await controller.waitForPendingTasks()
         XCTAssertTrue(controller.state.operations.isCompleted(approveOp))
         XCTAssertTrue(controller.state.document?.version.approval.isApproved ?? false)
+
+        // Capturing the baseline and approving must leave the registered library untouched.
+        XCTAssertEqual(controller.state.document?.version.baseline?.revision.revision, revA)
+        XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: libraryDir.path).sorted(), pathsBefore)
+        XCTAssertEqual(try directorySnapshot(at: libraryDir), bytesBefore)
 
         // Edit A -> B -> A so bytes revert while revisionGeneration increments!
         _ = try writeUTF8(textB, to: "report.md", in: libraryDir)

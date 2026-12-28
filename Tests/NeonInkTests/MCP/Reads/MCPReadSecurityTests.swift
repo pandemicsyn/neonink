@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 @testable import NeonInkCore
+import os
 import XCTest
 
 final class MCPReadSecurityTests: XCTestCase {
@@ -69,6 +70,12 @@ final class MCPReadSecurityTests: XCTestCase {
             "docs/note\0.md"
         ]
 
+        func assertInvalidPath(_ error: any Error, _ context: String, line: UInt = #line) {
+            guard case MCPReadError.invalidPath = error else {
+                return XCTFail("Expected invalidPath \(context), got \(error)", line: line)
+            }
+        }
+
         for badPath in badPaths {
             XCTAssertThrowsError(try MCPReadService.read(library: library, path: badPath)) { error in
                 guard case MCPReadError.invalidPath = error else {
@@ -78,15 +85,11 @@ final class MCPReadSecurityTests: XCTestCase {
             }
 
             XCTAssertThrowsError(try MCPReadService.outline(library: library, path: badPath)) { error in
-                guard case MCPReadError.invalidPath = error else {
-                    return XCTFail("Expected invalidPath in outline for '\(badPath)', got \(error)")
-                }
+                assertInvalidPath(error, "in outline for '\(badPath)'")
             }
 
             XCTAssertThrowsError(try MCPReadService.backlinks(library: library, path: badPath)) { error in
-                guard case MCPReadError.invalidPath = error else {
-                    return XCTFail("Expected invalidPath in backlinks for '\(badPath)', got \(error)")
-                }
+                assertInvalidPath(error, "in backlinks for '\(badPath)'")
             }
         }
 
@@ -95,17 +98,13 @@ final class MCPReadSecurityTests: XCTestCase {
             XCTAssertThrowsError(
                 try MCPReadService.listDocuments(in: [library], pathPrefix: badPrefix)
             ) { error in
-                guard case MCPReadError.invalidPath = error else {
-                    return XCTFail("Expected invalidPath for pathPrefix '\(badPrefix)', got \(error)")
-                }
+                assertInvalidPath(error, "for pathPrefix '\(badPrefix)'")
             }
 
             XCTAssertThrowsError(
                 try MCPReadService.search(query: "Inside", in: [library], pathPrefix: badPrefix)
             ) { error in
-                guard case MCPReadError.invalidPath = error else {
-                    return XCTFail("Expected invalidPath for search pathPrefix '\(badPrefix)', got \(error)")
-                }
+                assertInvalidPath(error, "for search pathPrefix '\(badPrefix)'")
             }
         }
     }
@@ -461,7 +460,10 @@ final class MCPReadSecurityTests: XCTestCase {
         let root = workspace.appendingPathComponent("Lib", isDirectory: true)
 
         try writeUTF8("# Public\nVisibleToken\n", to: "public.md", in: root)
-        let secretFile = try writeUTF8("# Secret\nExcludedAliasToken\n", to: "SecretDir/plan.md", in: root)
+        try writeUTF8("[Public](public.md)\n", to: "source.md", in: root)
+        let secretFile = try writeUTF8(
+            "# Secret\nExcludedAliasToken\n[Public](../public.md)\n", to: "SecretDir/plan.md", in: root
+        )
         try writeUTF8("<html><title>Build</title><body>ExcludedAliasToken</body></html>", to: "BUILD/report.html", in: root)
 
         // Symlink alias to excluded file and excluded directory
@@ -502,10 +504,17 @@ final class MCPReadSecurityTests: XCTestCase {
             }
 
             let listed = try MCPReadService.listDocuments(in: library)
-            XCTAssertEqual(listed.documents.map(\.path), ["public.md"])
+            XCTAssertEqual(listed.documents.map(\.path), ["public.md", "source.md"])
 
             let searched = try MCPReadService.search(query: "ExcludedAliasToken", in: [library])
             XCTAssertTrue(searched.hits.isEmpty)
+
+            // The link counts without the exclusion, so its absence below comes from the exclusion.
+            let unrestricted = LibraryRecord(displayName: "Lib", rootPath: root.path)
+            let allLinks = try MCPReadService.backlinks(library: unrestricted, path: "public.md")
+            XCTAssertEqual(Set(allLinks.backlinks.map(\.path)), ["SecretDir/plan.md", "source.md"])
+            let links = try MCPReadService.backlinks(library: library, path: "public.md")
+            XCTAssertEqual(links.backlinks.map(\.path), ["source.md"])
         }
     }
 
@@ -522,7 +531,8 @@ final class MCPReadSecurityTests: XCTestCase {
         let moveTargetRead = try writeUTF8("# Read Me\nSecret\n", to: "docs/note.md", in: root)
         let moveTargetHash = try writeUTF8("# Hash Me\nSecret\n", to: "docs/hashme.md", in: root)
         let moveIntoExcluded = try writeUTF8("# Moving\nSecret\n", to: "docs/moving.md", in: root)
-        try writeUTF8("# Stable\nOK\n", to: "docs/stable.md", in: root)
+        // Kept at the root so path lookup cannot fail on a parent folder before the file opens.
+        try writeUTF8("# Stable\nOK\n", to: "stable.md", in: root)
         try FileManager.default.createDirectory(
             at: root.appendingPathComponent("SecretDir", isDirectory: true),
             withIntermediateDirectories: true
@@ -612,7 +622,9 @@ final class MCPReadSecurityTests: XCTestCase {
             let pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library)
             defer { pinnedRoot.close() }
             let rootFD = pinnedRoot.fd
+            let openedPaths = OSAllocatedUnfairLock(initialState: [String]())
             let failFilePathHooks = PinnedFileAccess.TestHooks(
+                afterOpenFile: { path in openedPaths.withLock { $0.append(path) } },
                 realPathForFD: { fd in
                     fd == rootFD ? DocumentPathUtilities.realPathForFD(fd) : nil
                 }
@@ -621,25 +633,26 @@ final class MCPReadSecurityTests: XCTestCase {
                 try PinnedFileAccess.readRawUnderPinnedRoot(
                     pinnedRoot: pinnedRoot,
                     library: library,
-                    path: "docs/stable.md",
-                    components: ["docs", "stable.md"],
+                    path: "stable.md",
+                    components: ["stable.md"],
                     format: .markdown,
                     maxBytes: MCPReadService.defaultMaxFileBytes,
                     hooks: failFilePathHooks
                 )
             ) { error in
-                XCTAssertEqual(error as? MCPReadError, .unreadableDocument(path: "docs/stable.md"))
+                XCTAssertEqual(error as? MCPReadError, .unreadableDocument(path: "stable.md"))
             }
             XCTAssertThrowsError(
                 try PinnedFileAccess.inspectFileUnderPinnedRoot(
                     pinnedRoot: pinnedRoot,
                     library: library,
-                    path: "docs/stable.md",
+                    path: "stable.md",
                     hooks: failFilePathHooks
                 )
             ) { error in
-                XCTAssertEqual(error as? MCPReadError, .unreadableDocument(path: "docs/stable.md"))
+                XCTAssertEqual(error as? MCPReadError, .unreadableDocument(path: "stable.md"))
             }
+            XCTAssertEqual(openedPaths.withLock { $0 }, ["stable.md", "stable.md"])
         }
 
         // 5. F_GETPATH failure on openPinnedRoot itself fails closed
@@ -737,10 +750,14 @@ final class MCPReadSecurityTests: XCTestCase {
 
             let hooks = PinnedFileAccess.TestHooks(
                 afterOpenDirectory: { relDir in
-                    if relDir == "sub" {
-                        try? FileManager.default.moveItem(at: subURL, to: escapedSubDest)
-                    } else if relDir == "sub2" {
-                        try? FileManager.default.moveItem(at: sub2URL, to: excludedSubDest)
+                    do {
+                        if relDir == "sub" {
+                            try FileManager.default.moveItem(at: subURL, to: escapedSubDest)
+                        } else if relDir == "sub2" {
+                            try FileManager.default.moveItem(at: sub2URL, to: excludedSubDest)
+                        }
+                    } catch {
+                        XCTFail("Could not move \(relDir) during discovery: \(error)")
                     }
                 }
             )
@@ -751,6 +768,10 @@ final class MCPReadSecurityTests: XCTestCase {
                 hooks: hooks
             )
             XCTAssertEqual(discovered.map(\.relativePath), ["top.md"])
+            // Both folders must have been opened and moved, not skipped.
+            for moved in [escapedSubDest.appendingPathComponent("secret.md"), excludedSubDest.appendingPathComponent("hidden.md")] {
+                XCTAssertTrue(FileManager.default.fileExists(atPath: moved.path), moved.lastPathComponent)
+            }
         }
 
         // 2. Child directory F_GETPATH returns nil -> skipped (fail closed)

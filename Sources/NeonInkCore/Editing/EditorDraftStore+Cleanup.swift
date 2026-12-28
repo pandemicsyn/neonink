@@ -204,30 +204,33 @@ extension EditorDraftStore {
             let fileName = candidate.fileName
             let slotURL = draftsDirectoryURL.appendingPathComponent(fileName, isDirectory: false)
 
-            var st = stat()
-            if Darwin.fstatat(dirFD, fileName, &st, AT_SYMLINK_NOFOLLOW) != 0 {
-                let err = errno
-                if err == ENOENT {
+            // Returns nil, recording the first reportable error, when the slot isn't a regular file.
+            func inspectSlot(reportsNonRegular: Bool) -> stat? {
+                var st = stat()
+                if Darwin.fstatat(dirFD, fileName, &st, AT_SYMLINK_NOFOLLOW) != 0 {
+                    let err = errno
+                    if err == ENOENT {
+                        metadataCacheByFileName.removeValue(forKey: fileName)
+                    } else if firstError == nil {
+                        firstError = EditorDraftStoreError.persistenceFailed(
+                            operation: "inspect draft file before removal",
+                            underlyingDescription: Self.posixErrorDescription(err)
+                        )
+                    }
+                    return nil
+                }
+                guard (st.st_mode & S_IFMT) == S_IFREG else {
+                    guard reportsNonRegular else { return nil }
                     metadataCacheByFileName.removeValue(forKey: fileName)
-                    continue
+                    if firstError == nil {
+                        firstError = EditorDraftStoreError.unsafeTargetFile(path: slotURL.path)
+                    }
+                    return nil
                 }
-                if firstError == nil {
-                    firstError = EditorDraftStoreError.persistenceFailed(
-                        operation: "inspect draft file before removal",
-                        underlyingDescription: Self.posixErrorDescription(err)
-                    )
-                }
-                continue
+                return st
             }
 
-            guard (st.st_mode & S_IFMT) == S_IFREG else {
-                if candidate.libraryID == nil { continue }
-                metadataCacheByFileName.removeValue(forKey: fileName)
-                if firstError == nil {
-                    firstError = EditorDraftStoreError.unsafeTargetFile(path: slotURL.path)
-                }
-                continue
-            }
+            guard let st = inspectSlot(reportsNonRegular: candidate.libraryID != nil) else { continue }
 
             if let slotLibraryID = candidate.libraryID {
                 let probe = try probeCleanupSlotForVersionFloor(
@@ -262,29 +265,8 @@ extension EditorDraftStore {
                 recordHighWater(draft.version, for: draft.documentID)
             }
 
-            var preUnlinkStat = stat()
-            if Darwin.fstatat(dirFD, fileName, &preUnlinkStat, AT_SYMLINK_NOFOLLOW) != 0 {
-                let err = errno
-                if err == ENOENT {
-                    metadataCacheByFileName.removeValue(forKey: fileName)
-                    continue
-                }
-                if firstError == nil {
-                    firstError = EditorDraftStoreError.persistenceFailed(
-                        operation: "inspect draft file before removal",
-                        underlyingDescription: Self.posixErrorDescription(err)
-                    )
-                }
-                continue
-            }
-            guard (preUnlinkStat.st_mode & S_IFMT) == S_IFREG else {
-                metadataCacheByFileName.removeValue(forKey: fileName)
-                if firstError == nil {
-                    firstError = EditorDraftStoreError.unsafeTargetFile(path: slotURL.path)
-                }
-                continue
-            }
-
+            // The probe reads the file, so check again that the slot wasn't replaced.
+            guard let preUnlinkStat = inspectSlot(reportsNonRegular: true) else { continue }
             guard FileStatSignature(preUnlinkStat) == FileStatSignature(st) else {
                 throw EditorDraftStoreError.persistenceFailed(operation: "clean up drafts", underlyingDescription: "A draft changed during removal.")
             }

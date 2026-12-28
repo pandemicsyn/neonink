@@ -208,6 +208,52 @@ public enum PassageParagraphResolver {
             .map { UTF16TextUtilities.tokens(fromNormalized: $0) }
             .filter { !$0.isEmpty }
 
+        // Tries exact, normalized, then fuzzy matches. `blockIndices` runs only when no exact match exists.
+        func findParagraph(
+            in searchRanges: [NSRange],
+            preferredSection: NSRange? = nil,
+            blockIndices: () -> some Collection<Int>,
+            strategies: (
+                exact: PassageParagraphResolution.Strategy,
+                normalized: PassageParagraphResolution.Strategy,
+                fuzzy: PassageParagraphResolution.Strategy
+            ),
+            exactConfidence: Double,
+            normalizedConfidence: Double
+        ) -> PassageParagraphResolution? {
+            for ranges in [preferredSection.map { [$0] }, searchRanges].compactMap({ $0 }) {
+                if let exact = findExactMatch(
+                    queries: candidateQueries,
+                    in: renderedNS,
+                    searchRanges: ranges,
+                    blocks: blocks,
+                    preferredOffset: preferredOffset,
+                    strategy: strategies.exact,
+                    confidence: exactConfidence
+                ) {
+                    return exact
+                }
+            }
+
+            let indices = blockIndices()
+            return findNormalizedBlockMatch(
+                normalizedQueries: normalizedQueries,
+                blockIndices: indices,
+                cache: blockCache,
+                preferredSection: preferredSection,
+                preferredOffset: preferredOffset,
+                strategy: strategies.normalized,
+                confidence: normalizedConfidence
+            ) ?? findFuzzyBlockMatch(
+                queryTokenLists: queryTokenLists,
+                blockIndices: indices,
+                cache: blockCache,
+                preferredSection: preferredSection,
+                preferredOffset: preferredOffset,
+                strategy: strategies.fuzzy
+            )
+        }
+
         // 3. Search within matched heading section(s) first to disambiguate repeated paragraphs.
         if !matchedHeadingIndices.isEmpty && !candidateQueries.isEmpty {
             let sectionRanges = matchedHeadingIndices.map { renderedSnapshot.immediateSectionRange(forHeadingAt: $0) }
@@ -217,83 +263,29 @@ public enum PassageParagraphResolver {
             let preferOccurrence = matchedHeadingIndices.count > 1 && headingMatch?.kind == .exactPath
                 && renderedSnapshot.headings[matchedHeadingIndices[0]].pathOccurrenceIndex == query.headingOccurrenceIndex
             for searchRanges in rangePasses {
-                let preferredSection = preferOccurrence ? searchRanges.first : nil
-                if let preferredSection, let exact = findExactMatch(
-                    queries: candidateQueries, in: renderedNS, searchRanges: [preferredSection],
-                    blocks: blocks, preferredOffset: preferredOffset, strategy: .exactInSection, confidence: 0.98
+                if let match = findParagraph(
+                    in: searchRanges,
+                    preferredSection: preferOccurrence ? searchRanges.first : nil,
+                    blockIndices: { blockCache.indicesIntersecting(searchRanges) },
+                    strategies: (.exactInSection, .normalizedInSection, .fuzzyBlockInSection),
+                    exactConfidence: 0.98,
+                    normalizedConfidence: 0.92
                 ) {
-                    return exact
-                }
-                if let exact = findExactMatch(
-                    queries: candidateQueries,
-                    in: renderedNS,
-                    searchRanges: searchRanges,
-                    blocks: blocks,
-                    preferredOffset: preferredOffset,
-                    strategy: .exactInSection,
-                    confidence: 0.98
-                ) {
-                    return exact
-                }
-
-                let sectionBlockIndices = blockCache.indicesIntersecting(searchRanges)
-                if let normalized = findNormalizedBlockMatch(
-                    normalizedQueries: normalizedQueries,
-                    blockIndices: sectionBlockIndices,
-                    cache: blockCache,
-                    preferredSection: preferredSection,
-                    preferredOffset: preferredOffset,
-                    strategy: .normalizedInSection,
-                    confidence: 0.92
-                ) {
-                    return normalized
-                }
-                if let fuzzy = findFuzzyBlockMatch(
-                    queryTokenLists: queryTokenLists,
-                    blockIndices: sectionBlockIndices,
-                    cache: blockCache,
-                    preferredSection: preferredSection,
-                    preferredOffset: preferredOffset,
-                    strategy: .fuzzyBlockInSection
-                ) {
-                    return fuzzy
+                    return match
                 }
             }
         }
 
         // 4. Search document-wide if section match didn't locate the paragraph (e.g. heading renamed).
         if !candidateQueries.isEmpty {
-            let fullRange = [NSRange(location: 0, length: totalLength)]
-            if let exact = findExactMatch(
-                queries: candidateQueries,
-                in: renderedNS,
-                searchRanges: fullRange,
-                blocks: blocks,
-                preferredOffset: preferredOffset,
-                strategy: .exactInDocument,
-                confidence: 0.90
+            if let match = findParagraph(
+                in: [NSRange(location: 0, length: totalLength)],
+                blockIndices: { 0..<blockCache.limit },
+                strategies: (.exactInDocument, .normalizedInDocument, .fuzzyBlockInDocument),
+                exactConfidence: 0.90,
+                normalizedConfidence: 0.84
             ) {
-                return exact
-            }
-            let allBlockIndices = 0..<blockCache.limit
-            if let normalized = findNormalizedBlockMatch(
-                normalizedQueries: normalizedQueries,
-                blockIndices: allBlockIndices,
-                cache: blockCache,
-                preferredOffset: preferredOffset,
-                strategy: .normalizedInDocument,
-                confidence: 0.84
-            ) {
-                return normalized
-            }
-            if let fuzzy = findFuzzyBlockMatch(
-                queryTokenLists: queryTokenLists,
-                blockIndices: allBlockIndices,
-                cache: blockCache,
-                preferredOffset: preferredOffset,
-                strategy: .fuzzyBlockInDocument
-            ) {
-                return fuzzy
+                return match
             }
         }
 
@@ -457,14 +449,7 @@ public enum PassageParagraphResolver {
             }
             // Strip repeated leading blockquote / list / heading prefixes.
             for _ in 0..<4 {
-                let ns = line as NSString
-                let range = NSRange(location: 0, length: ns.length)
-                let replaced = leadingBlockMarkerRegex.stringByReplacingMatches(
-                    in: line,
-                    options: [],
-                    range: range,
-                    withTemplate: ""
-                )
+                let replaced = replaceRegex(leadingBlockMarkerRegex, in: line, template: "")
                 if replaced == line {
                     break
                 }

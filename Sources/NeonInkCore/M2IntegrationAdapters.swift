@@ -91,15 +91,11 @@ public enum ReviewInboxPresentationAdapter {
         }
 
         let sortedStates = inboxStates.sorted { lhs, rhs in
-            let lhsDate = lhs.lastReviewRequestedAt ?? lhs.lastChangedAt ?? lhs.firstSeenAt
-            let rhsDate = rhs.lastReviewRequestedAt ?? rhs.lastChangedAt ?? rhs.firstSeenAt
-            if lhsDate != rhsDate {
-                return lhsDate > rhsDate
-            }
-            if lhs.id.libraryID.uuidString != rhs.id.libraryID.uuidString {
-                return lhs.id.libraryID.uuidString < rhs.id.libraryID.uuidString
-            }
-            return lhs.id.relativePath.localizedStandardCompare(rhs.id.relativePath) == .orderedAscending
+            lhs.isListedBefore(
+                rhs,
+                date: lhs.lastReviewRequestedAt ?? lhs.lastChangedAt ?? lhs.firstSeenAt,
+                otherDate: rhs.lastReviewRequestedAt ?? rhs.lastChangedAt ?? rhs.firstSeenAt
+            )
         }
 
         var fileNameCounts: [String: Int] = [:]
@@ -126,19 +122,17 @@ public enum ReviewInboxPresentationAdapter {
     ) -> ReviewInboxRowItem {
         let changeKind = makeChangeKind(from: state)
         let metadata = state.submissionMetadata
-        let submittedTitle = metadata?.title
         let documentTitle = ReviewSubmissionMetadata.sanitizeText(
             state.title,
             maxUTF8Bytes: ReviewSubmissionMetadata.maxTitleUTF8Bytes,
             allowNewlines: false
         ) ?? state.id.fileName
-        let displayTitle = submittedTitle ?? documentTitle
         let submissionTimestamp = state.lastReviewRequestedAt
         let effectiveTimestamp = submissionTimestamp ?? state.lastChangedAt ?? state.firstSeenAt
 
         return ReviewInboxRowItem(
             documentID: state.id,
-            title: displayTitle,
+            title: documentTitle,
             fileName: state.id.fileName,
             relativePath: state.id.relativePath,
             libraryName: libraryName,
@@ -153,8 +147,7 @@ public enum ReviewInboxPresentationAdapter {
             detectedAt: effectiveTimestamp,
             isDuplicateFileName: isDuplicateFileName,
             isReviewRequested: state.isCurrentRevisionReviewRequested,
-            documentTitle: documentTitle,
-            submittedTitle: submittedTitle,
+            submittedTitle: metadata?.title,
             submissionMessage: metadata?.message,
             agentName: metadata?.agent,
             session: metadata?.session,

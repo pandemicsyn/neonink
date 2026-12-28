@@ -128,14 +128,7 @@ final class PassageHTMLHighlightOverlayView: NSView {
         guard !highlightRects.isEmpty || !slotLayers.isEmpty || !isHidden else { return }
         highlightRects = []
         isHidden = true
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for pair in slotLayers.values {
-            pair.fill.removeFromSuperlayer()
-            pair.underline.removeFromSuperlayer()
-        }
-        slotLayers.removeAll()
-        CATransaction.commit()
+        rebuildShapeLayers()
     }
 
     private func rebuildShapeLayers() {

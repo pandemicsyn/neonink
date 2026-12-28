@@ -621,7 +621,7 @@ final class AnchorTests: XCTestCase {
         XCTAssertEqual(TextQuoteAnchor.resolveBatch([anchor, anchor], in: revised, revision: "rev-2"), [expected, expected])
     }
 
-    func testAdversarialRepeatedPatternResolvesInLinearTime() {
+    func testLongRepeatedPatternWithoutAMatchIsMissing() {
         let doc = String(repeating: "a", count: 200_000)
         let needle = String(repeating: "a", count: 4_000) + "b"
         let anchor = TextQuoteAnchor(

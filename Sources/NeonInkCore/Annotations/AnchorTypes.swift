@@ -82,12 +82,8 @@ public struct TextQuoteAnchor: Codable, Hashable, Sendable {
         revision: String,
         ignoringRangeHint: Bool = false
     ) -> AnchorResolution {
-        AnchorResolver.resolve(
-            anchor: self,
-            in: text,
-            revision: revision,
-            ignoringRangeHint: ignoringRangeHint
-        )
+        var session = AnchorResolver.DocumentSession(text: text, revision: revision)
+        return session.resolve(self, ignoringRangeHint: ignoringRangeHint)
     }
 
     /// Resolves multiple immutable anchors against `text` at `revision`, lazily sharing per-document buffers across the batch.

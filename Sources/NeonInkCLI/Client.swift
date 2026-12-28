@@ -1,4 +1,5 @@
 import Foundation
+import NeonInkDesktop
 import Security
 
 enum Credentials {
@@ -80,9 +81,7 @@ struct Client {
     static let version = "2026-07-28"
 
     func request(_ method: String, tool: String? = nil, arguments: Object = [:]) async throws -> Object {
-        guard (43...512).contains(token.utf8.count), token.utf8.allSatisfy({
-            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
-        }) else {
+        guard KeychainMCPTokenStore.isValidHeaderSafeToken(token) else {
             throw Failure("Check your Neon Ink token.", "access_denied")
         }
         var params: Object = ["_meta": [

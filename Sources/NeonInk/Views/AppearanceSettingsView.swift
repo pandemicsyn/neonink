@@ -351,18 +351,7 @@ private struct ThemeImportPreviewSheet: View {
                 Text("Import Theme")
                     .font(.title3.weight(.semibold))
 
-                Label(
-                    preview.theme.appearance.displayName,
-                    systemImage: preview.theme.appearance == .light ? "sun.max.fill" : "moon.stars.fill"
-                )
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(0.07))
-                )
+                ThemeAppearanceBadge(appearance: preview.theme.appearance)
 
                 Spacer()
 

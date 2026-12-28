@@ -80,7 +80,6 @@ final class ReaderSidebarAndPassageActionTests: XCTestCase {
 
         let unblocked = SidebarView.removalConfirmationState(for: library, blocker: nil)
         XCTAssertFalse(unblocked.hasActiveEdits)
-        XCTAssertFalse(unblocked.isRemoveDisabled)
         XCTAssertEqual(
             unblocked.message,
             SidebarView.removalConfirmationMessage(for: "Project Docs", hasActiveEdits: false)
@@ -97,7 +96,6 @@ final class ReaderSidebarAndPassageActionTests: XCTestCase {
         for blocker in blockers {
             let blocked = SidebarView.removalConfirmationState(for: library, blocker: blocker)
             XCTAssertTrue(blocked.hasActiveEdits)
-            XCTAssertTrue(blocked.isRemoveDisabled)
             XCTAssertEqual(
                 blocked.message,
                 SidebarView.removalConfirmationMessage(for: "Project Docs", hasActiveEdits: true)

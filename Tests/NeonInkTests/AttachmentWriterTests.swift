@@ -5,6 +5,9 @@ import ImageIO
 import UniformTypeIdentifiers
 import XCTest
 
+/// Thrown only by a hook that has already seen the first attachment published.
+private struct SecondCopyFailure: Error {}
+
 @MainActor
 final class AttachmentWriterTests: XCTestCase {
     private struct Fixture {
@@ -127,11 +130,15 @@ final class AttachmentWriterTests: XCTestCase {
         for url in [first, second] { try Data([9]).write(to: url) }
         let copied = f.folder.appendingPathComponent("A.png")
         XCTAssertThrowsError(try f.write([.file(first), .file(second)], hooks: DocumentWriteHooks(afterTempFileWriteBeforeSync: {
-            if FileManager.default.fileExists(atPath: copied.path) { throw CocoaError(.fileWriteOutOfSpace) }
-        })))
+            if FileManager.default.fileExists(atPath: copied.path) { throw SecondCopyFailure() }
+        }))) { XCTAssertTrue($0 is SecondCopyFailure, "\($0)") }
         XCTAssertFalse(manager.fileExists(atPath: f.folder.path))
         XCTAssertEqual(try Data(contentsOf: first), Data([9]))
-        XCTAssertThrowsError(try f.write([.file(first), .file(f.base.appendingPathComponent("x.pdf"))]))
+        let pdf = f.base.appendingPathComponent("x.pdf")
+        try Data("%PDF".utf8).write(to: pdf)
+        XCTAssertThrowsError(try f.write([.file(first), .file(pdf)])) {
+            XCTAssertEqual($0 as? AttachmentFailure, .unsupported)
+        }
         XCTAssertFalse(manager.fileExists(atPath: f.folder.path))
         let link = f.root.appendingPathComponent("linked.png")
         try manager.createSymbolicLink(at: link, withDestinationURL: first)
@@ -251,9 +258,11 @@ final class AttachmentWriterTests: XCTestCase {
         try Data([2]).write(to: source)
         let second = f.folder.appendingPathComponent("A 2.png")
         let failure = DocumentWriteHooks(afterTempFileWriteBeforeSync: {
-            if FileManager.default.fileExists(atPath: second.path) { throw AttachmentFailure.folder }
+            if FileManager.default.fileExists(atPath: second.path) { throw SecondCopyFailure() }
         }, exclusiveRenameError: ENOTSUP)
-        XCTAssertThrowsError(try f.write([.file(source), .file(source)], hooks: failure))
+        XCTAssertThrowsError(try f.write([.file(source), .file(source)], hooks: failure)) {
+            XCTAssertTrue($0 is SecondCopyFailure, "\($0)")
+        }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.folder.path), ["A.png"])
         XCTAssertEqual(try Data(contentsOf: f.folder.appendingPathComponent("A.png")), Data([1]))
         XCTAssertEqual(try f.write([.file(source)], hooks: fallback).copies, ["Notes/attachments/A 2.png"])

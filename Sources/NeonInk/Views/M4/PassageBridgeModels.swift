@@ -66,7 +66,8 @@ public struct PassageSelectionSummary: Equatable, Hashable, Sendable {
     public let documentGeneration: UInt64
     public let documentURL: URL?
     public let contentRevision: String?
-    public let hasSelection: Bool
+    /// Derived from `source`, because an HTML selection has no range until it is captured.
+    public var hasSelection: Bool { source != .none }
     /// Exact UTF-16 range when available in O(1) (such as `NSTextView`).
     /// For isolated HTML this stays `nil` until retrieved on demand to avoid full-DOM walks per drag tick.
     public let utf16Range: NSRange?
@@ -80,7 +81,6 @@ public struct PassageSelectionSummary: Equatable, Hashable, Sendable {
         documentGeneration: UInt64,
         documentURL: URL? = nil,
         contentRevision: String? = nil,
-        hasSelection: Bool,
         utf16Range: NSRange? = nil,
         previewText: String = "",
         htmlRangeVersion: Int? = nil,
@@ -90,7 +90,6 @@ public struct PassageSelectionSummary: Equatable, Hashable, Sendable {
         self.documentGeneration = documentGeneration
         self.documentURL = documentURL
         self.contentRevision = contentRevision
-        self.hasSelection = hasSelection
         self.utf16Range = utf16Range
         self.previewText = previewText
         self.htmlRangeVersion = htmlRangeVersion
@@ -108,7 +107,6 @@ public struct PassageSelectionSummary: Equatable, Hashable, Sendable {
             documentGeneration: documentGeneration,
             documentURL: documentURL,
             contentRevision: contentRevision,
-            hasSelection: false,
             utf16Range: nil,
             previewText: "",
             source: .none
@@ -116,7 +114,7 @@ public struct PassageSelectionSummary: Equatable, Hashable, Sendable {
     }
 
     public var isActionable: Bool {
-        hasSelection && source != .none
+        hasSelection
     }
 }
 

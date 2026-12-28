@@ -86,15 +86,11 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
     var isLoadingImages: Bool { loading.keys.contains { $0.hasPrefix(RequestPayload.imagePrefix) } }
     var renderCount = 0
 
-    convenience init(document: URL, libraryRoot: URL, theme: MermaidThemeStyle) {
-        self.init(document: document, libraryRoot: libraryRoot, theme: theme, renderer: nil)
-    }
-
     init(
         document: URL,
         libraryRoot: URL,
         theme: MermaidThemeStyle,
-        renderer: (any MermaidSnapshotRendering)?
+        renderer: (any MermaidSnapshotRendering)? = nil
     ) {
         self.document = document
         self.libraryRoot = libraryRoot

@@ -371,24 +371,10 @@ public enum EditorMarkdownFormatter {
         selection: NSRange
     ) -> EditorTextEdit? {
         let totalLength = nsString.length
-        if totalLength == 0 {
-            guard let targetLevel else {
-                return nil
-            }
-            let prefix = String(repeating: "#", count: targetLevel) + " "
-            let prefixLen = (prefix as NSString).length
-            return EditorTextEdit(
-                replacementRange: NSRange(location: 0, length: 0),
-                replacementText: prefix,
-                resultingSelection: NSRange(location: prefixLen, length: 0),
-                actionName: actionName
-            )
-        }
-
         let (lines, _) = UTF16TextUtilities.splitLines(source)
-        let trailingBlankLineStart: Int? = source.utf8.last == 0x0A ? totalLength : nil
+        let trailingBlankLineStart: Int? = totalLength == 0 || source.utf8.last == 0x0A ? totalLength : nil
 
-        // Special case: caret on a virtual empty line after a trailing newline
+        // Special case: caret on the empty line of an empty file or after a trailing newline
         if let blankStart = trailingBlankLineStart,
            selection.location == blankStart,
            selection.length == 0 {

@@ -4,20 +4,6 @@ import Foundation
 import XCTest
 
 final class STLMeshLoaderTests: XCTestCase {
-    private var tempRoot: URL!
-
-    override func setUpWithError() throws {
-        try super.setUpWithError()
-        tempRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("NeonInkSTLLoaderTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
-    }
-
-    override func tearDownWithError() throws {
-        if let tempRoot { try? FileManager.default.removeItem(at: tempRoot) }
-        try super.tearDownWithError()
-    }
-
     private func createUnixSocket(at url: URL) throws -> Int32 {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -102,6 +88,7 @@ final class STLMeshLoaderTests: XCTestCase {
 
     @MainActor
     func testStandaloneLoadRevisionInvalidationAndRejections() async throws {
+        let tempRoot = try makeAutoCleaningTempDirectory(prefix: "NeonInkSTLLoaderTests")
         let stlURL = tempRoot.appendingPathComponent("hook.stl")
         let v1 = asciiSTL(scale: 1)
         try writeAtomic(v1, to: stlURL)
@@ -154,6 +141,7 @@ final class STLMeshLoaderTests: XCTestCase {
 
     @MainActor
     func testLibraryLoadRelativeResolutionExclusionsSymlinksAndRootIdentity() async throws {
+        let tempRoot = try makeAutoCleaningTempDirectory(prefix: "NeonInkSTLLoaderTests")
         let libDir = tempRoot.appendingPathComponent("Library", isDirectory: true)
         let outsideDir = tempRoot.appendingPathComponent("Outside", isDirectory: true)
         let library = try makeLibrary(at: libDir, exclusions: ["build", "private/*.stl"])
@@ -226,6 +214,24 @@ final class STLMeshLoaderTests: XCTestCase {
             _ = try await cancelled.value
             XCTFail("Expected CancellationError")
         } catch is CancellationError {}
+
+        // Each entry point stops before it validates a path that it would otherwise refuse.
+        let wrongType = outsideDir.appendingPathComponent("escape.obj")
+        let refused: [(STLMeshError, @Sendable () async throws -> Void)] = [
+            (.unsupportedFileType("escape.obj"), { _ = try await STLMeshLoader.load(standaloneURL: wrongType) }),
+            (.pathTraversal("../Outside/escape.stl"), { _ = try await STLMeshLoader.load(relativePath: "../Outside/escape.stl", in: library) })
+        ]
+        for (expected, load) in refused {
+            await assertThrowsSTL(load, expected: expected)
+            let task = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await load()
+            }
+            do {
+                try await task.value
+                XCTFail("Expected CancellationError instead of \(expected)")
+            } catch is CancellationError {}
+        }
     }
 
     @MainActor
@@ -260,6 +266,7 @@ final class STLMeshLoaderTests: XCTestCase {
         }
 
         // End-to-end filesystem checks (case-variant exclusions, canonical casing, and package bits)
+        let tempRoot = try makeAutoCleaningTempDirectory(prefix: "NeonInkSTLLoaderTests")
         let libDir = tempRoot.appendingPathComponent("CaseAndPackageLibrary", isDirectory: true)
         let library = try makeLibrary(at: libDir, exclusions: exclusions)
         let modelBytes = asciiSTL(scale: 4)
@@ -305,6 +312,7 @@ final class STLMeshLoaderTests: XCTestCase {
     }
 
     func testClearsNonBlockingFlagAfterRegularFileCheck() throws {
+        let tempRoot = try makeAutoCleaningTempDirectory(prefix: "NeonInkSTLLoaderTests")
         let stlURL = tempRoot.appendingPathComponent("nonblock.stl")
         let expected = asciiSTL(scale: 1)
         try writeAtomic(expected, to: stlURL)
@@ -321,6 +329,7 @@ final class STLMeshLoaderTests: XCTestCase {
 
     func testFileGrowthExceedsLimitAndMidReadCancellation() async throws {
         // Both the standalone and library loader use this exact read loop.
+        let tempRoot = try makeAutoCleaningTempDirectory(prefix: "NeonInkSTLLoaderTests")
         let url = tempRoot.appendingPathComponent("growing.stl")
         let size = STLMeshLoader.readChunkBytes + 4096
         try writeAtomic(Data(repeating: 0x20, count: size), to: url)

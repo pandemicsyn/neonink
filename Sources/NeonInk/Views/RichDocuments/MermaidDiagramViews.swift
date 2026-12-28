@@ -361,37 +361,32 @@ final class MermaidDiagramZoomWindowController: NSWindowController, NSWindowDele
         guard expectedGeneration == configurationGeneration, state.diagramID != nil else {
             return false
         }
+        if action != .toggleSource, action != .copySource {
+            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
+        }
         switch action {
         case .panLeft:
-            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
             panBy(dx: -48, dy: 0)
             return true
         case .panRight:
-            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
             panBy(dx: 48, dy: 0)
             return true
         case .panUp:
-            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
             panBy(dx: 0, dy: -48)
             return true
         case .panDown:
-            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
             panBy(dx: 0, dy: 48)
             return true
         case .zoomIn:
-            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
             zoomIn()
             return true
         case .zoomOut:
-            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
             zoomOut()
             return true
         case .fitToWindow:
-            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
             fitDiagramToWindow()
             return true
         case .actualSize:
-            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
             resetActualSize()
             return true
         case .toggleSource:

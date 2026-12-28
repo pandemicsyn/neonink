@@ -564,53 +564,17 @@ public struct ThemePaletteColors: Codable, Equatable, Hashable, Sendable {
 
         var issues: [ContrastIssue] = []
 
-        if textContrast < 4.5 {
-            issues.append(
-                ContrastIssue(
-                    id: "text",
-                    label: "Body text on reader background",
-                    ratio: textContrast,
-                    minimumRecommended: 4.5
-                )
-            )
-        }
-        if linkContrast < 4.5 {
-            issues.append(
-                ContrastIssue(
-                    id: "link",
-                    label: "Link text on reader background",
-                    ratio: linkContrast,
-                    minimumRecommended: 4.5
-                )
-            )
-        }
-        if codeContrast < 4.5 {
-            issues.append(
-                ContrastIssue(
-                    id: "code",
-                    label: "Code text on code background",
-                    ratio: codeContrast,
-                    minimumRecommended: 4.5
-                )
-            )
-        }
-        if mutedContrast < 3.0 {
-            issues.append(
-                ContrastIssue(
-                    id: "muted",
-                    label: "Muted text on reader background",
-                    ratio: mutedContrast,
-                    minimumRecommended: 3.0
-                )
-            )
-        }
-
-        for (id, label, ratio) in [
-            ("list", "List text", listContrast),
-            ("hover", "Hovered row", hoverContrast),
-            ("selection", "Selected row", selectionContrast)
-        ] where ratio < 4.5 {
-            issues.append(ContrastIssue(id: id, label: label, ratio: ratio, minimumRecommended: 4.5))
+        let checks: [(id: String, label: String, ratio: Double, minimum: Double)] = [
+            ("text", "Body text on reader background", textContrast, 4.5),
+            ("link", "Link text on reader background", linkContrast, 4.5),
+            ("code", "Code text on code background", codeContrast, 4.5),
+            ("muted", "Muted text on reader background", mutedContrast, 3.0),
+            ("list", "List text", listContrast, 4.5),
+            ("hover", "Hovered row", hoverContrast, 4.5),
+            ("selection", "Selected row", selectionContrast, 4.5)
+        ]
+        for check in checks where check.ratio < check.minimum {
+            issues.append(ContrastIssue(id: check.id, label: check.label, ratio: check.ratio, minimumRecommended: check.minimum))
         }
 
         return ThemeContrastReport(

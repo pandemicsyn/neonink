@@ -28,7 +28,7 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         XCTAssertEqual(docsOnly.totalCount, 2)
         XCTAssertFalse(docsOnly.hasMore)
         XCTAssertEqual(docsOnly.documents.map(\.path), ["docs/a1.md", "docs/sub/a2.md"])
-        XCTAssertTrue(docsOnly.documents.allSatisfy { $0.revision?.count == 64 })
+        XCTAssertEqual(docsOnly.documents.map(\.revision), [sha256("# Doc A1\n"), sha256("# Doc A2\n")])
 
         let tail = try MCPReadService.listDocuments(in: [libA], pathPrefix: "docs/", limit: .max, offset: 1)
         XCTAssertEqual(tail.documents, Array(docsOnly.documents.suffix(1)))
@@ -318,11 +318,13 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
             XCTAssertFalse(try MCPReadService.search(query: "tag:a", in: [library]).incomplete)
             XCTAssertTrue(try MCPReadService.search(query: "is:untagged", in: [library], format: .html).incomplete)
         }
+        // Check the size limit on readable files before adding one that is unreadable at any size.
+        XCTAssertFalse(try MCPReadService.search(query: "nothing", in: [library], pathPrefix: "local").incomplete)
+        XCTAssertTrue(try MCPReadService.search(query: "nothing", in: [library], pathPrefix: "local", maxFileBytes: 1).incomplete)
         try Data([0xFF]).write(to: root.appendingPathComponent("bad.md"))
         let tags = try MCPReadService.listTags(in: [library])
         XCTAssertTrue(tags.incomplete)
         XCTAssertFalse(tags.truncated)
-        XCTAssertTrue(try MCPReadService.search(query: "nothing", in: [library], maxFileBytes: 1).incomplete)
     }
 
     // MARK: - Live Search (No Stale Cache, Section IDs, Script-Free HTML, Unicode)
@@ -597,6 +599,10 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         let entry = try XCTUnwrap(result.backlinks.first)
         if FileManager.default.fileExists(atPath: root.appendingPathComponent("Guide.md").path) {
             XCTAssertEqual(entry.references.count, 1)
+        } else {
+            // `Guide.MD` is a different name here, so the short link has only one match.
+            XCTAssertEqual(entry.references.count, 2)
+            XCTAssertEqual(entry.references.first?.rawHref, "Guide")
         }
         XCTAssertTrue(result.incomplete)
         XCTAssertFalse(result.truncated)
@@ -615,7 +621,19 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         try writeUTF8("# Plan", to: "Plan.md", in: root)
         try writeUTF8("[[Plan]] [local](Plan.md)", to: "Index.md", in: root)
         try writeUTF8("[[/Plan]]", to: "Cloud/Plan.md", in: root)
-        try writeUTF8("[[/Plan]]", to: "Offline.html", in: root)
+        try writeUTF8(#"<a href="Plan.md">Plan</a>"#, to: "Offline.html", in: root)
+        let available = try MCPReadService.backlinks(library: library, path: "Plan.md")
+        XCTAssertFalse(available.incomplete)
+        XCTAssertEqual(Set(available.backlinks.map(\.path)), ["Cloud/Plan.md", "Index.md", "Offline.html"])
+        let htmlOffline = ICloudDrive { url in
+            ICloudMetadata(isUbiquitous: false, availability: url.lastPathComponent == "Offline.html" ? .unavailable : .local)
+        }
+        let withoutHTML = try ICloudDrive.$current.withValue(htmlOffline) {
+            try MCPReadService.backlinks(library: library, path: "Plan.md")
+        }
+        XCTAssertTrue(withoutHTML.incomplete)
+        XCTAssertEqual(Set(withoutHTML.backlinks.map(\.path)), ["Cloud/Plan.md", "Index.md"])
+
         let drive = ICloudDrive { url in
             switch url.lastPathComponent {
             case "Offline.html": ICloudMetadata(isUbiquitous: false, availability: .unavailable)
@@ -666,7 +684,9 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         // Long-line diacritic/Unicode snippet must never crash and must stay bounded
         let hits = try MCPReadService.search(query: "cafe targetphrasehere", in: [library])
         XCTAssertEqual(hits.hits.count, 1)
-        XCTAssertLessThanOrEqual(hits.hits[0].snippet.count, 190)
+        let snippet = try XCTUnwrap(hits.hits.first?.snippet)
+        XCTAssertLessThanOrEqual(snippet.count, 190)
+        XCTAssertTrue(snippet.contains("café TargetPhraseHere"), snippet)
 
         // Percent-encoded and angle-bracketed Unicode links resolve to the target
         let backlinks = try MCPReadService.backlinks(library: library, path: targetRel)

@@ -349,8 +349,16 @@ public struct EditorConflictView: View {
         conflict.diskModifiedAt != nil || !(conflict.diskRevisionLabel?.isEmpty ?? true)
     }
 
-    private func hasHeaderMetadata(displayedDiff: EditorConflictDiffSnapshot?) -> Bool {
-        hasVersionBadge || displayedDiff != nil
+    @ViewBuilder
+    private var compactCopiedFeedback: some View {
+        if let copiedFeedbackLabel {
+            Text(copiedFeedbackLabel)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(colors.accent.swiftUIColor)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .transition(.opacity)
+        }
     }
 
     private func conflictHeaderBar(
@@ -379,7 +387,7 @@ public struct EditorConflictView: View {
                         modePicker(layout: layout)
                     }
 
-                    if hasHeaderMetadata(displayedDiff: displayedDiff) || copiedFeedbackLabel != nil {
+                    if hasVersionBadge || displayedDiff != nil || copiedFeedbackLabel != nil {
                         HStack(alignment: .center, spacing: 6) {
                             if hasVersionBadge {
                                 savedVersionBadge()
@@ -391,14 +399,7 @@ public struct EditorConflictView: View {
 
                             Spacer(minLength: 4)
 
-                            if let copiedFeedbackLabel {
-                                Text(copiedFeedbackLabel)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(colors.accent.swiftUIColor)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .transition(.opacity)
-                            }
+                            compactCopiedFeedback
                         }
                     }
 
@@ -458,14 +459,7 @@ public struct EditorConflictView: View {
                         VStack(alignment: .trailing, spacing: 4) {
                             modePicker(layout: layout)
 
-                            if let copiedFeedbackLabel {
-                                Text(copiedFeedbackLabel)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(colors.accent.swiftUIColor)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .transition(.opacity)
-                            }
+                            compactCopiedFeedback
                         }
                     }
                 }
@@ -903,6 +897,20 @@ public struct EditorConflictView: View {
         }
     }
 
+    @ViewBuilder
+    private func incompleteDiffGuidance(_ guidance: String, layout: EditorConflictLayout) -> some View {
+        Image(systemName: "info.circle")
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.orange)
+            .accessibilityHidden(true)
+
+        Text(guidance)
+            .font(.system(size: 11.5))
+            .foregroundStyle(colors.text.swiftUIColor)
+            .lineLimit(layout.incompleteDiffBannerLineLimit)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private func incompleteDiffBanner(
         guidance: String,
         layout: EditorConflictLayout
@@ -911,16 +919,7 @@ public struct EditorConflictView: View {
             if layout.stacksIncompleteDiffBanner {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "info.circle")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.orange)
-                            .accessibilityHidden(true)
-
-                        Text(guidance)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(colors.text.swiftUIColor)
-                            .lineLimit(layout.incompleteDiffBannerLineLimit)
-                            .fixedSize(horizontal: false, vertical: true)
+                        incompleteDiffGuidance(guidance, layout: layout)
                     }
 
                     HStack {
@@ -934,16 +933,7 @@ public struct EditorConflictView: View {
                 }
             } else {
                 HStack(alignment: .center, spacing: 10) {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.orange)
-                        .accessibilityHidden(true)
-
-                    Text(guidance)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .lineLimit(layout.incompleteDiffBannerLineLimit)
-                        .fixedSize(horizontal: false, vertical: true)
+                    incompleteDiffGuidance(guidance, layout: layout)
 
                     Spacer(minLength: 8)
 

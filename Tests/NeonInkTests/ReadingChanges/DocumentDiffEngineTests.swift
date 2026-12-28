@@ -75,6 +75,19 @@ final class DocumentDiffEngineTests: XCTestCase {
         XCTAssertEqual(mapping.priorToCurrentExact, [0, nil, 2, nil, 4])
     }
 
+    func testLaterGapsStopMatchingOnceTheEditBudgetIsSpent() {
+        // The first gap needs 80 edits. Only a remaining budget can match the repeats after the anchor.
+        let old = (0..<40).map { "old \($0)" } + ["anchor", "x", "same", "same"]
+        let new = (0..<40).map { "new \($0)" } + ["anchor", "same", "same", "z"]
+        let before = UTF16TextUtilities.splitLines(old.joined(separator: "\n")).lines
+        let after = UTF16TextUtilities.splitLines(new.joined(separator: "\n")).lines
+        for (budget, repeats) in [(64, [nil, nil]), (2_000, [41, 42])] as [(Int, [Int?])] {
+            let mapping = DocumentDiffEngine.computeLineCorrespondence(priorLines: before, currentLines: after, maxEditBudget: budget)
+            XCTAssertEqual(Array(mapping.priorToCurrentExact[40...]), [40, nil] + repeats)
+            XCTAssertEqual(mapping.wasBounded, budget == 64)
+        }
+    }
+
     func testIdenticalMarkdownAndHTMLReportNoChanges() {
         let md = "# Spec\n\nNo changes here.\n"
         let mdDiff = DocumentDiffEngine.diff(prior: md, current: md, format: .markdown)
@@ -111,7 +124,7 @@ final class DocumentDiffEngineTests: XCTestCase {
 
         ## Overview
 
-        Dual-write begins at 09:00 UTC.
+        🚦 Dual-write begins at 09:00 UTC.
 
         ## Rollout
 
@@ -124,7 +137,7 @@ final class DocumentDiffEngineTests: XCTestCase {
 
         ## Overview
 
-        Dual-write begins at 09:00 UTC.
+        🚦 Dual-write begins at 09:00 UTC.
 
         ## Rollback Steps
 
@@ -147,15 +160,17 @@ final class DocumentDiffEngineTests: XCTestCase {
         let hunk = try XCTUnwrap(result.hunks.first)
         XCTAssertEqual(hunk.addedCount, 5)
         XCTAssertEqual(hunk.removedCount, 0)
+        XCTAssertEqual(hunk.sectionHeading, "Migration Plan › Rollback Steps")
+        XCTAssertEqual(hunk.lines.first { $0.text == "## Rollback Steps" }?.currentLineNumber, 7)
 
-        // Verify every currentUTF16Offset points to the exact line text in `current`
-        let currentNS = current as NSString
+        // Every line of an insertion, context included, exists in `current`. The emoji above
+        // makes UTF-16 offsets differ from character counts.
+        let currentLines = UTF16TextUtilities.splitLines(current).lines
+        XCTAssertTrue(hunk.lines.contains { $0.kind == .context })
         for line in hunk.lines {
-            if let offset = line.currentUTF16Offset {
-                let lineLength = (line.text as NSString).length
-                let slice = currentNS.substring(with: NSRange(location: offset, length: lineLength))
-                XCTAssertEqual(slice, line.text, "currentUTF16Offset must match exact UTF-16 coordinates.")
-            }
+            let entry = try XCTUnwrap(currentLines.first { $0.lineNumber == line.currentLineNumber }, line.text)
+            XCTAssertEqual(line.text, entry.text)
+            XCTAssertEqual(try XCTUnwrap(line.currentUTF16Offset, line.text), entry.contentRange.location, line.text)
         }
     }
 
@@ -432,7 +447,9 @@ final class DocumentDiffEngineTests: XCTestCase {
         XCTAssertEqual(result.truncationReason, .inputExceedsByteLimit(
             priorBytes: oversized.utf8.count, currentBytes: dense.utf8.count + 4, limitBytes: limits.maxInputBytes
         ))
-        XCTAssertFalse(result.hunks.isEmpty)
+        let opening = result.hunks.first?.lines.first { $0.kind == .added }
+        XCTAssertEqual(opening?.text, "new")
+        XCTAssertEqual(opening?.currentLineNumber, 1)
     }
 
     func testOversizedInputTriggersImmediateBoundedFallback() {
@@ -453,7 +470,9 @@ final class DocumentDiffEngineTests: XCTestCase {
         )
         XCTAssertNotNil(result.fallbackMessage)
         // Bounded preview still surfaces the change in the first 1 KiB
-        XCTAssertFalse(result.hunks.isEmpty)
+        let opening = result.hunks.first?.lines.first { $0.kind == .added }
+        XCTAssertEqual(opening?.text, "Changed opening line.")
+        XCTAssertEqual(opening?.currentLineNumber, 1)
     }
 
     func testPathologicalCompletelyDifferentInputRespectsEditComplexityBudget() {
@@ -493,10 +512,10 @@ final class DocumentDiffEngineTests: XCTestCase {
         XCTAssertTrue(addedLine.isClipped)
         XCTAssertTrue(addedLine.displayText.hasSuffix("…"))
         let clippedPrefix = String(addedLine.displayText.dropLast())
-        XCTAssertTrue(currentHTML.hasPrefix(clippedPrefix), "Clipped display text must preserve whole composed characters without splitting emoji.")
-        XCTAssertFalse(clippedPrefix.contains("\u{FFFD}"), "Clipped display text must not contain replacement characters from a split surrogate pair.")
+        // The 120-unit limit falls inside the 52nd rocket, so the prefix ends before it.
+        XCTAssertEqual(clippedPrefix, "<html><body><div>" + String(repeating: "🚀", count: 51))
         XCTAssertTrue(addedLine.inlineHighlights.isEmpty, "Clipped/oversized single lines must skip intraline diff.")
-        XCTAssertLessThanOrEqual((addedLine.displayText as NSString).length, 124)
+        XCTAssertEqual(addedLine.displayText.utf16.count, limits.maxLineDisplayLength)
     }
 
     func testDisplayHunkLimitTruncatesCleanlyWithAccurateSummaryTotals() {

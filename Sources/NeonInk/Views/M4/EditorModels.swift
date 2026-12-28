@@ -5,14 +5,12 @@ import NeonInkKit
 public extension EditorSaveState {
     var statusLabel: String {
         switch self {
-        case .clean:
+        case .clean, .saved:
             return "Saved"
         case .dirty:
             return "Unsaved changes"
         case .saving:
             return "Saving…"
-        case .saved:
-            return "Saved"
         case .failed:
             return "Save failed"
         case .conflict:

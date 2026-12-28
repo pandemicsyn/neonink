@@ -349,30 +349,10 @@ struct RecentlyChangedView: View {
             }
 
         case .scanning:
-            VStack(spacing: 10) {
-                Spacer()
-                ProgressView()
-                    .controlSize(.regular)
-                Text("Scanning libraries…")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                Spacer()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(20)
+            M2ProgressStateView(label: Text("Scanning libraries…"), colors: colors)
 
         case .loading:
-            VStack(spacing: 10) {
-                Spacer()
-                ProgressView()
-                    .controlSize(.regular)
-                Text("Checking for changes…")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                Spacer()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(20)
+            M2ProgressStateView(label: Text("Checking for changes…"), colors: colors)
 
         case .scopedLibraryOffline(let libraryID, let libraryName, let hasOtherConnectedLibraries):
             M2EmptyStateView(

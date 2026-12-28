@@ -84,10 +84,7 @@ public struct EditorLineIndex: Equatable, Sendable {
     /// using only the indexed line start and the active line/selection slice.
     public func cursorMetrics(in text: String, selection: EditorSelection) -> EditorCursorMetrics {
         let nsString = text as NSString
-        let safeSelection = EditorSelection.safeRange(
-            selection.clamped(toUTF16Length: nsString.length).nsRange,
-            in: nsString
-        )
+        let safeSelection = selection.clamped(to: text).nsRange
 
         let lineIndex = lineNumber(at: safeSelection.location)
         let lineStart = lineStarts[lineIndex]

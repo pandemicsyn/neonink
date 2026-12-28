@@ -14,15 +14,22 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
         return st.st_mode & 0o777
     }
 
+    private func assertStorageFailure(
+        _ error: Error,
+        _ context: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        guard case RevisionReviewStoreError.storageIOFailure = error else {
+            return XCTFail("Expected storageIOFailure \(context), got \(error)", file: file, line: line)
+        }
+    }
+
     // MARK: - 1. Symlink at RevisionReview Directory Level
 
     func testSymlinkAtRevisionReviewDirectoryBlocksReadsWritesAndCleanup() throws {
-        let appDir = try makeTempDirectory(prefix: "RevisionReviewApp")
-        let sentinelDir = try makeTempDirectory(prefix: "RevisionReviewSentinel")
-        defer {
-            try? FileManager.default.removeItem(at: appDir)
-            try? FileManager.default.removeItem(at: sentinelDir)
-        }
+        let appDir = try makeAutoCleaningTempDirectory(prefix: "RevisionReviewApp")
+        let sentinelDir = try makeAutoCleaningTempDirectory(prefix: "RevisionReviewSentinel")
 
         let sentinelSnapshots = sentinelDir.appendingPathComponent("snapshots", isDirectory: true)
         let sentinelNested = sentinelSnapshots.appendingPathComponent("nested-user-dir", isDirectory: true)
@@ -51,7 +58,12 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
             options: .atomic
         )
 
-        let sentinelBefore = try directorySnapshot(at: sentinelDir)
+        // An empty folder exposes path-based changes that leave every file's bytes alone.
+        try FileManager.default.createDirectory(
+            at: sentinelDir.appendingPathComponent("empty-folder", isDirectory: true),
+            withIntermediateDirectories: false
+        )
+        let sentinelBefore = try snapshotDirectoryInventory(at: sentinelDir)
 
         let stateURL = appDir.appendingPathComponent("state.json", isDirectory: false)
         let reviewLinkURL = appDir.appendingPathComponent("RevisionReview", isDirectory: true)
@@ -66,15 +78,11 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
         }
 
         XCTAssertThrowsError(try engine.saveState(PersistedRevisionReviewStore())) { error in
-            guard case RevisionReviewStoreError.storageIOFailure = error else {
-                return XCTFail("Expected storageIOFailure on saveState through symlink, got \(error)")
-            }
+            assertStorageFailure(error, "on saveState through symlink")
         }
 
         XCTAssertThrowsError(try engine.writeSnapshotText("# Redirected Write")) { error in
-            guard case RevisionReviewStoreError.storageIOFailure = error else {
-                return XCTFail("Expected storageIOFailure on writeSnapshotText through symlink, got \(error)")
-            }
+            assertStorageFailure(error, "on writeSnapshotText through symlink")
         }
 
         let readResult = engine.readVerifiedSnapshotText(
@@ -83,22 +91,17 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
         )
         XCTAssertEqual(readResult, .failure(.corrupted))
 
-        engine.pruneOrphanSnapshots(keeping: [])
         engine.deleteSnapshotFiles([sentinelUUIDFile, "user-note.md", "nested-user-dir"])
 
-        let sentinelAfter = try directorySnapshot(at: sentinelDir)
+        let sentinelAfter = try snapshotDirectoryInventory(at: sentinelDir)
         XCTAssertEqual(sentinelBefore, sentinelAfter, "Sentinel directory must remain completely untouched")
     }
 
     // MARK: - 2. Symlink at Snapshots Directory Level
 
     func testSymlinkAtSnapshotsDirectoryBlocksReadsWritesAndCleanup() async throws {
-        let appDir = try makeTempDirectory(prefix: "RevisionReviewApp")
-        let sentinelDir = try makeTempDirectory(prefix: "RevisionReviewSnapshotsSentinel")
-        defer {
-            try? FileManager.default.removeItem(at: appDir)
-            try? FileManager.default.removeItem(at: sentinelDir)
-        }
+        let appDir = try makeAutoCleaningTempDirectory(prefix: "RevisionReviewApp")
+        let sentinelDir = try makeAutoCleaningTempDirectory(prefix: "RevisionReviewSnapshotsSentinel")
 
         let stateURL = appDir.appendingPathComponent("state.json", isDirectory: false)
         let store = try RevisionReviewStore(stateURL: stateURL)
@@ -145,7 +148,12 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
             options: .atomic
         )
 
-        let sentinelBefore = try directorySnapshot(at: sentinelDir)
+        // An empty folder exposes path-based changes that leave every file's bytes alone.
+        try FileManager.default.createDirectory(
+            at: sentinelDir.appendingPathComponent("empty-folder", isDirectory: true),
+            withIntermediateDirectories: false
+        )
+        let sentinelBefore = try snapshotDirectoryInventory(at: sentinelDir)
 
         // Replace snapshots/ with a symlink to sentinelDir while store is open.
         try FileManager.default.removeItem(at: store.snapshotsDirectoryURL)
@@ -187,36 +195,27 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
         }
 
         XCTAssertThrowsError(try engine.writeSnapshotText(v2)) { error in
-            guard case RevisionReviewStoreError.storageIOFailure = error else {
-                return XCTFail("Expected storageIOFailure on writeSnapshotText, got \(error)")
-            }
+            assertStorageFailure(error, "on writeSnapshotText")
         }
 
-        // Cleanup operations (clearBaseline, deleteSnapshotFiles, pruneOrphanSnapshots) must not touch sentinelDir.
+        // Cleanup operations (clearBaseline, deleteSnapshotFiles) must not touch sentinelDir.
         try await store.clearBaseline(for: docID)
         engine.deleteSnapshotFiles([realSnapshotFile, sentinelOtherUUID, "notes.md", "user-folder"])
-        engine.pruneOrphanSnapshots(keeping: [])
 
-        // Re-opening must fail closed and leave sentinelDir intact.
+        // Re-opening, which prunes orphans, must fail closed and leave sentinelDir intact.
         XCTAssertThrowsError(try RevisionReviewStore(stateURL: stateURL)) { error in
-            guard case RevisionReviewStoreError.storageIOFailure = error else {
-                return XCTFail("Expected storageIOFailure when reopening symlinked snapshots, got \(error)")
-            }
+            assertStorageFailure(error, "when reopening symlinked snapshots")
         }
 
-        let sentinelAfter = try directorySnapshot(at: sentinelDir)
+        let sentinelAfter = try snapshotDirectoryInventory(at: sentinelDir)
         XCTAssertEqual(sentinelBefore, sentinelAfter, "Sentinel directory must remain completely untouched")
     }
 
     // MARK: - 3. Nonrecursive Canonical UUID.utf8 Regular-File-Only Cleanup
 
     func testCleanupPrunesOnlyGenuineCanonicalOrphanAndPreservesUnrelatedEntries() async throws {
-        let appDir = try makeTempDirectory(prefix: "RevisionReviewOrphanSafety")
-        let externalDir = try makeTempDirectory(prefix: "RevisionReviewExternalTarget")
-        defer {
-            try? FileManager.default.removeItem(at: appDir)
-            try? FileManager.default.removeItem(at: externalDir)
-        }
+        let appDir = try makeAutoCleaningTempDirectory(prefix: "RevisionReviewOrphanSafety")
+        let externalDir = try makeAutoCleaningTempDirectory(prefix: "RevisionReviewExternalTarget")
 
         let stateURL = appDir.appendingPathComponent("state.json", isDirectory: false)
         let store = try RevisionReviewStore(stateURL: stateURL)
@@ -309,12 +308,8 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
     // MARK: - 4. Owner-Only Permissions, Atomic Commits & State Symlink Refusal
 
     func testNewArtifactsHaveOwnerOnlyPermissionsAndRefuseStateSymlink() async throws {
-        let appDir = try makeTempDirectory(prefix: "RevisionReviewPermissions")
-        let sentinelDir = try makeTempDirectory(prefix: "RevisionReviewStateSentinel")
-        defer {
-            try? FileManager.default.removeItem(at: appDir)
-            try? FileManager.default.removeItem(at: sentinelDir)
-        }
+        let appDir = try makeAutoCleaningTempDirectory(prefix: "RevisionReviewPermissions")
+        let sentinelDir = try makeAutoCleaningTempDirectory(prefix: "RevisionReviewStateSentinel")
 
         let stateURL = appDir.appendingPathComponent("state.json", isDirectory: false)
         let store = try RevisionReviewStore(stateURL: stateURL)
@@ -331,7 +326,10 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
             sourceText: text,
             trigger: .reviewStarted
         )
-        _ = try await store.approveByHuman(documentID: docID, expected: auth, current: auth)
+        let approval = try await store.approveByHuman(documentID: docID, expected: auth, current: auth)
+        guard case .approved = approval else {
+            return XCTFail("Expected .approved, got \(approval)")
+        }
 
         XCTAssertEqual(try posixPermissions(at: store.storageDirectoryURL), 0o700)
         XCTAssertEqual(try posixPermissions(at: store.snapshotsDirectoryURL), 0o700)
@@ -340,7 +338,9 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
         let snapshotEntries = try FileManager.default.contentsOfDirectory(atPath: store.snapshotsDirectoryURL.path)
         XCTAssertEqual(snapshotEntries.count, 1)
         let snapshotName = try XCTUnwrap(snapshotEntries.first)
-        XCTAssertTrue(RevisionReviewStorageEngine.isCanonicalSnapshotFileName(snapshotName))
+        XCTAssertTrue(ReviewSnapshotFiles.isSnapshot(snapshotName))
+        let snapshotID = try XCTUnwrap(UUID(uuidString: (snapshotName as NSString).deletingPathExtension))
+        XCTAssertEqual(snapshotName, "\(snapshotID.uuidString).utf8")
         XCTAssertEqual(
             try posixPermissions(at: store.snapshotsDirectoryURL.appendingPathComponent(snapshotName)),
             0o600
@@ -350,24 +350,37 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
         XCTAssertFalse(rootEntries.contains { $0.hasSuffix(".tmp") })
         XCTAssertFalse(snapshotEntries.contains { $0.hasSuffix(".tmp") })
 
+        // Opening a store sweeps staging files, so confirm the replacement commit only after checking for them.
+        let reopened = try RevisionReviewStore(stateURL: stateURL)
+        let approvedAfterReopen = await reopened.isRevisionApproved(documentID: docID, current: auth)
+        XCTAssertTrue(approvedAfterReopen)
+
         // Replacing state.json with a symlink must fail closed on both load and save.
         let externalStateURL = sentinelDir.appendingPathComponent("external-state.json")
         let externalBytes = Data("{\"schemaVersion\":1,\"libraries\":{}}".utf8)
         try externalBytes.write(to: externalStateURL, options: .atomic)
         try FileManager.default.removeItem(at: store.storeFileURL)
         try FileManager.default.createSymbolicLink(at: store.storeFileURL, withDestinationURL: externalStateURL)
+        let linkDestination = try FileManager.default.destinationOfSymbolicLink(atPath: store.storeFileURL.path)
 
         XCTAssertThrowsError(try RevisionReviewStore(stateURL: stateURL)) { error in
             guard case RevisionReviewStoreError.corruptedStateFile = error else {
                 return XCTFail("Expected corruptedStateFile for symlinked state.json, got \(error)")
             }
         }
+        // Reading the destination throws when the entry is no longer a symlink.
+        XCTAssertEqual(
+            try FileManager.default.destinationOfSymbolicLink(atPath: store.storeFileURL.path),
+            linkDestination
+        )
 
         XCTAssertThrowsError(try engine.saveState(PersistedRevisionReviewStore())) { error in
-            guard case RevisionReviewStoreError.storageIOFailure = error else {
-                return XCTFail("Expected storageIOFailure when overwriting symlinked state.json, got \(error)")
-            }
+            assertStorageFailure(error, "when overwriting symlinked state.json")
         }
+        XCTAssertEqual(
+            try FileManager.default.destinationOfSymbolicLink(atPath: store.storeFileURL.path),
+            linkDestination
+        )
 
         XCTAssertEqual(try Data(contentsOf: externalStateURL), externalBytes)
     }
@@ -496,8 +509,14 @@ extension RevisionReviewStorageSafetyTests {
         let encoded = try String(contentsOf: store.storeFileURL, encoding: .utf8)
         XCTAssertFalse(encoded.contains("\n"))
         let mismatched = encoded.replacingOccurrences(of: #""relativePath":"plan.md""#, with: #""relativePath":"other.md""#)
+        XCTAssertTrue(mismatched.contains(#""plan.md":{"#))
+        XCTAssertTrue(mismatched.contains(#""relativePath":"other.md""#))
         try Data(mismatched.utf8).write(to: store.storeFileURL)
-        XCTAssertThrowsError(try store.hasRecords(forLibraryID: id.libraryID))
+        XCTAssertThrowsError(try store.hasRecords(forLibraryID: id.libraryID)) { error in
+            guard case RevisionReviewStoreError.corruptedStateFile = error else {
+                return XCTFail("Expected corruptedStateFile for a mismatched document path, got \(error)")
+            }
+        }
         try Data(#"{"schemaVersion":2,"libraries":{}}"#.utf8).write(to: store.storeFileURL)
         XCTAssertThrowsError(try store.hasRecords(forLibraryID: id.libraryID)) {
             XCTAssertEqual($0 as? RevisionReviewStoreError, .unsupportedSchemaVersion(found: 2, supported: 1))
@@ -537,29 +556,42 @@ extension RevisionReviewStorageSafetyTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let stateURL = root.appendingPathComponent("state.json")
         let store = try RevisionReviewStore(stateURL: stateURL, retentionPolicy: .init(maxBytesPerDocument: 1))
-        let id = DocumentID(libraryID: UUID(), relativePath: "report.html")
+        let libraryID = UUID()
+        let documents: [(id: DocumentID, format: DocumentFormat)] = [
+            (DocumentID(libraryID: libraryID, relativePath: "report.html"), .html),
+            (DocumentID(libraryID: libraryID, relativePath: "plan.md"), .markdown)
+        ]
         let authority = DocumentRevisionAuthority(revision: sha256("AB"), revisionGeneration: 1)
-        _ = try await store.captureBaselineIfNeeded(
-            documentID: id, expected: authority, current: authority, sourceText: "AB", trigger: .commentCreated
-        )
-        _ = try await store.approveByHuman(documentID: id, expected: authority, current: authority)
+        for (id, _) in documents {
+            _ = try await store.captureBaselineIfNeeded(
+                documentID: id, expected: authority, current: authority, sourceText: "AB", trigger: .commentCreated
+            )
+            _ = try await store.approveByHuman(documentID: id, expected: authority, current: authority)
+        }
         let encoded = try String(contentsOf: store.storeFileURL, encoding: .utf8)
         let reason = #"{"exceedsPerDocumentLimit":{"actualBytes":2,"limitBytes":1}}"#
         XCTAssertTrue(encoded.contains(reason))
         let original = try RevisionReviewStore(stateURL: stateURL)
-        let originalBaseline = await original.baseline(for: id)
-        XCTAssertEqual(originalBaseline?.snapshotUnavailableReason, .exceedsPerDocumentLimit(actualBytes: 2, limitBytes: 1))
+        for (id, _) in documents {
+            let baseline = await original.baseline(for: id)
+            XCTAssertEqual(baseline?.snapshotUnavailableReason, .exceedsPerDocumentLimit(actualBytes: 2, limitBytes: 1))
+        }
         let future = encoded.replacingOccurrences(of: reason, with: #"{"futureReason":{}}"#)
-            .replacingOccurrences(of: #""html""#, with: #""futureFormat""#)
+            .replacingOccurrences(of: #""format":"html""#, with: #""format":"futureFormat""#)
+            .replacingOccurrences(of: #""format":"markdown""#, with: #""format":"futureFormat""#)
             .replacingOccurrences(of: #""commentCreated""#, with: #""futureTrigger""#)
+        // Each document stores its format on the record and on the baseline.
+        XCTAssertEqual(future.components(separatedBy: #""format":"futureFormat""#).count - 1, documents.count * 2)
         try Data(future.utf8).write(to: store.storeFileURL)
         let reopened = try RevisionReviewStore(stateURL: stateURL)
-        let baseline = await reopened.baseline(for: id)
-        XCTAssertEqual(baseline?.snapshotUnavailableReason, .notCaptured)
-        XCTAssertEqual(baseline?.format, .html)
-        XCTAssertEqual(baseline?.trigger, .reviewStarted)
-        let approved = await reopened.isRevisionApproved(documentID: id, current: authority)
-        XCTAssertTrue(approved)
+        for (id, format) in documents {
+            let baseline = await reopened.baseline(for: id)
+            XCTAssertEqual(baseline?.snapshotUnavailableReason, .notCaptured)
+            XCTAssertEqual(baseline?.format, format)
+            XCTAssertEqual(baseline?.trigger, .reviewStarted)
+            let approved = await reopened.isRevisionApproved(documentID: id, current: authority)
+            XCTAssertTrue(approved, id.relativePath)
+        }
     }
 
     func testTombstoneCountAndAgePreserveActiveApprovalAndRecentDeletion() async throws {

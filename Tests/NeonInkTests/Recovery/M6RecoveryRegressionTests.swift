@@ -6,15 +6,18 @@ import os
 import SQLite3
 import XCTest
 
+/// Damages the original inode, so handles that are already open see the invalid bytes.
+private func overwriteInPlace(_ database: URL) throws {
+    let handle = try FileHandle(forUpdating: database)
+    defer { try? handle.close() }
+    try handle.truncate(atOffset: 0)
+    try handle.write(contentsOf: Data(repeating: 0x3C, count: 4096))
+    try handle.synchronize()
+}
+
 final class M6RecoveryRegressionTests: XCTestCase {
     private func makeWorkspace(prefix: String = "M6Recovery") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: dir)
-        }
-        return dir
+        try makeAutoCleaningTempDirectory(prefix: prefix)
     }
 
     private func fileMode(of url: URL) throws -> mode_t {
@@ -46,14 +49,41 @@ final class M6RecoveryRegressionTests: XCTestCase {
     }
 
     func testSearchCacheRecoveryRefusesSymlinkAndLeavesTargetUntouched() throws {
-        let workspace = try makeWorkspace()
-        let target = try writeUTF8("", to: "Notes.md", in: workspace)
-        let cache = workspace.appendingPathComponent("search.sqlite")
-        try FileManager.default.createSymbolicLink(at: cache, withDestinationURL: target)
-        XCTAssertThrowsError(try SearchIndex(databaseURL: cache))
-        try SearchIndex.deleteDatabase(at: cache)
-        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: cache.path), target.path)
-        XCTAssertEqual(try Data(contentsOf: target), Data())
+        // An empty target would hide a truncation, so repeat with real text.
+        for text in ["", "# Notes\n\nKeep this text.\n"] {
+            let workspace = try makeWorkspace()
+            let target = try writeUTF8(text, to: "Notes.md", in: workspace)
+            let cache = workspace.appendingPathComponent("search.sqlite")
+            try FileManager.default.createSymbolicLink(at: cache, withDestinationURL: target)
+            func assertUntouched(line: UInt = #line) throws {
+                XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: cache.path), target.path, line: line)
+                XCTAssertEqual(try Data(contentsOf: target), Data(text.utf8), line: line)
+            }
+            XCTAssertThrowsError(try SearchIndex(databaseURL: cache))
+            try assertUntouched()
+            try SearchIndex.deleteDatabase(at: cache)
+            try assertUntouched()
+        }
+    }
+
+    /// Alters a closed, current index in a way SQLite's own check and the version check both accept.
+    private func alterSchema(of database: URL, _ sql: String, line: UInt = #line) throws {
+        XCTAssertFalse(try SearchIndex(databaseURL: database).didRecoverFromCorruption, "The index must start healthy.", line: line)
+        var connection: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(database.path, &connection), SQLITE_OK, line: line)
+        defer { sqlite3_close(connection) }
+        func value(_ pragma: String) -> String? {
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(connection, "PRAGMA " + pragma, -1, &statement, nil) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_ROW, let text = sqlite3_column_text(statement, 0) else { return nil }
+            return String(cString: text)
+        }
+        let version = try XCTUnwrap(value("user_version"), line: line)
+        XCTAssertNotEqual(version, "0", line: line)
+        XCTAssertEqual(sqlite3_exec(connection, sql, nil, nil, nil), SQLITE_OK, line: line)
+        XCTAssertEqual(value("quick_check"), "ok", line: line)
+        XCTAssertEqual(value("user_version"), version, line: line)
     }
 
     func testSearchIndexRecoversFromDamagedSchemaAndMissingFTS5ShadowTableWithoutTouchingLibrariesOrLocalState() async throws {
@@ -87,17 +117,9 @@ final class M6RecoveryRegressionTests: XCTestCase {
 
         let dbURL = persistence.searchDatabaseURL
 
-        // Subcase A: Replace `content_fts` with a bogus regular table so PRAGMA quick_check passes
-        // while FTS5 integrity-check throws SQLITE_ERROR (must trigger automatic wipe & recovery).
-        do {
-            var conn: OpaquePointer?
-            XCTAssertEqual(sqlite3_open(dbURL.path, &conn), SQLITE_OK)
-            defer { if let conn { sqlite3_close(conn) } }
-            XCTAssertEqual(
-                sqlite3_exec(conn, "CREATE TABLE content_fts(bogus TEXT);", nil, nil, nil),
-                SQLITE_OK
-            )
-        }
+        // Subcase A: A regular table with the right columns passes every SELECT. Only the
+        // full-text integrity check notices that it cannot be searched.
+        try alterSchema(of: dbURL, "DROP TABLE content_fts; CREATE TABLE content_fts(title, headings, body);")
 
         let recoveredFromShadow = try SearchIndex(databaseURL: dbURL)
         XCTAssertTrue(recoveredFromShadow.didRecoverFromCorruption)
@@ -107,14 +129,9 @@ final class M6RecoveryRegressionTests: XCTestCase {
         let shadowHits = try await recoveredFromShadow.search("schemarecoverytoken", in: [library])
         XCTAssertEqual(shadowHits.map(\.relativePath), ["plan.md"])
 
-        // Subcase B: Replace `documents` table with an incompatible schema.
+        // Subcase B: `documents` loses one column that only the column check reads.
         try SearchIndex.deleteDatabase(at: dbURL)
-        do {
-            var conn: OpaquePointer?
-            XCTAssertEqual(sqlite3_open(dbURL.path, &conn), SQLITE_OK)
-            defer { if let conn { sqlite3_close(conn) } }
-            XCTAssertEqual(sqlite3_exec(conn, "CREATE TABLE documents(id INTEGER PRIMARY KEY, bogus TEXT);", nil, nil, nil), SQLITE_OK)
-        }
+        try alterSchema(of: dbURL, "ALTER TABLE documents DROP COLUMN excerpt_source_revision;")
 
         let recoveredFromSchema = try SearchIndex(databaseURL: dbURL)
         XCTAssertTrue(recoveredFromSchema.didRecoverFromCorruption)
@@ -150,11 +167,7 @@ final class M6RecoveryRegressionTests: XCTestCase {
         await coordinator.setHooks(onRebuildDidScanDisk: {
             do {
                 try await coordinator.enqueueSync(for: library, reconciliation: nil, forceFullSync: true)
-                let handle = try FileHandle(forUpdating: database)
-                defer { try? handle.close() }
-                try handle.truncate(atOffset: 0)
-                try handle.write(contentsOf: Data(repeating: 0x3C, count: 4096))
-                try handle.synchronize()
+                try overwriteInPlace(database)
             } catch {
                 XCTFail("Unable to set up corruption during drain: \(error)")
             }
@@ -262,13 +275,7 @@ final class M6RecoveryRegressionTests: XCTestCase {
         XCTAssertEqual(baselineHits.map(\.result.documentID), [targetDocID])
 
         // Corrupt search.sqlite in-place while coordinator already holds a live open handle.
-        do {
-            let handle = try FileHandle(forUpdating: dbURL)
-            defer { try? handle.close() }
-            try handle.truncate(atOffset: 0)
-            try handle.write(contentsOf: Data(repeating: 0x3C, count: 4096))
-            try handle.synchronize()
-        }
+        try overwriteInPlace(dbURL)
 
         // First search fails with corruption and invalidates the broken handle.
         do {
@@ -277,14 +284,16 @@ final class M6RecoveryRegressionTests: XCTestCase {
         } catch let error as SearchDatabaseError {
             XCTAssertTrue(error.isCorruption)
         }
+        let brokenIndex = await coordinator.currentIndex()
+        XCTAssertNil(brokenIndex)
 
         // Second search reopens & wipes the corrupt DB, and MUST still throw recoveryRequired
         // instead of silently returning [] against an empty recreated database!
         do {
             _ = try await coordinator.searchWithSnippets("midsessionalphatoken", in: libraries)
             XCTFail("Expected recoveryRequired error before rebuild completes.")
-        } catch let error as SearchDatabaseError {
-            XCTAssertTrue(error.isCorruption)
+        } catch {
+            XCTAssertEqual(error as? SearchDatabaseError, .recoveryRequired)
         }
 
         // Backlinks and incremental single-file sync must also refuse to silently run on the
@@ -292,8 +301,8 @@ final class M6RecoveryRegressionTests: XCTestCase {
         do {
             _ = try await coordinator.backlinks(libraryID: alphaLib.id, relativePath: "target.md", in: libraries)
             XCTFail("Expected recoveryRequired error on backlinks before rebuild.")
-        } catch let error as SearchDatabaseError {
-            XCTAssertTrue(error.isCorruption)
+        } catch {
+            XCTAssertEqual(error as? SearchDatabaseError, .recoveryRequired)
         }
 
         do {
@@ -303,9 +312,12 @@ final class M6RecoveryRegressionTests: XCTestCase {
             )
             try await coordinator.enqueueSync(for: alphaLib, reconciliation: singleFileRec, forceFullSync: false)
             XCTFail("Expected recoveryRequired error on incremental sync before rebuild.")
-        } catch let error as SearchDatabaseError {
-            XCTAssertTrue(error.isCorruption)
+        } catch {
+            XCTAssertEqual(error as? SearchDatabaseError, .recoveryRequired)
         }
+
+        let awaitsRebuild = await coordinator.awaitsRecoveryRebuild
+        XCTAssertTrue(awaitsRebuild)
 
         // Now wire SearchSessionController with onCorruptionDetected (matching AppStore) and run a search.
         let session = SearchSessionController(coordinator: coordinator)
@@ -405,6 +417,21 @@ final class M6RecoveryRegressionTests: XCTestCase {
         let count3 = await renderer3.recordedStarts().count
         XCTAssertEqual(count3, 0)
 
+        // A valid record one byte over the budget is a miss, and is neither kept nor written back.
+        let recordBytes = try Data(contentsOf: cacheFile).count
+        let tightRenderer = ControllableMermaidRenderer()
+        let tightService = MermaidSnapshotService(
+            renderer: tightRenderer, cacheDirectoryURL: cacheDir,
+            configuration: MermaidSnapshotConfiguration(maxDiskEntries: 8, maxDiskBytes: recordBytes - 1)
+        )
+        guard case .snapshot(_, let fromTightCache) = await tightService.snapshot(for: req) else {
+            return XCTFail("Expected a render when the cached record is over budget")
+        }
+        XCTAssertFalse(fromTightCache)
+        let tightCount = await tightRenderer.recordedStarts().count
+        XCTAssertEqual(tightCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cacheFile.path))
+
         // Replace cache file with an oversized file exceeding maxDiskBytes -> evicts and re-renders.
         try Data(repeating: 0x42, count: config.maxDiskBytes + 1024).write(to: cacheFile, options: .atomic)
         let renderer4 = ControllableMermaidRenderer()
@@ -431,6 +458,28 @@ final class M6RecoveryRegressionTests: XCTestCase {
         XCTAssertTrue(fromMemory5)
         let count5 = await renderer5.recordedStarts().count
         XCTAssertEqual(count5, 1)
+    }
+
+    @MainActor
+    func testMermaidRendersOnceWhenTheCacheFolderIsReadOnly() async throws {
+        try XCTSkipIf(Darwin.geteuid() == 0, "Root bypasses POSIX permission checks.")
+        let cacheDir = try makeWorkspace(prefix: "MermaidReadOnlyCache").appendingPathComponent("Mermaid", isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: false)
+        XCTAssertEqual(Darwin.chmod(cacheDir.path, 0o555), 0)
+        defer { _ = Darwin.chmod(cacheDir.path, 0o755) }
+
+        let renderer = ControllableMermaidRenderer()
+        let service = MermaidSnapshotService(renderer: renderer, cacheDirectoryURL: cacheDir)
+        let request = MermaidSnapshotRequest(source: "graph TD\nA-->B", theme: .lightDefault, targetWidth: 640, scale: 2.0)
+        for expectedFromCache in [false, true] {
+            guard case .snapshot(_, let fromCache) = await service.snapshot(for: request) else {
+                return XCTFail("Expected a diagram without a writable cache")
+            }
+            XCTAssertEqual(fromCache, expectedFromCache)
+        }
+        let starts = await renderer.recordedStarts().count
+        XCTAssertEqual(starts, 1)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cacheDir.path), [])
     }
 
     // MARK: - 4. Permission Changes Before & During Markdown Saves (Human & MCP)
@@ -527,6 +576,23 @@ final class M6RecoveryRegressionTests: XCTestCase {
             XCTAssertEqual(error as? MCPWriteError, .ioFailure(operation: "access", errno: EACCES))
         }
         XCTAssertEqual(try Data(contentsOf: fileURL), initialData)
+
+        // With the folder read-only too, staging first would fail with temp_create instead.
+        XCTAssertEqual(Darwin.chmod(parentDir.path, 0o555), 0)
+        XCTAssertThrowsError(
+            try HumanMarkdownSaveService.save(
+                library: library,
+                path: "notes/plan.md",
+                expectedRevision: initialRev,
+                data: Data("# Plan\n\n## Rollout\nBlocked edit in a read-only folder.\n".utf8),
+                stateURL: stateURL,
+                reauthorize: { library }
+            )
+        ) { error in
+            XCTAssertEqual(error as? MCPWriteError, .ioFailure(operation: "access", errno: EACCES))
+        }
+        XCTAssertEqual(try Data(contentsOf: fileURL), initialData)
+        XCTAssertEqual(Darwin.chmod(parentDir.path, 0o755), 0)
 
         XCTAssertEqual(Darwin.chmod(fileURL.path, 0o644), 0)
 

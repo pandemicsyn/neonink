@@ -286,11 +286,8 @@ public final class MarkdownEditorSession {
     ) {
         self.init(
             stateURL: stateURL,
-            draftStore: draftStore,
-            draftDebounceNanoseconds: Self.defaultDraftDebounceNanoseconds,
-            maxEditableBytes: Self.defaultMaxEditableBytes,
-            saveAction: MarkdownEditorDiskIO.defaultSaveAction,
-            nowProvider: { Date() }
+            singleFile: nil,
+            draftStore: draftStore
         )
     }
 
@@ -764,15 +761,10 @@ public final class MarkdownEditorSession {
 
         // Refuse to discard the writer's draft if a new third edit landed on disk since comparison.
         if diskSnapshot.revision != expectedComparedRevision {
-            comparedDiskState = diskSnapshot
-            comparedDiskRevision = diskSnapshot.revision
-            conflict = EditorConflictState(
-                diskText: diskSnapshot.editorText,
-                diskRevisionLabel: Self.shortRevision(diskSnapshot.revision),
-                diskModifiedAt: diskSnapshot.modifiedAt,
+            enterConflict(
+                with: diskSnapshot,
                 reason: "The saved file changed again. Compare the latest version with your changes before discarding them."
             )
-            saveState = .conflict
             statusMessage = "Your changes are still here. Check the latest version before discarding them."
             activeStatusBannerIsDraftError = false
             return false
@@ -1061,15 +1053,10 @@ public final class MarkdownEditorSession {
 
         if let disk = currentDiskSnapshot {
             if disk.revision != recoveredDraft.baseRevision {
-                comparedDiskState = disk
-                comparedDiskRevision = disk.revision
-                conflict = EditorConflictState(
-                    diskText: disk.editorText,
-                    diskRevisionLabel: Self.shortRevision(disk.revision),
-                    diskModifiedAt: disk.modifiedAt,
+                enterConflict(
+                    with: disk,
                     reason: "The file changed since your last edit. Compare it with your changes before saving."
                 )
-                saveState = .conflict
                 statusMessage = ownsTargetDraftSlot ? nil : destinationCollisionDetail
                 return .recovered(hasConflict: true)
             } else {
@@ -1364,15 +1351,7 @@ public final class MarkdownEditorSession {
                 } else {
                     reason = "The saved file changed while you were editing. Compare it with your changes before saving."
                 }
-                comparedDiskState = disk
-                comparedDiskRevision = disk.revision
-                conflict = EditorConflictState(
-                    diskText: disk.editorText,
-                    diskRevisionLabel: Self.shortRevision(disk.revision),
-                    diskModifiedAt: disk.modifiedAt,
-                    reason: reason
-                )
-                saveState = .conflict
+                enterConflict(with: disk, reason: reason)
                 return .conflictDetected(diskRevision: disk.revision)
             }
 
@@ -1400,17 +1379,7 @@ public final class MarkdownEditorSession {
                 let updatedRelation: EditorDraftDiskRelation = (draft.baseRevision == disk.revision)
                     ? .matchesBase
                     : .externallyModified(currentDiskRevision: disk.revision)
-                pendingRecoverableDraft = .valid(
-                    draft: draft,
-                    sourceDocumentID: sourceID,
-                    relocatedFrom: relocatedFrom,
-                    diskRelation: updatedRelation
-                )
-                draftRecovery = Self.makeRecoveryState(
-                    for: draft,
-                    relocatedFrom: relocatedFrom,
-                    diskRelation: updatedRelation
-                )
+                presentRecovery(draft, source: sourceID, relocatedFrom: relocatedFrom, diskRelation: updatedRelation)
             }
 
             return .reloaded(revision: disk.revision)
@@ -1542,17 +1511,7 @@ public final class MarkdownEditorSession {
                let outcome = outcomes[sourceID],
                case .relocated(let migrated) = outcome {
                 let relocatedOrigin = migrated.relocatedFrom ?? sourceID
-                pendingRecoverableDraft = .valid(
-                    draft: migrated,
-                    sourceDocumentID: migrated.documentID,
-                    relocatedFrom: relocatedOrigin,
-                    diskRelation: relation
-                )
-                draftRecovery = Self.makeRecoveryState(
-                    for: migrated,
-                    relocatedFrom: relocatedOrigin,
-                    diskRelation: relation
-                )
+                presentRecovery(migrated, source: migrated.documentID, relocatedFrom: relocatedOrigin, diskRelation: relation)
             }
 
             // If another renamed file relocated its draft into the active document's slot,
@@ -1651,17 +1610,7 @@ public final class MarkdownEditorSession {
                 if sourceID != oldID,
                    let migratedOutcome = outcomes[sourceID],
                    case .relocated(let migrated) = migratedOutcome {
-                    pendingRecoverableDraft = .valid(
-                        draft: migrated,
-                        sourceDocumentID: migrated.documentID,
-                        relocatedFrom: migrated.relocatedFrom ?? sourceID,
-                        diskRelation: relation
-                    )
-                    draftRecovery = Self.makeRecoveryState(
-                        for: migrated,
-                        relocatedFrom: migrated.relocatedFrom ?? sourceID,
-                        diskRelation: relation
-                    )
+                    presentRecovery(migrated, source: migrated.documentID, relocatedFrom: migrated.relocatedFrom ?? sourceID, diskRelation: relation)
                 } else if sourceID == oldID {
                     pendingRecoverableDraft = .valid(
                         draft: draft,
@@ -1804,10 +1753,7 @@ public final class MarkdownEditorSession {
     private func retargetPendingDraft(_ migrated: EditorDraft, from oldID: DocumentID) {
         guard case .valid(_, let sourceID, _, let relation) = pendingRecoverableDraft, sourceID == oldID else { return }
         let origin = migrated.relocatedFrom ?? oldID
-        pendingRecoverableDraft = .valid(
-            draft: migrated, sourceDocumentID: migrated.documentID, relocatedFrom: origin, diskRelation: relation
-        )
-        draftRecovery = Self.makeRecoveryState(for: migrated, relocatedFrom: origin, diskRelation: relation)
+        presentRecovery(migrated, source: migrated.documentID, relocatedFrom: origin, diskRelation: relation)
     }
 
     private func acceptRelocatedDraft(
@@ -2096,15 +2042,7 @@ public final class MarkdownEditorSession {
                 let reason = isConflictReviewSave
                     ? "The saved file changed again before we could save. Compare the latest version with your changes before saving."
                     : "The saved file changed while you were editing. Compare it with your changes before saving."
-                comparedDiskState = disk
-                comparedDiskRevision = disk.revision
-                conflict = EditorConflictState(
-                    diskText: disk.editorText,
-                    diskRevisionLabel: Self.shortRevision(disk.revision),
-                    diskModifiedAt: disk.modifiedAt,
-                    reason: reason
-                )
-                saveState = .conflict
+                enterConflict(with: disk, reason: reason)
                 if isConflictReviewSave {
                     statusMessage = "The saved file changed again before we could save. Compare the latest version with your changes before saving."
                     activeStatusBannerIsDraftError = false
@@ -2485,13 +2423,7 @@ public final class MarkdownEditorSession {
 
     private func resumeDeferredDraftWorkAfterRename() {
         if pendingAutosave == nil, hasUnsavedChanges { scheduleAutosave() }
-        guard !isApplyingExternalRename,
-              pendingRecoverableDraft == nil,
-              !requiresPriorDraftCheckBeforePersist,
-              bufferNeedsRecovery,
-              shouldEnqueueOutgoingDraft else {
-            return
-        }
+        guard !requiresPriorDraftCheckBeforePersist, shouldEnqueueOutgoingDraft else { return }
         draftQueue.scheduleSave(for: self)
     }
 
@@ -2554,17 +2486,7 @@ public final class MarkdownEditorSession {
             let diskRelation: EditorDraftDiskRelation = (existingDraft.baseRevision == currentBaseRevision)
                 ? .matchesBase
                 : .externallyModified(currentDiskRevision: currentBaseRevision)
-            pendingRecoverableDraft = .valid(
-                draft: existingDraft,
-                sourceDocumentID: targetDocID,
-                relocatedFrom: existingDraft.relocatedFrom,
-                diskRelation: diskRelation
-            )
-            draftRecovery = Self.makeRecoveryState(
-                for: existingDraft,
-                relocatedFrom: existingDraft.relocatedFrom,
-                diskRelation: diskRelation
-            )
+            presentRecovery(existingDraft, source: targetDocID, relocatedFrom: existingDraft.relocatedFrom, diskRelation: diskRelation)
             isEditable = false
             draftQueue.advanceVersion(to: existingDraft.version)
             draftQueue.persistedVersion = nil
@@ -2576,15 +2498,7 @@ public final class MarkdownEditorSession {
             activeStatusBannerIsDraftError = false
 
         case .invalid(let reason):
-            pendingRecoverableDraft = .invalid(
-                sourceDocumentID: targetDocID
-            )
-            draftRecovery = EditorDraftRecoveryState(
-                summary: Self.invalidDraftSummary(reason),
-                draftSavedAt: nil,
-                canRecover: false,
-                canDiscard: reason != .ambiguousDocument
-            )
+            presentInvalidRecovery(reason, source: targetDocID)
             isEditable = false
             draftQueue.persistedVersion = nil
             requiresPriorDraftCheckBeforePersist = true
@@ -2686,6 +2600,18 @@ public final class MarkdownEditorSession {
         invalidRecordSourceID: DocumentID
     ) -> Bool {
         switch outcome {
+        case .found(let draft, let diskRelation):
+            presentRecovery(draft, source: draft.documentID, relocatedFrom: draft.relocatedFrom, diskRelation: diskRelation)
+
+        case .foundRenamed(let draft, let fromID, let diskRelation):
+            presentRecovery(draft, source: fromID, relocatedFrom: fromID, diskRelation: diskRelation)
+
+        case .invalidRecord(let reason):
+            // Blocked storage says nothing about the record itself, so report only the access failure.
+            if case .blocked = storageHealth { fallthrough }
+            presentInvalidRecovery(reason, source: invalidRecordSourceID)
+            return true
+
         case .none:
             pendingRecoverableDraft = nil
             draftRecovery = nil
@@ -2694,63 +2620,50 @@ public final class MarkdownEditorSession {
                 showDraftError(message)
             }
             return false
-
-        case .found(let draft, let diskRelation):
-            pendingRecoverableDraft = .valid(
-                draft: draft,
-                sourceDocumentID: draft.documentID,
-                relocatedFrom: draft.relocatedFrom,
-                diskRelation: diskRelation
-            )
-            draftRecovery = Self.makeRecoveryState(
-                for: draft,
-                relocatedFrom: draft.relocatedFrom,
-                diskRelation: diskRelation
-            )
-            if case .blocked(let detail) = storageHealth {
-                let message = "Could not verify recovery storage (\(detail))."
-                showDraftError(message)
-            }
-            return true
-
-        case .foundRenamed(let draft, let fromID, let diskRelation):
-            pendingRecoverableDraft = .valid(
-                draft: draft,
-                sourceDocumentID: fromID,
-                relocatedFrom: fromID,
-                diskRelation: diskRelation
-            )
-            draftRecovery = Self.makeRecoveryState(
-                for: draft,
-                relocatedFrom: fromID,
-                diskRelation: diskRelation
-            )
-            if case .blocked(let detail) = storageHealth {
-                let message = "Could not verify recovery storage (\(detail))."
-                showDraftError(message)
-            }
-            return true
-
-        case .invalidRecord(let reason):
-            if case .blocked(let detail) = storageHealth {
-                pendingRecoverableDraft = nil
-                draftRecovery = nil
-                let message = "Could not access recovery storage (\(detail)). Edits stay in memory until recovery storage is available."
-                showDraftError(message)
-                return false
-            }
-
-            pendingRecoverableDraft = .invalid(
-                sourceDocumentID: invalidRecordSourceID
-            )
-            draftRecovery = EditorDraftRecoveryState(
-                summary: Self.invalidDraftSummary(reason),
-                draftSavedAt: nil,
-                canRecover: false,
-                canDiscard: reason != .ambiguousDocument
-            )
-            return true
         }
+
+        if case .blocked(let detail) = storageHealth {
+            showDraftError("Could not verify recovery storage (\(detail)).")
+        }
+        return true
+    }
+
+    /// Keep the pending copy and its banner describing the same record.
+    private func presentRecovery(
+        _ draft: EditorDraft,
+        source: DocumentID,
+        relocatedFrom: DocumentID?,
+        diskRelation: EditorDraftDiskRelation
+    ) {
+        pendingRecoverableDraft = .valid(
+            draft: draft,
+            sourceDocumentID: source,
+            relocatedFrom: relocatedFrom,
+            diskRelation: diskRelation
+        )
+        draftRecovery = Self.makeRecoveryState(for: draft, relocatedFrom: relocatedFrom, diskRelation: diskRelation)
+    }
+
+    private func presentInvalidRecovery(_ reason: EditorDraftInvalidReason, source: DocumentID) {
+        pendingRecoverableDraft = .invalid(sourceDocumentID: source)
+        draftRecovery = EditorDraftRecoveryState(
+            summary: Self.invalidDraftSummary(reason),
+            draftSavedAt: nil,
+            canRecover: false,
+            canDiscard: reason != .ambiguousDocument
+        )
+    }
+
+    private func enterConflict(with disk: DiskDocumentSnapshot, reason: String) {
+        comparedDiskState = disk
+        comparedDiskRevision = disk.revision
+        conflict = EditorConflictState(
+            diskText: disk.editorText,
+            diskRevisionLabel: Self.shortRevision(disk.revision),
+            diskModifiedAt: disk.modifiedAt,
+            reason: reason
+        )
+        saveState = .conflict
     }
 
     private func pendingRecoveryEditBlockedMessage(for pending: PendingRecoverableDraft) -> String? {
@@ -3051,16 +2964,13 @@ public final class MarkdownEditorSession {
             }
         }
 
-        @discardableResult
-        func pruneQueuedSaves(for documentID: DocumentID, through version: UInt64 = .max) -> Bool {
-            let beforeCount = pending.count
+        func pruneQueuedSaves(for documentID: DocumentID, through version: UInt64 = .max) {
             pending.removeAll { action in
                 if case .save(let draft, _, _, _) = action {
                     return draft.documentID == documentID && draft.version <= version
                 }
                 return false
             }
-            return pending.count != beforeCount
         }
 
         func pruneQueuedDraftActions(for documentID: DocumentID) {

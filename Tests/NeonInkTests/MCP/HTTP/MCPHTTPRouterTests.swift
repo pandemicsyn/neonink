@@ -5,6 +5,14 @@ import MCP
 import Synchronization
 import XCTest
 
+private extension MCPHTTPRouter {
+    /// Runs `handle` on the router up to its first suspension before returning, so the caller knows
+    /// the request has arrived without relying on the order of queued actor calls.
+    func beginHandling(_ request: MCP.HTTPRequest, port: Int) -> Task<MCP.HTTPResponse, Never> {
+        Task.immediate { await self.handle(request, port: port) }
+    }
+}
+
 final class MCPHTTPRouterTests: XCTestCase {
     private static let testPort = 49152
     private static let validToken = "nk_test_synthetic_token_0123456789abcdef"
@@ -18,7 +26,6 @@ final class MCPHTTPRouterTests: XCTestCase {
     // MARK: - Request Builders
 
     private func makeHeaders(
-        port: Int = testPort,
         host: String? = nil,
         origin: String? = nil,
         authorization: String? = "Bearer \(validToken)",
@@ -33,7 +40,7 @@ final class MCPHTTPRouterTests: XCTestCase {
         if let host {
             fields.append((HTTPHeaderName.host, host))
         } else {
-            fields.append((HTTPHeaderName.host, "127.0.0.1:\(port)"))
+            fields.append((HTTPHeaderName.host, "127.0.0.1:\(Self.testPort)"))
         }
         if let origin {
             fields.append((HTTPHeaderName.origin, origin))
@@ -105,7 +112,6 @@ final class MCPHTTPRouterTests: XCTestCase {
 
     private func makeDiscoverRequest(
         id: Int = 1,
-        port: Int = testPort,
         host: String? = nil,
         origin: String? = nil,
         authorization: String? = "Bearer \(validToken)",
@@ -122,7 +128,6 @@ final class MCPHTTPRouterTests: XCTestCase {
         return MCP.HTTPRequest(
             method: "POST",
             headerFields: makeHeaders(
-                port: port,
                 host: host,
                 origin: origin,
                 authorization: authorization,
@@ -197,10 +202,10 @@ final class MCPHTTPRouterTests: XCTestCase {
     }
 
     private static func makeTestServer(
-        handler: any MCPToolHandler = FakeMCPToolHandler(),
         onSlowToolStarted: (@Sendable () -> Void)? = nil,
         onSlowToolCancelled: (@Sendable () -> Void)? = nil
     ) async -> MCP.Server {
+        let handler = FakeMCPToolHandler()
         let server = MCP.Server(
             name: "com.neonink.test/mcp",
             version: "0.1.0",
@@ -259,6 +264,16 @@ final class MCPHTTPRouterTests: XCTestCase {
         }
 
         return server
+    }
+
+    private func makeRouter() -> MCPHTTPRouter {
+        MCPHTTPRouter(
+            token: Self.validToken,
+            onEvent: { _ in },
+            keepAliveInterval: nil
+        ) {
+            await Self.makeTestServer()
+        }
     }
 
     /// Keep the XCTest metatype out of the task capture for toolchains
@@ -406,7 +421,9 @@ final class MCPHTTPRouterTests: XCTestCase {
             ),
             port: Self.testPort
         )
-        XCTAssertNotEqual(secretToolResp.statusCode, 500)
+        XCTAssertEqual(secretToolResp.statusCode, 400)
+        let secretToolError = try XCTUnwrap(decodeJSON(secretToolResp.bodyData)["error"] as? [String: Any])
+        XCTAssertEqual(secretToolError["code"] as? Int, MCP.MCPError.Code.invalidParams.rawValue)
 
         // Client name containing the bearer token must be suppressed.
         let tokenInClientResp = await router.handle(
@@ -442,7 +459,7 @@ final class MCPHTTPRouterTests: XCTestCase {
         let events = recorder.recorded
         XCTAssertEqual(events.count, 10)
         XCTAssertEqual(events[0], .request(method: "unknown", tool: nil, client: "agent", status: 404))
-        XCTAssertEqual(events[1], .request(method: CallTool.name, tool: nil, client: "agent", status: secretToolResp.statusCode))
+        XCTAssertEqual(events[1], .request(method: CallTool.name, tool: nil, client: "agent", status: 400))
         XCTAssertEqual(events[2], .request(method: DiscoverServer.name, tool: nil, client: nil, status: 200))
         for index in 3...7 {
             XCTAssertEqual(events[index], .request(method: DiscoverServer.name, tool: nil, client: nil, status: 200))
@@ -610,13 +627,7 @@ final class MCPHTTPRouterTests: XCTestCase {
     }
 
     func testEnforces2026HeaderAndMetadataMatching() async throws {
-        let router = MCPHTTPRouter(
-            token: Self.validToken,
-            onEvent: { _ in },
-            keepAliveInterval: nil
-        ) {
-            await Self.makeTestServer()
-        }
+        let router = makeRouter()
 
         // Missing Mcp-Method -> 400 (-32020)
         let missingMethodReq = MCP.HTTPRequest(
@@ -735,13 +746,7 @@ final class MCPHTTPRouterTests: XCTestCase {
     // MARK: - Security: Path, Host, Origin, Duplicate Headers, Bearer Auth, JSON Depth
 
     func testValidatesExactPathAndRejectsTokensInURL() async throws {
-        let router = MCPHTTPRouter(
-            token: Self.validToken,
-            onEvent: { _ in },
-            keepAliveInterval: nil
-        ) {
-            await Self.makeTestServer()
-        }
+        let router = makeRouter()
 
         let notFoundPaths: [String?] = [nil, "/", "/mcp/", "/mcp/server-card", "/other"]
         for path in notFoundPaths {
@@ -772,13 +777,7 @@ final class MCPHTTPRouterTests: XCTestCase {
     }
 
     func testValidatesLoopbackHostAtActualPortAndOrigins() async throws {
-        let router = MCPHTTPRouter(
-            token: Self.validToken,
-            onEvent: { _ in },
-            keepAliveInterval: nil
-        ) {
-            await Self.makeTestServer()
-        }
+        let router = makeRouter()
 
         // Valid numeric loopback + localhost hosts at exact port
         for validHost in ["127.0.0.1:\(Self.testPort)", "[::1]:\(Self.testPort)", "localhost:\(Self.testPort)"] {
@@ -852,13 +851,7 @@ final class MCPHTTPRouterTests: XCTestCase {
     }
 
     func testRejectsDuplicateHeaders() async throws {
-        let router = MCPHTTPRouter(
-            token: Self.validToken,
-            onEvent: { _ in },
-            keepAliveInterval: nil
-        ) {
-            await Self.makeTestServer()
-        }
+        let router = makeRouter()
 
         // Duplicate Host
         let dupHost = try makeDiscoverRequest(extraHeaders: [(HTTPHeaderName.host, "127.0.0.1:\(Self.testPort)")])
@@ -981,37 +974,61 @@ final class MCPHTTPRouterTests: XCTestCase {
         let unauthDeleteResp = await router.handle(unauthDelete, port: Self.testPort)
         XCTAssertEqual(unauthDeleteResp.statusCode, 401)
 
-        // Pre-auth rejections must never parse body or expose client/method/tool.
+        let unauthToolCall = MCP.HTTPRequest(
+            method: "POST",
+            headerFields: makeHeaders(authorization: nil, mcpMethod: CallTool.name, mcpName: MCPToolName.search.rawValue),
+            body: try jsonData([
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": CallTool.name,
+                "params": [
+                    "name": MCPToolName.search.rawValue,
+                    "arguments": ["query": "plan"],
+                    "_meta": makeMeta(clientName: "should-not-appear")
+                ]
+            ]),
+            path: "/mcp"
+        )
+        let unauthToolCallResp = await router.handle(unauthToolCall, port: Self.testPort)
+        XCTAssertEqual(unauthToolCallResp.statusCode, 401)
+
+        // Pre-auth rejections must each be recorded, and never parse body or expose client/method/tool.
+        var methods: [String] = []
         for event in recorder.recorded {
             guard case .request(let method, let tool, let client, let status, _, _) = event else {
                 XCTFail("Unexpected non-request event: \(event)")
                 continue
             }
+            methods.append(method)
             XCTAssertEqual(status, 401)
-            XCTAssertTrue(["POST", "GET", "DELETE"].contains(method))
             XCTAssertNil(tool)
             XCTAssertNil(client)
         }
+        XCTAssertEqual(methods, badAuthValues.map { _ in "POST" } + ["GET", "DELETE", "POST"])
 
         // Router initialized with empty or whitespace token fails closed.
         for invalidServerToken in ["", "   ", "bad token"] {
             let closedRouter = MCPHTTPRouter(
                 token: invalidServerToken,
+                desktopToken: "paired",
                 onEvent: { _ in },
                 keepAliveInterval: nil
             ) {
                 await Self.makeTestServer()
             }
-            let req = try makeDiscoverRequest(authorization: "Bearer \(invalidServerToken)")
-            let closedResp = await closedRouter.handle(req, port: Self.testPort)
-            XCTAssertEqual(closedResp.statusCode, 401)
+            // A valid desktop token must not open a router whose own token is unusable.
+            for presented in [invalidServerToken, "paired"] {
+                let req = try makeDiscoverRequest(authorization: "Bearer \(presented)")
+                let closedResp = await closedRouter.handle(req, port: Self.testPort)
+                XCTAssertEqual(closedResp.statusCode, 401, "Server token '\(invalidServerToken)', presented '\(presented)'")
+            }
             await closedRouter.stop()
         }
 
         await router.stop()
     }
 
-    func testRejectsJSONDeeperThan32LevelsBeforeDecoding() async {
+    func testRejectsJSONDeeperThan32LevelsBeforeDecoding() async throws {
         let factoryCalls = Mutex(0)
         let recorder = MCPEventRecorder()
         let router = MCPHTTPRouter(
@@ -1034,6 +1051,17 @@ final class MCPHTTPRouterTests: XCTestCase {
         XCTAssertEqual(resp.statusCode, 400)
         XCTAssertEqual(factoryCalls.withLock { $0 }, 0)
         XCTAssertEqual(recorder.recorded, [.request(method: "POST", tool: nil, client: nil, status: 400)])
+
+        // Exactly 32 levels is allowed: the request object, its params, its arguments and 29 nested objects.
+        var nested: [String: Any] = [:]
+        for _ in 1..<29 { nested = ["a": nested] }
+        let deepest = try makeToolCallRequest(toolName: MCPToolName.listLibraries.rawValue, arguments: ["a": nested])
+        let deepestBody = try XCTUnwrap(deepest.body)
+        XCTAssertNoThrow(try MCPJSONCodec.validateDepth(in: deepestBody, maxDepth: 32))
+        XCTAssertThrowsError(try MCPJSONCodec.validateDepth(in: deepestBody, maxDepth: 31))
+        let allowed = await router.handle(deepest, port: Self.testPort)
+        XCTAssertEqual(allowed.statusCode, 200)
+        XCTAssertEqual(factoryCalls.withLock { $0 }, 1)
 
         await router.stop()
     }
@@ -1314,7 +1342,8 @@ final class MCPHTTPRouterTests: XCTestCase {
         let wasCancelled = await waitUntil { cancelled.withLock { $0 } }
         XCTAssertTrue(wasCancelled)
         let otherStop = Task { await router.stop() }
-        let duringStop = startRequest(listen, on: router)
+        // The gate still holds shutdown open, so this request arrives before teardown can finish.
+        let duringStop = await router.beginHandling(listen, port: Self.testPort)
         let unauthorized = await router.handle(
             try makeDiscoverRequest(id: 42, authorization: nil), port: Self.testPort
         )

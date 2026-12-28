@@ -91,9 +91,9 @@ final class MCPAccessStoreTests: XCTestCase {
             _ = try writeUTF8("# Sample\n\nBody.\n", to: "index.md", in: root)
         }
 
-        let beforePrivate = try directorySnapshot(at: privateRoot)
-        let beforeDocs = try directorySnapshot(at: docsRoot)
-        let beforeProject = try directorySnapshot(at: projectRoot)
+        let beforePrivate = try snapshotDirectoryInventory(at: privateRoot)
+        let beforeDocs = try snapshotDirectoryInventory(at: docsRoot)
+        let beforeProject = try snapshotDirectoryInventory(at: projectRoot)
 
         let privateLib = LibraryRecord(
             displayName: "Private Diary",
@@ -101,14 +101,14 @@ final class MCPAccessStoreTests: XCTestCase {
             bookmarkData: Data("private-bookmark".utf8),
             lastDocumentPath: "secret.md"
         )
-        let docsLib = LibraryRecord(
+        var docsLib = LibraryRecord(
             displayName: "Team Docs",
             rootPath: LibraryFileSystem.canonicalDirectoryURL(for: docsRoot).path,
             bookmarkData: Data("docs-bookmark".utf8),
             exclusions: ["./drafts/", "build", "drafts"],
             lastDocumentPath: "index.md"
         )
-        let projectLib = LibraryRecord(
+        var projectLib = LibraryRecord(
             displayName: "Migration Project",
             rootPath: LibraryFileSystem.canonicalDirectoryURL(for: projectRoot).path,
             bookmarkData: Data("project-bookmark".utf8),
@@ -116,7 +116,13 @@ final class MCPAccessStoreTests: XCTestCase {
             lastDocumentPath: "plan.md"
         )
 
+        docsLib.documentFolds = sampleDocumentFolds(path: "index.md")
+        projectLib.documentFolds = sampleDocumentFolds(path: "plan.md")
         try saveLibraries([privateLib, docsLib, projectLib], to: stateURL)
+        XCTAssertEqual(
+            PersistenceStore(fileURL: stateURL).load().libraries.map(\.documentFolds),
+            [nil, docsLib.documentFolds, projectLib.documentFolds]
+        )
         // Grant checks must succeed without consulting any private reading history.
         let positions = PersistenceStore(fileURL: stateURL).positionsDatabaseURL
         let inaccessible = Data("not a position database".utf8)
@@ -137,6 +143,7 @@ final class MCPAccessStoreTests: XCTestCase {
         // Server sees only shared libraries in deterministic state.json order.
         let shared = try serverReader.sharedLibraries()
         XCTAssertEqual(shared.map(\.id), [docsLib.id, projectLib.id])
+        XCTAssertEqual(shared.compactMap(\.documentFolds), [])
         let grants = try serverReader.sharedLibraryGrants()
         XCTAssertEqual(grants.map(\.accessLevel), [.readOnly, .readWrite])
 
@@ -148,7 +155,7 @@ final class MCPAccessStoreTests: XCTestCase {
         XCTAssertEqual(authorizedDocs.exclusions, ["drafts", "build"])
         XCTAssertNil(authorizedDocs.bookmarkData)
         XCTAssertNil(authorizedDocs.lastDocumentPath)
-        XCTAssertFalse(try String(decoding: JSONEncoder().encode(authorizedDocs), as: UTF8.self).contains("readingPositions"))
+        XCTAssertNil(authorizedDocs.documentFolds)
 
         // Read-only library denies write with .writeAccessRequired.
         XCTAssertThrowsError(try serverReader.authorize(libraryID: docsLib.id, write: true)) { error in
@@ -160,7 +167,7 @@ final class MCPAccessStoreTests: XCTestCase {
         XCTAssertEqual(authorizedProject.id, projectLib.id)
         XCTAssertNil(authorizedProject.bookmarkData)
         XCTAssertNil(authorizedProject.lastDocumentPath)
-        XCTAssertFalse(try String(decoding: JSONEncoder().encode(authorizedProject), as: UTF8.self).contains("readingPositions"))
+        XCTAssertNil(authorizedProject.documentFolds)
         XCTAssertEqual(try Data(contentsOf: positions), inaccessible)
 
         // Private and unknown UUIDs return the exact same .accessDenied error for both read & write.
@@ -195,9 +202,9 @@ final class MCPAccessStoreTests: XCTestCase {
         }
 
         // Verify zero files were written inside any user library directory.
-        XCTAssertEqual(try directorySnapshot(at: privateRoot), beforePrivate)
-        XCTAssertEqual(try directorySnapshot(at: docsRoot), beforeDocs)
-        XCTAssertEqual(try directorySnapshot(at: projectRoot), beforeProject)
+        XCTAssertEqual(try snapshotDirectoryInventory(at: privateRoot), beforePrivate)
+        XCTAssertEqual(try snapshotDirectoryInventory(at: docsRoot), beforeDocs)
+        XCTAssertEqual(try snapshotDirectoryInventory(at: projectRoot), beforeProject)
     }
 
     // MARK: - 3. No Private Root Metadata or Path Leakage
@@ -275,10 +282,9 @@ final class MCPAccessStoreTests: XCTestCase {
 
     // MARK: - 5. Fail Closed on Invalid State File
 
-    func testFailClosedOnInvalidStateFile() throws {
-        let workspace = try makeTempDirectory(prefix: "MCPInvalidState")
-        defer { try? FileManager.default.removeItem(at: workspace) }
-
+    private func grantDocsReadWrite(
+        in workspace: URL
+    ) throws -> (library: LibraryRecord, stateURL: URL, store: MCPAccessStore) {
         let root = workspace.appendingPathComponent("Docs", isDirectory: true)
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -291,6 +297,14 @@ final class MCPAccessStoreTests: XCTestCase {
 
         let store = MCPAccessStore(stateURL: stateURL)
         try store.setAccessLevel(.readWrite, for: lib.id)
+        return (lib, stateURL, store)
+    }
+
+    func testFailClosedOnInvalidStateFile() throws {
+        let workspace = try makeTempDirectory(prefix: "MCPInvalidState")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let (lib, stateURL, store) = try grantDocsReadWrite(in: workspace)
         XCTAssertEqual(try store.sharedLibraries().count, 1)
 
         // Case A: Corrupted JSON in state.json
@@ -301,6 +315,14 @@ final class MCPAccessStoreTests: XCTestCase {
 
         // Case B: Empty JSON object missing "libraries" key
         try Data("{\"unrelated\": true}".utf8).write(to: stateURL, options: .atomic)
+        XCTAssertThrowsError(try store.sharedLibraries()) { XCTAssertEqual($0 as? MCPAccessError, .invalidState) }
+
+        // An empty list is valid, but a current state file without the list is not.
+        try saveLibraries([], to: stateURL)
+        XCTAssertEqual(try store.sharedLibraries(), [])
+        var withoutLibraries = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: stateURL)) as? [String: Any])
+        XCTAssertNotNil(withoutLibraries.removeValue(forKey: "libraries"))
+        try JSONSerialization.data(withJSONObject: withoutLibraries).write(to: stateURL, options: .atomic)
         XCTAssertThrowsError(try store.sharedLibraries()) { XCTAssertEqual($0 as? MCPAccessError, .invalidState) }
 
         // Case C: Unsupported schemaVersion (future version 99 and version 0)
@@ -337,18 +359,7 @@ final class MCPAccessStoreTests: XCTestCase {
         let workspace = try makeTempDirectory(prefix: "MCPInvalidGrants")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
-        let root = workspace.appendingPathComponent("Docs", isDirectory: true)
-        let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-
-        let lib = LibraryRecord(
-            displayName: "Docs",
-            rootPath: LibraryFileSystem.canonicalDirectoryURL(for: root).path
-        )
-        try saveLibraries([lib], to: stateURL)
-
-        let store = MCPAccessStore(stateURL: stateURL)
-        try store.setAccessLevel(.readWrite, for: lib.id)
+        let (lib, _, store) = try grantDocsReadWrite(in: workspace)
 
         // Case A: Corrupted JSON in access.json
         try Data("not-json".utf8).write(to: store.accessFileURL, options: .atomic)
@@ -360,64 +371,41 @@ final class MCPAccessStoreTests: XCTestCase {
         try Data("{\"schemaVersion\": 2, \"grants\": {}}".utf8).write(to: store.accessFileURL, options: .atomic)
         XCTAssertThrowsError(try store.sharedLibraries()) { XCTAssertEqual($0 as? MCPAccessError, .invalidGrantState) }
 
-        // Case C: Invalid access level value
-        let badLevelJSON = """
-        {
-          "schemaVersion": 1,
-          "grants": {
-            "\(lib.id.uuidString)": {
-              "libraryID": "\(lib.id.uuidString)",
-              "level": "admin",
-              "boundRootPath": "\(lib.rootPath)",
-              "boundCanonicalRootPath": "\(lib.rootPath)",
-              "boundSystemNumber": 1,
-              "boundFileNumber": 2,
-              "updatedAt": "2026-01-01T00:00:00Z"
+        // Literal JSON keeps the wire format independent of the production encoder.
+        func writeGrant(key: UUID, level: String, path: String) throws {
+            let json = """
+            {
+              "schemaVersion": 1,
+              "grants": {
+                "\(key.uuidString)": {
+                  "libraryID": "\(lib.id.uuidString)",
+                  "level": "\(level)",
+                  "boundRootPath": "\(path)",
+                  "boundCanonicalRootPath": "\(lib.rootPath)",
+                  "boundSystemNumber": 1,
+                  "boundFileNumber": 2,
+                  "updatedAt": "2026-01-01T00:00:00Z"
+                }
+              }
             }
-          }
+            """
+            try Data(json.utf8).write(to: store.accessFileURL, options: .atomic)
         }
-        """
-        try Data(badLevelJSON.utf8).write(to: store.accessFileURL, options: .atomic)
+
+        // Control: the template decodes, so each case below fails only for its changed field.
+        try writeGrant(key: lib.id, level: "readOnly", path: lib.rootPath)
+        XCTAssertNoThrow(try store.sharedLibraries())
+
+        // Case C: Invalid access level value
+        try writeGrant(key: lib.id, level: "admin", path: lib.rootPath)
         XCTAssertThrowsError(try store.sharedLibraries()) { XCTAssertEqual($0 as? MCPAccessError, .invalidGrantState) }
 
         // Case D: Dictionary key UUID does not match grant.libraryID
-        let mismatchedKeyJSON = """
-        {
-          "schemaVersion": 1,
-          "grants": {
-            "\(UUID().uuidString)": {
-              "libraryID": "\(lib.id.uuidString)",
-              "level": "readOnly",
-              "boundRootPath": "\(lib.rootPath)",
-              "boundCanonicalRootPath": "\(lib.rootPath)",
-              "boundSystemNumber": 1,
-              "boundFileNumber": 2,
-              "updatedAt": "2026-01-01T00:00:00Z"
-            }
-          }
-        }
-        """
-        try Data(mismatchedKeyJSON.utf8).write(to: store.accessFileURL, options: .atomic)
+        try writeGrant(key: UUID(), level: "readOnly", path: lib.rootPath)
         XCTAssertThrowsError(try store.sharedLibraries()) { XCTAssertEqual($0 as? MCPAccessError, .invalidGrantState) }
 
         // Case E: Relative boundRootPath
-        let relativePathJSON = """
-        {
-          "schemaVersion": 1,
-          "grants": {
-            "\(lib.id.uuidString)": {
-              "libraryID": "\(lib.id.uuidString)",
-              "level": "readOnly",
-              "boundRootPath": "relative/docs",
-              "boundCanonicalRootPath": "\(lib.rootPath)",
-              "boundSystemNumber": 1,
-              "boundFileNumber": 2,
-              "updatedAt": "2026-01-01T00:00:00Z"
-            }
-          }
-        }
-        """
-        try Data(relativePathJSON.utf8).write(to: store.accessFileURL, options: .atomic)
+        try writeGrant(key: lib.id, level: "readOnly", path: "relative/docs")
         XCTAssertThrowsError(try store.sharedLibraries()) { XCTAssertEqual($0 as? MCPAccessError, .invalidGrantState) }
 
         // Case F: Symlinked access.json

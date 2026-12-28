@@ -2,6 +2,7 @@ import AppKit
 import MarkdownKit
 @testable import NeonInkCore
 @testable import NeonInkRendering
+import os
 import XCTest
 
 @MainActor
@@ -78,20 +79,21 @@ final class WikiTests: XCTestCase {
         XCTAssertNotEqual(initial, WikiLibrary(library: library, source: source))
     }
 
-    func testAdjacentTableAndLiteralQuote() {
-        func targets(_ source: String) -> [String] {
-            var result: [String] = []
-            _ = MarkdownRecordExtractor.extract(source: source, fallbackTitle: "test") { href in
-                if let wiki = WikiLink.decode(href) { result.append(wiki.path) }
-            }
-            return result
+    private func wikiTargets(_ source: String) -> [String] {
+        var result: [String] = []
+        _ = MarkdownRecordExtractor.extract(source: source, fallbackTitle: "test") { href in
+            if let wiki = WikiLink.decode(href) { result.append(wiki.path) }
         }
-        XCTAssertEqual(targets("Related [[Map]]\n| [[Place]] |\n| --- |\n| [[Row]] |"), ["Map", "Place", "Row"])
-        XCTAssertEqual(targets("Related \\[[Skip]] `[[Code]]` [[Map]]\n| [[Place\\|City]] | `[[Skip]]` |\n| --- | --- |"), ["Map", "Place"])
-        XCTAssertEqual(targets("First\n    > [[Cafe]]"), ["Cafe"])
-        XCTAssertEqual(targets("First\n    > **See** [[Cafe]]"), ["Cafe"])
-        XCTAssertEqual(targets("First\n    > \\[[Literal]]"), [])
-        XCTAssertEqual(targets("Intro\n\nRelated [[Map]]\n| [[Place]] |\n| --- |"), ["Map", "Place"])
+        return result
+    }
+
+    func testAdjacentTableAndLiteralQuote() {
+        XCTAssertEqual(wikiTargets("Related [[Map]]\n| [[Place]] |\n| --- |\n| [[Row]] |"), ["Map", "Place", "Row"])
+        XCTAssertEqual(wikiTargets("Related \\[[Skip]] `[[Code]]` [[Map]]\n| [[Place\\|City]] | `[[Skip]]` |\n| --- | --- |"), ["Map", "Place"])
+        XCTAssertEqual(wikiTargets("First\n    > [[Cafe]]"), ["Cafe"])
+        XCTAssertEqual(wikiTargets("First\n    > **See** [[Cafe]]"), ["Cafe"])
+        XCTAssertEqual(wikiTargets("First\n    > \\[[Literal]]"), [])
+        XCTAssertEqual(wikiTargets("Intro\n\nRelated [[Map]]\n| [[Place]] |\n| --- |"), ["Map", "Place"])
     }
 
     func testContinuationAlignment() {
@@ -132,16 +134,12 @@ final class WikiTests: XCTestCase {
         > line
         [[A]] [[B]]
         """
-        var destinations: [String] = []
-        _ = MarkdownRecordExtractor.extract(source: source, fallbackTitle: "test") { href in
-            if let wiki = WikiLink.decode(href) { destinations.append(wiki.path) }
-        }
-        XCTAssertEqual(destinations, ["Cafe", "Cafe", "Cafe", "Cafe", "Cafe",
-                                      "Tabbed", "Tabbed task", "Lazy task", "Numbered", "Quoted",
-                                      "A", "B", "Third", "A", "B"])
+        XCTAssertEqual(wikiTargets(source), ["Cafe", "Cafe", "Cafe", "Cafe", "Cafe",
+                                             "Tabbed", "Tabbed task", "Lazy task", "Numbered", "Quoted",
+                                             "A", "B", "Third", "A", "B"])
     }
 
-    func testEscapedLeavesNeverBorrowAnotherDestination() async {
+    func testEscapedLeavesNeverBorrowAnotherDestination() async throws {
         let source = #"""
         | Literal | Link |
         | --- | --- |
@@ -149,16 +147,28 @@ final class WikiTests: XCTestCase {
 
         **\[\[Note\]\]** renders `[[Note]]`
         """#
-        var destinations: [String] = []
-        _ = MarkdownRecordExtractor.extract(source: source, fallbackTitle: "test") { href in
-            if let wiki = WikiLink.decode(href) { destinations.append(wiki.path) }
-        }
-        XCTAssertEqual(destinations, ["Note"])
+        var hrefs: [String] = []
+        let indexed = MarkdownRecordExtractor.extract(source: source, fallbackTitle: "test") { hrefs.append($0) }
+        XCTAssertEqual(hrefs.map { WikiLink.decode($0)?.path }, ["Note"])
+        let href = try XCTUnwrap(hrefs.first)
+        let reference = try XCTUnwrap(indexed.references[href]?.first)
         var parser = MarkdownSource.parser()
         parser.plugins.append(WikiPlugin(source))
         guard case .parsed(let document, _) = parser.parseOutcome(source) else { return XCTFail("Expected Markdown") }
         let rendered = await MarkdownDocumentRenderer.render(document: document, outline: [], snapshot: theme, contentWidth: 600)
-        XCTAssertEqual(rendered.attributedString.string.components(separatedBy: "[[Note]]").count - 1, 3)
+        let text = rendered.attributedString.string as NSString
+        XCTAssertEqual(text.components(separatedBy: "[[Note]]").count - 1, 3)
+
+        // The only link is the second cell, between the literal cell and the paragraph below.
+        let occurrence = BacklinkOccurrence(reference: reference, revision: "r1", href: href, index: 0, labels: ["Note"])
+        let link = try XCTUnwrap(rendered.backlinkRange(occurrence, revision: "r1"))
+        XCTAssertEqual(text.substring(with: link), "Note")
+        let literalCell = text.range(of: "[[Note]]")
+        guard literalCell.location != NSNotFound else { return XCTFail("Missing the literal cell") }
+        let literalBelow = text.range(of: "[[Note]]", range: NSRange(location: NSMaxRange(literalCell), length: text.length - NSMaxRange(literalCell)))
+        XCTAssertNotEqual(literalBelow.location, NSNotFound)
+        XCTAssertGreaterThanOrEqual(link.location, NSMaxRange(literalCell))
+        XCTAssertLessThanOrEqual(NSMaxRange(link), literalBelow.location)
     }
 
     func testAttachmentScanDoesNotSkipSiblings() throws {
@@ -178,6 +188,37 @@ final class WikiTests: XCTestCase {
         }
         let link = try XCTUnwrap(WikiLink.matches("![[pic.png]]").first)
         XCTAssertEqual(context.attachmentIndex().targets(link, from: "A.md"), paths)
+    }
+
+    func testCancellingDuringTheAttachmentScanLeavesTheNextRequestWorking() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 12, pixelsHigh: 6, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: root.appendingPathComponent("Map.png"))
+        // The scan asks for the status of an iCloud placeholder, which lets the test cancel partway through.
+        try Data().write(to: root.appendingPathComponent(".Later.png.icloud"))
+        let didCancel = OSAllocatedUnfairLock(initialState: false)
+        let drive = ICloudDrive(metadata: { url in
+            if url.lastPathComponent == ".Later.png.icloud", !didCancel.withLock({ $0 }) {
+                didCancel.withLock { $0 = true }
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            return ICloudMetadata(isUbiquitous: false, availability: .local)
+        })
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let images = WikiImages(WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "A.md")), drive: drive)
+        let href = try XCTUnwrap(WikiLink.matches("![[Map.png]]").first).href
+
+        let stoppedWithoutResult = await Task.detached { await images.display(href) == nil }.value
+        XCTAssertTrue(didCancel.withLock { $0 }, "The scan never reached the placeholder.")
+        XCTAssertTrue(stoppedWithoutResult)
+        let next = await images.display(href)
+        XCTAssertNotNil(next?.image)
+        XCTAssertNil(next?.status)
     }
 
     func testWikiPathSeparatorsBeforeCombiningMarks() throws {
@@ -230,9 +271,10 @@ final class WikiTests: XCTestCase {
     }
 
     func testReaderAndBacklinks() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = workspace.appendingPathComponent("Notes")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
+        defer { try? FileManager.default.removeItem(at: workspace) }
         let library = LibraryRecord(displayName: "Field notes", rootPath: root.path, exclusions: ["private.png"])
         let id = DocumentID(libraryID: library.id, relativePath: "Start.md")
         let source = """
@@ -262,15 +304,23 @@ final class WikiTests: XCTestCase {
         let context = WikiLibrary(library: library, source: id)
         XCTAssertNil(context.file("private.png"))
         XCTAssertNil(context.file("alias.png"))
-        XCTAssertNil(context.file("../Start.md"))
+        // The note beside the library exists, so only containment can refuse it.
+        let sibling = workspace.appendingPathComponent("Start.md")
+        try "# Outside".write(to: sibling, atomically: true, encoding: .utf8)
+        XCTAssertTrue(FileManager.default.isReadableFile(atPath: sibling.path))
+        for limit in [nil, 4096] {
+            XCTAssertNotNil(context.file("Start.md", readLimit: limit))
+            XCTAssertNil(context.file("../Start.md", readLimit: limit))
+        }
         XCTAssertNil(context.file("Blue hour.png", readLimit: 1))
         let images = WikiImages(context)
         let link = try XCTUnwrap(WikiLink.matches("![[Blue hour.png]]").first)
         let cancelled = Task.detached {
             withUnsafeCurrentTask { $0?.cancel() }
-            return await images.display(link.href)?.image
+            return await images.display(link.href) == nil
         }
-        _ = await cancelled.value
+        let stoppedWithoutResult = await cancelled.value
+        XCTAssertTrue(stoppedWithoutResult, "A cancelled request must not report the file as unavailable.")
         let fresh = await images.display(link.href)?.image
         XCTAssertNotNil(fresh)
         let media = LivePreviewMedia(document: root.appendingPathComponent("Start.md"), libraryRoot: root, theme: .lightDefault)

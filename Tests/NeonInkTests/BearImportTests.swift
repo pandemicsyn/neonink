@@ -197,11 +197,19 @@ final class BearImportTests: XCTestCase {
         XCTAssertThrowsError(try plan.publish { try Data("mine".utf8).write(to: destination) })
         XCTAssertEqual(try Data(contentsOf: destination), Data("mine".utf8))
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path).sorted(), ["Export", "Notes"])
-        try fm.createSymbolicLink(at: source.appendingPathComponent("link"), withDestinationURL: destination)
         let other = root.appendingPathComponent("Other")
+        try put("Note.textbundle/text.md", "Hello")
+        let accepted = try zip()
+        XCTAssertEqual(try BearImport.preview(source: accepted, destination: other).paths, ["Note.md"])
+        try fm.removeItem(at: accepted)
+
+        try fm.createSymbolicLink(at: source.appendingPathComponent("link"), withDestinationURL: destination)
         XCTAssertThrowsError(try BearImport.preview(source: source, destination: other))
-        let backup = try zip()
-        XCTAssertThrowsError(try BearImport.preview(source: backup, destination: other))
+        let linked = try zip()
+        XCTAssertThrowsError(try BearZIP(bytes: Data(contentsOf: linked)).files()) {
+            XCTAssertEqual($0 as? BearImport.SourceIssue, .unreadable)
+        }
+        XCTAssertThrowsError(try BearImport.preview(source: linked, destination: other))
     }
 
     func testCorruptArchive() throws {
@@ -212,14 +220,24 @@ final class BearImportTests: XCTestCase {
         while let range = traversal.range(of: bundle) {
             traversal.replaceSubrange(range, with: Data("../".utf8) + Data(repeating: 65, count: bundle.count - 3))
         }
-        XCTAssertThrowsError(try BearZIP(bytes: traversal).files())
+        XCTAssertThrowsError(try BearZIP(bytes: traversal).files()) {
+            XCTAssertEqual($0 as? BearImport.Failure, .invalidEntry("../AAAAAAAAAA"))
+        }
+        // The archive lists the folder first. Damage the file's central entry, whose name follows a 46-byte header.
+        let file = "A.textbundle/text.md"
+        XCTAssertEqual(try BearZIP(bytes: data).files(), [file: Data("Hi".utf8)])
+        let central = try XCTUnwrap(data.range(of: Data(file.utf8), options: .backwards)).lowerBound - 46
+        XCTAssertEqual(data[central..<central + 4], Data([0x50, 0x4b, 0x01, 0x02]))
         var oversized = data
-        let central = try XCTUnwrap(data.range(of: Data([0x50, 0x4b, 0x01, 0x02])))
-        oversized[central.lowerBound + 27] = 0x7f
-        XCTAssertThrowsError(try BearZIP(bytes: oversized).files())
+        oversized[central + 27] = 0x7f
+        XCTAssertThrowsError(try BearZIP(bytes: oversized).files()) {
+            XCTAssertEqual($0 as? BearImport.SourceIssue, .fileTooLarge(file))
+        }
         var corrupt = data
-        corrupt[central.lowerBound + 16] ^= 1
-        XCTAssertThrowsError(try BearZIP(bytes: corrupt).files())
+        corrupt[central + 16] ^= 1
+        XCTAssertThrowsError(try BearZIP(bytes: corrupt).files()) {
+            XCTAssertEqual($0 as? BearImport.SourceIssue, .unreadable)
+        }
         XCTAssertThrowsError(try BearZIP(bytes: Data(data.dropLast())).files())
         for name in ["../evil.md", "/evil.md", "a/../../b", "a\\b", "C:/bad"] { XCTAssertFalse(BearImport.safe(name)) }
     }
@@ -244,7 +262,12 @@ final class BearImportTests: XCTestCase {
         let file = try FileHandle(forWritingTo: source.appendingPathComponent("Large.md"))
         try file.truncate(atOffset: UInt64(BearImport.maxFile) + 1)
         try file.close()
-        XCTAssertThrowsError(try BearImport.preview(source: source, destination: destination))
+        XCTAssertThrowsError(try BearImport.previewDetailed(source: source, destination: destination)) {
+            XCTAssertEqual($0 as? BearImport.SourceIssue, .fileTooLarge("Large.md"))
+        }
+        XCTAssertThrowsError(try BearImport.preview(source: source, destination: destination)) {
+            XCTAssertEqual($0 as? BearImport.Failure, .invalidSource)
+        }
     }
 
     func testParentReplacement() throws {

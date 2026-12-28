@@ -1024,7 +1024,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         await controller.clearSelection()
         XCTAssertFalse(controller.hasActionableSelection)
 
-        let clearHLRes = await controller.clearHighlights()
+        let clearHLRes = await controller.setHighlights([])
         guard case .success(let cleared) = clearHLRes else {
             return XCTFail("Expected cleared highlights result, got \(clearHLRes)")
         }
@@ -1602,7 +1602,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(mockController.persistentHighlights, [hlB])
         XCTAssertEqual(mockAdapter.lastAppliedHighlights, [hlB], "Surface must be reconciled to authoritative [hlB].")
 
-        // 3. Stale transient highlight write during highlightAndJump superseded by clearHighlights reconciles to [].
+        // 3. Stale transient highlight write during highlightAndJump superseded by setHighlights([]) reconciles to [].
         mockAdapter.suspendNextApplyHighlights = true
         let jumpTask = Task { @MainActor in
             await mockController.highlightAndJump(
@@ -1614,9 +1614,9 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         let suspendedTransient = await waitUntil(timeout: 2.0) { !mockAdapter.pendingHighlightRequests.isEmpty }
         XCTAssertTrue(suspendedTransient)
 
-        let clearRes = await mockController.clearHighlights()
+        let clearRes = await mockController.setHighlights([])
         guard case .success = clearRes else {
-            return XCTFail("Expected clearHighlights success, got \(clearRes)")
+            return XCTFail("Expected setHighlights([]) success, got \(clearRes)")
         }
         XCTAssertTrue(mockController.activeHighlights.isEmpty)
 

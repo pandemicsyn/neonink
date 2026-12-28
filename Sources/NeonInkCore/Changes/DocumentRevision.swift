@@ -617,13 +617,23 @@ public extension DocumentRevisionHasher {
     }
 
     /// Bound work even when a file grows during a read. The caller retains the descriptor.
-    internal static func sha256Hex(fileDescriptor: Int32, chunkSize: Int = defaultChunkSize, maxBytes: Int) throws -> String {
+    internal static func sha256Hex(
+        fileDescriptor: Int32,
+        chunkSize: Int = defaultChunkSize,
+        maxBytes: Int,
+        afterReadChunk: () -> Void = {}
+    ) throws -> String {
         try LocalFileAccess.withContents(of: fileDescriptor, or: POSIXError(.EIO)) {
-            try hashLocalFile(fileDescriptor, chunkSize: chunkSize, maxBytes: maxBytes)
+            try hashLocalFile(fileDescriptor, chunkSize: chunkSize, maxBytes: maxBytes, afterReadChunk: afterReadChunk)
         }
     }
 
-    private static func hashLocalFile(_ fileDescriptor: Int32, chunkSize: Int, maxBytes: Int) throws -> String {
+    private static func hashLocalFile(
+        _ fileDescriptor: Int32,
+        chunkSize: Int,
+        maxBytes: Int,
+        afterReadChunk: () -> Void
+    ) throws -> String {
         var remaining = maxBytes
         if Task.isCancelled {
             throw LibraryScanError.cancelled
@@ -637,33 +647,21 @@ public extension DocumentRevisionHasher {
             if Task.isCancelled {
                 throw LibraryScanError.cancelled
             }
-            let readOutcome = buffer.withUnsafeMutableBytes { rawBuffer -> (bytesRead: Int, errorCode: Int32) in
-                guard let baseAddress = rawBuffer.baseAddress else { return (0, 0) }
-                while true {
-                    let result = Darwin.read(fileDescriptor, baseAddress, rawBuffer.count)
-                    if result < 0 {
-                        let err = errno
-                        if err == EINTR {
-                            continue
-                        }
-                        return (-1, err)
-                    }
-                    return (result, 0)
-                }
+            let readOutcome = AppStateFileStorage.readChunk(from: fileDescriptor, into: &buffer)
+            if readOutcome.count < 0 {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(readOutcome.err))
             }
-            if readOutcome.bytesRead < 0 {
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(readOutcome.errorCode))
-            }
-            if readOutcome.bytesRead == 0 {
+            if readOutcome.count == 0 {
                 break
             }
-            guard readOutcome.bytesRead <= remaining else { throw POSIXError(.EFBIG) }
-            remaining -= readOutcome.bytesRead
+            guard readOutcome.count <= remaining else { throw POSIXError(.EFBIG) }
+            remaining -= readOutcome.count
             buffer.withUnsafeBytes { rawBuffer in
                 hasher.update(
-                    bufferPointer: UnsafeRawBufferPointer(rebasing: rawBuffer.prefix(readOutcome.bytesRead))
+                    bufferPointer: UnsafeRawBufferPointer(rebasing: rawBuffer.prefix(readOutcome.count))
                 )
             }
+            afterReadChunk()
         }
 
         if Task.isCancelled {

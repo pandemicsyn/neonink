@@ -121,37 +121,9 @@ public enum MCPReadService {
         }
 
         var allPending: [PendingItem] = []
-        var incomplete = false
-        for library in selectedLibraries {
-            try Task.checkCancellation()
-            let pinnedRoot: PinnedFileAccess.PinnedRoot
-            do {
-                pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
-            } catch {
-                if libraryID != nil {
-                    throw error
-                }
-                incomplete = true
-                continue
-            }
-            defer { pinnedRoot.close() }
-
-            let files: [PinnedFileAccess.DiscoveredFile]
-            do {
-                files = try PinnedFileAccess.discoverDocuments(
-                    under: pinnedRoot,
-                    exclusions: library.exclusions,
-                    pathPrefix: validatedPrefix,
-                    formatFilter: format,
-                    onIncomplete: { incomplete = true }
-                )
-            } catch {
-                if libraryID != nil {
-                    throw error
-                }
-                incomplete = true
-                continue
-            }
+        var incomplete = try discoverDocuments(
+            in: selectedLibraries, libraryID: libraryID, pathPrefix: validatedPrefix, format: format
+        ) { library, _, files, _ in
             for file in files {
                 allPending.append(PendingItem(library: library, file: file))
             }
@@ -508,8 +480,36 @@ public enum MCPReadService {
         prepare: @Sendable (MCPRawDocument, String) throws -> Record,
         collect: (Record) -> Void
     ) throws -> Bool {
+        try discoverDocuments(
+            in: selectedLibraries, libraryID: libraryID, pathPrefix: validatedPrefix, format: format
+        ) { library, pinnedRoot, files, incomplete in
+            try scanFiles(files, incomplete: &incomplete) { file in
+                let raw = try PinnedFileAccess.readRawUnderPinnedRoot(
+                    pinnedRoot: pinnedRoot, library: library, path: file.relativePath,
+                    components: LibraryFileSystem.pathComponents(file.relativePath),
+                    format: file.format, maxBytes: maxFileBytes
+                )
+                guard let source = String(data: raw.data, encoding: .utf8) else {
+                    throw MCPReadError.invalidUTF8(path: file.relativePath)
+                }
+                return try prepare(raw, source)
+            } collect: { _, record in
+                collect(record)
+            }
+        }
+    }
+
+    /// Visits each library's files while its pinned root is open. Discovery failures
+    /// throw for an explicit library and flag incomplete coverage otherwise. Errors
+    /// from `visit`, including cancellation, always propagate.
+    private static func discoverDocuments(
+        in selectedLibraries: [LibraryRecord], libraryID: UUID?, pathPrefix validatedPrefix: String?,
+        format: DocumentFormat?,
+        visit: (LibraryRecord, PinnedFileAccess.PinnedRoot, [PinnedFileAccess.DiscoveredFile], inout Bool) throws -> Void
+    ) throws -> Bool {
         var incomplete = false
         for library in selectedLibraries {
+            try Task.checkCancellation()
             let pinnedRoot: PinnedFileAccess.PinnedRoot
             do {
                 pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
@@ -538,20 +538,7 @@ public enum MCPReadService {
                 incomplete = true
                 continue
             }
-
-            try scanFiles(files, incomplete: &incomplete) { file in
-                let raw = try PinnedFileAccess.readRawUnderPinnedRoot(
-                    pinnedRoot: pinnedRoot, library: library, path: file.relativePath,
-                    components: LibraryFileSystem.pathComponents(file.relativePath),
-                    format: file.format, maxBytes: maxFileBytes
-                )
-                guard let source = String(data: raw.data, encoding: .utf8) else {
-                    throw MCPReadError.invalidUTF8(path: file.relativePath)
-                }
-                return try prepare(raw, source)
-            } collect: { _, record in
-                collect(record)
-            }
+            try visit(library, pinnedRoot, files, &incomplete)
         }
         return incomplete
     }
@@ -702,9 +689,7 @@ public enum MCPReadService {
                 func bounded(_ string: String) -> String {
                     guard string.utf8.count > 512 else { return string }
                     referencesTruncated = true
-                    var end = string.utf8.index(string.startIndex, offsetBy: 509)
-                    while end.samePosition(in: string.unicodeScalars) == nil { string.utf8.formIndex(before: &end) }
-                    return String(string.unicodeScalars[..<end]) + "…"
+                    return truncateUTF8Scalars(string, maxBytes: 509).text + "…"
                 }
                 references.append(MCPBacklinkReference(rawHref: bounded(href), fragment: fragment.map(bounded),
                                                        line: link.line, context: bounded(link.context)))
@@ -1107,10 +1092,7 @@ public enum MCPReadService {
             fragment = nil
         }
 
-        let pathWithoutQuery = beforeFragment
-            .split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
-            .first
-            .map(String.init) ?? beforeFragment
+        let pathWithoutQuery = String(beforeFragment.prefix { $0 != "?" })
         let decodedPath = pathWithoutQuery.removingPercentEncoding ?? pathWithoutQuery
         guard !decodedPath.isEmpty, !decodedPath.utf8.contains(0), !decodedPath.utf8.starts(with: "//".utf8) else {
             return nil

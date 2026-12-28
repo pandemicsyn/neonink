@@ -34,6 +34,13 @@ private struct SharedCommentsPayload: Sendable {
     var threads: [SharedCommentThread]
     var completedRenames: [String: UUID]?
     var tombstones: [PersistedAnnotationTombstone<SharedCommentThread>]
+
+    func threadIndex(documentID: DocumentID, threadID: UUID) throws -> Int {
+        guard let index = threads.firstIndex(where: { $0.id == threadID && $0.documentID == documentID }) else {
+            throw AnnotationStoreError.threadNotFound(threadID)
+        }
+        return index
+    }
 }
 
 /// Durable, actor-isolated store for explicitly shared review comment threads.
@@ -112,14 +119,7 @@ public actor SharedCommentStore {
 
     /// Returns all active persisted shared comment threads, optionally scoped to `libraryID`.
     public func allThreads(in libraryID: UUID? = nil) throws -> [SharedCommentThread] {
-        let persisted = try loadSnapshot().records
-        let filtered: [SharedCommentThread]
-        if let libraryID {
-            filtered = persisted.filter { $0.documentID.libraryID == libraryID }
-        } else {
-            filtered = persisted
-        }
-        return AnnotationRecordSorting.sortForDisplay(filtered)
+        try loadSnapshot().activeRecords(in: libraryID)
     }
 
     /// Synchronously inspects persisted shared-comment storage for any active or tombstoned records
@@ -190,10 +190,7 @@ public actor SharedCommentStore {
                 documentID: documentID,
                 anchor: anchor,
                 messages: [initialMessage],
-                createdAt: createdAt,
-                updatedAt: createdAt,
-                isResolved: false,
-                resolvedAt: nil
+                createdAt: createdAt
             )
             payload.threads.append(thread)
             try savePayload(payload)
@@ -220,9 +217,7 @@ public actor SharedCommentStore {
 
         return try storage.withWriteLock {
             var payload = try loadPayload()
-            guard let index = payload.threads.firstIndex(where: { $0.id == threadID && $0.documentID == documentID }) else {
-                throw AnnotationStoreError.threadNotFound(threadID)
-            }
+            let index = try payload.threadIndex(documentID: documentID, threadID: threadID)
 
             guard payload.threads[index].messages.count < maxMessagesPerThread else {
                 throw AnnotationStoreError.capacityExceeded(limit: maxMessagesPerThread)
@@ -253,9 +248,7 @@ public actor SharedCommentStore {
 
         return try storage.withWriteLock {
             var payload = try loadPayload()
-            guard let index = payload.threads.firstIndex(where: { $0.id == threadID && $0.documentID == documentID }) else {
-                throw AnnotationStoreError.threadNotFound(threadID)
-            }
+            let index = try payload.threadIndex(documentID: documentID, threadID: threadID)
 
             if !payload.threads[index].isResolved {
                 payload.threads[index].isResolved = true
@@ -278,9 +271,7 @@ public actor SharedCommentStore {
 
         return try storage.withWriteLock {
             var payload = try loadPayload()
-            guard let index = payload.threads.firstIndex(where: { $0.id == threadID && $0.documentID == documentID }) else {
-                throw AnnotationStoreError.threadNotFound(threadID)
-            }
+            let index = try payload.threadIndex(documentID: documentID, threadID: threadID)
 
             if payload.threads[index].isResolved || payload.threads[index].resolvedAt != nil {
                 payload.threads[index].isResolved = false
@@ -305,9 +296,7 @@ public actor SharedCommentStore {
 
         return try storage.withWriteLock {
             var payload = try loadPayload()
-            guard let index = payload.threads.firstIndex(where: { $0.id == threadID && $0.documentID == documentID }) else {
-                throw AnnotationStoreError.threadNotFound(threadID)
-            }
+            let index = try payload.threadIndex(documentID: documentID, threadID: threadID)
 
             payload.threads[index].anchor = anchor
             payload.threads[index].updatedAt = updatedAt
@@ -323,9 +312,7 @@ public actor SharedCommentStore {
 
         try storage.withWriteLock {
             var payload = try loadPayload()
-            guard let index = payload.threads.firstIndex(where: { $0.id == threadID && $0.documentID == documentID }) else {
-                throw AnnotationStoreError.threadNotFound(threadID)
-            }
+            let index = try payload.threadIndex(documentID: documentID, threadID: threadID)
 
             payload.threads.remove(at: index)
             try savePayload(payload)
@@ -481,7 +468,7 @@ public actor SharedCommentStore {
     ) throws -> SharedCommentsPayload {
         let decoded: PersistedSharedCommentsFile
         do {
-            decoded = try AnnotationFileStorage.makeDecoder().decode(PersistedSharedCommentsFile.self, from: data)
+            decoded = try JSONDecoder().decode(PersistedSharedCommentsFile.self, from: data)
         } catch {
             throw AnnotationStoreError.corruptedStorage
         }

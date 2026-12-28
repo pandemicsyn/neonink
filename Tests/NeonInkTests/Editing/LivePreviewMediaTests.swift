@@ -309,7 +309,7 @@ final class LivePreviewMediaTests: XCTestCase {
     }
 
     func testLoadThumbnailRespectsLibraryRootAndSizeGuards() async throws {
-        let workspace = try makeTempDirectory()
+        let workspace = try makeAutoCleaningTempDirectory(prefix: "LivePreviewMediaTests")
         let libraryRoot = workspace.appendingPathComponent("library", isDirectory: true)
         let notesDir = libraryRoot.appendingPathComponent("notes", isDirectory: true)
         let assetsDir = libraryRoot.appendingPathComponent("assets", isDirectory: true)
@@ -347,6 +347,16 @@ final class LivePreviewMediaTests: XCTestCase {
         )
         XCTAssertNil(escaped)
 
+        // Put an image where the address would land if it were read as a relative path.
+        let lookalike = notesDir.appendingPathComponent("https:/example.com/image.png")
+        try FileManager.default.createDirectory(at: lookalike.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writePNG(to: lookalike, width: 64, height: 48)
+        let local = await LivePreviewMedia.loadThumbnail(
+            path: "./https:/example.com/image.png",
+            document: document,
+            libraryRoot: libraryRoot
+        )
+        XCTAssertNotNil(local)
         let remote = await LivePreviewMedia.loadThumbnail(
             path: "https://example.com/image.png",
             document: document,
@@ -496,6 +506,8 @@ final class LivePreviewMediaTests: XCTestCase {
 
         // Caret at EOF without trailing newline suppresses preview and does not trigger render.
         XCTAssertNil(media.paragraph(firstLine, range: firstRange, storage: storage, active: storage.length))
+        // renderCount rises only once the queued task runs.
+        XCTAssertFalse(media.isLoading)
         XCTAssertEqual(media.renderCount, 0)
 
         // Trigger failing render with NSNotFound.
@@ -523,6 +535,7 @@ final class LivePreviewMediaTests: XCTestCase {
                 active: NSNotFound
             )
         )
+        XCTAssertFalse(media.isLoading)
         XCTAssertEqual(media.renderCount, 1)
 
         // Switching to a different NSTextStorage while rendering suppresses stale callbacks.
@@ -540,7 +553,10 @@ final class LivePreviewMediaTests: XCTestCase {
         )
         try await waitForMedia { await stub.recordedSources().count >= 2 }
 
-        let replacementStorage = NSTextStorage(string: "Different document\n")
+        // The replacement holds the same diagram, so only the storage tells the late render apart.
+        let replacementStorage = NSTextStorage(
+            string: "Different document\n\n```mermaid\ngraph LR\n  A --> B\n```\n\n```mermaid\ngraph LR\n  C --> D\n```\n"
+        )
         media.index(replacementStorage.mutableString)
         let repRange = replacementStorage.mutableString.paragraphRange(for: NSRange(location: 0, length: 0))
         _ = media.paragraph(
@@ -554,6 +570,14 @@ final class LivePreviewMediaTests: XCTestCase {
         try await waitForMedia { !media.isLoading }
         XCTAssertFalse(media.isLoading)
         XCTAssertTrue(readyRanges.isEmpty)
+
+        // A render requested by the current storage still notifies.
+        let text = replacementStorage.mutableString
+        let block = text.range(of: "```mermaid\ngraph LR\n  C --> D\n```\n")
+        let opening = text.paragraphRange(for: NSRange(location: block.location, length: 0))
+        XCTAssertNil(media.paragraph(text.substring(with: opening), range: opening, storage: replacementStorage, active: NSNotFound))
+        try await waitForMedia { !media.isLoading }
+        XCTAssertEqual(readyRanges, [block])
     }
 
     func testDetachingCancelsRenderAndAllowsIdenticalRequestOnReturn() async throws {
@@ -609,7 +633,7 @@ final class LivePreviewMediaTests: XCTestCase {
     }
 
     func testImageParagraphRefreshesOnlyAffectedLineAndSkipsCodeFences() async throws {
-        let workspace = try makeTempDirectory()
+        let workspace = try makeAutoCleaningTempDirectory(prefix: "LivePreviewMediaTests")
         let libraryRoot = workspace.appendingPathComponent("library", isDirectory: true)
         try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         let document = libraryRoot.appendingPathComponent("note.md")
@@ -936,7 +960,7 @@ final class LivePreviewMediaTests: XCTestCase {
     }
 
     func testTransferCompletingOutsideSheetRefreshesReadAndLiveWithoutChangingSource() async throws {
-        let root = try makeTempDirectory()
+        let root = try makeAutoCleaningTempDirectory(prefix: "LivePreviewMediaTests")
         let url = root.appendingPathComponent("Map.png")
         try writePNG(to: url, width: 40, height: 20)
         let lib = LibraryRecord(displayName: "Maps", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
@@ -981,7 +1005,7 @@ final class LivePreviewMediaTests: XCTestCase {
     }
 
     private func checkImageUpdates(fileName: String, source: String) async throws {
-        let root = try makeTempDirectory()
+        let root = try makeAutoCleaningTempDirectory(prefix: "LivePreviewMediaTests")
         let image = root.appendingPathComponent(fileName)
         let replacement = root.appendingPathComponent("new.png")
         let document = root.appendingPathComponent("notes.md")
@@ -1049,16 +1073,6 @@ final class LivePreviewMediaTests: XCTestCase {
         let root = URL(fileURLWithPath: "/tmp/neonink-test-library", isDirectory: true)
         let doc = root.appendingPathComponent("doc.md")
         return LivePreviewMedia(document: doc, libraryRoot: root, theme: theme, renderer: renderer)
-    }
-
-    private func makeTempDirectory() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("LivePreviewMediaTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: dir)
-        }
-        return dir
     }
 
     private func writePNG(to url: URL, width: Int, height: Int) throws {

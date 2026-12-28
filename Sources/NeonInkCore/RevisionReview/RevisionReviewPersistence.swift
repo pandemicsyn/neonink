@@ -284,25 +284,14 @@ struct PersistedReviewBaseline: Codable, Equatable, Hashable, Sendable {
         for documentID: DocumentID,
         overrideUnavailableReason: RevisionBaselineSnapshotUnavailableReason? = nil
     ) -> RevisionBaselineMetadata {
-        if let overrideUnavailableReason {
-            return RevisionBaselineMetadata(
-                documentID: documentID,
-                format: format.resolved(fallback: documentID.format),
-                authority: authority,
-                trigger: trigger.publicTrigger,
-                capturedAt: capturedAt,
-                snapshotByteCount: nil,
-                snapshotUnavailableReason: overrideUnavailableReason
-            )
-        }
-        return RevisionBaselineMetadata(
+        RevisionBaselineMetadata(
             documentID: documentID,
             format: format.resolved(fallback: documentID.format),
             authority: authority,
             trigger: trigger.publicTrigger,
             capturedAt: capturedAt,
-            snapshotByteCount: snapshot?.byteCount,
-            snapshotUnavailableReason: snapshotUnavailableReason?.publicReason
+            snapshotByteCount: overrideUnavailableReason == nil ? snapshot?.byteCount : nil,
+            snapshotUnavailableReason: overrideUnavailableReason ?? snapshotUnavailableReason?.publicReason
         )
     }
 }
@@ -326,7 +315,7 @@ struct PersistedDocumentReviewRecord: Codable, Equatable, Sendable {
     var documentID: DocumentID
     var format: PersistedDocumentFormat
     var lastObservedAuthority: DocumentRevisionAuthority?
-    var isDeleted: Bool
+    var isDeleted = false
     var deletedAt: Date?
     var baseline: PersistedReviewBaseline?
     var approval: PersistedDocumentApproval?
@@ -339,46 +328,26 @@ struct PersistedDocumentReviewRecord: Codable, Equatable, Sendable {
     init(
         documentID: DocumentID,
         format: DocumentFormat? = nil,
-        lastObservedAuthority: DocumentRevisionAuthority? = nil,
-        isDeleted: Bool = false,
-        deletedAt: Date? = nil,
-        baseline: PersistedReviewBaseline? = nil,
-        approval: PersistedDocumentApproval? = nil
+        lastObservedAuthority: DocumentRevisionAuthority? = nil
     ) {
         self.documentID = documentID
         self.format = PersistedDocumentFormat(format: format ?? documentID.format)
         self.lastObservedAuthority = lastObservedAuthority
-        self.isDeleted = isDeleted
-        self.deletedAt = deletedAt
-        self.baseline = baseline
-        self.approval = approval
     }
 }
 
 struct PersistedLibraryReviewRecord: Codable, Equatable, Sendable {
     var libraryID: UUID
-    var documents: [String: PersistedDocumentReviewRecord]
-
-    init(libraryID: UUID, documents: [String: PersistedDocumentReviewRecord] = [:]) {
-        self.libraryID = libraryID
-        self.documents = documents
-    }
+    var documents: [String: PersistedDocumentReviewRecord] = [:]
 }
 
 struct PersistedRevisionReviewStore: Codable, Equatable, Sendable {
     var completedRenames: [String: UUID]?
     static let currentSchemaVersion = 1
 
-    var schemaVersion: Int
-    var libraries: [String: PersistedLibraryReviewRecord]
-
-    init(
-        schemaVersion: Int = PersistedRevisionReviewStore.currentSchemaVersion,
-        libraries: [String: PersistedLibraryReviewRecord] = [:]
-    ) {
-        self.schemaVersion = schemaVersion
-        self.libraries = libraries
-    }
+    // Decoding still requires both keys, so an incomplete file fails instead of using these values.
+    var schemaVersion = Self.currentSchemaVersion
+    var libraries: [String: PersistedLibraryReviewRecord] = [:]
 
     func libraryKey(for libraryID: UUID) -> String {
         libraryID.uuidString
@@ -425,14 +394,6 @@ struct RevisionReviewStorageEngine: Sendable {
         self.snapshotsDirectoryURL = storageDir.appendingPathComponent(Self.snapshotsDirectoryName, isDirectory: true)
     }
 
-    static func isCanonicalSnapshotFileName(_ fileName: String) -> Bool {
-        guard fileName.hasSuffix(".utf8") else {
-            return false
-        }
-        let stem = String(fileName.dropLast(5))
-        return AppStateFileStorage.isCanonicalUUIDString(stem)
-    }
-
     static func isCanonicalStateTempFileName(_ fileName: String) -> Bool {
         let prefix = ".\(Self.stateFileName)."
         let suffix = ".tmp"
@@ -441,25 +402,6 @@ struct RevisionReviewStorageEngine: Sendable {
         }
         let uuidPart = String(fileName.dropFirst(prefix.count).dropLast(suffix.count))
         return AppStateFileStorage.isCanonicalUUIDString(uuidPart)
-    }
-
-    static func isCanonicalSnapshotTempFileName(_ fileName: String) -> Bool {
-        guard fileName.hasPrefix("."), fileName.hasSuffix(".tmp") else {
-            return false
-        }
-        let inner = fileName.dropFirst().dropLast(4)
-        // Canonical snapshot name (36 + 5 = 41) + "." (1) + canonical temp UUID (36) = 78.
-        guard inner.count == 78 else {
-            return false
-        }
-        let separatorIndex = inner.index(inner.startIndex, offsetBy: 41)
-        guard inner[separatorIndex] == "." else {
-            return false
-        }
-        let snapshotName = String(inner[..<separatorIndex])
-        let tempUUID = String(inner[inner.index(after: separatorIndex)...])
-        return isCanonicalSnapshotFileName(snapshotName)
-            && AppStateFileStorage.isCanonicalUUIDString(tempUUID)
     }
 
     func hasRecords(forLibraryID libraryID: UUID) throws -> Bool {
@@ -579,7 +521,7 @@ struct RevisionReviewStorageEngine: Sendable {
             }
         }
 
-        if mode == .open { sweepStaleStateTempFiles(inStorageDirFD: storageDirFD) }
+        if mode == .open { sweepRegularFiles(inDirectoryFD: storageDirFD, matching: Self.isCanonicalStateTempFileName) }
 
         let readResult: (data: Data, stat: PinnedRegularFileStat)?
         do {
@@ -659,7 +601,7 @@ struct RevisionReviewStorageEngine: Sendable {
                     }
                     guard reconcileSnapshots, let snapshot = baseline.snapshot else { continue }
                     let failure: PersistedSnapshotUnavailableReason
-                    if !Self.isCanonicalSnapshotFileName(snapshot.fileName)
+                    if !ReviewSnapshotFiles.isSnapshot(snapshot.fileName)
                         || !(0...Self.maxSnapshotFileBytes).contains(snapshot.byteCount)
                         || !DocumentRevisionHasher.isValidRevision(snapshot.contentSHA256) {
                         failure = .corruptedSnapshot
@@ -813,7 +755,7 @@ struct RevisionReviewStorageEngine: Sendable {
         maxBytes: Int = RevisionReviewStorageEngine.maxSnapshotFileBytes,
         expectedBytes: Int? = nil
     ) -> Result<String, SnapshotReadFailure> {
-        guard Self.isCanonicalSnapshotFileName(fileName) else {
+        guard ReviewSnapshotFiles.isSnapshot(fileName) else {
             return .failure(.corrupted)
         }
 
@@ -854,7 +796,7 @@ struct RevisionReviewStorageEngine: Sendable {
     }
 
     func deleteSnapshotFiles(_ fileNames: [String]) {
-        let canonicalNames = fileNames.filter(Self.isCanonicalSnapshotFileName)
+        let canonicalNames = fileNames.filter(ReviewSnapshotFiles.isSnapshot)
         guard !canonicalNames.isEmpty else {
             return
         }
@@ -866,15 +808,6 @@ struct RevisionReviewStorageEngine: Sendable {
         for fileName in canonicalNames {
             AppStateFileStorage.unlinkRegularFile(named: fileName, inDirectoryFD: snapshotsDirFD)
         }
-    }
-
-    func pruneOrphanSnapshots(keeping referencedFileNames: Set<String>) {
-        guard case .opened(let snapshotsDirFD) = openExistingSnapshotsDirectory() else {
-            return
-        }
-        defer { _ = Darwin.close(snapshotsDirFD) }
-
-        pruneOrphanSnapshots(inSnapshotsDirFD: snapshotsDirFD, keeping: referencedFileNames)
     }
 
     // MARK: - Pinned Directory & Cleanup Helpers
@@ -919,27 +852,15 @@ struct RevisionReviewStorageEngine: Sendable {
         inSnapshotsDirFD snapshotsDirFD: Int32,
         keeping referencedFileNames: Set<String>
     ) {
-        let candidates = AppStateFileStorage.listRegularFileCandidates(
-            inDirectoryFD: snapshotsDirFD
-        ) { name in
-            if Self.isCanonicalSnapshotFileName(name) {
-                return !referencedFileNames.contains(name)
-            }
-            return Self.isCanonicalSnapshotTempFileName(name)
-        }
-
-        for fileName in candidates {
-            AppStateFileStorage.unlinkRegularFile(named: fileName, inDirectoryFD: snapshotsDirFD)
+        sweepRegularFiles(inDirectoryFD: snapshotsDirFD) { name in
+            ReviewSnapshotFiles.isTemporary(name)
+                || (ReviewSnapshotFiles.isSnapshot(name) && !referencedFileNames.contains(name))
         }
     }
 
-    private func sweepStaleStateTempFiles(inStorageDirFD storageDirFD: Int32) {
-        let candidates = AppStateFileStorage.listRegularFileCandidates(
-            inDirectoryFD: storageDirFD,
-            matching: Self.isCanonicalStateTempFileName
-        )
-        for fileName in candidates {
-            AppStateFileStorage.unlinkRegularFile(named: fileName, inDirectoryFD: storageDirFD)
+    private func sweepRegularFiles(inDirectoryFD directoryFD: Int32, matching shouldRemove: (String) -> Bool) {
+        for fileName in AppStateFileStorage.listRegularFileCandidates(inDirectoryFD: directoryFD, matching: shouldRemove) {
+            AppStateFileStorage.unlinkRegularFile(named: fileName, inDirectoryFD: directoryFD)
         }
     }
 

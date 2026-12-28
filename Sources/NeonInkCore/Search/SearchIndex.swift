@@ -168,10 +168,7 @@ public actor SearchIndex {
     }
 
     public func upsert(_ record: SearchRecord) throws {
-        try database.transaction {
-            try replace(record)
-        }
-        synchronizedLibraries[record.libraryID] = nil
+        try upsert([record])
     }
 
     public func upsert(_ records: [SearchRecord]) throws {
@@ -192,10 +189,7 @@ public actor SearchIndex {
     }
 
     public func removeLibrary(_ libraryID: UUID) throws {
-        try database.transaction {
-            try database.run("DELETE FROM documents WHERE library = ?", [libraryID.uuidString])
-        }
-        synchronizedLibraries[libraryID] = nil
+        try replaceLibrary(libraryID, records: [])
     }
 
     /// Atomically replaces all indexed documents for a single library without affecting other libraries.
@@ -335,13 +329,7 @@ public actor SearchIndex {
             """,
             bindings: bindings
         ) { statement in
-            guard let library = UUID(uuidString: SearchDatabase.text(statement, 0)) else { return }
-            let searchResult = SearchResult(
-                libraryID: library,
-                relativePath: SearchDatabase.text(statement, 1),
-                revision: SearchDatabase.text(statement, 2),
-                title: SearchDatabase.text(statement, 3)
-            )
+            guard let searchResult = Self.searchResult(from: statement) else { return }
             let rawHeadingSnippet = Self.sourceText(
                 SearchDatabase.text(statement, 4).replacingOccurrences(of: Self.headingSeparator, with: "\n")
             )
@@ -358,31 +346,21 @@ public actor SearchIndex {
                 startMarker: startMarker,
                 endMarker: endMarker
             )
-            let finalSnippet: String
-            let finalHighlights: [SearchSnippetHighlight]
-            if !bodyParsed.highlights.isEmpty {
-                finalSnippet = bodyParsed.text
-                finalHighlights = bodyParsed.highlights
-            } else if heading == nil, !bodyParsed.text.isEmpty {
-                finalSnippet = bodyParsed.text
-                finalHighlights = []
-            } else {
-                let headingParsed = Self.parseMarkedSnippet(
-                    rawHeadingSnippet,
-                    startMarker: startMarker,
-                    endMarker: endMarker
-                )
-                finalSnippet = headingParsed.text
-                finalHighlights = headingParsed.highlights
-            }
+            // Prefer the body unless only the heading matched.
+            let showsBody = !bodyParsed.highlights.isEmpty || (heading == nil && !bodyParsed.text.isEmpty)
+            let displayed = showsBody ? bodyParsed : Self.parseMarkedSnippet(
+                rawHeadingSnippet,
+                startMarker: startMarker,
+                endMarker: endMarker
+            )
 
             matches.append(
                 SearchSnippetResult(
                     result: searchResult,
                     matchedHeading: heading?.title,
                     matchedHeadingSlug: heading?.slug,
-                    snippet: finalSnippet,
-                    highlights: finalHighlights
+                    snippet: displayed.text,
+                    highlights: displayed.highlights
                 )
             )
         }
@@ -896,17 +874,17 @@ public actor SearchIndex {
     func results(_ sql: String, bindings: [SQLiteBinding]) throws -> [SearchResult] {
         var matches: [SearchResult] = []
         try database.readCancellable(sql, bindings: bindings) { statement in
-            guard let library = UUID(uuidString: SearchDatabase.text(statement, 0)) else { return }
-            matches.append(
-                SearchResult(
-                    libraryID: library,
-                    relativePath: SearchDatabase.text(statement, 1),
-                    revision: SearchDatabase.text(statement, 2),
-                    title: SearchDatabase.text(statement, 3)
-                )
-            )
+            guard let result = Self.searchResult(from: statement) else { return }
+            matches.append(result)
         }
         return matches
+    }
+
+    /// Decodes the leading library, path, revision and title columns. Skips a malformed library ID.
+    static func searchResult(from row: OpaquePointer) -> SearchResult? {
+        guard let library = UUID(uuidString: SearchDatabase.text(row, 0)) else { return nil }
+        return SearchResult(libraryID: library, relativePath: SearchDatabase.text(row, 1),
+                            revision: SearchDatabase.text(row, 2), title: SearchDatabase.text(row, 3))
     }
 
     // MARK: - Open & Recovery

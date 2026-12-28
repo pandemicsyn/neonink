@@ -17,7 +17,6 @@ actor MCPHTTPRouter {
     static let maxJSONDepth = 32
 
     private static let supportedProtocolVersion = MCPServerConfiguration.protocolVersion
-    private static let maxClientNameScalars = 64
     private static let maxClientNameUTF8Bytes = 64
 
     private static let knownHTTPMethods: Set<String> = [
@@ -154,7 +153,6 @@ actor MCPHTTPRouter {
             return response
         }
 
-        var reservedSubscriptionSlot = false
         if metadata.isSubscriptionListen {
             guard activeSubscriptions.count + pendingSubscriptionStreams < maxSubscriptionStreams else {
                 let response = MCP.HTTPResponse.error(
@@ -166,10 +164,9 @@ actor MCPHTTPRouter {
                 return response
             }
             pendingSubscriptionStreams += 1
-            reservedSubscriptionSlot = true
         }
         defer {
-            if reservedSubscriptionSlot {
+            if metadata.isSubscriptionListen {
                 pendingSubscriptionStreams -= 1
             }
         }
@@ -538,7 +535,6 @@ actor MCPHTTPRouter {
         }
 
         var scalars = String.UnicodeScalarView()
-        var scalarCount = 0
         var utf8ByteCount = 0
 
         for scalar in trimmed.unicodeScalars {
@@ -546,11 +542,10 @@ actor MCPHTTPRouter {
                 continue
             }
             let scalarBytes = scalar.utf8.count
-            if scalarCount >= maxClientNameScalars || utf8ByteCount + scalarBytes > maxClientNameUTF8Bytes {
+            if utf8ByteCount + scalarBytes > maxClientNameUTF8Bytes {
                 break
             }
             scalars.append(scalar)
-            scalarCount += 1
             utf8ByteCount += scalarBytes
         }
 

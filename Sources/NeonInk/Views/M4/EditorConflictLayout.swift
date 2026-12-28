@@ -178,13 +178,7 @@ struct EditorConflictLayout: Equatable, Sendable {
         tier == .narrow ? 3 : 2
     }
 
-    var footerHorizontalPadding: CGFloat {
-        switch tier {
-        case .narrow: return 10
-        case .compact: return 12
-        case .medium, .regular: return 14
-        }
-    }
+    var footerHorizontalPadding: CGFloat { headerHorizontalPadding }
 
     var footerVerticalPadding: CGFloat {
         switch tier {

@@ -199,14 +199,11 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     }
 
     public func attach(webView: WKWebView) {
-        if self.webView === webView {
-            webView.navigationDelegate = self
-            webView.uiDelegate = self
-            syncWebViewPreferences(on: webView)
-            return
+        // Attaching the same view again keeps its active load.
+        if self.webView !== webView {
+            invalidate()
+            self.webView = webView
         }
-        invalidate()
-        self.webView = webView
         webView.navigationDelegate = self
         webView.uiDelegate = self
         syncWebViewPreferences(on: webView)

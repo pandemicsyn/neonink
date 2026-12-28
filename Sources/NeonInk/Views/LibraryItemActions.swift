@@ -675,7 +675,7 @@ extension AppStore {
             try checkReady(library, naming: repairs.isEmpty ? initialTitle?.id : nil)
             saveImmediately()
             let state = persistence.fileURL
-            return try await commitReviewedMove(impact.plan) { [self] openNote in
+            return try await commitReviewedWrites(in: impact.plan.library.id, moving: impact.plan) { [self] openNote in
                 if initialTitle != nil, repairs.isEmpty {
                     // Leave the editor responsive to keystrokes immediately after Return.
                     return try await Task.detached(priority: .userInitiated) {
@@ -837,13 +837,6 @@ extension AppStore {
     /// flashing a sheet on ordinary renames. Await dismissal before reporting errors.
     /// Only an explicit repair of the version in front of the writer can
     /// advance its read position. Leave unseen and already-unread notes alone.
-    func commitReviewedMove(
-        _ plan: LibraryItemPlan,
-        execute: @escaping @MainActor (String?) async throws -> LinkImpact.MoveResult
-    ) async throws -> LinkImpact.MoveResult {
-        try await commitReviewedWrites(in: plan.library.id, moving: plan, execute: execute)
-    }
-
     func commitReviewedWrites(
         in libraryID: UUID, moving plan: LibraryItemPlan? = nil,
         execute: @escaping @MainActor (String?) async throws -> LinkImpact.MoveResult

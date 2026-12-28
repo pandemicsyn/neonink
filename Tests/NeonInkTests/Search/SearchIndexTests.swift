@@ -156,8 +156,15 @@ struct SearchIndexTests {
             let expected = try await index.search("setup", allowedLibraryIDs: [a, b])
             let fresh = try SearchIndex(databaseURL: url.deletingLastPathComponent().appendingPathComponent("fresh.db"))
             try await fresh.rebuild(records)
+            #expect(expected.count == 2)
+            #expect(Set(expected.map(\.documentID)) == [
+                DocumentID(libraryID: a, relativePath: path), DocumentID(libraryID: b, relativePath: path)
+            ])
             #expect(try await fresh.search("setup", allowedLibraryIDs: [a, b]) == expected)
-            #expect(try await fresh.backlinks(libraryID: a, relativePath: target, allowedLibraryIDs: [a]).count == 1)
+            for library in [a, b] {
+                let links = try await fresh.backlinks(libraryID: library, relativePath: target, allowedLibraryIDs: [library])
+                #expect(links.map(\.documentID) == [DocumentID(libraryID: library, relativePath: path)])
+            }
             try await fresh.rebuild([])
             #expect(try await fresh.search("setup", allowedLibraryIDs: [a, b]).isEmpty)
             #expect(try await fresh.backlinks(libraryID: a, relativePath: target, allowedLibraryIDs: [a]) == [])
@@ -187,37 +194,19 @@ struct SearchIndexTests {
 
     @Test func `ranks title above heading above body`() async throws {
         try await withIndex { index, _ in
-            let bodyMatch = SearchRecord(
-                libraryID: a,
-                relativePath: "c-body.md",
-                revision: "1",
-                title: "Operations",
-                headings: ["Checklist"],
-                body: "Detailed rollback procedure for database failover.",
-                outboundLinks: []
-            )
-            let headingMatch = SearchRecord(
-                libraryID: a,
-                relativePath: "b-heading.md",
-                revision: "1",
-                title: "Release Notes",
-                headings: ["Rollback"],
-                body: "General deployment instructions.",
-                outboundLinks: []
-            )
-            let titleMatch = SearchRecord(
-                libraryID: a,
-                relativePath: "a-title.md",
-                revision: "1",
-                title: "Rollback",
-                headings: ["Overview"],
-                body: "Summary of steps.",
-                outboundLinks: []
-            )
-
-            try await index.upsert([bodyMatch, headingMatch, titleMatch])
+            // Path order is the reverse of the expected ranking, and each note has
+            // three words with one hit, so only the column weights can decide.
+            func note(_ path: String, title: String, heading: String, body: String) -> SearchRecord {
+                SearchRecord(libraryID: a, relativePath: path, revision: "1", title: title,
+                             headings: [heading], body: body, outboundLinks: [])
+            }
+            try await index.upsert([
+                note("a-body.md", title: "Release", heading: "Checklist", body: "Rollback"),
+                note("m-heading.md", title: "Release", heading: "Rollback", body: "Checklist"),
+                note("z-title.md", title: "Rollback", heading: "Release", body: "Checklist")
+            ])
             let results = try await index.search("rollback", allowedLibraryIDs: [a])
-            #expect(results.map(\.relativePath) == ["a-title.md", "b-heading.md", "c-body.md"])
+            #expect(results.map(\.relativePath) == ["z-title.md", "m-heading.md", "a-body.md"])
         }
     }
 

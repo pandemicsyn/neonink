@@ -171,6 +171,35 @@ final class ReaderTextDecorationTests: XCTestCase {
         XCTAssertEqual(reader.string.substring(with: match), "lantern\u{2028}near", "Copying never changes the text.")
     }
 
+    func testCopyingAcrossHeadingListTableAndCodeKeepsEveryBlockInOrder() async throws {
+        let reader = try await Reader("""
+        # Selection Heading
+
+        - List item alpha
+        - List item beta
+
+        | ColOne | ColTwo |
+        | --- | --- |
+        | CellRed | CellBlue |
+
+        ```swift
+        let selectionSentinel = 42
+        ```
+        """, vault: false)
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        reader.text.setSelectedRange(NSRange(location: 0, length: reader.string.length))
+        board.clearContents()
+        XCTAssertTrue(reader.text.writeSelection(to: board, types: reader.text.writablePasteboardTypes))
+        let plain = try XCTUnwrap(board.string(forType: .string))
+        var rest = plain[...]
+        for part in ["Selection Heading", "List item alpha", "List item beta", "ColOne", "ColTwo", "CellRed", "CellBlue",
+                     "let selectionSentinel = 42"] {
+            let found = try XCTUnwrap(rest.range(of: part), "\(part) is missing or out of order in \(plain)")
+            rest = rest[found.upperBound...]
+        }
+    }
+
     func testWrappedMultibyteAndNeighboringMatches() async throws {
         let phrase = "Þórsmörk 山の灯り 👩🏽‍🚀 café"
         let prose = Array(repeating: phrase, count: 14).joined(separator: " ")

@@ -29,13 +29,7 @@ enum MCPWriteContentBuilder {
         if crlfCount == 0 && lfCount == 0 && crCount == 0 {
             return nil
         }
-        if crlfCount > lfCount && crlfCount >= crCount {
-            return .crlf
-        }
-        if lfCount >= crCount {
-            return .lf
-        }
-        return .cr
+        return SourceTextCodec.dominantLineEnding(lfCount: lfCount, crlfCount: crlfCount, crCount: crCount)
     }
 
     static func normalizeLineEndings(of utf8Bytes: Data, to style: SourceLineEnding) -> Data {

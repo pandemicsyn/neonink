@@ -180,7 +180,7 @@ struct STLMetalPipeline: Sendable {
     /// Keep lighting and MSAA resolve linear. Metal encodes sRGB on output.
     static let colorPixelFormat: MTLPixelFormat = .bgra8Unorm_srgb
     static let depthPixelFormat: MTLPixelFormat = .depth32Float
-    private static let sharedResult: Result<STLMetalPipeline, STLMetalError> = Result {
+    static let sharedResult: Result<STLMetalPipeline, STLMetalError> = Result {
         try make(device: MTLCreateSystemDefaultDevice())
     }.mapError { ($0 as? STLMetalError) ?? .failed($0.localizedDescription) }
 

@@ -123,6 +123,14 @@ final class STLMeshDecoderTests: XCTestCase {
         }
     }
 
+    func testBothEncodingsKeepVertexPositionsInOrder() throws {
+        let corners = [SIMD3<Float>(-2, 0.5, 1), SIMD3<Float>(4, 1, 0), SIMD3<Float>(0, 6, 3)]
+        let triangle = (SIMD3<Float>.zero, corners[0], corners[1], corners[2])
+        for data in [makeBinarySTL(triangles: [triangle]), makeASCIISTL(facets: [triangle])] {
+            XCTAssertEqual(try STLMeshDecoder.decode(data).vertices.map { SIMD3($0.px, $0.py, $0.pz) }, corners)
+        }
+    }
+
     func testRejectsEmptyTruncatedMalformedNonFiniteAndOverBudget() {
         let unitTri = (SIMD3<Float>(0, 0, 1), SIMD3<Float>(0, 0, 0), SIMD3<Float>(1, 0, 0), SIMD3<Float>(0, 1, 0))
         XCTAssertThrowsError(try STLMeshDecoder.decode(Data())) { XCTAssertEqual($0 as? STLMeshError, .emptyInput) }
@@ -210,11 +218,12 @@ final class STLMeshDecoderTests: XCTestCase {
         let exactASCII = try STLMeshDecoder.decode(asciiTwo, limits: STLMeshLimits(maxFileBytes: asciiTwo.count, maxTriangleCount: 2))
         XCTAssertEqual(exactASCII.triangleCount, 2)
 
-        // Compact ASCII trims excess capacity
-        let compactASCII = makeASCIISTL(facets: Array(repeating: unitTri, count: 600))
-        let compactMesh = try STLMeshDecoder.decode(compactASCII)
-        XCTAssertEqual(compactMesh.triangleCount, 600)
-        XCTAssertLessThanOrEqual(compactMesh.vertices.capacity, compactMesh.vertices.count + compactMesh.vertices.count / 4)
+        // ASCII keeps little spare capacity, even when a long name makes the size estimate far too high.
+        for name in ["part", String(repeating: "x", count: 220_000)] {
+            let mesh = try STLMeshDecoder.decode(makeASCIISTL(facets: Array(repeating: unitTri, count: 600), solidName: name))
+            XCTAssertEqual(mesh.vertices.count, 1800)
+            XCTAssertLessThanOrEqual(mesh.vertices.capacity, 2250)
+        }
 
         // Control bytes in first 84 bytes, skipSpace, skipLine, token, and NUL-padded ASCII
         let validOne = String(decoding: makeASCIISTL(facets: [unitTri]), as: UTF8.self)
@@ -270,31 +279,38 @@ final class STLMeshDecoderTests: XCTestCase {
             if checks >= 3 { throw CancellationError() }
         }) { XCTAssertTrue($0 is CancellationError) }
 
-        // ASCII cancellation via injected closure (facet loop and >32 KiB header/whitespace scan)
         let ascii = makeASCIISTL(facets: Array(tris.prefix(1200)))
-        var asciiChecks = 0
-        XCTAssertThrowsError(try STLMeshDecoder.decode(ascii, limits: .default) {
-            asciiChecks += 1
-            if asciiChecks >= 4 { throw CancellationError() }
-        }) { XCTAssertTrue($0 is CancellationError) }
-        XCTAssertEqual(asciiChecks, 4)
-
-        let longPreambleASCII = Data(
-            (String(repeating: " ", count: 40_000) + "solid " + String(repeating: "x", count: 40_000) + "\nendsolid\n").utf8
-        )
-        var scanChecks = 0
-        XCTAssertThrowsError(try STLMeshDecoder.decode(longPreambleASCII, limits: .default) {
-            scanChecks += 1
-            if scanChecks >= 3 { throw CancellationError() }
-        }) { XCTAssertTrue($0 is CancellationError) }
-        XCTAssertEqual(scanChecks, 3)
-
         for payload in [bin, ascii] {
             let task = Task { () throws -> STLMesh in
                 withUnsafeCurrentTask { $0?.cancel() }
                 return try STLMeshDecoder.decode(payload)
             }
             do { _ = try await task.value; XCTFail("Expected CancellationError") } catch is CancellationError {} catch { XCTFail("\(error)") }
+        }
+    }
+
+    func testASCIICancellationReachesEachLongScan() throws {
+        let facet = "facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\n"
+        func model(indent: Int = 0, name: Int = 1, facets: Int = 1) -> Data {
+            Data((String(repeating: " ", count: indent) + "solid " + String(repeating: "x", count: name) + "\n"
+                    + String(repeating: facet, count: facets) + "endsolid\n").utf8)
+        }
+        func checks(_ data: Data, cancelAt target: Int? = nil) throws -> Int {
+            var count = 0
+            _ = try STLMeshDecoder.decode(data, limits: .default) {
+                count += 1
+                if count == target { throw CancellationError() }
+            }
+            return count
+        }
+        // Each pair differs by one check, reached only by the longer scan. `target` is its position.
+        for (scan, shorter, longer, target) in [
+            ("leading spaces", model(indent: 30_000), model(indent: 40_000), 2),
+            ("solid name", model(name: 30_000), model(name: 40_000), 5),
+            ("facets", model(facets: 511), model(facets: 512), 6)
+        ] {
+            XCTAssertEqual(try checks(longer), try checks(shorter) + 1, scan)
+            XCTAssertThrowsError(try checks(longer, cancelAt: target), scan) { XCTAssertTrue($0 is CancellationError, scan) }
         }
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 @testable import NeonInkCore
+import SQLite3
 import Synchronization
 import Testing
 
@@ -113,6 +114,7 @@ struct SearchFilterTests {
             #expect(!sql.contains(forbidden))
         }
         let matches = try #require(found)
+        #expect(rows.count == 1028)
         #expect(matches.count == 1028)
         #expect(matches == Set(rows.map(\.result.documentID)))
         for query in [query, "has:task"] {
@@ -323,6 +325,13 @@ struct SearchFilterTests {
             Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: clock.calendar, timeZone: clock.calendar.timeZone)
         ))]])
         #expect(rows.first?.evidence.prefix(2).map(\.text) == ["Unfinished task: Pack film", "Links to a local file"])
+        // Both libraries hold the same matching note. Only its ID shows which one answered.
+        for allowed in [library, other] {
+            for limit in [1, Int.max] {
+                let scoped = try await index.searchWithSnippets(query, in: [library, other], allowedLibraryIDs: [allowed.id], limit: limit, time: clock)
+                #expect(scoped.map(\.result.documentID) == [DocumentID(libraryID: allowed.id, relativePath: "Plan.md")])
+            }
+        }
         // map.png was never created. The evidence names the link, not a file.
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("map.png").path))
         let without = try await index.searchWithSnippets("-has:task -tag:old", in: [library], time: clock)
@@ -568,5 +577,63 @@ extension SearchFilterTests {
         #expect(try await coordinator.openIndex().didRecoverFromCorruption)
         _ = try await coordinator.rebuild(libraries: [library])
         #expect(try await coordinator.collectionMatches("blue", in: [library]) == [DocumentID(libraryID: library.id, relativePath: "Note.md")])
+    }
+
+    @Test func `cancelling after hundreds of matches never publishes partial membership`() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let coordinator = SearchIndexCoordinator(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let index = try await coordinator.openIndex().index
+        let records = (0..<1025).map {
+            SearchRecord(libraryID: library.id, relativePath: "\($0).md", revision: "1", title: "Plan", headings: [],
+                         body: "Blue hour", outboundLinks: [])
+        }
+        try await index.upsert(records)
+        let cancellation = MatchCancellation(at: 601)
+        try await index.traceMatches(cancellation)
+        let cancelled = Task { try await coordinator.collectionMatches("blue", in: [library]) }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        try await index.traceMatches(nil)
+        #expect(cancellation.matches.withLock { $0 } >= 601)
+        let expected = Set(records.map { DocumentID(libraryID: library.id, relativePath: $0.relativePath) })
+        #expect(try await coordinator.collectionMatches("blue", in: [library]) == expected)
+    }
+}
+
+/// Counts full-text matches and cancels the reading task when it reaches one of them.
+private final class MatchCancellation: Sendable {
+    let target: Int
+    let matches = Mutex(0)
+
+    init(at target: Int) { self.target = target }
+}
+
+private extension SearchIndex {
+    /// SQLite reports each row on the reading thread, just before returning it to the caller.
+    /// Keep `cancellation` alive until tracing stops. SQLite doesn't retain it.
+    func traceMatches(_ cancellation: MatchCancellation?) throws {
+        try database.run("SELECT 1") { statement in
+            let connection = sqlite3_db_handle(statement)
+            guard let cancellation else {
+                #expect(sqlite3_trace_v2(connection, 0, nil, nil) == SQLITE_OK)
+                return
+            }
+            let code = sqlite3_trace_v2(connection, UInt32(SQLITE_TRACE_ROW), { _, context, statement, _ in
+                // Full-text search also runs its own internal statements on this connection.
+                guard let context, let statement, let sql = sqlite3_sql(OpaquePointer(statement)),
+                      String(cString: sql).contains("content_fts MATCH") else { return 0 }
+                let cancellation = Unmanaged<MatchCancellation>.fromOpaque(context).takeUnretainedValue()
+                let count = cancellation.matches.withLock { matches in
+                    matches += 1
+                    return matches
+                }
+                if count == cancellation.target { withUnsafeCurrentTask { $0?.cancel() } }
+                return 0
+            }, Unmanaged.passUnretained(cancellation).toOpaque())
+            #expect(code == SQLITE_OK)
+        }
     }
 }

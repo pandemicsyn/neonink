@@ -6,16 +6,12 @@ import NeonInkCore
 import XCTest
 
 actor ControllableMermaidRenderer: MermaidSnapshotRendering {
-    nonisolated let rendererVersion: String
+    nonisolated let rendererVersion = "fake-v1"
     private var startedSources: [String] = []
     private var failNext = false
     private var paused = false
     private var pauseGates: [CheckedContinuation<Void, Never>] = []
     nonisolated let firstStart = OneShotTestSignal()
-
-    init(version: String = "fake-v1") {
-        self.rendererVersion = version
-    }
 
     func setPaused(_ value: Bool) { paused = value }
     func setFailNext(_ value: Bool) { failNext = value }
@@ -66,6 +62,43 @@ actor ControllableMermaidRenderer: MermaidSnapshotRendering {
     }
 }
 
+/// A request the service has already queued or joined, with its eventual outcome.
+@MainActor
+private final class RegisteredRequest {
+    private(set) var outcome: MermaidSnapshotOutcome?
+    private(set) var task: Task<Void, Never>?
+    let finished = XCTestExpectation(description: "Mermaid request finished")
+
+    /// Without a disk cache, `snapshot(for:)` registers its waiter before it first suspends.
+    /// The caller cannot resume on the main actor until then, so no yields are needed.
+    static func start(_ request: MermaidSnapshotRequest, on service: MermaidSnapshotService) async -> RegisteredRequest {
+        let registered = RegisteredRequest()
+        await withCheckedContinuation { started in
+            registered.task = Task { @MainActor in
+                started.resume()
+                registered.outcome = await service.snapshot(for: request)
+                registered.finished.fulfill()
+            }
+        }
+        return registered
+    }
+
+    var renderedFresh: Bool {
+        if case .snapshot(_, fromCache: false) = outcome { return true }
+        return false
+    }
+
+    var isStale: Bool {
+        if case .stale = outcome { return true }
+        return false
+    }
+
+    var isCancelled: Bool {
+        if case .cancelled = outcome { return true }
+        return false
+    }
+}
+
 final class MermaidSnapshotServiceTests: XCTestCase {
     func testFakeSnapshotPreservesOpaquePixelsAcrossPNGRoundTrip() throws {
         let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
@@ -112,12 +145,18 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         XCTAssertEqual(first.intrinsicSize, CGSize(width: 240, height: 120))
         XCTAssertNotNil(service1.cachedSnapshot(for: req))
 
+        // A disk read refreshes the record's date. A memory hit must not touch it.
+        let record = cacheDir.appendingPathComponent("\(service1.cacheKey(for: req).digest).mermaid")
+        try setModified(record, Date(timeIntervalSince1970: 1_000_000))
+        let backdated = try modified(record)
+
         guard case .snapshot(_, let secondFromCache) = await service1.snapshot(for: req) else {
             return XCTFail("Expected memory cache hit")
         }
         XCTAssertTrue(secondFromCache)
         let starts1 = await renderer1.recordedStarts()
         XCTAssertEqual(starts1.count, 1)
+        XCTAssertEqual(try modified(record), backdated)
 
         // Fresh service instance reuses persistent disk cache without invoking renderer.
         let renderer2 = ControllableMermaidRenderer()
@@ -130,6 +169,7 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         XCTAssertEqual(diskSnap.pngData, first.pngData)
         let starts2 = await renderer2.recordedStarts()
         XCTAssertTrue(starts2.isEmpty)
+        XCTAssertGreaterThan(try modified(record), backdated)
 
         XCTAssertTrue(MermaidSnapshotConfiguration.defaultCacheDirectoryURL().path.contains("Application Support/NeonInk/Caches/Mermaid"))
     }
@@ -210,7 +250,7 @@ final class MermaidSnapshotServiceTests: XCTestCase {
     }
 
     @MainActor
-    func testCancellationAndStaleGenerations() async {
+    func testCancellationAndStaleGenerations() async throws {
         let renderer = ControllableMermaidRenderer()
         await renderer.setPaused(true)
         let service = MermaidSnapshotService(
@@ -222,37 +262,153 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         let activeReq = MermaidSnapshotRequest(source: "graph TD\nA-->B", theme: .lightDefault, targetWidth: 600, scopeID: scopeID, generation: 0)
         let queuedReq = MermaidSnapshotRequest(source: "graph TD\nC-->D", theme: .lightDefault, targetWidth: 600, scopeID: scopeID, generation: 0)
 
-        let activeTask1 = Task { await service.snapshot(for: activeReq) }
-        guard await renderer.firstStart.wait() else {
-            activeTask1.cancel()
-            await renderer.setPaused(false)
-            await renderer.releaseAll()
-            return XCTFail("The first Mermaid render never started")
-        }
-        let activeTask2 = Task { await service.snapshot(for: activeReq) }
-        let queuedTask = Task { await service.snapshot(for: queuedReq) }
-        await Task.yield()
+        let cancelled = await RegisteredRequest.start(activeReq, on: service)
+        try await waitForFirstStart(renderer)
+        let sibling = await RegisteredRequest.start(activeReq, on: service)
+        let queued = await RegisteredRequest.start(queuedReq, on: service)
 
         // Cancel one coalesced waiter; sibling stays alive.
-        activeTask1.cancel()
-        if case .cancelled = await activeTask1.value {} else { XCTFail("Expected .cancelled") }
+        cancelled.task?.cancel()
+        await fulfillment(of: [cancelled.finished], timeout: 5)
+        XCTAssertTrue(cancelled.isCancelled)
+        XCTAssertNil(sibling.outcome)
 
         // Advancing scope generation marks remaining old-generation waiters stale and drops queued render.
         let nextGen = service.advanceGeneration(for: scopeID)
         XCTAssertEqual(nextGen, 1)
-        if case .stale = await activeTask2.value {} else { XCTFail("Expected .stale for active waiter") }
-        if case .stale = await queuedTask.value {} else { XCTFail("Expected .stale for queued waiter") }
+        await fulfillment(of: [sibling.finished, queued.finished], timeout: 5)
+        XCTAssertTrue(sibling.isStale)
+        XCTAssertTrue(queued.isStale)
         XCTAssertNil(service.cachedSnapshot(for: activeReq))
 
         await renderer.setPaused(false)
         await renderer.releaseAll()
         let freshReq = MermaidSnapshotRequest(source: "graph TD\nNew-->Doc", theme: .darkDefault, targetWidth: 600, scopeID: scopeID, generation: nextGen)
-        if case .snapshot = await service.snapshot(for: freshReq) {} else { XCTFail("Expected fresh generation render") }
+        let fresh = await RegisteredRequest.start(freshReq, on: service)
+        await fulfillment(of: [fresh.finished], timeout: 5)
+        XCTAssertTrue(fresh.renderedFresh)
         let starts = await renderer.recordedStarts()
         XCTAssertEqual(starts, [activeReq.source, freshReq.source])
         XCTAssertNotNil(service.cachedSnapshot(for: freshReq))
         service.advanceGeneration(for: scopeID)
         XCTAssertNil(service.cachedSnapshot(for: freshReq))
+    }
+
+    /// Neither cache can answer, so every success must come from a render.
+    private static let uncached = MermaidSnapshotConfiguration(maxMemoryEntries: 0, maxDiskEntries: 0, maxDiskBytes: 0)
+
+    private func request(_ name: String, priority: MermaidRenderPriority = .visible, scopeID: UUID? = nil) -> MermaidSnapshotRequest {
+        MermaidSnapshotRequest(source: "graph TD\n\(name)-->End", theme: .lightDefault, targetWidth: 600, priority: priority, scopeID: scopeID)
+    }
+
+    @MainActor
+    private func waitForFirstStart(_ renderer: ControllableMermaidRenderer) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await renderer.recordedStarts().isEmpty {
+            guard ContinuousClock.now < deadline else {
+                await renderer.setPaused(false)
+                await renderer.releaseAll()
+                XCTFail("The first Mermaid render never started")
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private func setModified(_ file: URL, _ date: Date) throws {
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+    }
+
+    private func modified(_ file: URL) throws -> Date {
+        try XCTUnwrap(try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date)
+    }
+
+    @MainActor
+    func testVisibleDuplicatesShareOneQueuedRender() async throws {
+        let renderer = ControllableMermaidRenderer()
+        await renderer.setPaused(true)
+        let service = MermaidSnapshotService(renderer: renderer, configuration: Self.uncached)
+        let active = await RegisteredRequest.start(request("Active"), on: service)
+        try await waitForFirstStart(renderer)
+        let background = await RegisteredRequest.start(request("Background", priority: .background), on: service)
+        let first = await RegisteredRequest.start(request("Visible"), on: service)
+        let second = await RegisteredRequest.start(request("Visible"), on: service)
+
+        await renderer.setPaused(false)
+        await renderer.releaseAll()
+        await fulfillment(of: [active, background, first, second].map { $0.finished }, timeout: 5)
+        XCTAssertTrue(first.renderedFresh)
+        XCTAssertTrue(second.renderedFresh)
+        XCTAssertTrue(background.renderedFresh)
+        let starts = await renderer.recordedStarts()
+        XCTAssertEqual(starts, ["Active", "Visible", "Background"].map { request($0).source })
+    }
+
+    @MainActor
+    func testPrefetchThatBecomesVisibleRendersNext() async throws {
+        let renderer = ControllableMermaidRenderer()
+        await renderer.setPaused(true)
+        let service = MermaidSnapshotService(renderer: renderer, configuration: Self.uncached)
+        let active = await RegisteredRequest.start(request("Active"), on: service)
+        try await waitForFirstStart(renderer)
+        let first = await RegisteredRequest.start(request("First", priority: .prefetch), on: service)
+        let second = await RegisteredRequest.start(request("Second", priority: .prefetch), on: service)
+        service.updatePriority(.visible, for: service.cacheKey(for: request("Second")))
+
+        await renderer.setPaused(false)
+        await renderer.releaseAll()
+        await fulfillment(of: [active, first, second].map { $0.finished }, timeout: 5)
+        let starts = await renderer.recordedStarts()
+        XCTAssertEqual(starts, ["Active", "Second", "First"].map { request($0).source })
+    }
+
+    @MainActor
+    func testCancellingOneReaderKeepsTheRenderForAnother() async throws {
+        let renderer = ControllableMermaidRenderer()
+        await renderer.setPaused(true)
+        let service = MermaidSnapshotService(renderer: renderer, configuration: Self.uncached)
+        let cancelled = await RegisteredRequest.start(request("Shared"), on: service)
+        try await waitForFirstStart(renderer)
+        let sibling = await RegisteredRequest.start(request("Shared"), on: service)
+
+        cancelled.task?.cancel()
+        await fulfillment(of: [cancelled.finished], timeout: 5)
+        XCTAssertTrue(cancelled.isCancelled)
+        XCTAssertNil(sibling.outcome)
+
+        await renderer.setPaused(false)
+        await renderer.releaseAll()
+        await fulfillment(of: [sibling.finished], timeout: 5)
+        XCTAssertTrue(sibling.renderedFresh)
+        let starts = await renderer.recordedStarts()
+        XCTAssertEqual(starts, [request("Shared").source])
+    }
+
+    @MainActor
+    func testNewGenerationRetiresActiveAndQueuedRequests() async throws {
+        let renderer = ControllableMermaidRenderer()
+        await renderer.setPaused(true)
+        let service = MermaidSnapshotService(renderer: renderer, configuration: Self.uncached)
+        let scopeID = UUID()
+        let active = await RegisteredRequest.start(request("Active", scopeID: scopeID), on: service)
+        try await waitForFirstStart(renderer)
+        let queued = await RegisteredRequest.start(request("Queued", scopeID: scopeID), on: service)
+        XCTAssertNil(active.outcome)
+        XCTAssertNil(queued.outcome)
+
+        service.advanceGeneration(for: scopeID)
+        await fulfillment(of: [active.finished, queued.finished], timeout: 5)
+        XCTAssertTrue(active.isStale)
+        XCTAssertTrue(queued.isStale)
+
+        // A later request proves the queue moved on without the retired one.
+        await renderer.setPaused(false)
+        await renderer.releaseAll()
+        let next = await RegisteredRequest.start(request("Next"), on: service)
+        await fulfillment(of: [next.finished], timeout: 5)
+        XCTAssertTrue(next.renderedFresh)
+        let starts = await renderer.recordedStarts()
+        XCTAssertEqual(starts, ["Active", "Next"].map { request($0).source })
     }
 
     func testDiskCacheBoundsPermissionsSymlinkRefusalAndCorruptionRecovery() async throws {
@@ -267,12 +423,15 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         let k3 = MermaidCacheKey(source: "C", rendererVersion: "v1", theme: .lightDefault, scale: 1, width: 400)
 
         await cache.store(snap, for: k1)
-        try await Task.sleep(for: .milliseconds(20))
         await cache.store(snap, for: k2)
-        try await Task.sleep(for: .milliseconds(20))
+        try setModified(cacheDir.appendingPathComponent("\(k1.digest).mermaid"), Date(timeIntervalSince1970: 1_000_000))
+        try setModified(cacheDir.appendingPathComponent("\(k2.digest).mermaid"), Date(timeIntervalSince1970: 2_000_000))
+        // Reading k1 makes k2 the least recently used, although k1 was stored first.
+        let reread = await cache.load(for: k1)
+        XCTAssertNotNil(reread)
         await cache.store(snap, for: k3)
 
-        // Verify 0o700 dir and 0o600 file permissions, plus LRU eviction of k1.
+        // Verify 0o700 dir and 0o600 file permissions, plus LRU eviction of k2.
         var dirStat = stat()
         XCTAssertEqual(Darwin.lstat(cacheDir.path, &dirStat), 0)
         XCTAssertEqual(dirStat.st_mode & 0o777, 0o700)
@@ -284,8 +443,8 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         let loaded1 = await cache.load(for: k1)
         let loaded2 = await cache.load(for: k2)
         let loaded3 = await cache.load(for: k3)
-        XCTAssertNil(loaded1)
-        XCTAssertNotNil(loaded2)
+        XCTAssertNotNil(loaded1)
+        XCTAssertNil(loaded2)
         XCTAssertNotNil(loaded3)
 
         // Corrupt k3 payload -> self-heals to nil and removes bad file.
@@ -298,8 +457,26 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         let linkDir = root.appendingPathComponent("SymlinkCache", isDirectory: true)
         try FileManager.default.createSymbolicLink(at: linkDir, withDestinationURL: cacheDir)
         let linkCache = MermaidSnapshotDiskCache(cacheDirectoryURL: linkDir, configuration: cfg)
-        let loadedViaLink = await linkCache.load(for: k2)
+        let loadedViaLink = await linkCache.load(for: k1)
         XCTAssertNil(loadedViaLink)
+        let loadedDirectly = await cache.load(for: k1)
+        XCTAssertNotNil(loadedDirectly)
+    }
+
+    func testDiskCacheEvictsByTotalSizeBelowTheEntryLimit() async throws {
+        let cacheDir = try makeAutoCleaningTempDirectory(prefix: "NeonInkMermaid").appendingPathComponent("Cache", isDirectory: true)
+        let snapshot = try XCTUnwrap(ControllableMermaidRenderer.makeSnapshot(width: 100, height: 60, scale: 1, rgb: (40, 80, 120)))
+        // Each record is the PNG after a 64-byte header.
+        let budget = 2 * (snapshot.pngData.count + 64)
+        let cache = MermaidSnapshotDiskCache(cacheDirectoryURL: cacheDir, configuration: .init(maxDiskEntries: 4, maxDiskBytes: budget))
+        let keys = ["A", "B", "C"].map { MermaidCacheKey(source: $0, rendererVersion: "v1", theme: .lightDefault, scale: 1, width: 400) }
+        for (index, key) in keys.enumerated() {
+            await cache.store(snapshot, for: key)
+            try setModified(cacheDir.appendingPathComponent("\(key.digest).mermaid"), Date(timeIntervalSince1970: Double(index + 1) * 1_000_000))
+        }
+        let files = try FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil)
+        XCTAssertEqual(Set(files.map(\.lastPathComponent)), Set(keys.dropFirst().map { "\($0.digest).mermaid" }))
+        XCTAssertEqual(try files.map { try Data(contentsOf: $0).count }.reduce(0, +), budget)
     }
 
     func testEvictionContinuesAfterImmutableOldestEntry() async throws {
@@ -371,7 +548,7 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         XCTAssertEqual(theme.themeVariables()["textColor"], "#000000")
     }
 
-    func testThemeStyleLightAndDarkReadability() {
+    func testThemeStyleLightAndDarkReadability() throws {
         XCTAssertTrue(MermaidThemeStyle.lightDefault.isReadable)
         XCTAssertTrue(MermaidThemeStyle.darkDefault.isReadable)
         var broken = AppearancePreferences.default.resolvedColors(for: .dark)
@@ -380,5 +557,15 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         broken.border = broken.readerBackground
         let guarded = MermaidThemeStyle(appearance: .dark, colors: broken)
         XCTAssertTrue(guarded.isReadable)
+
+        // Check the colors Mermaid receives as well as the resolved palette.
+        let variables = guarded.themeVariables()
+        func contrast(_ ink: String, on surface: String) throws -> Double {
+            let color = try XCTUnwrap(variables[ink].flatMap { HexColor($0) }, ink)
+            return color.contrastRatio(with: try XCTUnwrap(variables[surface].flatMap { HexColor($0) }, surface))
+        }
+        XCTAssertGreaterThanOrEqual(try contrast("textColor", on: "background"), 4.5)
+        XCTAssertGreaterThanOrEqual(try contrast("primaryTextColor", on: "primaryColor"), 4.5)
+        XCTAssertGreaterThanOrEqual(try contrast("lineColor", on: "background"), 3)
     }
 }

@@ -57,8 +57,6 @@ public struct DocumentChangesView: View {
         currentLabel: String = "Current Revision",
         themeSnapshot: ResolvedThemeSnapshot,
         limits: DocumentDiffLimits = .default,
-        initialStyle: DocumentChangesDisplayStyle = .unified,
-        precomputedDiff: DocumentDiffResult? = nil,
         onJumpToCurrentLine: ((Int, Int?) -> Void)? = nil,
         pair: DocumentComparisonPair = .lastRead,
         alternateComparison: (title: String, open: () -> Void)? = nil,
@@ -79,15 +77,12 @@ public struct DocumentChangesView: View {
         self.onClose = onClose
         self.pair = pair
         self.alternateComparison = alternateComparison
-        self._displayStyle = State(initialValue: initialStyle)
+        self._displayStyle = State(initialValue: .unified)
 
         let initialKey = DiffInputKey(prior: priorText, current: currentText, format: format, limits: limits)
         self.diffTaskKey = initialKey
 
-        if let precomputedDiff {
-            self._diffResult = State(initialValue: precomputedDiff)
-            self._computedInputKey = State(initialValue: initialKey)
-        } else if initialKey.priorBytes + initialKey.currentBytes <= Self.synchronousDiffByteThreshold {
+        if initialKey.priorBytes + initialKey.currentBytes <= Self.synchronousDiffByteThreshold {
             let computed = DocumentDiffEngine.diff(
                 prior: priorText,
                 current: currentText,
@@ -528,18 +523,7 @@ public struct DocumentChangesView: View {
                 .padding(.vertical, 3)
 
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(
-                    DiffInlineHighlightRenderer.attributedText(
-                        for: line,
-                        addedHighlight: diffPalette.addedInlineHighlight,
-                        removedHighlight: diffPalette.removedInlineHighlight
-                    )
-                )
-                .font(.system(size: codeFontSize, weight: .regular, design: .monospaced))
-                .foregroundStyle(colors.text.swiftUIColor)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                diffText(for: line)
 
                 if line.isClipped {
                     Text("clipped")
@@ -559,6 +543,21 @@ public struct DocumentChangesView: View {
         .background(rowBg)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Self.accessibilityDescription(for: line, lineNumber: line.currentLineNumber ?? line.priorLineNumber))
+    }
+
+    private func diffText(for line: DiffLine) -> some View {
+        Text(
+            DiffInlineHighlightRenderer.attributedText(
+                for: line,
+                addedHighlight: diffPalette.addedInlineHighlight,
+                removedHighlight: diffPalette.removedInlineHighlight
+            )
+        )
+        .font(.system(size: codeFontSize, weight: .regular, design: .monospaced))
+        .foregroundStyle(colors.text.swiftUIColor)
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Split (Side-by-Side) Body
@@ -599,20 +598,9 @@ public struct DocumentChangesView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
 
-                Text(
-                    DiffInlineHighlightRenderer.attributedText(
-                        for: line,
-                        addedHighlight: diffPalette.addedInlineHighlight,
-                        removedHighlight: diffPalette.removedInlineHighlight
-                    )
-                )
-                .font(.system(size: codeFontSize, weight: .regular, design: .monospaced))
-                .foregroundStyle(colors.text.swiftUIColor)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.trailing, 8)
-                .padding(.vertical, 3)
+                diffText(for: line)
+                    .padding(.trailing, 8)
+                    .padding(.vertical, 3)
             }
             .background(backgroundColor(for: line.kind))
             .accessibilityElement(children: .combine)

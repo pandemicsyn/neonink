@@ -369,32 +369,37 @@ public enum DocumentDiffEngine {
         let priorBytes = prior.utf8.count
         let currentBytes = current.utf8.count
 
-        // Fast path: byte-for-byte identical
-        if SourceTextCodec.utf8BytesEqual(prior, current) {
-            let lineCount = quickLineCount(prior, maxCount: limits.maxLinesPerSide)
-            let summary = DocumentChangeSummary(
-                priorBytes: priorBytes,
-                currentBytes: currentBytes,
-                priorLineCount: lineCount,
-                currentLineCount: lineCount,
-                addedLines: 0,
-                removedLines: 0,
-                totalHunks: 0,
-                displayedHunks: 0,
-                omittedHunks: 0,
-                changedSections: [],
-                hasChanges: false,
-                hasLineEndingOnlyChanges: false
-            )
-            return DocumentDiffResult(
+        func unchangedText(priorLineCount: Int, currentLineCount: Int, lineEndingsOnly: Bool = false) -> DocumentDiffResult {
+            DocumentDiffResult(
                 format: format,
                 hunks: [],
-                summary: summary,
+                summary: DocumentChangeSummary(
+                    priorBytes: priorBytes,
+                    currentBytes: currentBytes,
+                    priorLineCount: priorLineCount,
+                    currentLineCount: currentLineCount,
+                    addedLines: 0,
+                    removedLines: 0,
+                    totalHunks: 0,
+                    displayedHunks: 0,
+                    omittedHunks: 0,
+                    changedSections: [],
+                    hasChanges: lineEndingsOnly,
+                    hasLineEndingOnlyChanges: lineEndingsOnly
+                ),
                 isTruncated: false,
                 truncationReason: nil,
                 isBoundedFallback: false,
-                fallbackMessage: nil
+                fallbackMessage: lineEndingsOnly
+                    ? "Only line breaks changed. The text on each line is the same."
+                    : nil
             )
+        }
+
+        // Fast path: byte-for-byte identical
+        if SourceTextCodec.utf8BytesEqual(prior, current) {
+            let lineCount = quickLineCount(prior, maxCount: limits.maxLinesPerSide)
+            return unchangedText(priorLineCount: lineCount, currentLineCount: lineCount)
         }
 
         // 1. Byte size guard BEFORE splitting or allocating line arrays
@@ -495,29 +500,7 @@ public enum DocumentDiffEngine {
 
         // Handle line-ending-only changes (CRLF <-> LF) cleanly without noisy diffs
         if totalAdded == 0 && totalRemoved == 0 {
-            let summary = DocumentChangeSummary(
-                priorBytes: priorBytes,
-                currentBytes: currentBytes,
-                priorLineCount: priorLines.count,
-                currentLineCount: currentLines.count,
-                addedLines: 0,
-                removedLines: 0,
-                totalHunks: 0,
-                displayedHunks: 0,
-                omittedHunks: 0,
-                changedSections: [],
-                hasChanges: true,
-                hasLineEndingOnlyChanges: true
-            )
-            return DocumentDiffResult(
-                format: format,
-                hunks: [],
-                summary: summary,
-                isTruncated: false,
-                truncationReason: nil,
-                isBoundedFallback: false,
-                fallbackMessage: "Only line breaks changed. The text on each line is the same."
-            )
+            return unchangedText(priorLineCount: priorLines.count, currentLineCount: currentLines.count, lineEndingsOnly: true)
         }
 
         try checkCancellation()
@@ -607,7 +590,8 @@ public enum DocumentDiffEngine {
         let (ops, hitBudget) = computeEditOperations(
             priorIDs: priorIDs,
             currentIDs: currentIDs,
-            maxEditBudget: maxEditBudget
+            maxEditBudget: maxEditBudget,
+            checkCancellation: {}
         )
 
         var exact = [Int?](repeating: nil, count: priorLines.count)
@@ -687,14 +671,6 @@ public enum DocumentDiffEngine {
             suffix += 1
         }
         return (prefix, suffix)
-    }
-
-    static func computeEditOperations(
-        priorIDs: [Int],
-        currentIDs: [Int],
-        maxEditBudget: Int
-    ) -> (ops: [EditOp], hitBudget: Bool) {
-        computeEditOperations(priorIDs: priorIDs, currentIDs: currentIDs, maxEditBudget: maxEditBudget, checkCancellation: {})
     }
 
     static func computeEditOperations(
@@ -808,27 +784,21 @@ public enum DocumentDiffEngine {
     ) -> [UniqueAnchor] {
         guard !priorRange.isEmpty, !currentRange.isEmpty else { return [] }
 
-        var priorPos: [Int: Int] = [:]
-        priorPos.reserveCapacity(priorRange.count)
-        for idx in priorRange {
-            let id = priorIDs[idx]
-            if priorPos[id] == nil {
-                priorPos[id] = idx
-            } else {
-                priorPos[id] = -1 // duplicate
+        func positions(of ids: [Int], in range: Range<Int>) -> [Int: Int] {
+            var positions: [Int: Int] = [:]
+            positions.reserveCapacity(range.count)
+            for idx in range {
+                let id = ids[idx]
+                if positions[id] == nil {
+                    positions[id] = idx
+                } else {
+                    positions[id] = -1 // duplicate
+                }
             }
+            return positions
         }
-
-        var currentPos: [Int: Int] = [:]
-        currentPos.reserveCapacity(currentRange.count)
-        for idx in currentRange {
-            let id = currentIDs[idx]
-            if currentPos[id] == nil {
-                currentPos[id] = idx
-            } else {
-                currentPos[id] = -1 // duplicate
-            }
-        }
+        let priorPos = positions(of: priorIDs, in: priorRange)
+        let currentPos = positions(of: currentIDs, in: currentRange)
 
         var candidates: [UniqueAnchor] = []
         for idx in priorRange {
@@ -895,18 +865,11 @@ public enum DocumentDiffEngine {
         let m = cEnd - cStart
 
         // Trim local common prefix/suffix inside gap
-        var localPrefix = 0
-        let localMin = min(n, m)
-        while localPrefix < localMin && priorIDs[pStart + localPrefix] == currentIDs[cStart + localPrefix] {
-            ops.append(.equal(prior: pStart + localPrefix, current: cStart + localPrefix))
-            localPrefix += 1
+        let (localPrefix, localSuffix) = commonEdges(priorCount: n, currentCount: m, allowSuffix: allowSuffix) {
+            priorIDs[pStart + $0] == currentIDs[cStart + $1]
         }
-
-        var localSuffix = 0
-        let remMin = localMin - localPrefix
-        while allowSuffix && localSuffix < remMin
-            && priorIDs[pEnd - 1 - localSuffix] == currentIDs[cEnd - 1 - localSuffix] {
-            localSuffix += 1
+        for offset in 0..<localPrefix {
+            ops.append(.equal(prior: pStart + offset, current: cStart + offset))
         }
 
         let subPStart = pStart + localPrefix
@@ -929,11 +892,7 @@ public enum DocumentDiffEngine {
         } else {
             // Hard cap per-window Myers depth so trace memory stays tiny (< ~16 MB worst case)
             let maxD = min(subN + subM, min(remainingBudget, 2_000))
-            if maxD <= 0 {
-                for p in subPStart..<subPEnd { ops.append(.delete(prior: p)) }
-                for c in subCStart..<subCEnd { ops.append(.insert(current: c)) }
-                hitBudget = true
-            } else if let (subOps, usedD) = try runBoundedMyers(
+            if maxD > 0, let (subOps, usedD) = try runBoundedMyers(
                 a: priorIDs,
                 aStart: subPStart,
                 n: subN,

@@ -152,15 +152,7 @@ package struct ICloudDrive: Sendable {
     package func download(
         in library: LibraryRecord,
         relativePath: String,
-        isAuthorized: @Sendable () async -> Bool
-    ) async throws {
-        try await download(in: library, relativePath: relativePath, timeout: .seconds(60), isAuthorized: isAuthorized)
-    }
-
-    func download(
-        in library: LibraryRecord,
-        relativePath: String,
-        timeout: Duration,
+        timeout: Duration = .seconds(60),
         isAuthorized: @Sendable () async -> Bool
     ) async throws {
         func authorize() async throws {

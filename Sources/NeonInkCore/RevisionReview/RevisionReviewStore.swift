@@ -147,10 +147,7 @@ public actor RevisionReviewStore {
     ) throws -> RevisionBaselineCaptureResult {
         let ownsLock = try beginMutation()
         defer { endMutation(ownsLock) }
-        var nextState = state
-        let libKey = nextState.libraryKey(for: documentID.libraryID)
-        var record = nextState.libraries[libKey]?.documents[documentID.relativePath]
-            ?? PersistedDocumentReviewRecord(documentID: documentID, format: format ?? documentID.format)
+        var record = trackedRecord(for: documentID, format: format)
 
         if let rejection = validateRevisionAction(
             documentID: documentID,
@@ -170,48 +167,15 @@ public actor RevisionReviewStore {
             let authorityAdvanced = record.lastObservedAuthority != current
             if authorityAdvanced {
                 record.lastObservedAuthority = current
-                var library = nextState.libraries[libKey] ?? PersistedLibraryReviewRecord(libraryID: documentID.libraryID)
-                library.documents[documentID.relativePath] = record
-                nextState.libraries[libKey] = library
-                try commit(
-                    nextState,
-                    deletingSnapshots: [],
-                    pruningTombstonesAt: date,
-                    excludingKey: (libKey: libKey, relativePath: documentID.relativePath)
-                )
+                try commitRecord(record, at: date)
             }
             return .keptExisting(verifiedBaselineMetadata(for: documentID, baseline: existingBaseline))
         }
 
-        record.lastObservedAuthority = current
-        let staged = try stageBaseline(
-            authority: current,
-            format: resolvedFormat,
-            trigger: trigger,
-            sourceText: sourceText,
-            capturedAt: date,
-            for: &record,
-            in: &nextState,
-            excludingKey: (libKey: libKey, relativePath: documentID.relativePath)
-        )
-
-        var updatedLibrary = nextState.libraries[libKey] ?? PersistedLibraryReviewRecord(libraryID: documentID.libraryID)
-        updatedLibrary.documents[documentID.relativePath] = record
-        nextState.libraries[libKey] = updatedLibrary
-
-        do {
-            try commit(
-                nextState,
-                deletingSnapshots: staged.filesToDeleteAfterCommit,
-                pruningTombstonesAt: date,
-                excludingKey: (libKey: libKey, relativePath: documentID.relativePath)
-            )
-        } catch {
-            storage.deleteSnapshotFiles(staged.stagedFiles)
-            throw error
-        }
-
-        return .captured(staged.baseline.metadata(for: documentID))
+        return .captured(try commitBaseline(
+            on: record, for: documentID, authority: current, format: resolvedFormat, trigger: trigger,
+            sourceText: sourceText, at: date
+        ))
     }
 
     /// Convenience overload validating `ReviewDocumentState.presence == .present` and deriving
@@ -252,10 +216,7 @@ public actor RevisionReviewStore {
     ) throws -> RevisionBaselineAdvanceResult {
         let ownsLock = try beginMutation()
         defer { endMutation(ownsLock) }
-        var nextState = state
-        let libKey = nextState.libraryKey(for: documentID.libraryID)
-        var record = nextState.libraries[libKey]?.documents[documentID.relativePath]
-            ?? PersistedDocumentReviewRecord(documentID: documentID, format: format ?? documentID.format)
+        var record = trackedRecord(for: documentID, format: format)
 
         if let rejection = validateRevisionAction(
             documentID: documentID,
@@ -268,36 +229,11 @@ public actor RevisionReviewStore {
 
         let resolvedFormat = format ?? documentID.format
         record.format = PersistedDocumentFormat(format: resolvedFormat)
-        record.lastObservedAuthority = current
 
-        let staged = try stageBaseline(
-            authority: current,
-            format: resolvedFormat,
-            trigger: .explicitAdvance,
-            sourceText: sourceText,
-            capturedAt: date,
-            for: &record,
-            in: &nextState,
-            excludingKey: (libKey: libKey, relativePath: documentID.relativePath)
-        )
-
-        var updatedLibrary = nextState.libraries[libKey] ?? PersistedLibraryReviewRecord(libraryID: documentID.libraryID)
-        updatedLibrary.documents[documentID.relativePath] = record
-        nextState.libraries[libKey] = updatedLibrary
-
-        do {
-            try commit(
-                nextState,
-                deletingSnapshots: staged.filesToDeleteAfterCommit,
-                pruningTombstonesAt: date,
-                excludingKey: (libKey: libKey, relativePath: documentID.relativePath)
-            )
-        } catch {
-            storage.deleteSnapshotFiles(staged.stagedFiles)
-            throw error
-        }
-
-        return .advanced(staged.baseline.metadata(for: documentID))
+        return .advanced(try commitBaseline(
+            on: record, for: documentID, authority: current, format: resolvedFormat, trigger: .explicitAdvance,
+            sourceText: sourceText, at: date
+        ))
     }
 
     /// Convenience overload validating `ReviewDocumentState.presence == .present` and advancing
@@ -432,57 +368,44 @@ public actor RevisionReviewStore {
         let record = state.libraries[libKey]?.documents[documentID.relativePath]
         let resolvedFormat = format ?? record?.format.resolved(fallback: documentID.format) ?? documentID.format
 
-        if let record, record.isDeleted {
-            return RevisionBaselineComparison(
+        func unavailable(
+            _ reason: RevisionBaselineSnapshotUnavailableReason, format: DocumentFormat, baseline: RevisionBaselineMetadata? = nil
+        ) -> RevisionBaselineComparison {
+            RevisionBaselineComparison(
                 documentID: documentID,
-                format: resolvedFormat,
-                baseline: nil,
+                format: format,
+                baseline: baseline,
                 current: current,
                 baselineText: nil,
                 currentText: currentSourceText,
                 diff: nil,
-                unavailableReason: .documentUnavailable(.deleted)
+                unavailableReason: reason
             )
         }
 
+        if let record, record.isDeleted {
+            return unavailable(.documentUnavailable(.deleted), format: resolvedFormat)
+        }
+
         if let observed = record?.lastObservedAuthority, isStale(current, relativeTo: observed) {
-            return RevisionBaselineComparison(
-                documentID: documentID,
+            return unavailable(
+                .staleAuthority(provided: current, lastObserved: observed),
                 format: resolvedFormat,
-                baseline: record?.baseline.map { verifiedBaselineMetadata(for: documentID, baseline: $0) },
-                current: current,
-                baselineText: nil,
-                currentText: currentSourceText,
-                diff: nil,
-                unavailableReason: .staleAuthority(provided: current, lastObserved: observed)
+                baseline: record?.baseline.map { verifiedBaselineMetadata(for: documentID, baseline: $0) }
             )
         }
 
         guard let baseline = record?.baseline else {
-            return RevisionBaselineComparison(
-                documentID: documentID,
-                format: resolvedFormat,
-                baseline: nil,
-                current: current,
-                baselineText: nil,
-                currentText: currentSourceText,
-                diff: nil,
-                unavailableReason: .noBaselineSet
-            )
+            return unavailable(.noBaselineSet, format: resolvedFormat)
         }
 
         let effectiveFormat = format ?? baseline.format.resolved(fallback: documentID.format)
 
         guard let snapshot = baseline.snapshot else {
-            return RevisionBaselineComparison(
-                documentID: documentID,
+            return unavailable(
+                baseline.snapshotUnavailableReason?.publicReason ?? .notCaptured,
                 format: effectiveFormat,
-                baseline: baseline.metadata(for: documentID),
-                current: current,
-                baselineText: nil,
-                currentText: currentSourceText,
-                diff: nil,
-                unavailableReason: baseline.snapshotUnavailableReason?.publicReason ?? .notCaptured
+                baseline: baseline.metadata(for: documentID)
             )
         }
 
@@ -506,35 +429,17 @@ public actor RevisionReviewStore {
             )
 
         case .failure(.missing):
-            let updatedMetadata = baseline.metadata(
-                for: documentID,
-                overrideUnavailableReason: .missingFromStorage
-            )
-            return RevisionBaselineComparison(
-                documentID: documentID,
+            return unavailable(
+                .missingFromStorage,
                 format: effectiveFormat,
-                baseline: updatedMetadata,
-                current: current,
-                baselineText: nil,
-                currentText: currentSourceText,
-                diff: nil,
-                unavailableReason: .missingFromStorage
+                baseline: baseline.metadata(for: documentID, overrideUnavailableReason: .missingFromStorage)
             )
 
         case .failure(.corrupted):
-            let updatedMetadata = baseline.metadata(
-                for: documentID,
-                overrideUnavailableReason: .corruptedSnapshot
-            )
-            return RevisionBaselineComparison(
-                documentID: documentID,
+            return unavailable(
+                .corruptedSnapshot,
                 format: effectiveFormat,
-                baseline: updatedMetadata,
-                current: current,
-                baselineText: nil,
-                currentText: currentSourceText,
-                diff: nil,
-                unavailableReason: .corruptedSnapshot
+                baseline: baseline.metadata(for: documentID, overrideUnavailableReason: .corruptedSnapshot)
             )
         }
     }
@@ -584,11 +489,7 @@ public actor RevisionReviewStore {
     ) throws -> RevisionApprovalActionResult {
         let ownsLock = try beginMutation()
         defer { endMutation(ownsLock) }
-        var nextState = state
-        let libKey = nextState.libraryKey(for: documentID.libraryID)
-        var library = nextState.libraries[libKey] ?? PersistedLibraryReviewRecord(libraryID: documentID.libraryID)
-        var record = library.documents[documentID.relativePath]
-            ?? PersistedDocumentReviewRecord(documentID: documentID, format: format ?? documentID.format)
+        var record = trackedRecord(for: documentID, format: format)
 
         if let rejection = validateRevisionAction(
             documentID: documentID,
@@ -600,18 +501,12 @@ public actor RevisionReviewStore {
         }
 
         record.format = PersistedDocumentFormat(format: format ?? documentID.format)
+        let authorityAdvanced = record.lastObservedAuthority != current
         record.lastObservedAuthority = current
 
         if let existing = record.approval, existing.authority == current {
-            if state.libraries[libKey]?.documents[documentID.relativePath]?.lastObservedAuthority != current {
-                library.documents[documentID.relativePath] = record
-                nextState.libraries[libKey] = library
-                try commit(
-                    nextState,
-                    deletingSnapshots: [],
-                    pruningTombstonesAt: date,
-                    excludingKey: (libKey: libKey, relativePath: documentID.relativePath)
-                )
+            if authorityAdvanced {
+                try commitRecord(record, at: date)
             }
             return .approved(existing.record(for: documentID))
         }
@@ -622,15 +517,7 @@ public actor RevisionReviewStore {
             approvedAt: date
         )
         record.approval = approval
-        library.documents[documentID.relativePath] = record
-        nextState.libraries[libKey] = library
-
-        try commit(
-            nextState,
-            deletingSnapshots: [],
-            pruningTombstonesAt: date,
-            excludingKey: (libKey: libKey, relativePath: documentID.relativePath)
-        )
+        try commitRecord(record, at: date)
         return .approved(approval.record(for: documentID))
     }
 
@@ -667,11 +554,7 @@ public actor RevisionReviewStore {
     ) throws -> RevisionApprovalRevocationResult {
         let ownsLock = try beginMutation()
         defer { endMutation(ownsLock) }
-        var nextState = state
-        let libKey = nextState.libraryKey(for: documentID.libraryID)
-        var library = nextState.libraries[libKey] ?? PersistedLibraryReviewRecord(libraryID: documentID.libraryID)
-        var record = library.documents[documentID.relativePath]
-            ?? PersistedDocumentReviewRecord(documentID: documentID, format: documentID.format)
+        var record = trackedRecord(for: documentID)
 
         if let rejection = validateRevisionAction(
             documentID: documentID,
@@ -687,28 +570,13 @@ public actor RevisionReviewStore {
 
         guard let existing = record.approval, existing.authority == current else {
             if authorityAdvanced {
-                library.documents[documentID.relativePath] = record
-                nextState.libraries[libKey] = library
-                try commit(
-                    nextState,
-                    deletingSnapshots: [],
-                    pruningTombstonesAt: date,
-                    excludingKey: (libKey: libKey, relativePath: documentID.relativePath)
-                )
+                try commitRecord(record, at: date)
             }
             return .notCurrentlyApproved
         }
 
         record.approval = nil
-        library.documents[documentID.relativePath] = record
-        nextState.libraries[libKey] = library
-
-        try commit(
-            nextState,
-            deletingSnapshots: [],
-            pruningTombstonesAt: date,
-            excludingKey: (libKey: libKey, relativePath: documentID.relativePath)
-        )
+        try commitRecord(record, at: date)
         return .revoked(previousApproval: existing.record(for: documentID))
     }
 
@@ -912,11 +780,7 @@ public actor RevisionReviewStore {
 
         let ownsLock = try beginMutation()
         defer { endMutation(ownsLock) }
-        var nextState = state
-        let libKey = nextState.libraryKey(for: documentID.libraryID)
-        var library = nextState.libraries[libKey] ?? PersistedLibraryReviewRecord(libraryID: documentID.libraryID)
-        var record = library.documents[documentID.relativePath]
-            ?? PersistedDocumentReviewRecord(documentID: documentID, format: format ?? documentID.format)
+        var record = trackedRecord(for: documentID, format: format)
 
         if record.isDeleted {
             return .rejected(.documentUnavailable(documentID: documentID, presence: .deleted))
@@ -940,15 +804,7 @@ public actor RevisionReviewStore {
 
         record.format = PersistedDocumentFormat(format: format ?? documentID.format)
         record.lastObservedAuthority = current
-        library.documents[documentID.relativePath] = record
-        nextState.libraries[libKey] = library
-
-        try commit(
-            nextState,
-            deletingSnapshots: [],
-            pruningTombstonesAt: date,
-            excludingKey: (libKey: libKey, relativePath: documentID.relativePath)
-        )
+        try commitRecord(record, at: date)
         return .observed(current)
     }
 
@@ -1031,20 +887,11 @@ public actor RevisionReviewStore {
 
         if let format {
             let persistedFormat = PersistedDocumentFormat(format: format)
-            var nextState = state
-            let libKey = nextState.libraryKey(for: newID.libraryID)
-            if var library = nextState.libraries[libKey],
-               var record = library.documents[newID.relativePath],
+            let libKey = state.libraryKey(for: newID.libraryID)
+            if var record = state.libraries[libKey]?.documents[newID.relativePath],
                record.format != persistedFormat {
                 record.format = persistedFormat
-                library.documents[newID.relativePath] = record
-                nextState.libraries[libKey] = library
-                try commit(
-                    nextState,
-                    deletingSnapshots: [],
-                    pruningTombstonesAt: date,
-                    excludingKey: (libKey: libKey, relativePath: newID.relativePath)
-                )
+                try commitRecord(record, at: date)
             }
         }
     }
@@ -1260,11 +1107,7 @@ public actor RevisionReviewStore {
         let recreated = PersistedDocumentReviewRecord(
             documentID: documentID,
             format: format ?? documentID.format,
-            lastObservedAuthority: authority,
-            isDeleted: false,
-            deletedAt: nil,
-            baseline: nil,
-            approval: nil
+            lastObservedAuthority: authority
         )
 
         library.documents[documentID.relativePath] = recreated
@@ -1397,6 +1240,67 @@ public actor RevisionReviewStore {
         return false
     }
 
+    /// The saved record for `documentID`, or a new one if it isn't tracked yet.
+    private func trackedRecord(for documentID: DocumentID, format: DocumentFormat? = nil) -> PersistedDocumentReviewRecord {
+        state.libraries[state.libraryKey(for: documentID.libraryID)]?.documents[documentID.relativePath]
+            ?? PersistedDocumentReviewRecord(documentID: documentID, format: format)
+    }
+
+    /// Commits a change to one record that leaves its snapshot files alone.
+    private func commitRecord(_ record: PersistedDocumentReviewRecord, at date: Date) throws {
+        var nextState = state
+        let key = install(record, in: &nextState)
+        try commit(nextState, deletingSnapshots: [], pruningTombstonesAt: date, excludingKey: key)
+    }
+
+    /// Stages a baseline for `authority`, commits it and removes its snapshot again if the commit fails.
+    /// The returned metadata keeps the caller's path spelling, which can differ from the record's in Unicode form.
+    private func commitBaseline(
+        on record: PersistedDocumentReviewRecord,
+        for documentID: DocumentID,
+        authority: DocumentRevisionAuthority,
+        format: DocumentFormat,
+        trigger: RevisionBaselineTrigger,
+        sourceText: String?,
+        at date: Date
+    ) throws -> RevisionBaselineMetadata {
+        var nextState = state
+        var record = record
+        record.lastObservedAuthority = authority
+        let staged = try stageBaseline(
+            authority: authority,
+            format: format,
+            trigger: trigger,
+            sourceText: sourceText,
+            capturedAt: date,
+            for: &record,
+            in: &nextState,
+            excludingKey: (libKey: nextState.libraryKey(for: documentID.libraryID), relativePath: documentID.relativePath)
+        )
+        // Staging can evict other snapshots in this library, so install the record afterward.
+        let key = install(record, in: &nextState)
+        do {
+            try commit(
+                nextState, deletingSnapshots: staged.filesToDeleteAfterCommit, pruningTombstonesAt: date, excludingKey: key
+            )
+        } catch {
+            storage.deleteSnapshotFiles(staged.stagedFiles)
+            throw error
+        }
+        return staged.baseline.metadata(for: documentID)
+    }
+
+    private func install(
+        _ record: PersistedDocumentReviewRecord,
+        in nextState: inout PersistedRevisionReviewStore
+    ) -> (libKey: String, relativePath: String) {
+        let id = record.documentID
+        let libKey = nextState.libraryKey(for: id.libraryID)
+        nextState.libraries[libKey, default: PersistedLibraryReviewRecord(libraryID: id.libraryID)]
+            .documents[id.relativePath] = record
+        return (libKey, id.relativePath)
+    }
+
     private struct StageBaselineOutcome {
         var baseline: PersistedReviewBaseline
         var stagedFiles: [String]
@@ -1413,32 +1317,32 @@ public actor RevisionReviewStore {
         in nextState: inout PersistedRevisionReviewStore,
         excludingKey: (libKey: String, relativePath: String)
     ) throws -> StageBaselineOutcome {
-        var stagedFiles: [String] = []
-        var filesToDelete: [String] = []
-
-        filesToDelete.append(
-            contentsOf: expireAgedSnapshots(in: &nextState, now: capturedAt, excludingKey: excludingKey)
-        )
+        var filesToDelete = expireAgedSnapshots(in: &nextState, now: capturedAt, excludingKey: excludingKey)
 
         if let oldSnapshot = record.baseline?.snapshot {
             filesToDelete.append(oldSnapshot.fileName)
         }
 
-        guard let sourceText else {
+        // Pins the authority without keeping its text.
+        func withoutSnapshot(_ reason: PersistedSnapshotUnavailableReason) -> StageBaselineOutcome {
             let baseline = PersistedReviewBaseline(
                 authority: authority,
                 format: format,
                 trigger: trigger,
                 capturedAt: capturedAt,
                 snapshot: nil,
-                snapshotUnavailableReason: .notCaptured
+                snapshotUnavailableReason: reason
             )
             record.baseline = baseline
             return StageBaselineOutcome(
                 baseline: baseline,
-                stagedFiles: stagedFiles,
+                stagedFiles: [],
                 filesToDeleteAfterCommit: filesToDelete
             )
+        }
+
+        guard let sourceText else {
+            return withoutSnapshot(.notCaptured)
         }
 
         let byteCount = sourceText.utf8.count
@@ -1446,49 +1350,18 @@ public actor RevisionReviewStore {
         // Per-document bound check.
         let limit = min(retentionPolicy.maxBytesPerDocument, RevisionReviewStorageEngine.maxSnapshotFileBytes)
         if byteCount > limit {
-            let baseline = PersistedReviewBaseline(
-                authority: authority,
-                format: format,
-                trigger: trigger,
-                capturedAt: capturedAt,
-                snapshot: nil,
-                snapshotUnavailableReason: .exceedsPerDocumentLimit(
-                    actualBytes: byteCount,
-                    limitBytes: limit
-                )
-            )
-            record.baseline = baseline
-            return StageBaselineOutcome(
-                baseline: baseline,
-                stagedFiles: stagedFiles,
-                filesToDeleteAfterCommit: filesToDelete
-            )
+            return withoutSnapshot(.exceedsPerDocumentLimit(actualBytes: byteCount, limitBytes: limit))
         }
 
         // Global budget feasibility check (never evict other documents for an oversized snapshot).
         if retentionPolicy.maxSnapshotCount == 0 || byteCount > retentionPolicy.maxTotalBytes {
-            let baseline = PersistedReviewBaseline(
-                authority: authority,
-                format: format,
-                trigger: trigger,
-                capturedAt: capturedAt,
-                snapshot: nil,
-                snapshotUnavailableReason: .exceedsTotalBudget(
-                    actualBytes: byteCount,
-                    budgetBytes: retentionPolicy.maxTotalBytes
-                )
-            )
-            record.baseline = baseline
-            return StageBaselineOutcome(
-                baseline: baseline,
-                stagedFiles: stagedFiles,
-                filesToDeleteAfterCommit: filesToDelete
+            return withoutSnapshot(
+                .exceedsTotalBudget(actualBytes: byteCount, budgetBytes: retentionPolicy.maxTotalBytes)
             )
         }
 
         // Stage snapshot file BEFORE committing state.json.
         let written = try storage.writeSnapshotText(sourceText)
-        stagedFiles.append(written.fileName)
 
         let baseline = PersistedReviewBaseline(
             authority: authority,
@@ -1517,7 +1390,7 @@ public actor RevisionReviewStore {
 
         return StageBaselineOutcome(
             baseline: baseline,
-            stagedFiles: stagedFiles,
+            stagedFiles: [written.fileName],
             filesToDeleteAfterCommit: filesToDelete
         )
     }

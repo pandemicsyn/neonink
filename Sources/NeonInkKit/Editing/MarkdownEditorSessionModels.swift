@@ -13,12 +13,8 @@ enum MarkdownEditorFormatting {
         return "POSIX error \(code)"
     }
 
-    static func mib(_ bytes: Int64, decimals: Int = 2) -> String {
+    static func mib(_ bytes: some BinaryInteger, decimals: Int = 2) -> String {
         String(format: "%.\(decimals)f MiB", Double(bytes) / (1024 * 1024))
-    }
-
-    static func mib(_ bytes: Int, decimals: Int = 2) -> String {
-        mib(Int64(bytes), decimals: decimals)
     }
 }
 

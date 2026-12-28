@@ -83,11 +83,7 @@ public struct LibraryReconciliation: Equatable, Sendable {
 
     fileprivate static func sortedDocumentIDs(_ ids: some Sequence<DocumentID>) -> [DocumentID] {
         Array(Set(ids)).sorted { lhs, rhs in
-            let cmp = lhs.relativePath.localizedStandardCompare(rhs.relativePath)
-            if cmp != .orderedSame {
-                return cmp == .orderedAscending
-            }
-            return lhs.relativePath < rhs.relativePath
+            LibrarySnapshot.pathPrecedes(lhs.relativePath, rhs.relativePath)
         }
     }
 }

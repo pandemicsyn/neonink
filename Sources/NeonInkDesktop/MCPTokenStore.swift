@@ -67,7 +67,7 @@ struct SecurityKeychainBackend: MCPKeychainBackend {
         ]
     }
 
-    static func updateQuery(service: String, account: String) -> [String: Any] {
+    static func itemQuery(service: String, account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -81,15 +81,6 @@ struct SecurityKeychainBackend: MCPKeychainBackend {
             kSecAttrLabel as String: label,
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
             kSecValueData as String: data
-        ]
-    }
-
-    static func deleteQuery(service: String, account: String) -> [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrSynchronizable as String: false
         ]
     }
 
@@ -112,13 +103,13 @@ struct SecurityKeychainBackend: MCPKeychainBackend {
     }
 
     func update(service: String, account: String, label: String, data: Data) -> OSStatus {
-        let query = Self.updateQuery(service: service, account: account)
+        let query = Self.itemQuery(service: service, account: account)
         let attributes = Self.updateAttributes(label: label, data: data)
         return SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
     }
 
     func delete(service: String, account: String) -> OSStatus {
-        let query = Self.deleteQuery(service: service, account: account)
+        let query = Self.itemQuery(service: service, account: account)
         return SecItemDelete(query as CFDictionary)
     }
 }

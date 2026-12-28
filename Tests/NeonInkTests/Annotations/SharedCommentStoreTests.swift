@@ -163,44 +163,29 @@ final class SharedCommentStoreTests: XCTestCase {
             let queried = try await store.thread(documentID: wrongDoc, threadID: thread.id)
             XCTAssertNil(queried)
 
-            do {
+            await assertThrowsError(.threadNotFound(thread.id), "Expected threadNotFound for wrong document reply") {
                 _ = try await store.reply(
                     documentID: wrongDoc,
                     threadID: thread.id,
                     body: "Cross-document spoofed reply",
                     author: .agent
                 )
-                XCTFail("Expected threadNotFound for wrong document reply")
-            } catch {
-                XCTAssertEqual(error as? AnnotationStoreError, .threadNotFound(thread.id))
             }
 
-            do {
+            await assertThrowsError(.threadNotFound(thread.id), "Expected threadNotFound for wrong document resolve") {
                 _ = try await store.resolveThread(documentID: wrongDoc, threadID: thread.id)
-                XCTFail("Expected threadNotFound for wrong document resolve")
-            } catch {
-                XCTAssertEqual(error as? AnnotationStoreError, .threadNotFound(thread.id))
             }
 
-            do {
+            await assertThrowsError(.threadNotFound(thread.id), "Expected threadNotFound for wrong document reopen") {
                 _ = try await store.reopenThread(documentID: wrongDoc, threadID: thread.id)
-                XCTFail("Expected threadNotFound for wrong document reopen")
-            } catch {
-                XCTAssertEqual(error as? AnnotationStoreError, .threadNotFound(thread.id))
             }
 
-            do {
+            await assertThrowsError(.threadNotFound(thread.id), "Expected threadNotFound for wrong document reattach") {
                 _ = try await store.reattachAnchor(documentID: wrongDoc, threadID: thread.id, anchor: freshAnchor)
-                XCTFail("Expected threadNotFound for wrong document reattach")
-            } catch {
-                XCTAssertEqual(error as? AnnotationStoreError, .threadNotFound(thread.id))
             }
 
-            do {
+            await assertThrowsError(.threadNotFound(thread.id), "Expected threadNotFound for wrong document delete") {
                 try await store.deleteThread(documentID: wrongDoc, threadID: thread.id)
-                XCTFail("Expected threadNotFound for wrong document delete")
-            } catch {
-                XCTAssertEqual(error as? AnnotationStoreError, .threadNotFound(thread.id))
             }
         }
 
@@ -231,11 +216,8 @@ final class SharedCommentStoreTests: XCTestCase {
         let otherLibThread = try await store.startThread(documentID: otherLibDoc, anchor: anchor, body: "Other library")
 
         // Cross-library rename fails closed.
-        do {
+        await assertThrowsError(.invalidDocumentRename) {
             _ = try await store.applyReconciliation(renames: [oldDoc: otherLibDoc])
-            XCTFail("Expected invalidDocumentRename")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .invalidDocumentRename)
         }
 
         // Same-library rename moves threads.
@@ -287,71 +269,47 @@ final class SharedCommentStoreTests: XCTestCase {
 
         // Shared threads require non-empty bodies (unlike private highlight-only notes).
         for empty in ["", "   \n\t  "] {
-            do {
+            await assertThrowsError(.emptyBody) {
                 _ = try await store.startThread(documentID: doc, anchor: anchor, body: empty)
-                XCTFail("Expected emptyBody")
-            } catch {
-                XCTAssertEqual(error as? AnnotationStoreError, .emptyBody)
             }
         }
 
         // Oversized body rejected.
         let oversized = String(repeating: "x", count: AnnotationLimits.maxBodyCharacters + 1)
-        do {
+        await assertThrowsError(.bodyTooLong(maxCharacters: AnnotationLimits.maxBodyCharacters)) {
             _ = try await store.startThread(documentID: doc, anchor: anchor, body: oversized)
-            XCTFail("Expected bodyTooLong")
-        } catch {
-            XCTAssertEqual(
-                error as? AnnotationStoreError,
-                .bodyTooLong(maxCharacters: AnnotationLimits.maxBodyCharacters)
-            )
         }
 
         // Start 1st thread (fills per-doc limit of 1).
         let thread = try await store.startThread(documentID: doc, anchor: anchor, body: "First question")
 
         // Empty reply rejected.
-        do {
+        await assertThrowsError(.emptyBody, "Expected emptyBody on reply") {
             _ = try await store.reply(documentID: doc, threadID: thread.id, body: "   ", author: .agent)
-            XCTFail("Expected emptyBody on reply")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .emptyBody)
         }
 
         // NUL byte in reply rejected.
-        do {
+        await assertThrowsError(.invalidBody, "Expected invalidBody on reply") {
             _ = try await store.reply(documentID: doc, threadID: thread.id, body: "bad\0reply", author: .agent)
-            XCTFail("Expected invalidBody on reply")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .invalidBody)
         }
 
         // 2nd message fills maxMessagesPerThread (2); 3rd throws capacityExceeded.
         _ = try await store.reply(documentID: doc, threadID: thread.id, body: "Answer", author: .agent)
-        do {
+        await assertThrowsError(.capacityExceeded(limit: 2), "Expected message capacityExceeded") {
             _ = try await store.reply(documentID: doc, threadID: thread.id, body: "Overflow", author: .human)
-            XCTFail("Expected message capacityExceeded")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .capacityExceeded(limit: 2))
         }
 
         // 2nd thread on same doc hits maxThreadsPerDocument (1).
-        do {
+        await assertThrowsError(.capacityExceeded(limit: 1), "Expected per-document thread capacityExceeded") {
             _ = try await store.startThread(documentID: doc, anchor: anchor, body: "Second thread")
-            XCTFail("Expected per-document thread capacityExceeded")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .capacityExceeded(limit: 1))
         }
 
         // 2nd thread on different doc fills maxTotalThreads (2); 3rd fails.
         let doc2 = DocumentID(libraryID: libID, relativePath: "docs/two.md")
         let doc3 = DocumentID(libraryID: libID, relativePath: "docs/three.md")
         _ = try await store.startThread(documentID: doc2, anchor: anchor, body: "Doc 2 thread")
-        do {
+        await assertThrowsError(.capacityExceeded(limit: 2), "Expected total thread capacityExceeded") {
             _ = try await store.startThread(documentID: doc3, anchor: anchor, body: "Doc 3 thread")
-            XCTFail("Expected total thread capacityExceeded")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .capacityExceeded(limit: 2))
         }
     }
 }
