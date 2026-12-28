@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import NeonInkCore
+import os
 import SwiftUI
 
 struct NoteLocation: Codable, Hashable, Sendable {
@@ -19,14 +20,19 @@ struct NoteLocation: Codable, Hashable, Sendable {
     }
 }
 
-struct NoteBuffer: Codable, Identifiable, Sendable {
-    let id: UUID
+struct NoteBuffer: Codable, Identifiable, Sendable, Equatable {
+    var id: UUID
     var location: NoteLocation?
     var parent: LibraryRootIdentity?
     var requiresChoice = false
     var text = ""
     var name = ""
     var selection = EditorSelection()
+
+    func matchesRecovery(_ other: Self) -> Bool {
+        // Swift String equality normalizes Unicode. Keep distinct source bytes.
+        self == other && text.utf8.elementsEqual(other.text.utf8) && name.utf8.elementsEqual(other.name.utf8)
+    }
 
     var untouched: Bool { text.isEmpty && name.isEmpty }
 
@@ -229,62 +235,113 @@ final class NoteDrafts {
     private var recoveryRead: Task<Recovery, Never>?
     private var cleanupWarningShown = false
 
-    init(state: URL) {
+    /// A queued write must compare with the last successful write, even if its
+    /// main-actor completion was superseded. Each reopen starts a new baseline.
+    private struct FileVersion: Equatable, Sendable {
+        let inode: ino_t
+        let bytes: Data
+
+        static func read(_ url: URL) throws -> Self? {
+            let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else {
+                if errno == ENOENT { return nil }
+                throw CocoaError(.fileReadUnknown)
+            }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? handle.close() }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileReadUnknown) }
+            return try Self(inode: info.st_ino, bytes: handle.readToEnd() ?? Data())
+        }
+    }
+
+    private struct Baseline: Sendable {
+        var version: FileVersion?
+        var preserveOriginal = false
+    }
+
+    /// A queued write must compare with the last successful write, even if its
+    /// main-actor completion was superseded. Each reopen starts a new baseline.
+    private var baseline = OSAllocatedUnfairLock(initialState: Baseline())
+
+    init(state: URL, preserveOriginal: Bool = false) {
         file = state.appendingPathExtension("notes")
-        restore(Self.readRecovery(file))
+        restore(Self.readRecovery(file), preserveOriginal: preserveOriginal)
     }
 
     private enum Recovery: Sendable {
-        case records([NoteBuffer])
+        case records([NoteBuffer], FileVersion?)
         case preserved(URL)
         case unavailable
     }
 
     nonisolated static func isVerifiedRegularFile(_ file: URL) -> Bool {
-        (try? hasRegularFile(file)) == true
-    }
-
-    /// fileExists also returns false when a parent is inaccessible. Only ENOENT means
-    /// there's no prior writing to protect. Never move or remove a directory or symlink.
-    private nonisolated static func hasRegularFile(_ file: URL) throws -> Bool {
         var info = stat()
-        guard lstat(file.path, &info) == 0 else {
-            if errno == ENOENT { return false }
-            throw CocoaError(.fileReadNoPermission)
-        }
-        guard info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileReadUnknown) }
-        return true
+        return lstat(file.path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
     }
 
     private nonisolated static func readRecovery(_ file: URL) -> Recovery {
         do {
-            guard try hasRegularFile(file) else { return .records([]) }
-            let data = try Data(contentsOf: file)
-            do {
-                return try .records(JSONDecoder().decode([NoteBuffer].self, from: data))
-            } catch {
-                let backup = file.appendingPathExtension(UUID().uuidString)
-                try FileManager.default.moveItem(at: file, to: backup)
-                return .preserved(backup)
+            guard let version = try FileVersion.read(file) else { return .records([], nil) }
+            if let records = try? JSONDecoder().decode([NoteBuffer].self, from: version.bytes) {
+                return .records(records, version)
             }
+            let backup = file.appendingPathExtension(UUID().uuidString)
+            var error: NSError?
+            var recovery = Recovery.unavailable
+            NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: file, options: .forMoving, error: &error) { url in
+                guard (try? FileVersion.read(url)) == version else { return }
+                do {
+                    try FileManager.default.moveItem(at: url, to: backup)
+                    recovery = .preserved(backup)
+                } catch { return }
+            }
+            return recovery
         } catch { return .unavailable }
     }
 
-    private func restore(_ recovery: Recovery) {
+    private nonisolated static func preserve(_ data: Data, at url: URL) throws {
+        let fd = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try handle.write(contentsOf: data)
+        try handle.synchronize()
+        try handle.close()
+    }
+
+    private func restore(_ recovery: Recovery, preserveOriginal: Bool) {
         restoring = true
         defer { restoring = false }
         switch recovery {
-        case .records(let records):
+        case .records(let records, let version):
             protectedFile = false
-            var ids = Set(items.map(\.id))
-            for record in records where ids.insert(record.id).inserted {
+            var seen = Dictionary(grouping: items.map(\.buffer), by: \.id)
+            var conflict = false
+            for var record in records {
+                if record.parent == nil { record.requiresChoice = true }
+                if let prior = seen[record.id] {
+                    if prior.contains(where: record.matchesRecovery) { continue }
+                    conflict = true
+                    seen[record.id, default: []].append(record)
+                    record.id = UUID()
+                    record.requiresChoice = true
+                } else {
+                    seen[record.id] = [record]
+                }
                 let item = NoteDraft(record)
-                if item.buffer.parent == nil { item.buffer.requiresChoice = true }
                 item.owner = self
                 items.append(item)
             }
+            baseline = OSAllocatedUnfairLock(initialState: Baseline(version: version, preserveOriginal: preserveOriginal || conflict))
+            if conflict {
+                launchNotice = RecoveryNotice(
+                    title: "Note recovery",
+                    message: "We found different versions of an unsaved note. Choose Resume Note to review each version and save the ones you want."
+                )
+            }
         case .preserved(let backup):
             protectedFile = false
+            baseline = OSAllocatedUnfairLock(initialState: Baseline())
             let verifiedURL = Self.isVerifiedRegularFile(backup) ? backup : nil
             launchNotice = RecoveryNotice(
                 title: "Note recovery",
@@ -367,33 +424,71 @@ final class NoteDrafts {
         }
     }
 
+    private enum WriteResult: Sendable {
+        case saved, changed, failed
+    }
+
     /// Invalidate completions from both earlier edits and earlier attempts at the same edit.
-    private func snapshot() -> (UUID, @Sendable () -> Bool) {
+    private func snapshot() -> (UUID, @Sendable () -> WriteResult) {
         pending?.cancel()
         pending = nil
         generation = UUID()
         let records = items.map(\.buffer).filter { !$0.untouched }
-        return (generation, { [file, protectedFile] in
-            let fm = FileManager.default
+        return (generation, { [file, protectedFile, baseline] in
+            guard !protectedFile else { return .failed }
             do {
-                guard !protectedFile else { return false }
-                let exists = try Self.hasRegularFile(file)
-                if records.isEmpty {
-                    if exists { try fm.removeItem(at: file) }
-                } else {
-                    try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
-                                           attributes: [.posixPermissions: 0o700])
-                    try JSONEncoder().encode(records).write(to: file, options: .atomic)
-                    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+                let data: Data? = if records.isEmpty { nil } else { try JSONEncoder().encode(records) }
+                if data != nil {
+                    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                            attributes: [.posixPermissions: 0o700])
                 }
-                return true
-            } catch { return false }
+                var error: NSError?
+                var result = WriteResult.failed
+                NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: file, options: data == nil ? .forDeleting : .forReplacing, error: &error) { url in
+                    result = baseline.withLock { expected in
+                        do { return try Self.write(data, to: url, expected: &expected) }
+                        catch { return .failed }
+                    }
+                }
+                return result
+            } catch { return .failed }
         })
     }
 
-    private func finish(_ token: UUID, success: Bool) {
+    private nonisolated static func write(_ data: Data?, to url: URL, expected: inout Baseline) throws -> WriteResult {
+        let current = try FileVersion.read(url)
+        guard current == expected.version else { return .changed }
+        if let current, expected.preserveOriginal {
+            try preserve(current.bytes, at: url.appendingPathExtension(UUID().uuidString))
+            expected.preserveOriginal = false
+            guard try FileVersion.read(url) == current else { return .changed }
+        }
+        if let data {
+            try data.write(to: url, options: .atomic)
+            guard let written = try FileVersion.read(url), written.bytes == data else { return .changed }
+            expected = Baseline(version: written)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } else if current != nil {
+            try FileManager.default.removeItem(at: url)
+            expected = Baseline()
+        }
+        return .saved
+    }
+
+    private func finish(_ token: UUID, result: WriteResult) {
         guard token == generation else { return }
+        let success = result == .saved
         dirty = !success
+        if result == .changed {
+            protectedFile = true
+            launchNotice = RecoveryNotice(
+                title: "Note recovery",
+                message: needsFlush
+                    ? "Your recovery file changed elsewhere. Choose Retry in an unsaved note to reopen the file alongside your edits."
+                    : "Your recovery file changed elsewhere. We left it untouched. You may see those notes the next time you open Neon Ink.",
+                detailPath: file.path
+            )
+        }
         if !success, !needsFlush, !protectedFile, !cleanupWarningShown, launchNotice == nil {
             launchNotice = RecoveryNotice(
                 title: "Note cleanup",
@@ -412,7 +507,7 @@ final class NoteDrafts {
     func flush() -> Bool {
         guard dirty else { return true }
         let (token, write) = snapshot()
-        finish(token, success: queue.sync(execute: write))
+        finish(token, result: queue.sync(execute: write))
         return !needsFlush
     }
 
@@ -425,7 +520,7 @@ final class NoteDrafts {
         let recovery = await read.value
         guard recoveryRead == read else { return }
         recoveryRead = nil
-        restore(recovery)
+        restore(recovery, preserveOriginal: true)
         if !protectedFile { recoveryError = nil }
     }
 
@@ -439,11 +534,11 @@ final class NoteDrafts {
         if needsFlush { await reopenRecoveryIfNeeded() }
         while needsFlush {
             let (token, write) = snapshot()
-            let success = await withCheckedContinuation { continuation in
+            let result = await withCheckedContinuation { continuation in
                 queue.async { continuation.resume(returning: write()) }
             }
             guard token == generation else { continue }
-            finish(token, success: success)
+            finish(token, result: result)
             return !needsFlush
         }
         return true
@@ -453,8 +548,8 @@ final class NoteDrafts {
         guard dirty else { return }
         let (token, write) = snapshot()
         queue.async { [weak self] in
-            let success = write()
-            Task { @MainActor in self?.finish(token, success: success) }
+            let result = write()
+            Task { @MainActor in self?.finish(token, result: result) }
         }
     }
 }
