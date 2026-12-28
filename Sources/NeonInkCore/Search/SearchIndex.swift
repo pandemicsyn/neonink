@@ -484,7 +484,7 @@ public actor SearchIndex {
             LEFT JOIN link_candidates c ON c.source = l.source AND c.candidate_target = l.target AND c.resolved = 1
             WHERE d.library = ? AND l.target = ? ORDER BY d.path, c.raw_href
             """,
-            [libraryID.uuidString, relativePath]
+            [libraryID.uuidString, Self.linkKey(relativePath)]
         ) { statement in
             let path = SearchDatabase.text(statement, 0)
             if matches.last?.relativePath != path {
@@ -715,11 +715,25 @@ public actor SearchIndex {
     func refreshBacklinksInTransaction(
         in library: LibraryRecord,
         changedTargetPaths: Set<String>,
+        obsoleteSpellings: [String] = [],
         excludingSourcePaths: Set<String>
     ) throws {
-        guard !changedTargetPaths.isEmpty else { return }
-
-        let sortedTargets = changedTargetPaths.sorted()
+        // Keep the byte-exact former SQLite keys outside the Swift set, which
+        // collapses canonically equivalent names. Repair candidate keys too so
+        // excerpts and later re-additions still find unchanged referring notes.
+        var sortedTargets = Array(changedTargetPaths) + obsoleteSpellings
+        for old in sortedTargets {
+            guard let key = Self.unicodePathKey(old), !key.utf8.elementsEqual(old.utf8) else { continue }
+            if Task.isCancelled { throw LibraryScanError.cancelled }
+            sortedTargets.append(key)
+            try database.run("""
+            UPDATE OR REPLACE link_candidates SET candidate_target = ?
+            WHERE candidate_target = ? AND EXISTS (
+                SELECT 1 FROM documents d WHERE d.id = link_candidates.source AND d.library = ?
+            )
+            """, [key, old, library.id.uuidString])
+        }
+        sortedTargets.sort()
         let chunkSize = 499
         var affectedSources: [Int64: String] = [:]
 
@@ -778,7 +792,7 @@ public actor SearchIndex {
                     ) {
                         try database.run(
                             "UPDATE link_candidates SET resolved = 1 WHERE source = ? AND candidate_target = ? AND raw_href = ?",
-                            bindings: [.int64(rowID), .text(target), .text(rawHref)]
+                            bindings: [.int64(rowID), .text(Self.linkKey(target)), .text(rawHref)]
                         )
                         if seenTargets.insert(target).inserted { resolvedTargets.append(target) }
                     }
@@ -807,7 +821,7 @@ public actor SearchIndex {
             for target in resolvedTargets {
                 try database.run(
                     "INSERT INTO links(source, target) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                    bindings: [.int64(rowID), .text(target)]
+                    bindings: [.int64(rowID), .text(Self.linkKey(target))]
                 )
             }
         }
@@ -826,6 +840,12 @@ public actor SearchIndex {
     /// paths need a second key for normalization changes on disk.
     static func unicodePathKey(_ path: String) -> String? {
         path.utf8.allSatisfy { $0 < 128 } ? nil : path.precomposedStringWithCanonicalMapping
+    }
+
+    /// Links compare by Unicode equivalence, independently of the spelling
+    /// supplied by the source href or returned by directory enumeration.
+    private static func linkKey(_ path: String) -> String {
+        unicodePathKey(path) ?? path
     }
 
     private func replace(_ record: SearchRecord) throws {
@@ -851,7 +871,7 @@ public actor SearchIndex {
         for target in record.outboundLinks {
             try database.run(
                 "INSERT INTO links(source, target) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                bindings: [.int64(rowID), .text(target)]
+                bindings: [.int64(rowID), .text(Self.linkKey(target))]
             )
         }
         let encoder = JSONEncoder()
@@ -862,7 +882,7 @@ public actor SearchIndex {
                 INSERT INTO link_candidates(source, candidate_target, raw_href, excerpts, resolved)
                 VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
                 """,
-                bindings: [.int64(rowID), .text(candidate.candidateTarget), .text(candidate.rawHref),
+                bindings: [.int64(rowID), .text(Self.linkKey(candidate.candidateTarget)), .text(candidate.rawHref),
                            .text(String(decoding: excerpts, as: UTF8.self)),
                            .int64(record.resolvedHrefs[candidate.rawHref] == candidate.candidateTarget ? 1 : 0)]
             )

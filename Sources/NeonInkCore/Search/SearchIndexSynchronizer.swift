@@ -320,7 +320,8 @@ public extension SearchIndex {
         func deleteAndRefreshBacklinks(_ targetPath: String) throws -> Bool {
             try commit {
                 try eraseInTransaction(libraryID: library.id, relativePath: targetPath)
-                for spelling in try alternateSpellings(of: [targetPath], in: library.id) {
+                let obsolete = try alternateSpellings(of: [targetPath], in: library.id)
+                for spelling in obsolete {
                     try eraseInTransaction(libraryID: library.id, relativePath: spelling)
                 }
                 if targetPath != relativePath {
@@ -329,6 +330,7 @@ public extension SearchIndex {
                 try refreshBacklinksInTransaction(
                     in: library,
                     changedTargetPaths: Set([targetPath, relativePath].filter { !$0.isEmpty }),
+                    obsoleteSpellings: obsolete,
                     excludingSourcePaths: []
                 )
             }
@@ -414,16 +416,16 @@ public extension SearchIndex {
         let wasNewlyAdded = (existingRevision == nil)
 
         try commit {
-            if wasNewlyAdded {
-                for spelling in try alternateSpellings(of: [canonicalPath], in: library.id) {
-                    try eraseInTransaction(libraryID: library.id, relativePath: spelling)
-                }
+            let obsolete = wasNewlyAdded ? try alternateSpellings(of: [canonicalPath], in: library.id) : []
+            for spelling in obsolete {
+                try eraseInTransaction(libraryID: library.id, relativePath: spelling)
             }
             try replaceInTransaction(extracted)
             if wasNewlyAdded || forceReindex {
                 try refreshBacklinksInTransaction(
                     in: library,
                     changedTargetPaths: [canonicalPath],
+                    obsoleteSpellings: obsolete,
                     excludingSourcePaths: [canonicalPath]
                 )
             }
@@ -687,9 +689,9 @@ public extension SearchIndex {
             progress.update(libraryID: library.id, completed: completed, total: items.count)
         }
 
-        if unchanged > 0 || replacements != nil, !changedMembership.isEmpty {
+        if unchanged > 0 || replacements != nil, !changedMembership.isEmpty || !obsoleteSpellings.isEmpty {
             try refreshBacklinksInTransaction(
-                in: library, changedTargetPaths: changedMembership, excludingSourcePaths: upserted
+                in: library, changedTargetPaths: changedMembership, obsoleteSpellings: obsoleteSpellings, excludingSourcePaths: upserted
             )
         }
         // A target may have disappeared since discovery. Recheck even freshly
