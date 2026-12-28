@@ -75,15 +75,21 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
                                  styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let source = "# Trip\n\nPack **wool** socks.\n"
-        let (view, _) = makeEditor(text: source)
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
-        scroll.documentView = view
-        view.frame = scroll.bounds
-        window.contentView = scroll
+        let folder = FileManager.default.temporaryDirectory
+        var boundSelection = EditorSelection()
+        let host = NSHostingView(rootView: EditorTextViewBridge(
+            text: .constant(source),
+            selection: Binding(get: { boundSelection }, set: { boundSelection = $0 }),
+            documentID: "Trip.md",
+            themeSnapshot: lightTheme,
+            previewDocument: LivePreviewDocument(fileURL: folder.appending(path: "Trip.md"), libraryRoot: folder)
+        ))
+        window.contentView = host
+        window.alphaValue = 0
         window.orderBack(nil)
         defer { window.close() }
-        let folder = FileManager.default.temporaryDirectory
-        view.setPresentation(LivePreviewDocument(fileURL: folder.appending(path: "Trip.md"), libraryRoot: folder), theme: lightTheme)
+        host.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(findSourceTextViews(in: host).first)
         window.makeFirstResponder(nil)
         window.layoutIfNeeded()
 
@@ -98,10 +104,13 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         let body = shown("Pack")
         XCTAssertNotEqual(title, "# Trip\n")
 
-        // Focus changes before the caret moves, so this samples the title during the press.
+        // Sample the title when the view gets focus, before the caret moves.
         var pressed: [String] = []
         window.onFocus = { if window.firstResponder === view { pressed.append(shown("Trip")) } }
-        defer { window.onFocus = nil }
+        defer {
+            window.onFocus = nil
+            window.onWaitForMouseUp = nil
+        }
         func click(_ word: String) throws {
             let glyph = try XCTUnwrap(preview.glyphRect(at: text.range(of: word).location))
             let point = view.convert(NSPoint(x: glyph.minX + 1, y: glyph.midY), to: nil)
@@ -120,11 +129,33 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             _ = NSApp.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true)
         }
 
+        let coordinator = try XCTUnwrap(view.delegate as? EditorTextViewBridge.Coordinator)
+        func syncFromSwiftUI() {
+            coordinator.syncExternalStateIfNeeded(
+                incomingText: source, incomingSelection: boundSelection, documentID: "Trip.md", undoResetRevision: 0
+            )
+        }
+
+        // Leaving the note list can trigger a SwiftUI update while AppKit is tracking
+        // the click. The binding still holds the previous caret until mouse-up.
+        let clicked = NSRange(location: text.range(of: "Pack").location, length: 0)
+        var tracked = false
+        window.onWaitForMouseUp = {
+            guard view.selectedRange() == clicked else { return }
+            tracked = true
+            XCTAssertEqual(boundSelection, EditorSelection())
+            syncFromSwiftUI()
+            XCTAssertEqual(view.selectedRange(), clicked)
+            XCTAssertEqual(shown("Trip"), title)
+        }
         try click("Pack")
+        window.onWaitForMouseUp = nil
+        XCTAssertTrue(tracked, "Expected a SwiftUI update between placing the caret and mouse-up.")
+        XCTAssertEqual(boundSelection.nsRange, clicked)
         XCTAssertTrue(window.firstResponder === view)
         XCTAssertFalse(pressed.isEmpty)
         XCTAssertEqual(Set(pressed), [title])
-        XCTAssertEqual(view.selectedRange().location, text.range(of: "Pack").location)
+        XCTAssertEqual(view.selectedRange(), clicked)
         XCTAssertEqual(shown("Trip"), title)
         XCTAssertNotEqual(shown("Pack"), body)
 
@@ -138,6 +169,12 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         window.makeFirstResponder(nil)
         window.makeFirstResponder(view)
         XCTAssertNotEqual(shown("Pack"), body)
+
+        // Returning to the same title after the click is a real selection change.
+        boundSelection = EditorSelection()
+        syncFromSwiftUI()
+        XCTAssertEqual(view.selectedRange(), boundSelection.nsRange)
+        XCTAssertEqual(shown("Trip"), "# Trip\n")
     }
 
     func testTextViewUsesTextKit2DisablesSmartSubstitutionsAndConfiguresAccessibility() {
@@ -1238,6 +1275,16 @@ private final class CharacterEditCounter: NSObject {
 
 private final class FocusWindow: NSWindow {
     var onFocus: (() -> Void)?
+    var onWaitForMouseUp: (() -> Void)?
+
+    override func nextEvent(
+        matching mask: NSEvent.EventTypeMask, until expiration: Date?, inMode mode: RunLoop.Mode, dequeue deqFlag: Bool
+    ) -> NSEvent? {
+        if mask.contains(.leftMouseUp), mode == .eventTracking {
+            onWaitForMouseUp?()
+        }
+        return super.nextEvent(matching: mask, until: expiration, inMode: mode, dequeue: deqFlag)
+    }
 
     @discardableResult
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
