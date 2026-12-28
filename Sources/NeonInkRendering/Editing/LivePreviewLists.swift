@@ -1,6 +1,5 @@
 import AppKit
 import Markdown
-import NeonInkCore
 
 /// Reads the list around an indented line so Live can tell nested items from code.
 /// Only the block that TextKit asks for is parsed. Everything else stays untouched.
@@ -194,7 +193,6 @@ final class LivePreviewLists {
         }
         blocks = kept
         guard range.length < text.length else {
-            blocks.removeAll()
             return nil
         }
         var changed: NSRange?

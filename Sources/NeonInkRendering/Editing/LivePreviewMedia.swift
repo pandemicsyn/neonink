@@ -723,10 +723,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         var idx = line.startIndex
         let end = line.endIndex
 
-        var leadingSpaces = 0
         while idx < end, line[idx] == " " {
-            leadingSpaces += 1
-            if leadingSpaces > 3 { return nil }
             idx = line.index(after: idx)
         }
         guard idx < end else { return nil }
