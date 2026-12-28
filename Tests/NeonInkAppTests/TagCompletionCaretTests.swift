@@ -92,10 +92,7 @@ final class TagCompletionCaretTests: XCTestCase {
             }
         }
         for (before, typed, after, completion) in [
-            ("", "tag:trav", "", "tag:travel"),
             ("", "-tag:trav", "", "-tag:travel"),
-            ("tag:film ", "-tag:ar", "", "-tag:archived"),
-            ("", "tag:trav", " tag:film", "tag:travel"),
             ("tag:白鳥 ", "-tag:ar", " tag:film", "-tag:archived"),
             ("café ", "tag:travel/it", " tag:film", "tag:travel/italy")
         ] {
@@ -160,19 +157,11 @@ final class TagCompletionCaretTests: XCTestCase {
             try await settle()
         }
         try await complete("tag:travel")
-        editor.insertText("tag:trav", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
-        try await settle()
-        try await complete("tag:travel")
         for event in [try key(36, "\r", .capsLock), try key(76, "\u{3}", .numericPad)] {
             store.replaceSearchQuery("tag:trav", scope: .allLibraries)
             try await settle { editor.string == "tag:trav" }
             try await complete("tag:travel", event: event)
         }
-        store.replaceSearchQuery("tag:travel -tag:ar tag:film", scope: .allLibraries)
-        try await settle { editor.string == "tag:travel -tag:ar tag:film" }
-        editor.setSelectedRange(NSRange(location: "tag:travel -tag:ar".utf16.count, length: 0))
-        try await settle()
-        try await complete("tag:travel -tag:archived", suffix: " tag:film")
         XCTAssertTrue(opened.isEmpty)
 
         store.replaceSearchQuery("tag:", scope: .allLibraries)

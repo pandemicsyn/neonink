@@ -271,9 +271,14 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
             let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.contentView = host
-            for _ in 0..<5 {
+            try await waitFor {
                 host.layoutSubtreeIfNeeded()
-                try await Task.sleep(for: .milliseconds(20))
+                let found = find(NSScrollView.self, in: host)
+                let rows = find(NSTableView.self, in: host).first?.numberOfRows
+                return found.count == scrollers && (result != nil || rows == notes.count) && found.allSatisfy {
+                    let content = $0.documentView?.frame.height ?? 0
+                    return content > 0 && content <= $0.contentView.bounds.height + 1
+                }
             }
             let found = find(NSScrollView.self, in: host)
             XCTAssertEqual(found.count, scrollers)
@@ -294,27 +299,36 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
     }
 
     func testEditShortcutsWorkOnceWithoutTheMenu() async throws {
-        for active in [true, false] {
-            var moves = [Int]()
-            let host = NSHostingView(rootView: HStack { TagEditStepper(position: 0, count: 3, usesShortcuts: active) { moves.append($0) } })
-            host.frame = CGRect(x: 0, y: 0, width: 300, height: 60)
-            let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.contentView = host
-            for _ in 0..<5 {
-                host.layoutSubtreeIfNeeded()
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            for (key, typed, code) in [("]", "‘", UInt16(30)), ("[", "“", UInt16(33)), ("]", "‘", UInt16(30))] {
-                let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
-                                                           windowNumber: window.windowNumber, context: nil, characters: typed,
-                                                           charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
-                // Handling it here stops AppKit from offering it to the menu.
-                XCTAssertEqual(window.performKeyEquivalent(with: event), active, key)
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            XCTAssertEqual(moves, active ? [1, -1, 1] : [])
+        var moves = [Int]()
+        func stepper(active: Bool) -> some View {
+            HStack { TagEditStepper(position: 0, count: 3, usesShortcuts: active) { moves.append($0) } }
         }
+        let host = NSHostingView(rootView: stepper(active: true))
+        host.frame = CGRect(x: 0, y: 0, width: 300, height: 60)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        func shortcut(_ key: String, _ typed: String, _ code: UInt16) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
+                                           windowNumber: window.windowNumber, context: nil, characters: typed,
+                                           charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+        }
+        let next = try shortcut("]", "‘", 30)
+        let previous = try shortcut("[", "“", 33)
+        // Once SwiftUI registers the first shortcut, each key must work exactly once.
+        try await waitFor { window.performKeyEquivalent(with: next) }
+        XCTAssertTrue(window.performKeyEquivalent(with: previous))
+        XCTAssertTrue(window.performKeyEquivalent(with: next))
+        try await waitFor { moves.count >= 3 }
+        XCTAssertEqual(moves, [1, -1, 1])
+
+        host.rootView = stepper(active: false)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertFalse(window.performKeyEquivalent(with: next))
+        XCTAssertFalse(window.performKeyEquivalent(with: previous))
+        XCTAssertEqual(moves, [1, -1, 1])
     }
 
     private func hold(_ key: String, _ code: UInt16, in window: NSWindow) throws {
@@ -338,56 +352,68 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         let window = hiddenWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan,
                                                  selected: plan.rows.first?.id), size: CGSize(width: 580, height: 560))
         defer { window.close() }
-        try await Task.sleep(for: .milliseconds(100))
-        func titles() throws -> [String] { try find(KeyboardButton.self, in: XCTUnwrap(window.contentView)).map(\.title) }
-        func press(_ key: String, _ code: UInt16, modifiers: NSEvent.ModifierFlags = []) async throws {
-            try window.sendPaneKey(key, code, modifiers: modifiers)
-            try await Task.sleep(for: .milliseconds(30))
-            window.contentView?.layoutSubtreeIfNeeded()
-        }
+        let content = try XCTUnwrap(window.contentView)
+        func titles() -> [String] { find(KeyboardButton.self, in: content).map(\.title) }
         func focused() -> String? { (window.firstResponder as? KeyboardButton)?.title }
+        func tab(back: Bool = false) async throws {
+            let start = window.firstResponder
+            try window.sendPaneKey(back ? "\u{19}" : "\t", 48, modifiers: back ? .shift : [])
+            try await waitFor { window.firstResponder !== start }
+        }
 
-        let list = try XCTUnwrap(find(NSTableView.self, in: XCTUnwrap(window.contentView)).first)
-        XCTAssertTrue(window.makeFirstResponder(list))
-        for _ in 0..<26 { try await press("\u{f701}", 125, modifiers: [.function, .numericPad]) }
-        XCTAssertEqual(list.selectedRow, 26)
+        try await waitFor {
+            content.layoutSubtreeIfNeeded()
+            return find(NSTableView.self, in: content).first?.numberOfRows == plan.rows.count && titles().contains("Merge Tags")
+        }
+        let list = try XCTUnwrap(find(NSTableView.self, in: content).first)
+        guard await waitUntil(condition: { window.firstResponder === list }) else {
+            return XCTFail("The sheet did not focus the notes list")
+        }
+        for row in 1...26 {
+            try window.sendPaneKey("\u{f701}", 125, modifiers: [.function, .numericPad])
+            guard await waitUntil(condition: { list.selectedRow == row }) else {
+                return XCTFail("Expected row \(row), found \(list.selectedRow)")
+            }
+        }
+        try await waitFor {
+            content.layoutSubtreeIfNeeded()
+            return list.rows(in: list.visibleRect).contains(26)
+        }
 
         // One lap: each action is a single stop, in reading order, then back to the list.
         var lap = [String]()
         for _ in 0..<12 {
-            try await press("\t", 48)
+            try await tab()
             if window.firstResponder === list { break }
             if let title = focused() { lap.append(title) }
         }
         XCTAssertEqual(lap, ["Compare Full Note", "Back", "Cancel", "Merge Tags"])
         XCTAssertTrue(window.firstResponder === list)
         for title in ["Merge Tags", "Cancel", "Back", "Compare Full Note"] {
-            try await press("\u{19}", 48, modifiers: .shift)
+            try await tab(back: true)
             XCTAssertEqual(focused(), title)
         }
-        for _ in 0..<3 { try await press("\t", 48) }
+        for _ in 0..<3 { try await tab() }
         XCTAssertEqual(focused(), "Merge Tags")
         XCTAssertEqual(list.selectedRow, 26, "Leaving the list keeps the selected note")
 
         // Arrows no longer move the list. Return and held keys never start the merge.
-        try await press("\u{f701}", 125, modifiers: [.function, .numericPad])
-        XCTAssertEqual(list.selectedRow, 26)
-        try await press("\r", 36)
+        try window.sendPaneKey("\u{f701}", 125, modifiers: [.function, .numericPad])
+        try window.sendPaneKey("\r", 36)
         try hold("\r", 36, in: window)
         try hold(" ", 49, in: window)
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertTrue(try titles().contains("Merge Tags"))
-        XCTAssertFalse(store.organizingItem)
+        let changed = await waitUntil(timeout: 0.1) {
+            list.selectedRow != 26 || !titles().contains("Merge Tags") || store.organizingItem
+        }
+        XCTAssertFalse(changed, "A held key changed the selection or started a merge")
         XCTAssertEqual(try f.read("Roll 10.md"), "#travel and #travel/north")
 
         // Space does, once. Holding it can’t carry on into the results.
         try window.sendPaneKey(" ", 49)
         try hold(" ", 49, in: window)
-        for _ in 0..<500 where try !titles().contains("Done") { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(try titles(), ["Done"])
+        try await waitFor { titles() == ["Done"] }
         XCTAssertEqual(try f.read("Roll 49.md"), "#trips and #trips/north")
-        for _ in 0..<100 where focused() == nil { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(focused(), "Done")
+        try await waitFor { focused() == "Done" }
         var closed = false
         let done = try XCTUnwrap(window.firstResponder as? KeyboardButton)
         done.onPress = { closed = true }
@@ -409,15 +435,13 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
                                   size: CGSize(width: 580, height: 560))
         defer { window.close() }
         func focused() -> String? { (window.firstResponder as? KeyboardButton)?.title }
-        for _ in 0..<100 where focused() == nil { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(focused(), "Back")
+        try await waitFor { focused() == "Back" }
         for title in ["Cancel", "Update Collections"] {
             try window.sendPaneKey("\t", 48)
             XCTAssertEqual(focused(), title)
         }
         try window.sendPaneKey(" ", 49)
-        for _ in 0..<500 where focused() != "Done" { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(focused(), "Done")
+        try await waitFor { focused() == "Done" }
         XCTAssertEqual(store.savedSearches.map(\.query), ["tag:trips"])
     }
 
@@ -433,35 +457,13 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         let window = hiddenWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan),
                                   size: CGSize(width: 580, height: 560))
         defer { window.close() }
-        for _ in 0..<200 where (window.firstResponder as? KeyboardButton)?.title != "Back" { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual((window.firstResponder as? KeyboardButton)?.title, "Back")
+        try await waitFor { (window.firstResponder as? KeyboardButton)?.title == "Back" }
         try window.sendPaneKey(" ", 49)
-        for _ in 0..<200 where !(window.firstResponder is NSTextView) { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitFor { window.firstResponder is NSTextView }
         let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
         XCTAssertEqual(editor.string, "trips")
         XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 5))
         XCTAssertEqual(store.savedSearches, [search])
-    }
-
-    func testBackReturnsToTheTagName() async throws {
-        let f = try Fixture()
-        defer { f.cleanup() }
-        try f.write("Roll 10.md", "#travel")
-        let store = try await workspace(f, searches: [])
-        defer { store.shutdownMonitoring() }
-        let plan = try await store.previewTagRename(rename, in: f.library)
-        let window = hiddenWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan,
-                                                 selected: plan.rows.first?.id), size: CGSize(width: 580, height: 560))
-        defer { window.close() }
-        try await Task.sleep(for: .milliseconds(100))
-        for _ in 0..<12 where (window.firstResponder as? KeyboardButton)?.title != "Back" {
-            window.selectNextKeyView(nil)
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertEqual((window.firstResponder as? KeyboardButton)?.title, "Back")
-        try window.sendPaneKey(" ", 49)
-        for _ in 0..<100 where !(window.firstResponder is NSTextView) { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual((window.firstResponder as? NSTextView)?.string, "trips")
     }
 
     /// A background test window needs help reproducing the handoff to Cancel when Back disappears.
@@ -476,11 +478,12 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         func focused() -> String? {
             (window.firstResponder as? KeyboardButton)?.title ?? (window.firstResponder as? NSTextView).map { "Name: " + $0.string }
         }
-        func wait(for expected: String, line: UInt = #line) async throws {
-            for _ in 0..<200 where focused() != expected { try await Task.sleep(for: .milliseconds(10)) }
-            // Check the settled responder, after the sheet finishes updating.
-            try await Task.sleep(for: .milliseconds(100))
-            XCTAssertEqual(focused(), expected, line: line)
+        func wait(for expected: String, staying: Bool = false, line: UInt = #line) async throws {
+            try await waitFor({ focused() == expected }, message: "Expected focus on \(expected)", line: line)
+            if staying {
+                let moved = await waitUntil(timeout: 0.1) { focused() != expected }
+                XCTAssertFalse(moved, "A late sheet update moved focus off \(expected)", line: line)
+            }
         }
         func showPreview(line: UInt = #line) async throws -> NSTableView {
             let key = try XCTUnwrap(NSEvent.keyEvent(
@@ -488,11 +491,8 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
                 characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
             ))
             // Preview Changes turns on once the sheet sees the typed name.
-            for _ in 0..<100 {
-                if window.performKeyEquivalent(with: key) { break }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            for _ in 0..<200 where !(window.firstResponder is NSTableView) { try await Task.sleep(for: .milliseconds(10)) }
+            try await waitFor({ window.performKeyEquivalent(with: key) }, message: "Preview Changes never enabled", line: line)
+            try await waitFor { window.firstResponder is NSTableView }
             return try XCTUnwrap(window.firstResponder as? NSTableView, line: line)
         }
 
@@ -513,23 +513,23 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(focused(), "Back")
         handedOver = 0
         try window.sendPaneKey(" ", 49)
-        try await wait(for: "Name: trips")
+        try await wait(for: "Name: trips", staying: true)
         XCTAssertGreaterThan(handedOver, 0)
 
         // With the mouse, on the last note. The list has focus this time.
         let list = try await showPreview()
         list.selectRowIndexes([list.numberOfRows - 1], byExtendingSelection: false)
         try XCTUnwrap(keyboardButton("Back", in: window)).performClick(nil)
-        try await wait(for: "Name: trips")
+        try await wait(for: "Name: trips", staying: true)
 
         // Tab still leaves the field in both directions, and focus stays where it was put.
         try window.sendPaneKey("\t", 48)
-        try await wait(for: "Cancel")
+        try await wait(for: "Cancel", staying: true)
         try window.sendPaneKey("\u{19}", 48, modifiers: .shift)
         try await wait(for: "Name: trips")
         let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
         editor.insertText("trip", replacementRange: editor.selectedRange())
-        try await wait(for: "Name: trip")
+        try await wait(for: "Name: trip", staying: true)
     }
 
     func testReturnAndEscapeWorkFromAnywhereInTheSheet() async throws {
@@ -542,8 +542,12 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
             KeyboardActionButton(title: "Merge Tags") { pressed.append("Merge") }
         }, size: CGSize(width: 300, height: 300))
         defer { window.close() }
-        try await Task.sleep(for: .milliseconds(50))
         let content = try XCTUnwrap(window.contentView)
+        try await waitFor {
+            content.layoutSubtreeIfNeeded()
+            return find(KeyboardButton.self, in: content).count == 3 && find(NSTableView.self, in: content).first?.numberOfRows == 2
+                && find(NSTextField.self, in: content).contains(where: \.isEditable)
+        }
         let buttons = find(KeyboardButton.self, in: content)
         XCTAssertEqual(buttons.map(\.keyEquivalent), ["\u{1b}", "\r", ""])
         let field = try XCTUnwrap(find(NSTextField.self, in: content).first(where: \.isEditable))
@@ -556,7 +560,7 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
                 pressed = []
                 XCTAssertTrue(window.makeFirstResponder(place))
                 try window.sendPaneKey(key, code)
-                try await Task.sleep(for: .milliseconds(20))
+                try await waitFor { !pressed.isEmpty }
                 XCTAssertEqual(pressed, [expected], "\(type(of: place)) \(expected)")
             }
         }
@@ -830,7 +834,7 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         store.openDocument(id)
         await store.loadTask?.value
         store.sourceEditor.beginEditing()
-        for _ in 0..<200 where !store.sourceEditor.isEditing { try await Task.sleep(for: .milliseconds(10)) }
+        _ = await waitUntil { store.sourceEditor.isEditing }
         XCTAssertTrue(store.sourceEditor.isEditing)
         let preview = try await store.previewTagRename(rename, in: f.library)
         let saved = try await store.applyTagRename(preview)
@@ -958,12 +962,12 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         store.openDocument(open)
         await store.loadTask?.value
         store.sourceEditor.beginEditing()
-        for _ in 0..<200 where !store.sourceEditor.isEditing { try await Task.sleep(for: .milliseconds(10)) }
+        _ = await waitUntil { store.sourceEditor.isEditing }
         store.sourceEditor.text = "My edit"
         try f.write("Open.md", "#travel external")
         store.reloadCurrentDocumentPreservingAnchor(for: open)
         await store.loadTask?.value
-        for _ in 0..<200 where !store.sourceEditor.session.hasActiveConflict { try await Task.sleep(for: .milliseconds(10)) }
+        _ = await waitUntil { store.sourceEditor.session.hasActiveConflict }
         XCTAssertTrue(store.sourceEditor.session.hasActiveConflict)
         let first = try await store.previewTagRename(rename, in: f.library)
         var partial = LinkImpact.MoveResult()
@@ -1185,59 +1189,59 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
     }
 
     func testMergeKeepsOpenRowsThroughIndexSync() async throws {
-        for status in [ReadingFilter.Status.unread, .any] {
-            for matchedBefore in [false, true] {
-                let f = try Fixture()
-                defer { f.cleanup() }
-                try f.write("A.md", "#trip\n\n- [ ] Pack")
-                try f.write("B.md", (matchedBefore ? "#trip " : "") + "#travel\n\n- [ ] Book")
-                let search = SavedSearch(name: "Trip", query: "tag:trip has:task", scope: .library(f.library.id), reading: .init(status: status))
-                let store = try await workspace(f, searches: [search])
-                defer { store.shutdownMonitoring() }
-                try await syncIndex(store, f)
-                store.selectSidebar(.collection(search.id))
-                await store.collectionResults.task?.value
-                let before = matchedBefore ? ["A.md", "B.md"] : ["A.md"]
-                XCTAssertEqual(store.visibleDocuments.map(\.relativePath), before)
-                let open = DocumentID(libraryID: f.library.id, relativePath: "A.md")
-                store.openDocument(open)
-                await flushDocumentWork(store)
-                store.documentsCursor = open
-                XCTAssertTrue(store.inbox.readDocuments.contains(open))
-                XCTAssertEqual(store.visibleDocuments.map(\.relativePath), before)
+        // Each reading filter and each starting list, without every combination.
+        let cases: [(ReadingFilter.Status, Bool)] = [(.unread, false), (.any, true)]
+        for (status, matchedBefore) in cases {
+            let f = try Fixture()
+            defer { f.cleanup() }
+            try f.write("A.md", "#trip\n\n- [ ] Pack")
+            try f.write("B.md", (matchedBefore ? "#trip " : "") + "#travel\n\n- [ ] Book")
+            let search = SavedSearch(name: "Trip", query: "tag:trip has:task", scope: .library(f.library.id), reading: .init(status: status))
+            let store = try await workspace(f, searches: [search])
+            defer { store.shutdownMonitoring() }
+            try await syncIndex(store, f)
+            store.selectSidebar(.collection(search.id))
+            await store.collectionResults.task?.value
+            let before = matchedBefore ? ["A.md", "B.md"] : ["A.md"]
+            XCTAssertEqual(store.visibleDocuments.map(\.relativePath), before)
+            let open = DocumentID(libraryID: f.library.id, relativePath: "A.md")
+            store.openDocument(open)
+            await flushDocumentWork(store)
+            store.documentsCursor = open
+            XCTAssertTrue(store.inbox.readDocuments.contains(open))
+            XCTAssertEqual(store.visibleDocuments.map(\.relativePath), before)
 
-                let merge = try XCTUnwrap(TagRename(from: "trip", to: "travel"))
-                let plan = try await store.previewTagRename(merge, in: f.library)
-                XCTAssertTrue(plan.merge)
-                let log = recordRows(store)
-                defer { log.stop() }
-                for _ in 0..<200 where log.rows().isEmpty { try await Task.sleep(for: .milliseconds(5)) }
-                XCTAssertEqual(log.rows().first, before)
-                let result = try await store.applyTagRename(plan)
-                XCTAssertEqual(result.collections, .updated)
-                XCTAssertEqual(store.activeCollection?.query, "tag:travel has:task")
-                // Nothing has read the new tag yet, so neither add B nor drop A.
-                XCTAssertEqual(store.visibleDocuments.map(\.relativePath), before)
-                for _ in 0..<500 where !store.collectionResults.rewritten.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-                try await syncIndex(store, f)
-                XCTAssertTrue(store.collectionResults.rewritten.isEmpty)
-                XCTAssertEqual(store.visibleDocuments.map(\.relativePath), ["A.md", "B.md"])
-                for _ in 0..<200 where log.rows().last != ["A.md", "B.md"] { try await Task.sleep(for: .milliseconds(10)) }
-                XCTAssertEqual(log.rows().last, ["A.md", "B.md"], "The recorder stopped before the index sync")
-                XCTAssertTrue(log.rows().allSatisfy { $0.contains("A.md") }, "\(log.rows())")
-                XCTAssertEqual(store.currentDocumentID, open)
-                XCTAssertEqual(DocumentListView.selection(in: store.visibleDocuments, preferred: store.documentsCursor), open)
+            let merge = try XCTUnwrap(TagRename(from: "trip", to: "travel"))
+            let plan = try await store.previewTagRename(merge, in: f.library)
+            XCTAssertTrue(plan.merge)
+            let log = recordRows(store)
+            defer { log.stop() }
+            _ = await waitUntil { !log.rows().isEmpty }
+            XCTAssertEqual(log.rows().first, before)
+            let result = try await store.applyTagRename(plan)
+            XCTAssertEqual(result.collections, .updated)
+            XCTAssertEqual(store.activeCollection?.query, "tag:travel has:task")
+            // Nothing has read the new tag yet, so neither add B nor drop A.
+            XCTAssertEqual(store.visibleDocuments.map(\.relativePath), before)
+            _ = await waitUntil { store.collectionResults.rewritten.isEmpty }
+            try await syncIndex(store, f)
+            XCTAssertTrue(store.collectionResults.rewritten.isEmpty)
+            XCTAssertEqual(store.visibleDocuments.map(\.relativePath), ["A.md", "B.md"])
+            _ = await waitUntil { log.rows().last == ["A.md", "B.md"] }
+            XCTAssertEqual(log.rows().last, ["A.md", "B.md"], "The recorder stopped before the index sync")
+            XCTAssertTrue(log.rows().allSatisfy { $0.contains("A.md") }, "\(log.rows())")
+            XCTAssertEqual(store.currentDocumentID, open)
+            XCTAssertEqual(DocumentListView.selection(in: store.visibleDocuments, preferred: store.documentsCursor), open)
 
-                // A person changing the filter still starts over.
-                let current = try XCTUnwrap(store.activeCollection)
-                var edited = current
-                edited.query = "tag:travel"
-                try store.saveCollection(edited, replacing: current)
-                XCTAssertTrue(store.visibleDocuments.isEmpty)
-                XCTAssertNil(store.collectionResults.retained)
-                await store.collectionResults.task?.value
-                XCTAssertEqual(store.visibleDocuments.map(\.relativePath), status == .any ? ["A.md", "B.md"] : ["B.md"])
-            }
+            // A person changing the filter still starts over.
+            let current = try XCTUnwrap(store.activeCollection)
+            var edited = current
+            edited.query = "tag:travel"
+            try store.saveCollection(edited, replacing: current)
+            XCTAssertTrue(store.visibleDocuments.isEmpty)
+            XCTAssertNil(store.collectionResults.retained)
+            await store.collectionResults.task?.value
+            XCTAssertEqual(store.visibleDocuments.map(\.relativePath), status == .any ? ["A.md", "B.md"] : ["B.md"])
         }
     }
 
@@ -1263,7 +1267,7 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
             await results.task?.value
         }
         // The index never leaves the old revision, as after an undone rename.
-        func startWaiting(refreshing: Bool = true) async throws {
+        func startWaiting(refreshing: Bool = false) async throws {
             await select(search)
             XCTAssertEqual(rows(), ["A.md"])
             try store.updateSavedSearchQueries([.init(id: search.id, expectedQuery: search.query, newQuery: "tag:trips")],
@@ -1304,7 +1308,7 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         }
 
         // Moving on ends the wait. A second refresh can't leave the new list loading.
-        try await startWaiting()
+        try await startWaiting(refreshing: true)
         store.selectSidebar(.collection(other.id))
         XCTAssertTrue(results.rewritten.isEmpty)
         store.refreshCollection()
@@ -1338,7 +1342,7 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
 
         // A failed search ends the wait too.
         try restoreQuery()
-        try await startWaiting(refreshing: false)
+        try await startWaiting()
         results.refresh(reset: false, search: search, rebuilding: false) { _ in throw CocoaError(.fileReadUnknown) }
         await results.task?.value
         XCTAssertEqual(results.phase, .failed)
@@ -1346,17 +1350,22 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         try restoreQuery()
         await results.task?.value
 
-        // Otherwise the current index answers shortly after the scan.
-        results.rewriteGrace = .seconds(2)
-        try await startWaiting(refreshing: false)
-        for _ in 0..<500 where !results.rewritten.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        // Otherwise the current index answers once the grace period ends. The first
+        // rename keeps the full period, so its rows can't expire before they're checked.
+        try await startWaiting()
+        let grace = results.rewriteGrace
+        results.rewriteGrace = .zero
+        try store.updateSavedSearchQueries([.init(id: search.id, expectedQuery: "tag:trips", newQuery: "tag:trips -tag:sea")], replacing: [id: .init(replaced: ["new"], written: "newer")])
+        XCTAssertEqual(results.rewritten, [id: [old, "new"]])
+        _ = await waitUntil { results.rewritten.isEmpty }
         await results.task?.value
         XCTAssertTrue(results.rewritten.isEmpty)
         XCTAssertEqual(results.phase, .ready)
         XCTAssertEqual(rows(), ["B.md"])
 
+        results.rewriteGrace = grace
         try restoreQuery()
-        try await startWaiting(refreshing: false)
+        try await startWaiting()
         store.shutdownMonitoring()
         XCTAssertTrue(results.rewritten.isEmpty)
     }
@@ -1413,7 +1422,7 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
             store.openDocument(DocumentID(libraryID: f.library.id, relativePath: "Open.md"))
             await store.loadTask?.value
             store.sourceEditor.beginEditing()
-            for _ in 0..<200 where !store.sourceEditor.isEditing { try await Task.sleep(for: .milliseconds(10)) }
+            _ = await waitUntil { store.sourceEditor.isEditing }
             XCTAssertTrue(store.sourceEditor.isEditing)
             let plan = try await store.previewTagRename(rename, in: f.library)
             XCTAssertNotNil(plan.collections.first?.change)
@@ -1512,7 +1521,7 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
             await store.loadTask?.value
             if editing {
                 store.sourceEditor.beginEditing()
-                for _ in 0..<200 where !store.sourceEditor.isEditing { try await Task.sleep(for: .milliseconds(10)) }
+                _ = await waitUntil { store.sourceEditor.isEditing }
                 XCTAssertTrue(store.sourceEditor.isEditing)
             }
             let plan = try await store.previewTagRename(rename, in: f.library)

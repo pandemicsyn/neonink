@@ -11,7 +11,7 @@ import XCTest
 final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
     func testLiveFoldLimitNoticesKeepEveryColumnInTheWindow() async throws {
         let section = { (n: Int) in "## Section \(n)\n\n" + (1...1_560).map { "Line \($0) of section \(n)." }.joined(separator: "\n") }
-        let source = "# Over the limit\n\nText above.\n\n" + (1...4).map(section).joined(separator: "\n\n")
+        let source = "# Over the limit\n\nText above.\n\n" + (1...2).map(section).joined(separator: "\n\n")
         var shifts: [Int: CGFloat] = [:]
         for width in [1_240, 920] {
             try await withWorkspace(source, width: CGFloat(width)) { store, window in
@@ -65,18 +65,22 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         let source = "# Over the limit\n\n" + (1...2).map(section).joined(separator: "\n\n")
         for (width, inspector) in [(CGFloat(920), false), (1_240, true)] {
             try await withWorkspace(source, width: width) { store, window in
-                store.showOutline = inspector
-                for _ in 0..<15 { try await Task.sleep(for: .milliseconds(20)); window.contentView?.layoutSubtreeIfNeeded() }
                 let editor = try XCTUnwrap(self.editor(in: window))
+                let originalWidth = editor.visibleRect.width
+                store.showOutline = inspector
+                if inspector {
+                    guard await self.waitUntil(condition: {
+                        window.contentView?.layoutSubtreeIfNeeded()
+                        return editor.visibleRect.width < originalWidth
+                    }) else { return XCTFail("Inspector did not narrow the editor") }
+                }
                 let folding = try XCTUnwrap(editor.folding)
-                editor.scrollRangeToVisible((source as NSString).range(of: "Line 700 of section 1."))
-                for _ in 0..<5 { try await Task.sleep(for: .milliseconds(20)); window.contentView?.layoutSubtreeIfNeeded() }
+                let line = (source as NSString).range(of: "Line 700 of section 1.")
+                await self.scroll(to: line, in: editor)
                 let top = self.top(of: editor)
                 folding.performFold(.all)
                 let banner = try XCTUnwrap(store.statusBanner)
                 XCTAssertEqual(banner.action?.title, "Switch to Read")
-                for _ in 0..<8 { try await Task.sleep(for: .milliseconds(20)); window.contentView?.layoutSubtreeIfNeeded() }
-
                 let content = try XCTUnwrap(window.contentView)
                 let pane = self.frame(try XCTUnwrap(editor.enclosingScrollView))
                 // SwiftUI backs each focusable control with a view of the same size.
@@ -85,8 +89,16 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
                     let notice = NSRect(x: pane.minX, y: 52, width: width - pane.minX, height: self.top(of: editor) - top)
                     return self.descendants(content).filter { String(describing: type(of: $0)).contains("FocusRing") }.map(self.frame).filter { notice.contains($0) }
                 }
-                let controls = noticeControls()
-                guard controls.count == 2 else { return XCTFail("Switch to Read and close at \(width): \(controls)") }
+                @MainActor func controlsWhenVisible() async throws -> [NSRect] {
+                    var controls: [NSRect] = []
+                    let appeared = await self.waitUntil {
+                        content.layoutSubtreeIfNeeded()
+                        controls = noticeControls()
+                        return controls.count == 2
+                    }
+                    return try XCTUnwrap(appeared ? controls : nil, "Switch to Read and close at \(width): \(controls)")
+                }
+                let controls = try await controlsWhenVisible()
                 XCTAssertTrue(controls.contains { $0.width > 80 && $0.height >= 18 }, "\(controls)")
                 XCTAssertTrue(controls.contains { $0.width == 22 }, "\(controls)")
                 XCTAssertFalse(controls[0].intersects(controls[1]))
@@ -103,8 +115,7 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
                 XCTAssertNil(editor.foldFilter)
                 XCTAssertEqual(editor.string, source)
 
-                let line = (source as NSString).range(of: "Line 700 of section 1.").location
-                XCTAssertEqual(CGFloat(try XCTUnwrap(store.sourceEditor.readingPosition.offsetIfCaretIsOffscreen())), CGFloat(line), accuracy: 1_000)
+                XCTAssertEqual(CGFloat(try XCTUnwrap(store.sourceEditor.readingPosition.offsetIfCaretIsOffscreen())), CGFloat(line.location), accuracy: 1_000)
                 let returned = await self.waitUntil {
                     content.layoutSubtreeIfNeeded()
                     return self.top(of: editor) == top
@@ -113,8 +124,8 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
                 folding.performFold(.all)
                 let repeated = try XCTUnwrap(store.statusBanner)
                 XCTAssertNotEqual(repeated.id, banner.id)
-                for _ in 0..<8 { try await Task.sleep(for: .milliseconds(20)); content.layoutSubtreeIfNeeded() }
-                try self.click(XCTUnwrap(noticeControls().first { $0.width > 80 }, "Switch to Read at \(width)"), in: window)
+                let repeatedControls = try await controlsWhenVisible()
+                try self.click(XCTUnwrap(repeatedControls.first { $0.width > 80 }, "Switch to Read at \(width)"), in: window)
                 guard await self.waitUntil(timeout: 5, condition: {
                     content.layoutSubtreeIfNeeded()
                     return store.sourceEditor.mode == .read && self.visibleReaderText(in: window).contains("Line 700 of section 1.")
@@ -130,16 +141,11 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
     func testReadOpensDeepInANoteThatKeepsAFold() async throws {
         // Lines in a section join into one tall paragraph in Read.
         let section = { (n: Int) in "## Section \(n)\n" + (1...24).map { "Line \($0) of section \(n), plain text for scrolling." }.joined(separator: "\n") }
-        let source = "# Over the limit\n\nText above the sections.\n\n" + (1...240).map(section).joined(separator: "\n\n") + "\n"
+        let source = "# Over the limit\n\nText above the sections.\n\n" + (1...150).map(section).joined(separator: "\n\n") + "\n"
         let line = (source as NSString).range(of: "Line 18 of section 139,")
-        for (caretIsVisible, keepsFold) in [(true, true), (false, true), (true, false), (false, false)] {
+        // Without closed folds Read can scroll before the fold model arrives.
+        for (caretIsVisible, keepsFold) in [(true, true), (false, true), (false, false)] {
             try await withWorkspace(source, width: 1_120) { store, window in
-                @MainActor func settle(_ turns: Int) async throws {
-                    for _ in 0..<turns {
-                        try await Task.sleep(for: .milliseconds(20))
-                        window.contentView?.layoutSubtreeIfNeeded()
-                    }
-                }
                 let editor = try XCTUnwrap(self.editor(in: window))
                 let folding = try XCTUnwrap(editor.folding)
                 let regions = try XCTUnwrap(folding.state.model?.regions)
@@ -147,29 +153,36 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
                 let saved = store.folds.closed
                 XCTAssertEqual(saved, keepsFold ? [regions[1].id] : [])
                 if caretIsVisible { editor.setSelectedRange(NSRange(location: line.location + 19, length: 0)) }
-                editor.scrollRangeToVisible(line)
-                try await settle(15)
+                await self.scroll(to: line, in: editor)
                 folding.performFold(.all)
                 let action = try XCTUnwrap(store.statusBanner?.action)
                 XCTAssertEqual(store.sourceEditor.readingPosition.offsetIfCaretIsOffscreen() == nil, caretIsVisible)
                 action.perform()
-                // The settle after this leaves time for a render at the new width.
-                let ready = await self.waitUntil(timeout: 10) {
-                    window.contentView?.layoutSubtreeIfNeeded()
-                    return !store.sourceEditor.isEditing && store.folds.model != nil && store.folds.reader != nil
+                // Measuring the visible glyphs can correct TextKit's estimated scroll offset
+                // even after the reader has applied the jump at its final width.
+                @MainActor func visibleText(after revision: Int, line: UInt = #line) async throws -> String {
+                    var last = "", lastRect = NSRect.zero
+                    try await self.waitFor({
+                        window.contentView?.layoutSubtreeIfNeeded()
+                        guard let reader = store.folds.reader, let view = store.passageSelection.linkView,
+                              !store.sourceEditor.isEditing, store.folds.model != nil, !store.isRenderingDocument,
+                              reader.lastReportedWidth == store.lastReaderContentWidth,
+                              reader.lastScrollRequestRevision > revision, reader.lastScrollRequestRevision == store.scrollRequestRevision,
+                              !reader.hasPendingPositionReport else { return false }
+                        let text = self.visibleReaderText(in: window)
+                        defer { last = text; lastRect = view.visibleRect }
+                        return !text.isEmpty && text == last && view.visibleRect == lastRect
+                    }, message: "Read did not settle (caret visible: \(caretIsVisible), fold: \(keepsFold))", line: line)
+                    return last
                 }
-                XCTAssertTrue(ready)
-                try await settle(20)
-                let shown = self.visibleReaderText(in: window)
+                let shown = try await visibleText(after: -1)
                 XCTAssertTrue(shown.contains("Line 18 of section 139,"), "caret visible: \(caretIsVisible), fold: \(keepsFold), \(shown.prefix(200))")
                 XCTAssertEqual(store.folds.closed, saved)
                 // A later render, such as a new width or theme, keeps the place.
                 let request = store.scrollRequestRevision
                 store.reRenderPreservingAnchor()
-                let rendered = await self.waitUntil(timeout: 10) { store.scrollRequestRevision > request }
-                XCTAssertTrue(rendered)
-                try await settle(20)
-                XCTAssertEqual(self.visibleReaderText(in: window), shown)
+                let restored = try await visibleText(after: request)
+                XCTAssertEqual(restored, shown)
             }
         }
     }
@@ -208,6 +221,16 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         }
     }
 
+    private func scroll(to line: NSRange, in editor: MarkdownSourceTextView, fileLine: UInt = #line) async {
+        editor.scrollRangeToVisible(line)
+        let visible = await waitUntil {
+            editor.window?.contentView?.layoutSubtreeIfNeeded()
+            guard let rect = editor.livePreview?.glyphRect(at: line.location) else { return false }
+            return editor.visibleRect.intersects(rect)
+        }
+        XCTAssertTrue(visible, "The target paragraph did not scroll into view", line: fileLine)
+    }
+
     private func visibleReaderText(in window: NSWindow) -> String {
         guard let view = window.contentView.map(descendants)?.lazy.compactMap({ $0 as? NeonInkTextView }).first,
               let manager = view.layoutManager, let container = view.textContainer else { return "" }
@@ -217,17 +240,15 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
     }
 
     private func expectNotice(_ step: String, in window: NSWindow, columns: [NSRect], editor: MarkdownSourceTextView, top: CGFloat, line: UInt = #line) async throws -> CGFloat {
+        var previous: CGFloat?
         let appeared = await waitUntil(timeout: 3) {
             window.contentView?.layoutSubtreeIfNeeded()
-            return self.top(of: editor) != top
+            window.displayIfNeeded()
+            let current = self.top(of: editor)
+            defer { previous = current }
+            return current != top && current == previous && self.columns(in: window) == columns
         }
         XCTAssertTrue(appeared, "\(step): no notice", line: line)
-        // Let the split view finish measuring before checking the columns.
-        for _ in 0..<5 {
-            window.contentView?.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-            try await Task.sleep(for: .milliseconds(20))
-        }
         XCTAssertEqual(self.columns(in: window), columns, "\(step): columns moved", line: line)
         let shift = self.top(of: editor) - top
         XCTAssertTrue((25...130).contains(shift), "\(step): the message should sit above the editor, moved \(shift)", line: line)

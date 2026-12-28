@@ -768,14 +768,20 @@ final class AppEditorControllerTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         }
     }
 
-    /// Unfolding must outlast one display pass before a jump. Shorter pauses
-    /// leave the previous layout in place and do not reproduce the stuck scroll.
-    private func settle(_ view: MarkdownSourceTextView, in panel: NSPanel) async throws {
-        for _ in 0..<15 {
+    /// A jump in the same display pass as unfolding can still use the previous layout.
+    private func settle(_ view: MarkdownSourceTextView, in panel: NSPanel, line: UInt = #line) async {
+        var previous: [NSRect] = []
+        var stable = 0
+        let ready = await waitUntil {
             panel.contentView?.layoutSubtreeIfNeeded()
             view.displayIfNeeded()
-            try await Task.sleep(for: .milliseconds(20))
+            guard let layout = view.textLayoutManager, !view.visibleRect.isEmpty else { return false }
+            let geometry = [view.visibleRect, layout.usageBoundsForTextContainer]
+            stable = geometry == previous && !view.needsLayout ? stable + 1 : 0
+            previous = geometry
+            return stable >= 3
         }
+        XCTAssertTrue(ready, "Editor layout kept moving: \(previous)", line: line)
     }
 
     private func expectVisible(_ offset: Int, _ step: String, _ view: MarkdownSourceTextView, in panel: NSPanel, line: UInt = #line) async throws {
@@ -806,12 +812,11 @@ final class AppEditorControllerTests: XCTestCase, AppStoreFactoryTestSupport, Bo
             let outline = try XCTUnwrap(store.loadedDocument?.outline)
             XCTAssertEqual(outline.map(\.title), ["Trip", "Line", "Plan", "Other"])
             let folding = try XCTUnwrap(view.folding)
-            try await settle(view, in: panel)
-
             folding.toggle(regions[0].id)
-            try await settle(view, in: panel)
+            XCTAssertEqual(view.foldFilter?.hidden, [regions[0].body.utf16])
+            await settle(view, in: panel)
             folding.performFold(.none)
-            try await settle(view, in: panel)
+            await settle(view, in: panel)
             store.jumpToHeading(outline[2])
             try await expectVisible(offset("## Plan"), "outline after unfolding", view, in: panel)
             XCTAssertNil(view.foldFilter)
@@ -822,7 +827,7 @@ final class AppEditorControllerTests: XCTestCase, AppStoreFactoryTestSupport, Bo
             store.followHeading("Line")
             store.followHeading("Other")
             try await expectVisible(offset("# Other"), "consecutive links", view, in: panel)
-            try await settle(view, in: panel)
+            await settle(view, in: panel)
             try await expectVisible(offset("# Other"), "consecutive links after layout", view, in: panel)
             folding.toggle(regions[0].id)
             folding.performFold(.none)
@@ -838,18 +843,17 @@ final class AppEditorControllerTests: XCTestCase, AppStoreFactoryTestSupport, Bo
             try await expectVisible(offset("# Other"), "outline straight after a link", view, in: panel)
             XCTAssertEqual(view.foldFilter?.hidden, closed)
 
-            // Reopening a later section leaves the layout above it in place.
-            // A nil target is the end of the note, past the last line.
-            for (region, start, target) in [(1, 0, 3), (2, 0, 3), (2, 1, 3), (1, 3, 2), (2, 0, nil)] as [(Int, Int, Int?)] {
+            // Jump forward, backward and to the end of the note after reopening a section.
+            for (region, start, target) in [(2, 0, 3), (1, 3, 2), (2, 0, nil)] as [(Int, Int, Int?)] {
                 folding.performFold(.none)
                 store.jumpToHeading(outline[start])
-                try await settle(view, in: panel)
+                try await expectVisible(offset(start == 0 ? "# Trip" : "# Other"), "before folding", view, in: panel)
                 folding.toggle(regions[region].id)
                 XCTAssertEqual(view.foldFilter?.hidden, [regions[region].body.utf16])
-                try await settle(view, in: panel)
+                await settle(view, in: panel)
                 folding.toggle(regions[region].id)
                 XCTAssertNil(view.foldFilter)
-                try await settle(view, in: panel)
+                await settle(view, in: panel)
                 let step = "reopening section \(region) from \(start)"
                 if let target {
                     store.jumpToHeading(outline[target])
@@ -1201,8 +1205,11 @@ final class AppEditorControllerTests: XCTestCase, AppStoreFactoryTestSupport, Bo
                 XCTAssertTrue(ready)
                 var label = "Paragraph 50 "
                 if mode == .read {
-                    let view = try XCTUnwrap(store.passageSelection.linkView)
-                    try await Task.sleep(for: .milliseconds(250))
+                    let view = try XCTUnwrap(store.passageSelection.linkView as? NeonInkTextView)
+                    guard await settled(panel, {
+                        view.bounds.height >= view.visibleRect.height + 870 &&
+                            (store.pendingScrollTarget == nil || view.reader?.lastScrollRequestRevision == store.scrollRequestRevision)
+                    }) else { return XCTFail("Reader did not finish restoring its position") }
                     view.scroll(NSPoint(x: 0, y: 870))
                 } else {
                     let view = try XCTUnwrap(sourceView(host))

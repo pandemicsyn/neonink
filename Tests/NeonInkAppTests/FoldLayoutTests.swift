@@ -207,10 +207,8 @@ final class FoldLayoutTests: XCTestCase, AppStoreFactoryTestSupport {
         layout(view)
         let child = (source as NSString).range(of: "child")
         view.textStorage?.replaceCharacters(in: child, with: "other")
-        for _ in 0..<3 { await Task.yield() }
-        try await Task.sleep(for: .milliseconds(20))
+        try await waitFor { view.foldFilter == nil }
         layout(view)
-        XCTAssertTrue(view.foldFilter?.hidden.isEmpty != false)
         XCTAssertEqual(try capitals(view, "Two").middle, normal, accuracy: 0.5)
     }
 }

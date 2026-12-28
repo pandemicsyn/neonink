@@ -434,21 +434,30 @@ extension EditorCompletionTests: AppStoreFactoryTestSupport, BoolWaitUntilTestSu
         view.setSelectedRange(NSRange(location: 5, length: 0))
         let revision = store.documentCatalogRevision
         let metadata = store.searchIndexRevision
+        func enter(_ character: Character) async {
+            view.insertText(String(character), replacementRange: view.selectedRange())
+            let published = await waitUntil { store.sourceEditor.text == view.string }
+            XCTAssertTrue(published)
+            await Task.yield()
+            host.layoutSubtreeIfNeeded()
+        }
+        func labels(_ controller: EditorCompletionController) -> [String] {
+            suggestions(in: controller.panel).compactMap { $0.accessibilityLabel() }
+        }
         for character in " See [[Aur" {
             if character == "r" {
                 XCTAssertTrue(window.isVisible)
                 XCTAssertNil(view.completion?.request)
                 window.testKey = true
             }
-            view.insertText(String(character), replacementRange: view.selectedRange())
-            try await Task.sleep(for: .milliseconds(35))
-            host.layoutSubtreeIfNeeded()
+            await enter(character)
         }
         let controller = try XCTUnwrap(view.completion)
-        await controller.request?.value
+        // A workspace update can replace the lookup, so wait for what it shows.
+        let notes = ["Aurora.md, Field Journal › East", "Aurora.md, Field Journal › West"]
+        try await waitFor { labels(controller) == notes }
         let panel = try XCTUnwrap(controller.panel)
         XCTAssertTrue(panel.parent === window)
-        XCTAssertEqual(suggestions(in: panel).map { $0.accessibilityLabel() }, ["Aurora.md, Field Journal › East", "Aurora.md, Field Journal › West"])
         view.doCommand(by: #selector(NSResponder.moveDown(_:)))
         let saved = await waitUntil(timeout: 10) {
             store.documentCatalogRevision > revision && store.searchIndexRevision > metadata &&
@@ -463,11 +472,9 @@ extension EditorCompletionTests: AppStoreFactoryTestSupport, BoolWaitUntilTestSu
         XCTAssertEqual(view.string, "Today See [[West/Aurora]]")
         XCTAssertNil(controller.panel)
         let beforeTag = store.tagInventoryRevision
-        for character in " #tr" {
-            view.insertText(String(character), replacementRange: view.selectedRange())
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        await controller.request?.value
+        for character in " #tr" { await enter(character) }
+        let nested = ["#travel", "#travel/japan, Nested in #travel"]
+        try await waitFor { labels(controller) == nested }
         let tags = try XCTUnwrap(controller.panel)
         let indexed = await waitUntil(timeout: 10) {
             guard store.tagInventoryRevision > beforeTag, let index = await store.searchCoordinator.currentIndex() else { return false }
@@ -477,23 +484,17 @@ extension EditorCompletionTests: AppStoreFactoryTestSupport, BoolWaitUntilTestSu
         host.layoutSubtreeIfNeeded()
         await controller.request?.value
         XCTAssertTrue(tags === controller.panel)
-        XCTAssertEqual(suggestions(in: tags).map { $0.accessibilityLabel() }, ["#travel", "#travel/japan, Nested in #travel"])
+        XCTAssertEqual(labels(controller), nested)
         view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         XCTAssertEqual(view.string, "Today See [[West/Aurora]] #travel")
         // A complete tag is still suggested when it exists in another note.
         view.deleteBackward(nil)
         view.insertText("l", replacementRange: view.selectedRange())
-        await controller.request?.value
-        XCTAssertEqual(controller.panel?.contentView?.subviews.first?.accessibilityLabel(), "#travel")
+        try await waitFor { labels(controller).first == "#travel" }
         view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         XCTAssertEqual(view.string, "Today See [[West/Aurora]] #travel\n")
-        for character in " See [[Au" {
-            view.insertText(String(character), replacementRange: view.selectedRange())
-            try await Task.sleep(for: .milliseconds(30))
-            host.layoutSubtreeIfNeeded()
-        }
-        await controller.request?.value
-        XCTAssertNotNil(controller.panel)
+        for character in " See [[Au" { await enter(character) }
+        try await waitFor { controller.panel != nil }
         view.setSelectedRange(NSRange(location: 0, length: 0))
         XCTAssertNil(controller.panel)
     }
@@ -638,7 +639,7 @@ extension EditorCompletionTests {
             }
 
             store.sourceEditor.beginEditing()
-            for _ in 0..<200 where !store.sourceEditor.isEditing { try await Task.sleep(for: .milliseconds(10)) }
+            _ = await waitUntil { store.sourceEditor.isEditing }
             XCTAssertTrue(store.sourceEditor.isEditing)
             let lines = vault ? ["## Line", "## Plan", "## Route\n\nFirst", "## Route\n\nSecond", "## Fee", "## Copy<", "## Copy that"]
                 : ["## Line", "## Plan", "## Secret", "## Route\n%%", "## Route\n\nFirst", "## Route\n\nSecond", "## Fee", "## Copy<", "## Copy that"]
@@ -714,7 +715,7 @@ extension EditorCompletionTests {
                                                           search: nil, revision: 1, metadataRevision: 1))
             let local = EditorCompletionProvider(.init(library: library, path: "Target.md", items: [], search: nil, revision: 1, metadataRevision: 1))
             store.sourceEditor.beginEditing()
-            for _ in 0..<200 where !store.sourceEditor.isEditing { try await Task.sleep(for: .milliseconds(10)) }
+            _ = await waitUntil { store.sourceEditor.isEditing }
             XCTAssertTrue(store.sourceEditor.isEditing)
             let lines = source.components(separatedBy: "\n\n")
             for (query, heading) in zip(["Use", "Plan", "Next", "Untitled", "Literal", "Code", "Rate"], outline) {

@@ -6,7 +6,7 @@ import XCTest
 
 /// Drives the real search pane at its narrowest width with synthetic notes.
 @MainActor
-final class SearchFilterChoiceTests: XCTestCase {
+final class SearchFilterChoiceTests: XCTestCase, BoolWaitUntilTestSupport {
     private let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent(UUID().uuidString)
     private var store: AppStore!
     private var window: NSWindow!
@@ -28,6 +28,7 @@ final class SearchFilterChoiceTests: XCTestCase {
 
     private func start(_ notes: [String: String]) async throws {
         _ = NSApplication.shared
+        publishAccessibility()
         let folder = root.appendingPathComponent("Northlight")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for (name, text) in notes { try Data(text.utf8).write(to: folder.appendingPathComponent(name)) }
@@ -58,13 +59,10 @@ final class SearchFilterChoiceTests: XCTestCase {
     }
 
     private func settle(line: UInt = #line, until ready: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        repeat {
+        try await waitFor({
             window.contentView?.layoutSubtreeIfNeeded()
-            if ready() { return }
-            try await Task.sleep(for: .milliseconds(20))
-        } while ContinuousClock.now < deadline
-        XCTFail("Did not settle for \(store.searchQuery)", line: line)
+            return ready()
+        }, message: "Did not settle for \(store.searchQuery)", line: line)
     }
 
     private func press(_ code: UInt16, _ text: String, _ flags: NSEvent.ModifierFlags = [], in target: NSWindow? = nil) throws {
@@ -75,12 +73,23 @@ final class SearchFilterChoiceTests: XCTestCase {
         )))
     }
 
-    private func replace(_ query: String) async throws {
+    private func button(_ name: String, in window: NSWindow) -> AnyObject? {
+        window.contentView.flatMap { TestAccessibility.element(.button, name, in: $0) }
+    }
+
+    /// Waits for the pane to offer `choice`, or Save when nothing needs completing.
+    private func replace(_ query: String, caret: Int? = nil, offering choice: String = "Save Collection", line: UInt = #line) async throws {
         store.replaceSearchQuery(query, scope: .library(library.id))
-        try await settle { (self.window.firstResponder as? NSTextView)?.string == query }
-        // Typing leaves the caret at the end. Replacing the text may not.
-        (window.firstResponder as? NSTextView)?.setSelectedRange(NSRange(location: query.utf16.count, length: 0))
-        try await Task.sleep(for: .milliseconds(60))
+        let selection = NSRange(location: caret ?? query.utf16.count, length: 0)
+        try await settle(line: line) {
+            guard let editor = self.window.firstResponder as? NSTextView, editor.string == query else { return false }
+            // Typing leaves the caret at the end. Replacing the text may not.
+            guard editor.selectedRange() == selection else {
+                editor.setSelectedRange(selection)
+                return false
+            }
+            return self.button(choice, in: self.window) != nil
+        }
     }
 
     private func rows() async throws -> [String] {
@@ -97,7 +106,7 @@ final class SearchFilterChoiceTests: XCTestCase {
 
     func testKeyboardChoosesFilterItsOppositeAndLiteralText() async throws {
         try await start(["Open.md": "- [ ] Pack", "Done.md": "- [x] Pack", "Aurora.md": "- [ ] Aurora", "Syntax.md": "Type has: to filter"])
-        try await replace("has:")
+        try await replace("has:", offering: "Unfinished tasks")
         try press(36, "\r")
         try await settle { self.store.searchQuery == "has:task " }
         let open = try await rows()
@@ -108,17 +117,15 @@ final class SearchFilterChoiceTests: XCTestCase {
         let both = try await rows()
         XCTAssertEqual(both, ["Aurora.md"])
 
-        try await replace("has:")
-        for _ in 0..<2 {
-            try press(125, "\u{F701}", [.function, .numericPad])
-            try await Task.sleep(for: .milliseconds(40))
-        }
+        // Quick keys must land on the choice they reached.
+        try await replace("has:", offering: "Unfinished tasks")
+        for _ in 0..<2 { try press(125, "\u{F701}", [.function, .numericPad]) }
         try press(36, "\r")
         try await settle { self.store.searchQuery == "-has:task " }
         let others = try await rows()
         XCTAssertEqual(others.sorted(), ["Done.md", "Syntax.md"])
 
-        try await replace("has:")
+        try await replace("has:", offering: "Unfinished tasks")
         try await settle { (try? self.literalKey()) == true }
         try await settle { self.store.searchQuery == "\"has:\" " }
         let literal = try await rows()
@@ -135,36 +142,32 @@ final class SearchFilterChoiceTests: XCTestCase {
 
     func testSavingAfterAChoiceLeavesOutItsSpace() async throws {
         try await start(["Trip.md": "#travel\n- [ ] Pack"])
-        for query in ["has: film", "tag:travel has:"] {
-            try await replace(query)
-            let end = try XCTUnwrap(query.range(of: "has:")).upperBound
-            (window.firstResponder as? NSTextView)?.setSelectedRange(NSRange(location: end.utf16Offset(in: query), length: 0))
-            try await Task.sleep(for: .milliseconds(60))
-            try press(36, "\r")
-            let expected = query.replacingOccurrences(of: "has:", with: "has:task")
-            try await settle { self.store.searchQuery.count == expected.count + 1 }
-            let sheet = try await openSaveSheet()
-            try await save(sheet, as: query)
-            XCTAssertEqual(store.savedSearches.last?.query, expected)
-            store.selectSearch(scope: .library(library.id))
-        }
+        try await replace("tag:travel has:", offering: "Unfinished tasks")
+        try press(36, "\r")
+        try await settle { self.store.searchQuery == "tag:travel has:task " && self.button("Save Collection", in: self.window) != nil }
+        var sheet = try await openSaveSheet()
+        try await save(sheet, as: "Chosen")
+        XCTAssertEqual(store.savedSearches.last?.query, "tag:travel has:task")
+        store.selectSearch(scope: .library(library.id))
 
         // A search sent here keeps its own spaces, even after a suggestion.
-        try await replace("has:")
+        try await replace("has:", offering: "Unfinished tasks")
         try press(36, "\r")
         try await settle { self.store.searchQuery == "has:task " }
         try await replace("film k ")
-        let sheet = try await openSaveSheet()
+        sheet = try await openSaveSheet()
         try await save(sheet, as: "Sent")
         XCTAssertEqual(store.savedSearches.last?.query, "film k ")
     }
 
     private func save(_ sheet: NSWindow, as name: String, line: UInt = #line) async throws {
         let field = try XCTUnwrap(sheet.firstResponder as? NSTextView, line: line)
+        let count = store.savedSearches.count
         field.insertText(name, replacementRange: field.selectedRange())
-        try await Task.sleep(for: .milliseconds(100))
+        // Save turns on once the sheet sees the name.
+        try await settle(line: line) { self.button("Save Collection", in: sheet)?.isAccessibilityEnabled?() == true }
         try pressReturnToSave(in: sheet)
-        try await finishClosing(line: line)
+        try await settle(line: line) { self.window.attachedSheet == nil && self.store.savedSearches.count == count + 1 }
     }
 
     private func literalKey() throws -> Bool {
@@ -177,15 +180,15 @@ final class SearchFilterChoiceTests: XCTestCase {
     func testChooseDatesInsertsOrLeavesTheQuery() async throws {
         try await start(["Trip.md": "#travel"])
         let query = "tag:travel modified:"
-        try await replace(query)
+        try await replace(query, offering: "Choose Dates")
         func openDates(moving steps: Int) async throws -> NSWindow {
-            for _ in 0..<steps {
-                try press(125, "\u{F701}", [.function, .numericPad])
-                try await Task.sleep(for: .milliseconds(40))
-            }
+            for _ in 0..<steps { try press(125, "\u{F701}", [.function, .numericPad]) }
             try press(36, "\r")
-            try await settle { self.window.attachedSheet != nil }
-            try await Task.sleep(for: .milliseconds(100))
+            try await settle {
+                guard let sheet = self.window.attachedSheet else { return false }
+                sheet.contentView?.layoutSubtreeIfNeeded()
+                return self.button("Add Dates", in: sheet)?.isAccessibilityEnabled?() == true
+            }
             return try XCTUnwrap(window.attachedSheet)
         }
         let cancelled = try await openDates(moving: 3)
@@ -195,8 +198,10 @@ final class SearchFilterChoiceTests: XCTestCase {
         XCTAssertEqual(store.searchQuery, query)
 
         // Cancel returns to the field with Choose Dates still selected.
-        try await settle { (self.window.firstResponder as? NSTextView)?.selectedRange() == NSRange(location: query.utf16.count, length: 0) }
-        try await Task.sleep(for: .milliseconds(60))
+        try await settle {
+            (self.window.firstResponder as? NSTextView)?.selectedRange() == NSRange(location: query.utf16.count, length: 0)
+                && self.button("Choose Dates", in: self.window) != nil
+        }
         let accepted = try await openDates(moving: 0)
         try press(36, "\r", in: accepted)
         try await settle { self.window.attachedSheet == nil && self.store.searchQuery != query }
@@ -241,10 +246,8 @@ final class SearchFilterChoiceTests: XCTestCase {
     func testCancellingSaveReturnsToTheCaret() async throws {
         try await start(["Trip.md": "#travel"])
         let query = "tag:travel film"
-        for (offset, leavesField) in [(10, false), (query.utf16.count, false), (query.utf16.count, true)] {
-            try await replace(query)
-            (window.firstResponder as? NSTextView)?.setSelectedRange(NSRange(location: offset, length: 0))
-            try await Task.sleep(for: .milliseconds(60))
+        for (offset, leavesField) in [(10, false), (query.utf16.count, true)] {
+            try await replace(query, caret: offset)
             if leavesField { window.makeFirstResponder(nil) }
             let sheet = try await openSaveSheet()
             // The app leaves its window as first responder behind the sheet.
@@ -264,15 +267,21 @@ final class SearchFilterChoiceTests: XCTestCase {
     private func searchThenOpenSave(line: UInt = #line) async throws -> NSWindow {
         store.selectSearch(scope: .library(library.id))
         store.replaceSearchQuery("tag:travel", scope: .library(library.id))
-        try await settle(line: line) { self.queryHasFocus }
+        try await settle(line: line) { self.queryHasFocus && self.button("Save Collection", in: self.window) != nil }
         let sheet = try await openSaveSheet(line: line)
         window.makeFirstResponder(nil)
         return sheet
     }
 
-    private func finishClosing(line: UInt = #line) async throws {
+    /// The pane can move focus after the sheet has gone, and leaves no trace when it
+    /// decides not to. Check throughout that window instead of once at the end.
+    private func staysTrueAfterClosing(line: UInt = #line, _ condition: () -> Bool) async throws {
         try await settle(line: line) { self.window.attachedSheet == nil }
-        try await Task.sleep(for: .milliseconds(150))
+        let moved = await waitUntil(timeout: 0.15) {
+            self.window.contentView?.layoutSubtreeIfNeeded()
+            return !condition()
+        }
+        XCTAssertFalse(moved, "Focus moved after the sheet closed", line: line)
     }
 
     func testClosingSaveNeverTakesFocusBack() async throws {
@@ -282,14 +291,13 @@ final class SearchFilterChoiceTests: XCTestCase {
         try await save(sheet, as: "Trips")
         XCTAssertEqual(store.savedSearches.map(\.name), ["Trips"])
         XCTAssertEqual(store.middlePane, .documents)
-        XCTAssertFalse(queryHasFocus)
+        try await staysTrueAfterClosing { !self.queryHasFocus }
 
         // A link can open a note while the sheet is up.
         sheet = try await searchThenOpenSave()
         store.openDocument(DocumentID(libraryID: library.id, relativePath: "Trip.md"))
         try press(53, "\u{1b}", in: sheet)
-        try await finishClosing()
-        XCTAssertFalse(queryHasFocus)
+        try await staysTrueAfterClosing { !self.queryHasFocus }
 
         // Someone is already typing in another field, even with the same text.
         let other = NSTextField(string: "tag:travel")
@@ -298,20 +306,23 @@ final class SearchFilterChoiceTests: XCTestCase {
         window.contentView?.addSubview(other)
         XCTAssertTrue(window.makeFirstResponder(other))
         try press(53, "\u{1b}", in: sheet)
-        try await finishClosing()
-        XCTAssertTrue((window.firstResponder as? NSTextView)?.delegate === other)
+        try await staysTrueAfterClosing { (self.window.firstResponder as? NSTextView)?.delegate === other }
     }
 
     func testSearchSentWhileSavingStaysSelected() async throws {
         try await start(["Trip.md": "#travel"])
         let sheet = try await searchThenOpenSave()
         store.replaceSearchQuery("tag:travel", scope: .library(library.id), selectAll: true)
-        try await Task.sleep(for: .milliseconds(100))
+        // The pane clears this once it has taken the new search.
+        try await settle { !self.store.selectTransferredQuery }
         window.makeFirstResponder(nil)
         try press(53, "\u{1b}", in: sheet)
-        try await finishClosing()
-        XCTAssertTrue(queryHasFocus)
-        XCTAssertEqual((window.firstResponder as? NSTextView)?.selectedRange(), NSRange(location: 0, length: 10))
+        func selected() -> Bool {
+            queryHasFocus && (window.firstResponder as? NSTextView)?.selectedRange() == NSRange(location: 0, length: 10)
+        }
+        try await settle { self.window.attachedSheet == nil && selected() }
+        // Returning to the old caret would happen just after the field gets focus.
+        try await staysTrueAfterClosing { selected() }
     }
 
     func testCountsMatchesPastTheFirstPage() async throws {

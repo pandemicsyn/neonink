@@ -159,13 +159,18 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         // Matches the disk but isn't in the snapshot being published.
         _ = try writeUTF8("# Second\n", to: "second.md", in: root)
         XCTAssertTrue(try store.mcpReviewQueue.submit(library: library, path: "second.md", revision: sha256("# Second\n")))
+        // Keep the replacement in flight too. A small scan can finish and clear its
+        // entry before applySuccessfulSnapshot returns.
+        barrier.arm()
         await store.applySuccessfulSnapshot(
             withFirst, reconciliation: LibraryReconciler.reconcile(previous: baseline, current: withFirst), isInitialBaseline: false
         )
-        let replacement = try XCTUnwrap(store.mcpRescanTasks[library.id])
+        let tracked = store.mcpRescanTasks[library.id]
+        barrier.releasePausedScan()
+        barrier.releasePausedScan()
+        let replacement = try XCTUnwrap(tracked)
         XCTAssertTrue(suspended.task.isCancelled)
         XCTAssertNotEqual(replacement.token, suspended.token)
-        barrier.releasePausedScan()
         await suspended.task.value
         await replacement.task.value
     }

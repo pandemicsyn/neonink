@@ -32,20 +32,28 @@ final class OfflineKeyboardTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
     }
 
     private func step(_ window: NSWindow, back: Bool = false) async throws -> NSResponder? {
+        let before = window.firstResponder
         // A text field’s editor turns Tab into its own command.
         if let editor = window.firstResponder as? NSTextView {
             if back { editor.insertBacktab(nil) } else { editor.insertTab(nil) }
         } else if back { window.selectPreviousKeyView(nil) } else { window.selectNextKeyView(nil) }
-        try await Task.sleep(for: .milliseconds(20))
-        window.contentView?.layoutSubtreeIfNeeded()
+        // SwiftUI can apply focus after the key view changes. Moving between its own controls may
+        // keep the same responder, so a step that stays put isn’t a failure here.
+        _ = await waitUntil(timeout: 0.1) {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return window.firstResponder !== before
+        }
         return window.firstResponder
     }
 
     /// Goes around the pane, checks that both actions are neighbors with one stop each, then stops on Refresh.
     private func reachRecovery(in window: NSWindow, _ name: String, library: String? = nil, line: UInt = #line) async throws -> (KeyboardButton, NSButton)? {
-        var stops: [NSResponder?] = []
-        for _ in 0..<16 { try await stops.append(step(window)) }
-        let found = stops.indices.filter { (stops[$0] as? NSButton)?.title == "Refresh" }
+        var stops: [NSResponder?] = [], found: [Int] = []
+        // Two visits to Refresh make a full lap.
+        while stops.count < 16, found.count < 2 {
+            try await stops.append(step(window))
+            if (stops.last as? NSButton)?.title == "Refresh" { found.append(stops.count - 1) }
+        }
         guard let first = found.first, found.count > 1, let refresh = stops[first] as? KeyboardButton,
               let reconnect = stops[first + 1] as? NSButton else {
             XCTFail("\(name): Tab didn’t reach Refresh and Reconnect Folder", line: line)
