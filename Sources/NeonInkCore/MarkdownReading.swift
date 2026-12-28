@@ -1,6 +1,4 @@
 import Foundation
-import Markdown
-import MarkdownKit
 
 package struct MarkdownDialect: Equatable, Sendable {
     package var hardLineBreaks: Bool

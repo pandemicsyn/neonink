@@ -79,11 +79,7 @@ public actor STLAssetWatcher {
         public var fileWriteQuietPeriod: Duration
         public var settleDelay: Duration
 
-        public static let `default` = Timings(
-            parentQuietPeriod: .milliseconds(80),
-            fileWriteQuietPeriod: .milliseconds(200),
-            settleDelay: .milliseconds(60)
-        )
+        public static let `default` = Timings()
 
         public init(
             parentQuietPeriod: Duration = .milliseconds(80),

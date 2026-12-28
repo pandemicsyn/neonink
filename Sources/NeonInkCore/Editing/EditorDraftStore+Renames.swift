@@ -808,7 +808,6 @@ extension EditorDraftStore {
         let newFileName = Self.draftFileName(for: newDocumentID)
         try writeDraftAtomically(relocated, toFileName: newFileName)
         recordHighWater(relocated.version, for: newDocumentID)
-        recordHighWater(sourceDraft.version, for: oldDocumentID)
         evictValidatedBase(for: oldDocumentID)
         evictValidatedBase(for: newDocumentID)
 

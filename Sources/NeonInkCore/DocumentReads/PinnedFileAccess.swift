@@ -9,16 +9,6 @@ enum PinnedFileAccess {
         var afterOpenDirectory: (@Sendable (String) -> Void)?
         var afterOpenFile: (@Sendable (String) -> Void)?
         var realPathForFD: (@Sendable (Int32) -> String?)?
-
-        init(
-            afterOpenDirectory: (@Sendable (String) -> Void)? = nil,
-            afterOpenFile: (@Sendable (String) -> Void)? = nil,
-            realPathForFD: (@Sendable (Int32) -> String?)? = nil
-        ) {
-            self.afterOpenDirectory = afterOpenDirectory
-            self.afterOpenFile = afterOpenFile
-            self.realPathForFD = realPathForFD
-        }
     }
 
     struct DiscoveredFile: Equatable, Sendable {

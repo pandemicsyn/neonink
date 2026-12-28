@@ -488,7 +488,6 @@ public actor ReviewInboxStore {
             }
 
             library.isBaselined = true
-            library.connectionState = .connected
             library.baselineEstablishedAt = timestamp
             library.lastReconciledAt = timestamp
             updates.library = library

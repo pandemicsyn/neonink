@@ -12,10 +12,7 @@ struct DeletedTombstoneRetentionPolicy: Equatable, Hashable, Sendable {
     /// Optional maximum age (in seconds) for deleted-document tombstones; `nil` disables age expiry.
     let maxTombstoneAge: TimeInterval?
 
-    static let `default` = DeletedTombstoneRetentionPolicy(
-        maxTombstoneCount: 1_000,
-        maxTombstoneAge: 30 * 24 * 60 * 60
-    )
+    static let `default` = DeletedTombstoneRetentionPolicy()
 
     init(
         maxTombstoneCount: Int = 1_000,

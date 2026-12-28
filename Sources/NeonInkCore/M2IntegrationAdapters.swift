@@ -921,9 +921,7 @@ public actor SearchIndexCoordinator {
                 break
             }
 
-            isRunningRebuildPass = false
             isRebuilding = false
-            pendingRebuildRequests.removeAll()
             lastRebuildResult = .success(lastSummary)
             resumeRebuildWaiters(with: .success(lastSummary))
             return lastSummary

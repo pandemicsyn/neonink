@@ -448,7 +448,6 @@ enum HTMLRecordExtractor {
             let next = scalars.index(after: index)
             if next == end {
                 appendVisibleText("<")
-                index = end
                 break
             }
 

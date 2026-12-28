@@ -1,8 +1,6 @@
 import Darwin
 import Foundation
-#if canImport(UniformTypeIdentifiers)
-    import UniformTypeIdentifiers
-#endif
+import UniformTypeIdentifiers
 
 enum DocumentPathUtilities {
     /// Check the pinned directory itself. A path lookup can race with a rename.
@@ -17,11 +15,9 @@ enum DocumentPathUtilities {
     static func isPackageDirectoryName(_ component: String) -> Bool {
         let ext = (component as NSString).pathExtension
         guard !ext.isEmpty else { return false }
-        #if canImport(UniformTypeIdentifiers)
-            if let type = UTType(filenameExtension: ext, conformingTo: .package), !type.isDynamic {
-                return true
-            }
-        #endif
+        if let type = UTType(filenameExtension: ext, conformingTo: .package), !type.isDynamic {
+            return true
+        }
         return false
     }
 
