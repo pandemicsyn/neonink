@@ -72,9 +72,9 @@ struct LivePreviewMarkup {
         }
 
         func visit(_ node: any Markup, depth: Int, insideLink: Bool = false) {
-            if !insideLink, node is Markdown.Text, let range = span(node) {
+            if !insideLink, let text = node as? Markdown.Text, let range = span(node) {
                 let raw = source.substring(with: range)
-                for tag in TagLink.matches(raw) {
+                for tag in TagLink.sourceMatches(raw, displayed: text.string) {
                     let span = NSRange(location: range.location + tag.range.location, length: tag.range.length)
                     result.append(Token(kind: .link(tag.href), span: span, body: span))
                 }

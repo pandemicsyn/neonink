@@ -39,7 +39,7 @@ final class TagLinkTests: XCTestCase {
         let library = LibraryRecord(displayName: "Journal", rootPath: root.path)
         let id = DocumentID(libraryID: library.id, relativePath: "Daybreak.md")
         let source = "🌊 \\#literal #travel/iceland `#code` [#label](a.md) [[Note#Heading]] **#東京** #123 C#sharp"
-        let full = source + "\n\nIt&#39;s #light &num;fake [[Note]]#skip #dark\n| Place |\n| --- |\n| #coast |"
+        let full = source + "\n\nIt&#39;s #light &num;fake #tra&#118;el [[Note]]#skip #dark\n| Place |\n| --- |\n| #coast |"
         try full.write(to: root.appendingPathComponent(id.relativePath), atomically: true, encoding: .utf8)
         let loaded = try DocumentLoader.load(documentID: id, in: library)
         let theme = AppearancePreferences.default.snapshot(for: .light)
@@ -52,8 +52,13 @@ final class TagLinkTests: XCTestCase {
             labels.append(tag)
             XCTAssertEqual((text.string as NSString).substring(with: range), "#" + tag)
         }
-        XCTAssertEqual(labels, ["travel/iceland", "東京", "light", "dark", "coast"])
+        XCTAssertEqual(labels, ["travel/iceland", "東京", "light", "travel", "dark", "coast"])
         let markup = LivePreviewMarkup(theme: theme)
+        let entity = "#tra&#118;el"
+        XCTAssertEqual(MarkdownMetadata.extract(from: entity).tags, ["travel"])
+        for offset in [0, entity.utf16.count - 1] {
+            XCTAssertEqual(markup.link(in: entity, at: offset).flatMap(TagLink.decode), "travel")
+        }
         for name in ["travel/iceland", "東京"] + ["literal", "code", "123", "sharp", "label"] {
             let offset = (source as NSString).range(of: "#" + name).location
             XCTAssertEqual(markup.link(in: source, at: offset).flatMap(TagLink.decode), labels.contains(name) ? name : nil)
