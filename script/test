@@ -24,26 +24,8 @@ BUILD_CMD = ("swift", "build", "--build-tests", "-Xswiftc", "-warnings-as-errors
 SERIAL_CMD = ("swift", "test", "--skip-build")
 SWIFT_TESTING_CMD = ("swift", "test", "--skip-build", "--disable-xctest")
 
-CLASS_DECL_RE = re.compile(
-    r"^(?:@[\w.]+(?:\([^)]*\))?\s+)*"
-    r"(?:(?:public|package|internal|private|fileprivate|open|final|nonisolated)\s+)*"
-    r"class\s+([A-Za-z_]\w*)\s*:",
-    re.MULTILINE,
-)
-# Match quoted text first so URLs and glob patterns are not comment openers.
-COMMENT_OR_STRING_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*.*?\*/', re.DOTALL)
-INHERITANCE_RE = re.compile(r"\bclass\s+(`?\w+`?)\s*(?:<[^{};]*?>\s*)?:\s*([\w.]*)")
-# Known non-XCTest superclasses and protocols used by this package's helpers.
-# An unrecognized base may supply all the tests, even for an empty subclass.
-HELPER_BASES = {
-    "NSObject", "NSWindow", "WKWebView", "Sendable", "KeyboardMenuButton",
-    "AgentEndpoint", "MCPTokenStore", "NeonInkMCP.MCPTokenStore", "MCPKeychainBackend",
-    "MCPToolHandler", "PassageSurfaceAdapter", "LibraryEventSource", "LibraryObservation",
-}
-OBJC_RENAMED_XCTEST_RE = re.compile(
-    r"@objc\([^)]+\)[\s\S]{0,200}?\bclass\s+[A-Za-z_]\w*\s*:[^{]*\bXCTestCase\b"
-)
-TEST_METHOD_RE = re.compile(r"\bfunc\s+test[A-Za-z0-9_]*\s*\(")
+LIST_CMD = ("swift", "test", "list", "--disable-swift-testing", "--skip-build")
+XCTEST_ID_RE = re.compile(r"([A-Za-z_]\w*)\.[A-Za-z_]\w*/test\w*", re.ASCII)
 XCTEST_SUMMARY_RE = re.compile(
     r"Executed\s+(\d+)\s+tests?,\s+with\s+(?:(\d+)\s+tests?\s+skipped\s+and\s+)?(\d+)\s+failures?"
 )
@@ -81,6 +63,7 @@ class Job:
     label: str
     cmd: tuple[str, ...]
     kind: str  # "xctest" | "swift-testing"
+    expected_tests: int = 0
 
 
 @dataclass
@@ -104,72 +87,30 @@ def discover_xctest_bundles(root: Path) -> list[tuple[str, Path]]:
     return bundles
 
 
-def discover_xctest_suites(tests_dir: Path, target: str) -> list[tuple[str, float]] | None:
-    """Return [(Target.SuiteName, weight), ...] or None if discovery should fall back."""
-    target_dir = tests_dir / target
-    if not target_dir.is_dir():
+def discover_xctest_suites(root: Path, targets: set[str]) -> dict[str, dict[str, int]] | None:
+    """Accept only a complete, unambiguous list of Target.Suite/testMethod IDs."""
+    lines: list[str] = []
+    try:
+        rc = run_swift(LIST_CMD, root, lines.append, merge_stderr=False)
+    except (OSError, UnicodeError):
         return None
-    swift_files = sorted(target_dir.rglob("*.swift"))
-    if not swift_files:
+    if rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143):
+        raise SystemExit(128 - rc if rc < 0 else rc)
+    if rc:
         return None
 
-    aliases: set[str] = set()
-    parents: dict[str, str] = {}
-    method_counts: dict[str, int] = {}
-    for path in swift_files:
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
+    counts: dict[str, dict[str, int]] = {target: {} for target in targets}
+    seen: set[str] = set()
+    for line in lines:
+        identifier = line.removesuffix("\n")
+        match = XCTEST_ID_RE.fullmatch(identifier)
+        if not match or match[1] not in counts or identifier in seen:
             return None
-        text = COMMENT_OR_STRING_RE.sub(" ", text)
-        if OBJC_RENAMED_XCTEST_RE.search(text):
-            return None
-        aliases.update(re.findall(r"\btypealias\s+(\w+)", text))
-        matches = list(CLASS_DECL_RE.finditer(text))
-        top_level = {match.start(1) for match in matches}
-        # Only a simple top-level declaration gives us a usable selector.
-        # Check every inheritance header, including nested and generic classes.
-        for decl in INHERITANCE_RE.finditer(text):
-            name, base = decl.groups()
-            if base in HELPER_BASES:
-                continue
-            if decl.start(1) not in top_level or name in parents:
-                return None
-            parents[name] = base
-
-        file_methods = len(TEST_METHOD_RE.findall(text))
-        for idx, match in enumerate(matches):
-            cls_name = match.group(1)
-            # Attribute approximate test count for weighting.
-            end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
-            span_methods = len(TEST_METHOD_RE.findall(text[match.start() : end]))
-            method_counts[cls_name] = method_counts.get(cls_name, 0) + (
-                span_methods if len(matches) > 1 else file_methods
-            )
-
-    # Resolve local subclasses only. Unknown or aliased bases, cycles and
-    # empty shared bases require SwiftPM's own discovery.
-    if not parents or HELPER_BASES.intersection(aliases | parents.keys()):
-        return None
-    xctest_classes: set[str] = set()
-    while len(xctest_classes) < len(parents):
-        resolved = {
-            name for name, base in parents.items()
-            if base in ("XCTestCase", "XCTest.XCTestCase") or base in xctest_classes
-        }
-        if resolved == xctest_classes:
-            return None
-        xctest_classes = resolved
-    if any(base in parents and not method_counts.get(base) for base in parents.values()):
-        return None
-
-    weighted: list[tuple[str, float]] = []
-    for cls_name in sorted(xctest_classes):
-        spec = f"{target}.{cls_name}"
-        count = method_counts.get(cls_name, 0)
-        weight = HEAVY_SUITE_WEIGHTS.get(spec, max(0.15, 0.03 * count))
-        weighted.append((spec, weight))
-    return weighted
+        seen.add(identifier)
+        suite = identifier.partition("/")[0]
+        methods = counts[match[1]]
+        methods[suite] = methods.get(suite, 0) + 1
+    return counts if all(counts.values()) else None
 
 
 def pack_shards(weighted_suites: list[tuple[str, float]], shard_count: int) -> list[list[str]]:
@@ -207,24 +148,21 @@ def build_jobs(root: Path, workers: int) -> list[Job] | None:
     if not bundles:
         return None
 
-    # Ensure every Tests/<Dir> with Swift files has a compiled bundle so we never miss a target.
+    # A missing target, stale bundle or Swift Testing-only target needs SwiftPM.
     tests_dir = root / "Tests"
-    bundle_names = {name for name, _ in bundles}
-    if tests_dir.is_dir():
-        for child in sorted(tests_dir.iterdir()):
-            if child.is_dir() and any(child.rglob("*.swift")) and child.name not in bundle_names:
-                return None
-
-    discovered: dict[str, list[tuple[str, float]]] = {}
-    bundle_totals: list[tuple[str, float]] = []
-    for name, _ in bundles:
-        suites = discover_xctest_suites(tests_dir, name)
-        if not suites:
-            # SwiftPM handles Swift Testing-only or ambiguous bundles safely.
-            return None
-        discovered[name] = suites
-        bundle_totals.append((name, sum(w for _, w in suites)))
-
+    targets = {name for name, _ in bundles}
+    if not tests_dir.is_dir() or targets != {
+        child.name for child in tests_dir.iterdir() if child.is_dir() and any(child.rglob("*.swift"))
+    }:
+        return None
+    counts = discover_xctest_suites(root, targets)
+    if counts is None:
+        return None
+    discovered = {
+        target: [(spec, HEAVY_SUITE_WEIGHTS.get(spec, max(0.15, 0.03 * n))) for spec, n in suites.items()]
+        for target, suites in counts.items()
+    }
+    bundle_totals = [(name, sum(w for _, w in suites)) for name, suites in discovered.items()]
     shard_plan = allocate_shards(bundle_totals, workers)
     jobs: list[Job] = []
     for name, bundle_path in bundles:
@@ -239,6 +177,7 @@ def build_jobs(root: Path, workers: int) -> list[Job] | None:
                     label=f"{name}[{idx}/{len(shards)}]" if len(shards) > 1 else name,
                     cmd=("xcrun", "xctest", "-XCTest", ",".join(shard), rel_bundle),
                     kind="xctest",
+                    expected_tests=sum(counts[name][suite] for suite in shard),
                 )
             )
 
@@ -358,22 +297,26 @@ def run_jobs(jobs: list[Job], root: Path, xctest_workers: int) -> int:
                 if group_results[0].job.kind == "xctest":
                     total_exec = 0
                     total_skip = 0
-                    empty_shard = False
+                    invalid_shard = False
                     for res in group_results:
                         text = res.log_path.read_text(encoding="utf-8", errors="replace")
                         totals = parse_xctest_totals(text)
                         if totals is None:
                             print(f"FAIL {res.job.label} missing XCTest summary", file=sys.stderr)
-                            empty_shard = True
+                            invalid_shard = True
                             continue
                         # XCTest exits successfully for an unmatched suite filter.
                         if totals[0] == 0:
                             suites = res.job.cmd[res.job.cmd.index("-XCTest") + 1]
                             print(f"FAIL {res.job.label} selected no tests: {suites}", file=sys.stderr)
-                            empty_shard = True
+                            invalid_shard = True
+                        elif totals[0] != res.job.expected_tests:
+                            print(f"FAIL {res.job.label} executed {totals[0]} of {res.job.expected_tests} listed tests",
+                                  file=sys.stderr)
+                            invalid_shard = True
                         total_exec += totals[0]
                         total_skip += totals[1]
-                    if empty_shard:
+                    if invalid_shard:
                         exit_code = exit_code or 1
                         continue
                     shard_note = f" across {len(group_results)} shards" if len(group_results) > 1 else ""

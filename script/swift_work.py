@@ -115,7 +115,7 @@ def stop_swift_group(proc, grace=5):
         proc.wait()
 
 
-def run_swift(cmd, root: Path, on_line=None) -> int:
+def run_swift(cmd, root: Path, on_line=None, *, merge_stderr=True) -> int:
     """Stop SwiftPM and its compilers before releasing the checkout."""
     proc = None
     interrupted = None
@@ -134,7 +134,7 @@ def run_swift(cmd, root: Path, on_line=None) -> int:
         proc = subprocess.Popen(
             cmd, cwd=root, env=swift_environment(), start_new_session=True,
             stdout=subprocess.PIPE if on_line else None,
-            stderr=subprocess.STDOUT if on_line else None, text=True,
+            stderr=subprocess.STDOUT if on_line and merge_stderr else None, text=True,
         )
         launching = False
         if interrupted is not None:

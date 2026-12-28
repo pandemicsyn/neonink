@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+LIST_ARGS = "test list --disable-swift-testing --skip-build"
 BUILD_ARGS = "build --build-tests -Xswiftc -warnings-as-errors --jobs 3"
 CORE_BUNDLE = Path(".build/debug/NeonInkTests.xctest/Contents/MacOS/NeonInkTests")
 APP_BUNDLE = Path(".build/debug/NeonInkAppTests.xctest/Contents/MacOS/NeonInkAppTests")
@@ -52,13 +53,19 @@ wait_for_runners() {{
 case "$t:$1:$*" in
   format.sh:*) exit "${{STUB_FMT_RC:-0}}" ;;
   python3:*) exit "${{STUB_PY_RC:-0}}" ;;
+  swift:test:"{LIST_ARGS}")
+    [ -n "$STUB_BUILD_READY" ] && {{ echo $$ > "$STUB_BUILD_READY"; exec sleep 30; }}
+    echo "listing diagnostics" >&2
+    printf '%s' "$STUB_LIST"
+    exit "${{STUB_LIST_RC:-0}}" ;;
   xcrun:*)
     wait_for_runners
+    count=$(printf '%s' "$STUB_LIST" | awk -F/ -v suites=",$3," 'index(suites, "," $1 ",") {{ n++ }} END {{ print n+0 }}')
     case "$*" in
       *NeonInkAppTests.xctest*)
-        printf '%s\\n' "$STUB_APP_OUT"; exit "${{STUB_APP_RC:-0}}" ;;
+        printf '%s\\n' "${{STUB_APP_OUT:-Executed $count tests, with 1 test skipped and 0 failures}}"; exit "${{STUB_APP_RC:-0}}" ;;
       *)
-        printf '%s\\n' "$STUB_CORE_OUT"; exit "${{STUB_CORE_RC:-0}}" ;;
+        printf '%s\\n' "${{STUB_CORE_OUT:-Executed $count tests, with 0 failures}}"; exit "${{STUB_CORE_RC:-0}}" ;;
     esac ;;
   swift:build:*)
     if [ -n "$STUB_WORKER" ]; then
@@ -155,6 +162,7 @@ class LocalCommandsTests(unittest.TestCase):
         cls._tmp.cleanup()
 
     def setUp(self):
+        self.listing = ""
         self.log.unlink(missing_ok=True)
         shutil.rmtree(self.repo / ".build", ignore_errors=True)
         shutil.rmtree(self.repo / "Tests", ignore_errors=True)
@@ -166,16 +174,15 @@ class LocalCommandsTests(unittest.TestCase):
 
     def make_test_sources(self):
         for target, suites in (
-            ("NeonInkTests", ("AlphaTests", "BetaTests", "GammaTests", "DeltaTests")),
-            ("NeonInkAppTests", ("OneTests", "TwoTests", "ThreeTests")),
+            ("NeonInkTests", {"AlphaTests": 6, "BetaTests": 6, "GammaTests": 6, "DeltaTests": 6}),
+            ("NeonInkAppTests", {"OneTests": 7, "TwoTests": 4, "ThreeTests": 3}),
         ):
             tdir = self.repo / "Tests" / target
             tdir.mkdir(parents=True, exist_ok=True)
-            for suite in suites:
-                (tdir / f"{suite}.swift").write_text(
-                    f"final class {suite}: XCTestCase {{\n    func testExample() {{}}\n}}\n",
-                    encoding="utf-8",
-                )
+            (tdir / "Tests.swift").touch()
+            self.listing += "".join(
+                f"{target}.{suite}/test{i}\n" for suite, count in suites.items() for i in range(count)
+            )
 
     def make_env(self, with_xcrun=True, **extra):
         real_py_dir = str(Path(sys.executable).resolve().parent)
@@ -193,11 +200,11 @@ class LocalCommandsTests(unittest.TestCase):
             "STUB_BARRIER": "",
             "STUB_BARRIER_COUNT": "0",
             "STUB_READY": "",
-            "STUB_APP_OUT": (
-                "Test Suite 'NeonInkAppTests.xctest' passed\n"
-                "Executed 7 tests, with 1 test skipped and 0 failures"
-            ),
-            "STUB_CORE_OUT": "Test Suite 'NeonInkTests.xctest' passed\nExecuted 12 tests, with 0 failures",
+            "STUB_LIST": self.listing,
+            "STUB_LIST_RC": "0",
+            "STUB_BUILD_READY": "",
+            "STUB_APP_OUT": "",
+            "STUB_CORE_OUT": "",
             "STUB_ST_OUT": "Test run with 4 tests in 1 suite passed after 0.01 seconds.",
         }
         env.pop("NEONINK_TEST_WORKERS", None)
@@ -441,8 +448,9 @@ class LocalCommandsTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         inv = self.invs()
         self.assertEqual(inv[0], (str(self.repo), "swift", BUILD_ARGS))
-        xctest_calls = [args for _, tool, args in inv[1:] if tool == "xcrun"]
-        st_calls = [args for _, tool, args in inv[1:] if tool == "swift"]
+        self.assertEqual(inv[1], (str(self.repo), "swift", LIST_ARGS))
+        xctest_calls = [args for _, tool, args in inv[2:] if tool == "xcrun"]
+        st_calls = [args for _, tool, args in inv[2:] if tool == "swift"]
         self.assertEqual(len(xctest_calls), 4)
         self.assertEqual(st_calls, ["test --skip-build --disable-xctest"])
 
@@ -463,74 +471,63 @@ class LocalCommandsTests(unittest.TestCase):
                 "NeonInkTests.GammaTests",
             ],
         )
+        # The seven-method suite balances the four- and three-method suites together.
+        self.assertIn("NeonInkAppTests.OneTests", [call.split()[2] for call in xctest_calls])
         self.assertIn("PASS NeonInkTests (24 tests across 2 shards", res.stdout)
         self.assertIn("PASS NeonInkAppTests (14 tests, 2 skipped across 2 shards", res.stdout)
         self.assertIn("PASS Swift Testing (4 tests", res.stdout)
 
-    def test_suite_discovery_handles_subclasses_package_and_unsafe_fallbacks(self):
-        tdir = self.repo / "Tests" / "NeonInkTests"
-        tdir.mkdir(parents=True)
-        (tdir / "Base.swift").write_text("class SharedBase: XCTestCase {}\n", encoding="utf-8")
-        (tdir / "Child.swift").write_text(
-            "package final class ChildTests: SharedBase {\n    func testOne() {}\n}\n", encoding="utf-8"
+    def test_discovery_uses_listed_alias_and_inherited_methods_once(self):
+        self.make_bundles()
+        self.make_test_sources()
+        (self.repo / "Tests/NeonInkTests/Tests.swift").write_text(
+            "typealias Case = XCTestCase\nclass Alias: Case { func testBase() {} }\nclass Child: Alias {}\n"
         )
-        self.assertIsNone(TEST_MOD.discover_xctest_suites(self.repo / "Tests", "NeonInkTests"))
-        (tdir / "Base.swift").write_text("class SharedBase: XCTestCase {\n    func testShared() {}\n}\n", encoding="utf-8")
-        suites = TEST_MOD.discover_xctest_suites(self.repo / "Tests", "NeonInkTests")
-        self.assertIsNotNone(suites)
-        self.assertEqual([s for s, _ in suites], ["NeonInkTests.ChildTests", "NeonInkTests.SharedBase"])
+        listing = "NeonInkTests.Alias/testBase\nNeonInkTests.Child/testBase\nNeonInkAppTests.View/testLayout\n"
+        result = self.run_cmd("test", "--skip-build", STUB_LIST=listing)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.invs()
+        self.assertEqual(calls[0], (str(self.repo), "swift", LIST_ARGS))
+        selectors = [suite for _, tool, cmd in calls if tool == "xcrun" for suite in cmd.split()[2].split(",")]
+        self.assertCountEqual(selectors, ["NeonInkTests.Alias", "NeonInkTests.Child", "NeonInkAppTests.View"])
 
-        (tdir / "Aliases.swift").write_text("typealias Case = XCTest.XCTestCase\n")
-        # @objc renamed, nested, or generic XCTestCase declarations trigger safe fallback.
-        for name, body in (
-            ("Comment.swift", "class Example: Case // note\n{ func testA() {} }"),
-            ("NestedAlias.swift", "enum Outer { class Example: Case { func testA() {} } }"),
-            ("GenericAlias.swift", "class Example<T>: Case { func testA() {} }"),
-            ("Imported.swift", "class Example: Helpers.RemoteBase { func testA() {} }"),
-            ("Alias.swift", "final class AliasTests: Case { func testExample() {} }\n"),
-            ("Renamed.swift", "@objc(CustomName)\nfinal class RenamedTests: XCTestCase {}\n"),
-            ("Nested.swift", "enum Outer {\n    final class NestedTests: XCTestCase {}\n}\n"),
-            ("Generic.swift", "final class GenericTests<T>: XCTestCase {}\n"),
+    def test_discovery_rejects_partial_ambiguous_or_failed_listings(self):
+        self.make_bundles()
+        self.make_test_sources()
+        for listing, code in (
+            ("", 0), ("NeonInkTests.One/testA\n", 0), (self.listing, 1),
+            (self.listing + "NeonInkTests.AlphaTests/test0\n", 0),
+            (self.listing + "ExtraTests.Other/testA\n", 0),
+            (self.listing + "Renamed/testA\n", 0),
+            (self.listing + "NeonInkTests.Outer.Nested/testA\n", 0),
+            (self.listing + "NeonInkTests.Foo,Bar/testA\n", 0),
+            (self.listing + "unexpected output\n", 0),
         ):
-            extra = tdir / name
-            extra.write_text(body, encoding="utf-8")
-            try:
-                self.assertIsNone(TEST_MOD.discover_xctest_suites(self.repo / "Tests", "NeonInkTests"), name)
-            finally:
-                extra.unlink()
+            with self.subTest(last_line=listing.splitlines()[-1:], code=code):
+                self.log.unlink(missing_ok=True)
+                result = self.run_cmd("test", "--skip-build", STUB_LIST=listing, STUB_LIST_RC=code)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.invs(), [
+                    (str(self.repo), "swift", LIST_ARGS), (str(self.repo), "swift", "test --skip-build"),
+                ])
 
-    def test_discovery_checks_inheritance_even_without_visible_test_methods(self):
-        target = self.repo / "Tests" / "ExampleTests"
-        target.mkdir(parents=True)
-        (target / "Base.swift").write_text(
-            "class BaseTests: XCTestCase { func testInherited() {} }\n"
-            "typealias Case = XCTestCase\n"
-        )
-        source = target / "Example.swift"
-        source.write_text(
-            "/* Helper class for decoding */\n"
-            "final class Helper: NSObject {}\n"
-            "// Helper class for decoding\n"
-            "final class Example: BaseTests /* ; { */ { func testOne() {} }\n"
-        )
-        suites = TEST_MOD.discover_xctest_suites(target.parent, target.name)
-        with self.subTest(declaration="commented local subclass"):
-            self.assertEqual([name for name, _ in suites or []], ["ExampleTests.BaseTests", "ExampleTests.Example"])
+    def test_cancelled_discovery_never_starts_serial_tests(self):
+        self.make_bundles()
+        self.make_test_sources()
+        result = self.run_cmd("test", "--skip-build", STUB_LIST_RC=130)
+        self.assertEqual(result.returncode, 130)
+        self.assertEqual(self.invs(), [(str(self.repo), "swift", LIST_ARGS)])
+        self.log.unlink()
+        proc, fd = self.launch_helper("repo", "test", "--skip-build", hold=True)
+        self.stop_build(proc, self.build_started(fd))
+        self.assertEqual(self.invs(), [(str(self.repo), "swift", LIST_ARGS)])
 
-        for declaration in (
-            "class Example: Helpers.RemoteBase { override func setUp() {}\n func testA() {} }",
-            "class Example: Helpers.RemoteBase {}",
-            "class Example: RemoteBase // a; b\n{ var value: Int { 1 }\n func testA() {} }",
-            "class Example: `Case` {}",
-            "class Example: Case // a; b\n{ func testA() {} }",
-            "class Example: Case /* a; { */ { func testA() {} }",
-            "enum Outer { final class Example: BaseTests {} }",
-            "enum Outer { final class Example: BaseTests { override func setUp() {}\n func testA() {} } }",
-            "class Example<T>: BaseTests { override func setUp() {}\n func testA() {} }",
-        ):
-            with self.subTest(declaration=declaration):
-                source.write_text(declaration)
-                self.assertIsNone(TEST_MOD.discover_xctest_suites(target.parent, target.name))
+    def test_partial_filtered_shard_fails_even_with_a_passing_summary(self):
+        self.make_bundles()
+        self.make_test_sources()
+        res = self.run_cmd("test", "--skip-build", "--workers", "4", STUB_CORE_OUT="Executed 1 test, with 0 failures")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("executed 1 of 12 listed tests", res.stderr)
 
     def test_missing_filtered_summary_fails_even_when_xctest_exits_successfully(self):
         self.make_bundles()
@@ -565,7 +562,8 @@ class LocalCommandsTests(unittest.TestCase):
         kit.touch()
         source = self.repo / "Tests/NeonInkKitTests/KitTests.swift"
         source.parent.mkdir()
-        source.write_text("final class KitTests: XCTestCase { func testOne() {} }\n")
+        source.touch()
+        self.listing += "NeonInkKitTests.KitTests/testOne\n"
 
     def test_queued_bundle_runs_once_with_the_same_worker_limit(self):
         self.make_bundles()
@@ -589,19 +587,6 @@ class LocalCommandsTests(unittest.TestCase):
         self.assertTrue(all(cmd.startswith("xctest -XCTest ") for cmd in xctest_calls))
         self.assertEqual(sum("--disable-xctest" in args for _, _, args in self.invs()), 1)
 
-    def test_unknown_or_swift_testing_only_bundle_uses_one_swiftpm_pass(self):
-        self.make_bundles()
-        self.make_test_sources()
-        target = self.repo / "Tests/NeonInkTests"
-        shutil.rmtree(target)
-        target.mkdir()
-        for source in ("@Test func smoke() {}", "@objc(Renamed) final class Tests: XCTestCase {}"):
-            self.log.unlink(missing_ok=True)
-            (target / "Tests.swift").write_text(source)
-            res = self.run_cmd("test", "--skip-build")
-            self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertEqual(self.invs(), [(str(self.repo), "swift", "test --skip-build")])
-
     def test_failures_wait_for_all_workers_and_show_errors(self):
         self.make_bundles()
         self.make_test_sources()
@@ -615,11 +600,11 @@ class LocalCommandsTests(unittest.TestCase):
                 STUB_CORE_RC=core_rc,
                 STUB_APP_RC=app_rc,
                 STUB_ST_RC=st_rc,
-                STUB_CORE_OUT="core boom" if core_rc else "Executed 1 test, with 0 failures",
-                STUB_APP_OUT="app boom" if app_rc else "Executed 1 test, with 0 failures",
+                STUB_CORE_OUT="core boom" if core_rc else "",
+                STUB_APP_OUT="app boom" if app_rc else "",
                 STUB_ST_OUT="st boom",
             )
-            self.assertEqual((res.returncode, len(self.invs())), (want_rc, 3))
+            self.assertEqual((res.returncode, len(self.invs())), (want_rc, 4))
             if core_rc:
                 self.assertIn("core boom", res.stderr)
             if app_rc:
