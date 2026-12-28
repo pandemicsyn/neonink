@@ -10,7 +10,7 @@ Your Markdown, HTML and attachments stay where they are. [Add your folders again
 
 ### Find your place again
 
-Long folder names are easier to read in a narrow sidebar. Reopen a note and the editor returns to the line you were working on. If the file changes while you’re editing, Neon Ink keeps your unsaved changes available to compare with the saved file.
+Long folder names are easier to read in a narrow sidebar. When you reopen a long note, the editor brings the same passage back into view. If the file changes while you’re editing, Neon Ink keeps your unsaved changes available to compare with the saved file.
 
 ### Keep up with changes across a library
 
