@@ -30,6 +30,7 @@ CLASS_DECL_RE = re.compile(
     r"class\s+([A-Za-z_]\w*)\s*:\s*([^{]+)",
     re.MULTILINE,
 )
+INHERITANCE_RE = re.compile(r"\bclass\s+(\w+)[^{;]*?:([^{;]+)\{")
 ANY_XCTEST_CLASS_RE = re.compile(r"\bclass\s+[A-Za-z_]\w*[^{;\n]*\bXCTestCase\b")
 OBJC_RENAMED_XCTEST_RE = re.compile(
     r"@objc\([^)]+\)[\s\S]{0,200}?\bclass\s+[A-Za-z_]\w*\s*:[^{]*\bXCTestCase\b"
@@ -105,6 +106,8 @@ def discover_xctest_suites(tests_dir: Path, target: str) -> list[tuple[str, floa
         return None
 
     aliases: set[str] = set()
+    inherited_names: set[str] = set()
+    possible_suites: set[str] = set()
     parents: dict[str, set[str]] = {}
     method_counts: dict[str, int] = {}
     for path in swift_files:
@@ -115,6 +118,13 @@ def discover_xctest_suites(tests_dir: Path, target: str) -> list[tuple[str, floa
         if OBJC_RENAMED_XCTEST_RE.search(text):
             return None
         aliases.update(re.findall(r"\btypealias\s+(\w+)", text))
+        # Include generic and nested declarations excluded by CLASS_DECL_RE.
+        for decl in INHERITANCE_RE.finditer(text):
+            inherited_names.update(re.findall(r"\w+", decl[2]))
+            # Imported bases cannot be resolved from this target. Avoid
+            # treating unrelated protocol conformances as test classes.
+            if decl[1].endswith("Tests") or TEST_METHOD_RE.search(text, decl.end(), text.find("}", decl.end())):
+                possible_suites.add(decl[1])
         file_methods = len(TEST_METHOD_RE.findall(text))
         matches = list(CLASS_DECL_RE.finditer(text))
         matched_direct_xctest = 0
@@ -141,7 +151,7 @@ def discover_xctest_suites(tests_dir: Path, target: str) -> list[tuple[str, floa
 
     # An alias can hide XCTestCase or a shared test base in another file.
     # Protocol conformances on unrelated helpers need no resolution.
-    if any(bases & aliases for bases in parents.values()):
+    if inherited_names & aliases:
         return None
 
     # Transitive closure of XCTestCase subclasses.
@@ -154,7 +164,7 @@ def discover_xctest_suites(tests_dir: Path, target: str) -> list[tuple[str, floa
                 xctest_classes.add(cls_name)
                 changed = True
 
-    if not xctest_classes:
+    if not xctest_classes or possible_suites - xctest_classes:
         return None
 
     # A shared base can have no tests of its own. Let XCTest discover

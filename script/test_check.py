@@ -266,6 +266,10 @@ class CheckTests(unittest.TestCase):
             "Tests/NeonInkTests/MixedTests.swift",
             "final class MixedTests: XCTestCase {}\nstruct OtherTests { @Test func b() {} }\n",
         )
+        self._write(
+            "Tests/NeonInkTests/QualifiedTests.swift",
+            "struct QualifiedTests { @Testing.Test func a() {} }\n@Testing.Test func loose() {}\n",
+        )
         self._write("Tests/NeonInkTests/FreeTests.swift", "@Test func loose() {}\n")
         self._write("Tests/NeonInkTests/ExtTests.swift", "extension SearchIndexTests { @Test func x() {} }\n")
         full = [((str(self.root / "script" / "test"),), self.root)]
@@ -281,6 +285,7 @@ class CheckTests(unittest.TestCase):
             ["Tests/NeonInkTests/MultiTests.swift"],
             ["Tests/NeonInkTests/MultiSTTests.swift"],
             ["Tests/NeonInkTests/MixedTests.swift"],
+            ["Tests/NeonInkTests/QualifiedTests.swift"],
             ["Tests/NeonInkTests/FreeTests.swift"],
             ["Tests/NeonInkTests/ExtTests.swift"],
         ):

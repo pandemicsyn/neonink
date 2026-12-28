@@ -195,7 +195,7 @@ TOP_TYPE_RE = re.compile(
     re.MULTILINE,
 )
 ST_ATTR_RE = re.compile(r"@(?:Testing\.)?(?:Test|Suite)\b")
-UNSAFE_TEST_RE = re.compile(r"^(?:@Test\b|extension\b)", re.MULTILINE)
+UNSAFE_TEST_RE = re.compile(r"^(?:@(?:Testing\.)?Test\b|extension\b)", re.MULTILINE)
 
 
 def swift_cmd(flt: str, product: str | None = None) -> tuple[str, ...]:

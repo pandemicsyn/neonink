@@ -463,6 +463,10 @@ class LocalCommandsTests(unittest.TestCase):
         (tdir / "Aliases.swift").write_text("typealias Case = XCTest.XCTestCase\n")
         # @objc renamed, nested, or generic XCTestCase declarations trigger safe fallback.
         for name, body in (
+            ("Comment.swift", "class Example: Case // note\n{ func testA() {} }"),
+            ("NestedAlias.swift", "enum Outer { class Example: Case { func testA() {} } }"),
+            ("GenericAlias.swift", "class Example<T>: Case { func testA() {} }"),
+            ("Imported.swift", "class Example: Helpers.RemoteBase { func testA() {} }"),
             ("Alias.swift", "final class AliasTests: Case { func testExample() {} }\n"),
             ("Renamed.swift", "@objc(CustomName)\nfinal class RenamedTests: XCTestCase {}\n"),
             ("Nested.swift", "enum Outer {\n    final class NestedTests: XCTestCase {}\n}\n"),
