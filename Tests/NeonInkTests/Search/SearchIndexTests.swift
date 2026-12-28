@@ -225,13 +225,11 @@ struct SearchIndexTests {
             .appendingPathComponent("nested", isDirectory: true)
             .appendingPathComponent("search.sqlite", isDirectory: false)
 
-        // Creates missing parent directories cleanly on first open.
         let initial = try SearchIndex(databaseURL: nestedDBURL)
         #expect(initial.didRecoverFromCorruption == false)
         try await initial.upsert(record(a))
         #expect(try await initial.documentCount() == 1)
 
-        // Corrupt the database file with non-SQLite bytes.
         try Data("this is not a valid sqlite database file at all!".utf8).write(to: nestedDBURL, options: .atomic)
 
         let recovered = try SearchIndex(databaseURL: nestedDBURL)

@@ -34,7 +34,6 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
 
         stateURL = stateDir.appendingPathComponent("state.json", isDirectory: false)
         library = LibraryRecord(
-            id: UUID(),
             displayName: "SharedRepo",
             rootPath: libraryRoot.path
         )
@@ -93,7 +92,6 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
             XCTAssertEqual(conflict.currentRevision, v2Rev)
         }
 
-        // Newer human edit must be preserved untouched.
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), v2)
     }
 
@@ -135,7 +133,6 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
             XCTAssertEqual(conflict.currentRevision, externalRev)
         }
 
-        // External edit must be preserved intact and no temp files left behind.
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), externalEdit)
         XCTAssertEqual(try allEntries(in: libraryRoot), ["plan.md"])
     }
@@ -366,7 +363,6 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
             XCTAssertEqual(error as? MCPWriteError, .symlinkNotAllowed(path: "docs/report.html"))
         }
 
-        // External target untouched and staged temp file in docs-moved cleaned up!
         XCTAssertEqual(try String(contentsOf: externalFile, encoding: .utf8), "<html><body>Outside Secret</body></html>\n")
         XCTAssertEqual(
             try allEntries(in: movedDocsDir),
@@ -449,7 +445,6 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
             XCTAssertEqual(conflict.currentRevision, externalRev)
         }
 
-        // External winner preserved intact and temp file cleaned up!
         XCTAssertEqual(try String(contentsOf: targetURL, encoding: .utf8), externalHTML)
         XCTAssertEqual(try allEntries(in: libraryRoot), ["reports", "reports/new.html"])
     }
@@ -613,7 +608,6 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: symlinkRoot, withDestinationURL: libraryRoot)
 
         let linkedLib = LibraryRecord(
-            id: UUID(),
             displayName: "LinkedLib",
             rootPath: symlinkRoot.path
         )
@@ -847,7 +841,6 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: symlinkRoot, withDestinationURL: libraryRoot)
 
         let linkedLib = LibraryRecord(
-            id: UUID(),
             displayName: "LinkedCreateLib",
             rootPath: symlinkRoot.path
         )
@@ -1040,7 +1033,6 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
             XCTAssertEqual(error as? SimulatedError, .powerLossDuringTempWrite)
         }
 
-        // Original file must be intact and zero .neonink-tmp-* files left behind
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), original)
         XCTAssertEqual(try allEntries(in: libraryRoot), ["report.html"])
 
@@ -1108,7 +1100,6 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
             XCTAssertEqual(error as? SimulatedError, .powerLossDuringTempWrite)
         }
 
-        // Neither temp file nor empty newly created directories remain!
         XCTAssertEqual(try allEntries(in: libraryRoot), [])
     }
 
@@ -1178,7 +1169,6 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
             }
         }
 
-        // Exactly one winner; all other racers get typed conflict with the winner's fresh revision!
         XCTAssertEqual(winners.count, 1)
         XCTAssertEqual(conflicts.count, writerCount - 1)
 
@@ -1193,7 +1183,6 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
             XCTAssertEqual(conflict.currentRevision, finalRev)
         }
 
-        // Untouched footer must remain intact and zero temp files in library
         let finalText = try String(contentsOf: fileURL, encoding: .utf8)
         XCTAssertTrue(finalText.hasSuffix("## Footer\nKeep.\n"))
         XCTAssertEqual(try allEntries(in: libraryRoot), ["spec.md"])

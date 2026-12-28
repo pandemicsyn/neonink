@@ -161,7 +161,6 @@ final class MCPMarkdownSectionsTests: XCTestCase {
         XCTAssertEqual(readV1.revision, outlineV1.revision)
         XCTAssertEqual(readV1.content, "## Section\nOriginal body.\n")
 
-        // Mutate file on disk to v2
         try writeBytes(Data(v2.utf8), to: "doc.md", in: workspace)
         let revV2 = DocumentRevisionHasher.sha256Hex(data: Data(v2.utf8))
 
@@ -1017,7 +1016,6 @@ final class MCPMarkdownSectionsTests: XCTestCase {
 
         let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
         let stateDir = workspace.appendingPathComponent("AppState", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
         let stateURL = stateDir.appendingPathComponent("state.json", isDirectory: false)
 

@@ -60,8 +60,6 @@ final class M6RecoveryRegressionTests: XCTestCase {
         let workspace = try makeWorkspace(prefix: "SearchSchemaCorruption")
         let libRoot = workspace.appendingPathComponent("Library", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         let sourceContent = "# Migration Plan\n\nContains schemarecoverytoken and links to [Notes](notes.md).\n"
         let notesContent = "# Notes\n\nSupporting details.\n"
@@ -91,7 +89,6 @@ final class M6RecoveryRegressionTests: XCTestCase {
 
         // Subcase A: Replace `content_fts` with a bogus regular table so PRAGMA quick_check passes
         // while FTS5 integrity-check throws SQLITE_ERROR (must trigger automatic wipe & recovery).
-        try SearchIndex.deleteDatabase(at: dbURL)
         do {
             var conn: OpaquePointer?
             XCTAssertEqual(sqlite3_open(dbURL.path, &conn), SQLITE_OK)
@@ -248,8 +245,6 @@ final class M6RecoveryRegressionTests: XCTestCase {
         let alphaRoot = workspace.appendingPathComponent("Alpha", isDirectory: true)
         let betaRoot = workspace.appendingPathComponent("Beta", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: alphaRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: betaRoot, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Hub\n\nReferences [Target](target.md).\n", to: "hub.md", in: alphaRoot)
         _ = try writeUTF8("# Target\n\nContains midsessionalphatoken.\n", to: "target.md", in: alphaRoot)
@@ -475,8 +470,6 @@ final class M6RecoveryRegressionTests: XCTestCase {
         let workspace = try makeWorkspace(prefix: "MarkdownSavePermissions")
         let libRoot = workspace.appendingPathComponent("Library", isDirectory: true)
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         let library = LibraryRecord(displayName: "Notes", rootPath: libRoot.path)
         let initialText = "# Plan\n\n## Rollout\nInitial step.\n"
@@ -534,7 +527,6 @@ final class M6RecoveryRegressionTests: XCTestCase {
         }
         XCTAssertEqual(try Data(contentsOf: fileURL), initialData)
 
-        // Restore write permission for mid-save tests.
         XCTAssertEqual(Darwin.chmod(fileURL.path, 0o644), 0)
 
         // Case B: File becomes read-only (0o444) MID-SAVE during staging -> aborts before rename & cleans temp file.
@@ -566,7 +558,6 @@ final class M6RecoveryRegressionTests: XCTestCase {
         XCTAssertEqual(try fileMode(of: fileURL), 0o444)
         XCTAssertEqual(try allEntries(in: libRoot), ["notes", "notes/plan.md"])
 
-        // Restore write permission.
         XCTAssertEqual(Darwin.chmod(fileURL.path, 0o644), 0)
 
         // Case C: File becomes unreadable (0o000) MID-SAVE during staging -> aborts & cleans temp file.

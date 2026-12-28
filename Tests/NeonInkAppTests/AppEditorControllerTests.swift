@@ -2459,7 +2459,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Editable Note\n\nBody text.\n", to: "note.md", in: libraryRoot)
@@ -2485,12 +2484,10 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertFalse(editor.isEditing)
         XCTAssertNil(editor.paneState)
 
-        // Valid Markdown document -> eligible.
         let noteID = DocumentID(libraryID: library.id, relativePath: "note.md")
         await openAndLoad(noteID, in: store)
         XCTAssertTrue(editor.canBeginEditing)
 
-        // Standalone HTML report -> never editable.
         let htmlID = DocumentID(libraryID: library.id, relativePath: "report.html")
         editor.documentWillChange()
         await openAndLoad(htmlID, in: store)
@@ -2515,13 +2512,11 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         editor.beginEditing()
         XCTAssertFalse(editor.isEditing)
 
-        // Excluded Markdown path -> never editable.
         let excludedID = DocumentID(libraryID: library.id, relativePath: "private/secret.md")
         editor.documentWillChange()
         await openAndLoad(excludedID, in: store)
         XCTAssertFalse(editor.canBeginEditing)
 
-        // Offline library -> never editable.
         editor.documentWillChange()
         await openAndLoad(noteID, in: store)
         XCTAssertTrue(editor.canBeginEditing)
@@ -2538,7 +2533,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         // UTF-8 BOM + CRLF + no trailing newline.
@@ -2680,7 +2674,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         var initialBytes = Data([0xEF, 0xBB, 0xBF])
@@ -2737,7 +2730,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         let originalText = "# Spec\n\nInitial content.\n"
@@ -2769,7 +2761,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         let flushed = await editor.flushPendingDraft()
         XCTAssertNotNil(editor.paneState?.saveState.failureMessage)
 
-        // Disk remains untouched and draft stays safely recoverable.
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), originalText)
         XCTAssertTrue(flushed)
         let persistedDraft = await store.editorDraftStore.loadDraft(for: docID)
@@ -2784,7 +2775,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         let docAOriginal = "# Doc A\n\nOriginal A.\n"
@@ -2836,7 +2826,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertTrue(recovered)
         XCTAssertEqual(editor.selection, NeonInkCore.EditorSelection(location: 10, length: 7))
 
-        // Further edit + simulated quit flush persists cleanly.
         editor.selectMode(.source)
         editor.text = "# Doc A\n\nUnsaved edits before quit.\n"
         XCTAssertTrue(editor.needsDraftFlush)
@@ -2869,7 +2858,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         let diskText = "# Note\n\nOn disk.\n"
@@ -2911,7 +2899,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Important\n\nOriginal.\n", to: "important.md", in: libraryRoot)
@@ -2936,7 +2923,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let flushResult = await editor.flushPendingDraft()
         XCTAssertNotNil(editor.paneState?.statusMessage)
-        // Editor must remain open with edits preserved in memory when draft flush fails.
         XCTAssertTrue(editor.isEditing)
         XCTAssertEqual(editor.text, unsavedText)
         XCTAssertFalse(flushResult)
@@ -3028,7 +3014,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         defer { try? FileManager.default.removeItem(at: workspace) }
         let root = workspace.appendingPathComponent("Notes", isDirectory: true)
         let support = workspace.appendingPathComponent("Support", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         let url = try writeUTF8("# Plan\n\nInitial.\n", to: "plan.md", in: root)
         _ = try writeUTF8("# Another\n", to: "another.md", in: root)
@@ -3093,7 +3078,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         let fileURL = try writeUTF8("# Plan\n\nBase line.\n", to: "plan.md", in: libraryRoot)
@@ -3109,7 +3093,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         editor.text = "# Plan\n\nHuman draft edit.\n"
 
-        // Simulate external agent edit on disk while human has unsaved edits.
         _ = try writeUTF8("# Plan\n\nAgent revision on disk.\n", to: "plan.md", in: libraryRoot)
         editor.libraryDidChange(library.id)
 
@@ -3166,7 +3149,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         let oldURL = try writeUTF8("# Draft\n\nBefore rename.\n", to: "docs/old.md", in: libraryRoot)
@@ -3196,7 +3178,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         // Now exclude "docs" in library settings: editor must close while preserving the unsaved draft.
         XCTAssertTrue(store.updateLibraryExclusions(id: library.id, exclusions: ["docs"]))
-        editor.libraryDidChange(library.id)
 
         XCTAssertFalse(editor.isEditing)
         let flushed = await editor.flushPendingDraft()
@@ -3213,7 +3194,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         let initialMarkdown = """
@@ -3348,7 +3328,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Doc A\n\nAlpha.\n", to: "a.md", in: libraryRoot)

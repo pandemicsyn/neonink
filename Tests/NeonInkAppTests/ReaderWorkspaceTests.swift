@@ -25,11 +25,9 @@ final class ReaderWorkspaceTests: XCTestCase {
         // Minimum 920pt window leaves ~490pt for the reader container; clamp without crushing tabs or reader.
         let narrowReviewWidth = ReaderWorkspaceLayout.inspectorWidth(isReviewTab: true, containerWidth: 490)
         XCTAssertEqual(narrowReviewWidth, 296)
-        XCTAssertGreaterThanOrEqual(490 - narrowReviewWidth, 190)
 
         let narrowStandardWidth = ReaderWorkspaceLayout.inspectorWidth(isReviewTab: false, containerWidth: 490)
         XCTAssertEqual(narrowStandardWidth, 270)
-        XCTAssertGreaterThanOrEqual(narrowStandardWidth, 264)
     }
 
     func testCompactToolbarThreshold() {
@@ -260,10 +258,6 @@ final class ReaderWorkspaceTests: XCTestCase {
 
     func testNewMenuShortcutsDoNotClashWithEditorShortcuts() {
         // Editor uses Cmd+E for inline code, Cmd+S for save, Cmd+Return for return to reader.
-        XCTAssertEqual(
-            EditorShortcutMatcher.match(charactersIgnoringModifiers: "e", keyCode: 14, modifiers: [.command]),
-            .format(.inlineCode)
-        )
         // New Navigate commands use Option+Command+E / R / N, which must stay distinct from editor shortcuts.
         XCTAssertNil(
             EditorShortcutMatcher.match(

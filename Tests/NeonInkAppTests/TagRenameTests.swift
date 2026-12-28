@@ -1402,7 +1402,6 @@ final class TagRenameTests: XCTestCase {
     func testRenamingTheOpenNoteUpdatesAllLibraries() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
-        try f.write("Open.md", "#travel")
         let search = SavedSearch(name: "All", query: "tag:travel")
         for editing in [false, true] {
             try f.write("Open.md", "#travel")

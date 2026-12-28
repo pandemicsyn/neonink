@@ -60,7 +60,6 @@ final class InboxWarningLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         let sizes = [NSSize(width: 1_240, height: 800), NSSize(width: 920, height: 600)]
         var expected: [[NSRect]] = []
         for size in sizes { try await expected.append(columns(in: window, at: size)) }
-        XCTAssertTrue(expected.allSatisfy { $0.count == 3 })
 
         // The longest notice also explains what reconnecting does to agent access.
         XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: store.libraries[1].id))

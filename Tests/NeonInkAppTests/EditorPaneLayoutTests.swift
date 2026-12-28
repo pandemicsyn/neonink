@@ -33,8 +33,6 @@ final class EditorPaneLayoutTests: XCTestCase {
         var draft = "# Migration Rollout Plan\n\nVerify **Rollback** instructions.\n"
         var selection = EditorSelection(location: 35, length: 8)
         let actions = EditorPaneActions(
-            onSave: {},
-            onReturnToReader: { _ in },
             onRecoverDraft: {},
             onDiscardDraft: {}
         )

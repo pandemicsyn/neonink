@@ -1171,7 +1171,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 current: comparison.currentText,
                 format: .markdown
             )
-            XCTAssertFalse(readerDiff.hunks.isEmpty)
             let addedLines = readerDiff.hunks.flatMap(\.lines).filter { $0.kind == .added }.map(\.text)
             let removedLines = readerDiff.hunks.flatMap(\.lines).filter { $0.kind == .removed }.map(\.text)
             XCTAssertTrue(addedLines.contains("Second rollout updated with automated rollback verification."))
@@ -1207,7 +1206,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertEqual(reportStateAfterRead?.isCurrentRevisionRead, true)
             XCTAssertEqual(reportStateAfterRead?.isCurrentRevisionReviewed, false)
 
-            // Mark HTML report reviewed via AppStore.
             store1.markCurrentDocumentReviewed()
             let reportMarkedReviewed = await waitUntil {
                 guard let state = await reviewStore1.documentState(for: reportID),

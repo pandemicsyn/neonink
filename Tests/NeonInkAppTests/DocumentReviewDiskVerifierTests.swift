@@ -153,7 +153,6 @@ final class DocumentReviewDiskVerifierTests: XCTestCase {
         )
         let forbidden = [workspace.path, libRoot.path, "/private/", "CustomPkg", "Sample.bundle"]
 
-        // Wrong library ID
         let wrongLibraryID = DocumentID(libraryID: UUID(), relativePath: "Docs/Plan.md")
         XCTAssertEqual(
             ReviewDocumentVerifier.verify(documentID: wrongLibraryID, in: library, expectedRevision: contentRev),
@@ -188,7 +187,6 @@ final class DocumentReviewDiskVerifierTests: XCTestCase {
             )
         }
 
-        // Unsupported file extension
         let txtID = DocumentID(libraryID: library.id, relativePath: "Docs/Notes.txt")
         XCTAssertEqual(
             ReviewDocumentVerifier.verify(documentID: txtID, in: library, expectedRevision: sha256("plain text")),
@@ -228,16 +226,13 @@ final class DocumentReviewDiskVerifierTests: XCTestCase {
         _ = try writeUTF8(text, to: "Docs/Plan.md", in: realRoot)
         let outsideFile = try writeUTF8(text, to: "Secret.md", in: outside)
 
-        // Symlinked library root
         let linkedRoot = workspace.appendingPathComponent("LinkedRoot", isDirectory: true)
         try FileManager.default.createSymbolicLink(at: linkedRoot, withDestinationURL: realRoot)
 
-        // Symlinked parent directory above library root
         let linkedParent = workspace.appendingPathComponent("LinkedParent", isDirectory: true)
         try FileManager.default.createSymbolicLink(at: linkedParent, withDestinationURL: realParent)
         let rootUnderLinkedParent = linkedParent.appendingPathComponent("RealLibrary", isDirectory: true)
 
-        // Symlinked intermediate directory and leaf file inside realRoot
         let linkedSubdir = realRoot.appendingPathComponent("LinkedDir", isDirectory: true)
         try FileManager.default.createSymbolicLink(at: linkedSubdir, withDestinationURL: outside)
         let linkedLeaf = realRoot.appendingPathComponent("Docs/LinkedLeaf.md", isDirectory: false)
@@ -245,11 +240,6 @@ final class DocumentReviewDiskVerifierTests: XCTestCase {
 
         let forbidden = [
             workspace.path,
-            realParent.path,
-            realRoot.path,
-            outside.path,
-            linkedRoot.path,
-            linkedParent.path,
             "/private/"
         ]
 

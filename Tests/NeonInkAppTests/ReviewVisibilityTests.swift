@@ -375,7 +375,6 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
 
         try await fixture.selectPassage("Verify rollback steps")
 
-        // ⌥⌘N ("Annotate Selection in Review") command handler.
         NeonInkCommands.performAnnotateSelectionInReviewCommand(on: fixture.store)
 
         let pinned = await fixture.waitForBaselinePin()

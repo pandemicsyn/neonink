@@ -493,7 +493,6 @@ final class MCPFeedbackJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                     expectedRevision: mdRev
                 )
 
-                // include_resolved: false omits resolved threads.
                 let mdUnresolvedOnly = try await client.callTool("get_comments", arguments: [
                     "library_id": .string(rwIDString),
                     "path": .string("plans/migration.md"),

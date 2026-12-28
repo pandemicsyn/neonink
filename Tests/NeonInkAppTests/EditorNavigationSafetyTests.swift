@@ -244,7 +244,6 @@ final class EditorNavigationSafetyTests: XCTestCase, AppStoreFactoryTestSupport,
         let draftsDirURL = store.editorDraftStore.draftsDirectoryURL
         try Data("blocker".utf8).write(to: draftsDirURL)
 
-        // Navigate away to Doc B while Doc A has unsaved edits.
         await openAndLoad(docB, in: store)
 
         let closeFailed = await waitUntil { editor.hasUnpersistedBuffer }
@@ -351,7 +350,6 @@ final class EditorNavigationSafetyTests: XCTestCase, AppStoreFactoryTestSupport,
         XCTAssertEqual(editor.text, unsavedText)
         XCTAssertEqual(store.statusBanner?.kind, .warning)
 
-        // Removing the blocker allows flushing cleanly.
         try FileManager.default.removeItem(at: draftsDirURL)
         let flushed = await editor.flushPendingDraft()
         XCTAssertTrue(flushed)

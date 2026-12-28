@@ -202,7 +202,6 @@ final class HTMLPassageNativeOverlayTests: XCTestCase, HTMLPassageHarnessSupport
         }
         let probe = RaceProbe()
         let newerScrollRect = CGRect(x: 24, y: 88, width: 140, height: 18)
-        let olderApplyRect = CGRect(x: 24, y: 20, width: 140, height: 18)
 
         let bridge = PassageHTMLWebViewBridge(themeColors: colors) { script, arguments, _ in
             if script == PassageHTMLBridgeScripts.activateDocumentScript {
@@ -247,7 +246,6 @@ final class HTMLPassageNativeOverlayTests: XCTestCase, HTMLPassageHarnessSupport
 
         let overlay = try XCTUnwrap(nativeOverlay(in: container))
         XCTAssertEqual(overlay.highlightRects.map(\.rect), [newerScrollRect])
-        XCTAssertNotEqual(overlay.highlightRects.map(\.rect), [olderApplyRect])
 
         // Stale revision must be dropped even with a higher sequence number.
         XCTAssertFalse(

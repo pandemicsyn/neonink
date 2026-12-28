@@ -828,7 +828,6 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
                     let saved = operation == .saved || operation == .queueFailed
                     let blocker = fixture.reviewQueue.queueDirectoryURL
                     if operation == .queueFailed {
-                        try FileManager.default.createDirectory(at: blocker.deletingLastPathComponent(), withIntermediateDirectories: true)
                         try Data("blocker".utf8).write(to: blocker)
                     }
                     let original = "Private report"
@@ -982,10 +981,6 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         // Block `<stateDir>/MCP/ReviewQueue` with a regular file so durable file commits succeed
         // while the separate post-commit review queue directory setup fails.
         let queueBlockerURL = fixture.reviewQueue.queueDirectoryURL
-        try FileManager.default.createDirectory(
-            at: queueBlockerURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
         try Data("blocker".utf8).write(to: queueBlockerURL, options: .atomic)
 
         let (server, client) = try await connectClient(handler: fixture.handler)
@@ -1007,7 +1002,6 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             ])
         ])
 
-        // Durable write succeeded: must NOT report isError: true or falsely claim write failed.
         XCTAssertFalse(createRes.isError)
         let payload = try decodeToolPayloadText(createRes)
         XCTAssertEqual(payload["applied"]?.boolValue, true)
@@ -1027,7 +1021,6 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertFalse(warning.contains(secretBodyMarker), "Warning must never leak document contents.")
         XCTAssertFalse(warning.contains(secretMetaMarker), "Warning must never leak metadata contents.")
 
-        // Remove the blocker and follow the recovery instruction via request_review.
         try FileManager.default.removeItem(at: queueBlockerURL)
         let recoveryReview = try await client.callTool(name: "request_review", arguments: [
             "library_id": .string(rwID),

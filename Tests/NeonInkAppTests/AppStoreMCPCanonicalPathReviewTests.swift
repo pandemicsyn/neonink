@@ -46,7 +46,6 @@ final class AppStoreMCPCanonicalPathReviewTests: XCTestCase, BoolWaitUntilTestSu
         let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
         let store = AppStore(
             persistence: persistence,
-            changeMonitor: LibraryChangeMonitor(),
             reviewInboxStore: reviewStore,
             autoLaunchRestore: false
         )

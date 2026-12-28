@@ -60,7 +60,6 @@ final class SharedCommentStoreTests: XCTestCase {
         XCTAssertEqual(started.messages[0].body, "How do we roll back if the migration fails?")
         XCTAssertEqual(started.messages[0].createdAt, t1)
 
-        // Agent replies using exact MCP 4-argument signature.
         let afterAgentReply = try await store.reply(
             documentID: docID,
             threadID: started.id,

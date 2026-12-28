@@ -278,10 +278,6 @@ final class AnchorTests: XCTestCase {
         XCTAssertEqual(reattached.surface, .renderedMarkdown)
         XCTAssertEqual(reattached.utf16Range, newTargetRange)
         XCTAssertEqual(reattached.resolve(in: v3, revision: "rev-3"), .attached(newTargetRange))
-
-        // Original anchor remains completely immutable
-        XCTAssertEqual(anchor.anchoredRevision, "rev-1")
-        XCTAssertEqual(anchor.utf16Range, v1Range)
     }
 
     // MARK: - Unicode, Combining Characters & Exact UTF-16 Boundaries

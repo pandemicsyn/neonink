@@ -55,7 +55,6 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
         defer { try? FileManager.default.removeItem(at: root) }
         let docs = root.appendingPathComponent("Docs", isDirectory: true)
         let support = root.appendingPathComponent("Support", isDirectory: true)
-        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         try writeUTF8("# Before", to: "Note.md", in: docs)
         let library = LibraryRecord(displayName: "Docs", rootPath: docs.path)
         let id = DocumentID(libraryID: library.id, relativePath: "Note.md")
@@ -221,8 +220,6 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
 
         let libraryDir = tempRoot.appendingPathComponent("Docs", isDirectory: true)
         let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
 
         let v1 = """
         # Rollout Plan
@@ -385,8 +382,6 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
 
         let libraryDir = tempRoot.appendingPathComponent("Docs", isDirectory: true)
         let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
 
         let v1 = """
         # Service Migration
@@ -580,8 +575,6 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
 
         let libraryDir = tempRoot.appendingPathComponent("Docs", isDirectory: true)
         let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
 
         let markdown = """
         # Reflow Check
@@ -681,8 +674,6 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
 
         let libraryDir = tempRoot.appendingPathComponent("Docs", isDirectory: true)
         let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
 
         let v1 = "# Title\n\nFirst revision body.\n"
         let v2 = "# Title\n\nSecond revision body with extra content.\n"

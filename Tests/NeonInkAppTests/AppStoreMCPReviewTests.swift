@@ -58,7 +58,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let planText = "# Migration Plan\n\nExisting baseline document.\n"
         _ = try writeUTF8(planText, to: "plan.md", in: libRoot)
@@ -70,12 +69,10 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let (store, _, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
 
-        // Establish silent baseline so inbox starts empty.
         let baselineSnap = try await scanSnapshot(for: library)
         await store.applySuccessfulSnapshot(baselineSnap, reconciliation: nil, isInitialBaseline: true)
         XCTAssertTrue(store.reviewInboxEntries.isEmpty)
 
-        // Start MCP review queue monitoring on the open app and grant read/write access.
         XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
         store.startMCPReviewQueueMonitoring()
 
@@ -119,7 +116,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let oldNote = "# Personal Note\n\nTen-year archive entry.\n"
         let agentPlan = "# Rollout Plan\n\nWritten directly to disk by an agent.\n"
@@ -140,7 +136,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertTrue(try externalQueue.submit(library: library, path: "plans/rollout.md", revision: sha256(agentPlan)))
         XCTAssertTrue(try externalQueue.submit(library: library, path: "reports/bench.html", revision: sha256(agentReport)))
 
-        // App cold-starts and runs initial baseline scan.
         let (store, _, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
 
@@ -152,12 +147,10 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         }
         XCTAssertTrue(settled, "Cold-start baseline must surface only requested docs while keeping existing notes quiet.")
 
-        // Existing note remains silent baseline.
         let archiveState = await reviewStore.documentState(for: oldNoteID)
         XCTAssertEqual(archiveState?.status, .baseline)
         XCTAssertFalse(store.reviewInboxEntries.contains { $0.documentID == oldNoteID })
 
-        // Both Markdown plan and HTML report appear in inbox as unread & needs review.
         let planRow = try XCTUnwrap(store.reviewInboxEntries.first { $0.documentID == planID })
         let reportRow = try XCTUnwrap(store.reviewInboxEntries.first { $0.documentID == reportID })
         XCTAssertEqual(planRow.format, .markdown)
@@ -193,7 +186,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let v1 = "<!doctype html><html><body><h1>Report v1</h1></body></html>"
         let v2 = "<!doctype html><html><body><h1>Report v2</h1></body></html>"
@@ -309,7 +301,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Existing\n", to: "existing.md", in: libRoot)
         let library = LibraryRecord(displayName: "Workspace", rootPath: libRoot.path)
@@ -347,7 +338,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let guideText = "# Architecture Guide\n\nAlready read by human.\n"
         _ = try writeUTF8(guideText, to: "guide.md", in: libRoot)
@@ -362,7 +352,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let baselineSnap = try await scanSnapshot(for: library)
         await store.applySuccessfulSnapshot(baselineSnap, reconciliation: nil, isInitialBaseline: true)
 
-        // Human opens and reads the baseline document.
         store.openDocument(guideID, userInitiated: true)
         await flushDocumentWork(store)
         let afterRead = await reviewStore.documentState(for: guideID)
@@ -396,8 +385,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let rootA = workspace.appendingPathComponent("LibA", isDirectory: true)
         let rootB = workspace.appendingPathComponent("LibB", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
 
         let a1Text = "# Alpha One\n"
         let a2Text = "<!doctype html><html><body><p>Alpha Two</p></body></html>"
@@ -425,7 +412,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let externalQueue = MCPReviewQueue(stateURL: persistence.fileURL)
 
-        // Create acknowledged receipts for both libA and libB.
         XCTAssertTrue(try externalQueue.submit(library: libA, path: "a1.md", revision: sha256(a1Text)))
         XCTAssertTrue(try externalQueue.submit(library: libB, path: "b1.md", revision: sha256(b1Text)))
         await store.drainMCPReviewQueue()
@@ -440,7 +426,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertEqual(try externalQueue.pendingRequests(forLibraryID: libA.id).count, 1)
         XCTAssertEqual(try externalQueue.pendingRequests(forLibraryID: libB.id).count, 1)
 
-        // Remove libA through AppStore and wait for removal cleanup.
         store.removeLibrary(id: libA.id)
         await store.lastRemoveLibraryTask?.value
 
@@ -451,11 +436,9 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let libAReviewState = await reviewStore.libraryState(for: libA.id)
         XCTAssertNil(libAReviewState)
 
-        // libB's pending and acknowledged entries must remain intact.
         XCTAssertEqual(try externalQueue.pendingRequests(forLibraryID: libB.id).count, 1)
         XCTAssertTrue(externalQueue.hasAcknowledged(libraryID: libB.id, path: "b1.md", revision: sha256(b1Text)))
 
-        // Neither library's files on disk were modified or deleted.
         XCTAssertEqual(try directorySnapshot(at: rootA), beforeRootA)
         XCTAssertEqual(try directorySnapshot(at: rootB), beforeRootB)
     }
@@ -468,8 +451,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let rootB1 = workspace.appendingPathComponent("LibB1", isDirectory: true)
         let rootB2 = workspace.appendingPathComponent("LibB2", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB1, withIntermediateDirectories: true)
 
         let docAText = "# Race Doc A\n"
         let docB2Text = "<!doctype html><html><body><h1>Reconnected Report</h1></body></html>"
@@ -530,7 +511,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let replacement = workspace.appendingPathComponent("Replacement", isDirectory: true)
         let text = "# Same bytes"
         for root in [original, replacement] {
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             _ = try writeUTF8(text, to: "plan.md", in: root)
         }
         let library = LibraryRecord(displayName: "Project", rootPath: original.path)
@@ -620,9 +600,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let rootOffline = workspace.appendingPathComponent("Offline", isDirectory: true)
         let rootOfflineMoved = workspace.appendingPathComponent("OfflineMoved", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        for dir in [rootA, rootRemoved, rootOffline] {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
 
         let alphaText = "# Alpha Plan\n"
         let removedText = "# Removed Plan\n"
@@ -761,8 +738,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let rootA = workspace.appendingPathComponent("Alpha", isDirectory: true)
         let rootB = workspace.appendingPathComponent("Beta", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
 
         let alphaText = "# Alpha\n"
         let betaText = "# Beta\n"
@@ -790,7 +765,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
                 autoLaunchRestore: false
             )
 
-            // Establish baseline for libB and stage a pending MCP request for libB.
             let snapB = try await scanSnapshot(for: libB)
             await store.applySuccessfulSnapshot(snapB, reconciliation: nil, isInitialBaseline: true)
             let queue = MCPReviewQueue(stateURL: persistence.fileURL)
@@ -864,8 +838,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let rootSharedMoved = workspace.appendingPathComponent("SharedProjectMoved", isDirectory: true)
         let rootSurvivor = workspace.appendingPathComponent("SurvivorNotes", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootShared, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootSurvivor, withIntermediateDirectories: true)
 
         let planV1 = "# Migration Plan\n\nInitial version.\n"
         let planV2 = "# Migration Plan\n\nUpdated after reconnect.\n"
@@ -990,7 +962,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Existing\n", to: "existing.md", in: libRoot)
         let packageDocText = "# Inside Package\n\nRejected by MCP package descendant policy.\n"
@@ -1146,7 +1117,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Existing\n", to: "existing.md", in: libRoot)
         let library = LibraryRecord(displayName: "Workspace", rootPath: libRoot.path)
@@ -1196,7 +1166,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let planText = "# Crash Recovery Plan\n\nSubmitted while store is tearing down.\n"
         _ = try writeUTF8(planText, to: "plan.md", in: libRoot)
@@ -1252,8 +1221,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let libMoved = workspace.appendingPathComponent("LibMoved", isDirectory: true)
         let libReplacement = workspace.appendingPathComponent("LibReplacement", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: libReplacement, withIntermediateDirectories: true)
 
         let planV1 = "# Plan\n\n## Rollout\n\nInitial steps.\n"
         _ = try writeUTF8(planV1, to: "plan.md", in: libRoot)
@@ -1377,7 +1344,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let docAText = "# Doc A\n"
         let docBText = "# Doc B\n"
@@ -1471,7 +1437,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let planV1 = "# Migration Plan\n\nInitial agent draft.\n"
         _ = try writeUTF8(planV1, to: "plan.md", in: libRoot)
@@ -1656,7 +1621,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let contentA = "# Rollout Plan\n\nRevision A bytes.\n"
         let contentB = "# Rollout Plan\n\nIntermediate disk edit B.\n"
@@ -1767,7 +1731,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let contentA = "# Rollout Plan\n\nSame bytes across delete and recreate.\n"
         let revA = sha256(contentA)

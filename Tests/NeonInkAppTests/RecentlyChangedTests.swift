@@ -887,7 +887,6 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docBLatest, docBReport, docA])
         XCTAssertEqual(store.recentChanges.rebuildCount, rebuildCountAfterOpen, "Returning to All Libraries must not re-sort.")
 
-        // Selecting a row opens reader normally and preserves the Recently Changed pane.
         let firstItem = try XCTUnwrap(store.recentChanges.visibleItems.first)
         store.openRecentlyChangedItem(firstItem)
         await flushDocumentWork(store)
@@ -902,7 +901,6 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(store.middlePane, .recentlyChanged)
         XCTAssertEqual(store.currentDocumentID, docBReport)
 
-        // Renaming a library updates library context in Recently Changed rows.
         store.renameLibrary(id: libA.id, to: "Personal Notes")
         XCTAssertEqual(
             store.recentChanges.visibleItems.first(where: { $0.documentID == docA })?.libraryName,
@@ -918,7 +916,6 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         await store.applySuccessfulSnapshot(snapB, reconciliation: nil, isInitialBaseline: false)
         XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docBLatest, docBReport, docA])
 
-        // Removing a scoped library resets scope to All Libraries and drops its rows.
         store.recentChanges.scope = .library(libB.id)
         store.removeLibrary(id: libB.id)
         XCTAssertEqual(store.recentChanges.scope, .allLibraries)
@@ -926,7 +923,6 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(store.middlePane, .recentlyChanged)
         await store.lastRemoveLibraryTask?.value
 
-        // User library folders remain strictly read-only.
         XCTAssertEqual(try directorySnapshot(at: rootA), beforeA)
         XCTAssertEqual(try directorySnapshot(at: rootB), beforeB)
     }
@@ -1158,7 +1154,6 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
 
         store.recentChanges.scope = .library(libA.id)
 
-        // Finish the newer request 2 first.
         await gate.finishBuilt(index: 2)
         await store.recentChanges.refreshTask?.value
 

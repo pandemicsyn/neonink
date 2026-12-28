@@ -12,8 +12,6 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
 
         let rootA = workspace.appendingPathComponent("Alpha", isDirectory: true)
         let rootB = workspace.appendingPathComponent("Beta", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
 
         try writeUTF8("# Doc A1\n", to: "docs/a1.md", in: rootA)
         try writeUTF8("# Doc A2\n", to: "docs/sub/a2.md", in: rootA)
@@ -264,7 +262,6 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let root = workspace.appendingPathComponent("Workspace", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 
         let planV1 = """
         # Migration Plan
@@ -339,8 +336,6 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("MainLib", isDirectory: true)
         let otherLibRoot = workspace.appendingPathComponent("OtherLib", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: otherLibRoot, withIntermediateDirectories: true)
 
         let targetContent = "# Migration Target\n\n## Rollback\nDetails.\n"
         let targetURL = try writeUTF8(targetContent, to: "docs/target.md", in: libRoot)
@@ -579,7 +574,6 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let root = workspace.appendingPathComponent("UnicodeLib", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 
         let longPrefix = String(repeating: "İstanbul ß café ", count: 25)
         let longBody = "# Unicode Search\n\n\(longPrefix)TargetPhraseHere \(longPrefix)\n"
@@ -651,7 +645,6 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let root = workspace.appendingPathComponent("Wire", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try writeUTF8("# Plan\n\n## Rollback\nCheck [Ref](ref.md#step-1).\n", to: "plan.md", in: root)
         try writeUTF8("# Ref\n\n## Step 1\nDetails.\n", to: "ref.md", in: root)
 

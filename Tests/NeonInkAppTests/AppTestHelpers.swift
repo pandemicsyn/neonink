@@ -7,7 +7,6 @@ import Foundation
 import NeonInkMCP
 @testable import NeonInkRendering
 import Synchronization
-import WebKit
 import XCTest
 
 // MARK: - Free Shared Helpers

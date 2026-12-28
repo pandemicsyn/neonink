@@ -494,7 +494,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let libRoot = workspace.appendingPathComponent("Notes", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         try writeUTF8("# Index\n\nSee [Guide](docs/Guide.md).\n", to: "Index.md", in: libRoot)
         try writeUTF8("# Guide\n", to: "docs/Guide.md", in: libRoot)
@@ -541,7 +540,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
             .libraryDocument(guideID, fragment: nil)
         )
 
-        // Event stream received `.baseline`.
         let firstEvent = await nextEvent(from: recorder) { _ in true }
         XCTAssertEqual(firstEvent, .baseline(snapshot))
 
@@ -560,7 +558,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Project", isDirectory: true)
         let metadataFile = workspace.appendingPathComponent("AppSupport/baseline.json", isDirectory: false)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: metadataFile.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         try writeUTF8("# Keep\n", to: "Keep.md", in: libRoot)
@@ -644,7 +641,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let libRoot = workspace.appendingPathComponent("LiveLib", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         try writeUTF8("# Root Note\n", to: "Root.md", in: libRoot)
         try writeUTF8("# Folder Doc\n", to: "docs/Sub.md", in: libRoot)
@@ -660,7 +656,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
         let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
         _ = try await monitor.startMonitoring(library).get()
 
-        // Drain initial baseline event.
         let baselineEvent = await nextEvent(from: recorder)
         if case .baseline = baselineEvent {
             // ok
@@ -785,7 +780,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
 
         let originalRoot = workspace.appendingPathComponent("Original", isDirectory: true)
         let movedRoot = workspace.appendingPathComponent("Moved", isDirectory: true)
-        try FileManager.default.createDirectory(at: originalRoot, withIntermediateDirectories: true)
 
         try writeUTF8("# Alpha\n", to: "Alpha.md", in: originalRoot)
         try writeUTF8("# Beta\n", to: "sub/Beta.md", in: originalRoot)
@@ -858,7 +852,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
 
         let missingRoot = workspace.appendingPathComponent("OfflineVolume", isDirectory: true)
         let restoredRoot = workspace.appendingPathComponent("RestoredVolume", isDirectory: true)
-        try FileManager.default.createDirectory(at: restoredRoot, withIntermediateDirectories: true)
         try writeUTF8("# Restored v2\n", to: "Doc.md", in: restoredRoot)
 
         let libID = UUID()
@@ -917,7 +910,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
 
         let workspace = try makeTempDirectory(prefix: "Unreadable")
         let libRoot = workspace.appendingPathComponent("Locked", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: libRoot.path)
             try? FileManager.default.removeItem(at: workspace)
@@ -955,7 +947,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let libRoot = workspace.appendingPathComponent("Repo", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
         try writeUTF8("# Keep\n", to: "Keep.md", in: libRoot)
         try writeUTF8("# Archived\n", to: "archive/Old.md", in: libRoot)
 
@@ -998,8 +989,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
 
         let rootA = workspace.appendingPathComponent("LibA", isDirectory: true)
         let rootB = workspace.appendingPathComponent("LibB", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
 
         try writeUTF8("# A\n", to: "A.md", in: rootA)
         try writeUTF8("# B\n", to: "B.md", in: rootB)
@@ -1061,7 +1050,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let libRoot = workspace.appendingPathComponent("MainTest", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
         for index in 0..<25 {
             try writeUTF8("# Note \(index)\n\nBody text \(index)\n", to: "notes/note-\(index).md", in: libRoot)
         }
@@ -1111,7 +1099,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let libRoot = workspace.appendingPathComponent("WatchRoot", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
         try writeUTF8("# Important Note\n", to: "Note.md", in: libRoot)
 
         let library = LibraryRecord(displayName: "WatchRoot", rootPath: libRoot.path)
@@ -1150,8 +1137,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let nestedDir = libRoot.appendingPathComponent("nested", isDirectory: true)
         let excludedLockedDir = libRoot.appendingPathComponent("node_modules/locked", isDirectory: true)
-        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: excludedLockedDir, withIntermediateDirectories: true)
 
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: nestedDir.path)
@@ -1291,7 +1276,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
 
         let workspace = try makeTempDirectory(prefix: "UnreadableNestedFile")
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let childURL = try writeUTF8("# Child v1\n", to: "nested/Child.md", in: libRoot)
         try writeUTF8("# Root\n", to: "Root.md", in: libRoot)

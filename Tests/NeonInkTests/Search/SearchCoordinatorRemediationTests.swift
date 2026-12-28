@@ -507,7 +507,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(
             at: libRoot.appendingPathComponent("docs", isDirectory: true),
             withIntermediateDirectories: true
@@ -575,17 +574,14 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let dbInodeAfter = try XCTUnwrap(LibraryFileSystem.fileIdentity(of: dbURL))
         XCTAssertEqual(dbInodeBefore, dbInodeAfter)
 
-        // Late-created file is searchable.
         let lateHits = try await coordinator.searchWithSnippets("postscanmarker", in: [library])
         XCTAssertEqual(lateHits.map(\.result.documentID), [lateID])
 
-        // Post-scan edit replaced old term with new term.
         let oldAlphaHits = try await coordinator.searchWithSnippets("oldalphatoken", in: [library])
         XCTAssertTrue(oldAlphaHits.isEmpty)
         let freshAlphaHits = try await coordinator.searchWithSnippets("freshalphatoken", in: [library])
         XCTAssertEqual(freshAlphaHits.map(\.result.documentID), [alphaID])
 
-        // Post-scan deletion was removed from index.
         let obsoleteHits = try await coordinator.searchWithSnippets("obsoletetoken", in: [library])
         XCTAssertTrue(obsoleteHits.isEmpty)
 
@@ -606,7 +602,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
         _ = try writeUTF8("# Note\n\nSearchable canceltesttoken.\n", to: "note.md", in: libRoot)
 
         let library = LibraryRecord(displayName: "CancelLib", rootPath: libRoot.path)
@@ -627,12 +622,10 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         }
         await enteredStart.wait()
 
-        // Launch secondary overlapping rebuild while primary is paused inside rebuild.
         let secondaryTask = Task {
             try await coordinator.rebuild(libraries: [library])
         }
 
-        // Wait deterministically for secondaryTask to enter the actor and queue its continuation.
         await Self.waitForQueuedRebuild(on: coordinator)
 
         // Cancel secondary WHILE primary is still paused! Secondary must throw CancellationError promptly.
@@ -666,8 +659,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let rootA = workspace.appendingPathComponent("A", isDirectory: true)
         let rootB = workspace.appendingPathComponent("B", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
         _ = try writeUTF8("# Doc A\n\nAlpha coalescedtoken.\n", to: "a.md", in: rootA)
         _ = try writeUTF8("# Doc B\n\nBeta coalescedtoken.\n", to: "b.md", in: rootB)
 
@@ -700,7 +691,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let (summary1, summary2) = try await (primaryTask.value, secondaryTask.value)
 
         XCTAssertEqual(summary1.totalIndexedDocuments, 2)
-        XCTAssertEqual(summary2.totalIndexedDocuments, 2)
         XCTAssertEqual(Set(summary2.librarySummaries.map(\.libraryID)), [libA.id, libB.id])
         XCTAssertEqual(summary1, summary2)
         let pendingAfterCoalesced = await coordinator.hasPendingWork()
@@ -761,8 +751,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let rootA = workspace.appendingPathComponent("A", isDirectory: true)
         let rootB = workspace.appendingPathComponent("B", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Doc A\n\nRemoved removaltoken linking to [Target](target.md).\n", to: "a.md", in: rootA)
         _ = try writeUTF8("# Target A\n\nTarget content.\n", to: "target.md", in: rootA)
@@ -809,8 +797,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let offlineRoot = workspace.appendingPathComponent("Offline", isDirectory: true)
         let parkedRoot = workspace.appendingPathComponent("OfflineParked", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: onlineRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: offlineRoot, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Online\n\nInitial online doc.\n", to: "online.md", in: onlineRoot)
         _ = try writeUTF8("# Offline\n\nInitial offline doc.\n", to: "offline.md", in: offlineRoot)
@@ -869,7 +855,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Hub\n\nSee [Guide](guide.md) for recovery.\n", to: "hub.md", in: libRoot)
         _ = try writeUTF8("# Guide\n\nDurable corruptionrecoveryphrase text.\n", to: "guide.md", in: libRoot)
@@ -944,15 +929,12 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let alphaRoot = workspace.appendingPathComponent("Alpha", isDirectory: true)
         let betaRoot = workspace.appendingPathComponent("Beta", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: alphaRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: betaRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: dbURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Alpha Hub\n\nPoints to [Target](target.md).\n", to: "hub.md", in: alphaRoot)
         _ = try writeUTF8("# Alpha Target\n\nContains launchrecoveryalpha token.\n", to: "target.md", in: alphaRoot)
         _ = try writeUTF8("# Beta Note\n\nContains launchrecoverybeta token.\n", to: "notes.md", in: betaRoot)
 
-        // Corrupt search.sqlite before launch!
         try Data("corrupted sqlite file before launch!".utf8).write(to: dbURL, options: .atomic)
 
         let alphaLib = LibraryRecord(displayName: "Alpha", rootPath: alphaRoot.path)
@@ -1030,14 +1012,12 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         _ = await monitor.startMonitoringLibraries(libraries, baselines: [:])
 
-        // Wait for recovery rebuild and any concurrent monitor-enqueued syncs to finish.
         await recoveryRebuildTask?.value
         for task in syncTasks {
             await task.value
         }
         await postRebuildRefreshTask?.value
 
-        // Busy state and coordinator queue MUST converge cleanly (never wedged!).
         XCTAssertFalse(session.isRebuildingSearchIndex, "isRebuildingSearchIndex must reset to false after launch corruption recovery.")
         XCTAssertEqual(session.activeRebuildRequests, 0)
         let pendingAfterLaunchRecovery = await coordinator.hasPendingWork()
@@ -1048,14 +1028,12 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         XCTAssertEqual(observedBanners.count, 1)
         XCTAssertEqual(observedBanners.first?.1, false)
 
-        // Backlinks for open target document converged to .loaded (never stuck on .loading).
         if case .loaded(let rows) = session.backlinksState {
             XCTAssertEqual(rows.map(\.sourceRelativePath), ["hub.md"])
         } else {
             XCTFail("Expected .loaded backlinks after launch recovery, got: \(session.backlinksState)")
         }
 
-        // Live full-text search works across both connected libraries immediately!
         let alphaSearch = session.executeSearch(
             query: "launchrecoveryalpha",
             scope: .allLibraries,
@@ -1089,7 +1067,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Hub\n\nLinks to [Target](target.md).\n", to: "hub.md", in: libRoot)
         _ = try writeUTF8("# Target\n\nContains busyconvergetoken.\n", to: "target.md", in: libRoot)
@@ -1138,7 +1115,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         )
         await enteredStart.wait()
 
-        // Second overlapping rebuild request increments request counter cleanly.
         let rebuildTask2 = session.rebuildSearchIndex(
             libraries: [library],
             hasActiveDocument: { true },
@@ -1207,7 +1183,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(
             at: libRoot.appendingPathComponent("docs", isDirectory: true),
             withIntermediateDirectories: true
@@ -1288,8 +1263,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let rootA = workspace.appendingPathComponent("A", isDirectory: true)
         let rootB = workspace.appendingPathComponent("B", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Doc A\n\nAlpha latesummaryrebuildtoken.\n", to: "a.md", in: rootA)
         _ = try writeUTF8("# Doc B\n\nBeta latesummaryrebuildtoken.\n", to: "b.md", in: rootB)
@@ -1358,8 +1331,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let rootA = workspace.appendingPathComponent("Alpha", isDirectory: true)
         let rootB = workspace.appendingPathComponent("Beta", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Alpha\n\nSurvivor tombstonesurvivortoken content.\n", to: "alpha.md", in: rootA)
         _ = try writeUTF8("# Beta Hub\n\nRemoved tombstonedbetatoken linking to [Target](target.md).\n", to: "hub.md", in: rootB)
@@ -1372,7 +1343,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
         let session = SearchSessionController(coordinator: coordinator)
 
-        // Initial sync indexes both libraries.
         try await coordinator.enqueueSync(for: libA, reconciliation: nil, forceFullSync: true)
         try await coordinator.enqueueSync(for: libB, reconciliation: nil, forceFullSync: true)
 
@@ -1427,7 +1397,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         XCTAssertFalse(pendingAll)
         XCTAssertFalse(pendingB)
 
-        // Verify search.sqlite has zero rows and zero backlinks for removed libB.
         let removedHits = try await coordinator.searchWithSnippets("tombstonedbetatoken", in: [libA, libB])
         XCTAssertTrue(removedHits.isEmpty, "Removed library must never be re-indexed by late enqueueSync.")
         let removedBacklinks = try await coordinator.backlinks(
@@ -1437,7 +1406,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         )
         XCTAssertTrue(removedBacklinks.isEmpty)
 
-        // Verify surviving libA continues to sync and update normally.
         _ = try writeUTF8("# Alpha\n\nUpdated alphasyncafterremovaltoken content.\n", to: "alpha.md", in: rootA)
         try await coordinator.enqueueSync(
             for: libA,
@@ -1475,10 +1443,6 @@ private actor AsyncSignal {
             return
         }
         await withCheckedContinuation { continuation in
-            if isSignaled {
-                continuation.resume()
-                return
-            }
             waiters.append(continuation)
         }
     }

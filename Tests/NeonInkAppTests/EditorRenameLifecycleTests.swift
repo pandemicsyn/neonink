@@ -230,7 +230,6 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         let (store, persistence, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
 
-        // Long debounce guarantees docA has no draft file on disk yet when the swap reconciles.
         let slowDebounceSession = MarkdownEditorSession(
             stateURL: persistence.fileURL,
             draftStore: store.editorDraftStore,
@@ -343,7 +342,6 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         XCTAssertNil(draftAtA)
         XCTAssertEqual(draftAtB?.editedText, latestV2)
 
-        // Verify disk files untouched.
         XCTAssertEqual(try String(contentsOf: urlA, encoding: .utf8), freshAText)
         XCTAssertEqual(try String(contentsOf: urlB, encoding: .utf8), originalA)
 

@@ -215,7 +215,6 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         await controller.refresh()
         XCTAssertTrue(controller.state.storageWarnings.isEmpty)
 
-        // Edit private note.
         let editPrivateOp = UUID()
         controller.send(
             .editPrivateNote(
@@ -248,7 +247,6 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         await controller.waitForPendingTasks()
         XCTAssertTrue(controller.state.operations.isCompleted(replyOp))
 
-        // Simulate agent reply via SharedCommentStore and refresh.
         _ = try await store.sharedCommentStore.reply(
             documentID: docID,
             threadID: threadID,
@@ -861,7 +859,6 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Doc A\n\nAlpha paragraph.\n", to: "a.md", in: libraryDir)
-        _ = try writeUTF8("# Doc B\n\nBeta paragraph.\n", to: "b.md", in: libraryDir)
 
         let library = LibraryRecord(displayName: "Lib", rootPath: libraryDir.path)
         let docA = DocumentID(libraryID: library.id, relativePath: "a.md")

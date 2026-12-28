@@ -281,7 +281,6 @@ final class RevisionReviewStoreTests: XCTestCase {
         </html>
         """
 
-        // Test HTML comparison using DocumentDiffEngine
         let store = try RevisionReviewStore(stateURL: stateURL)
         let libID = UUID()
         let reportID = DocumentID(libraryID: libID, relativePath: "reports/benchmark.html")
@@ -1051,7 +1050,6 @@ final class RevisionReviewStoreTests: XCTestCase {
             )
         )
 
-        // Mark read, mark reviewed, AND submit agent review request on v1.
         _ = try await inboxStore.markRead(documentID: docID, expectedRevision: rev1, sourceText: v1)
         let maybeReadStateV1 = await inboxStore.documentState(for: docID)
         let readStateV1 = try XCTUnwrap(maybeReadStateV1)

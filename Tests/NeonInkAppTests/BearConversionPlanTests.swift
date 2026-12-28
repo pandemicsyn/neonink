@@ -379,7 +379,6 @@ import Testing
             let notice = BearConversionPlan.notice(for: error)
             #expect(notice.message == "We couldn’t read this export. Check that it contains Bear notes, or try a smaller export.")
             #expect(notice.details == [expectedLimits])
-            #expect(!notice.details.joined().contains(" MB"))
         }
 
         try put("Huge.md", "")

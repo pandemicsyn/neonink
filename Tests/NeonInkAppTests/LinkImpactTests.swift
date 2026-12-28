@@ -472,7 +472,6 @@ final class LinkImpactTests: XCTestCase {
         review.review()
         await review.task?.value
         XCTAssertEqual(review.error, "Names can’t start with a period. We’ll keep .md.")
-        XCTAssertFalse(review.error?.contains("visible") == true)
 
         review.stem = String(repeating: "a", count: 260)
         review.review()

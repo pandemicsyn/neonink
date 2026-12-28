@@ -226,7 +226,6 @@ final class DocumentDiffEngineTests: XCTestCase {
     // MARK: - Large Input Safety, Budgets & Clipping
 
     func testLargeTwoMiBMarkdownLocalizedEditCompletesFastAndAccurately() {
-        // ~2 MiB synthetic document (~16,000 lines)
         let block = "Calibration telemetry reading 21.5°C: steady sensor drift verified across 128 channels.\n"
         var lines = [String](repeating: block, count: 22_000)
         let prior = lines.joined()

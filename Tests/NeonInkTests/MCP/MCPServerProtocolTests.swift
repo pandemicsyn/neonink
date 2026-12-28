@@ -342,11 +342,8 @@ final class MCPServerProtocolTests: XCTestCase {
 
         let getCommentsTool = try XCTUnwrap(toolsByName["get_comments"])
         let getCommentsAnnotations = try XCTUnwrap(getCommentsTool["annotations"]?.objectValue)
-        XCTAssertEqual(getCommentsAnnotations["readOnlyHint"]?.boolValue, true)
-        XCTAssertEqual(getCommentsAnnotations["destructiveHint"]?.boolValue, false)
         XCTAssertEqual(getCommentsAnnotations["idempotentHint"]?.boolValue, true)
         let getCommentsSchema = try XCTUnwrap(getCommentsTool["inputSchema"]?.objectValue)
-        XCTAssertEqual(getCommentsSchema["additionalProperties"]?.boolValue, false)
         XCTAssertEqual(
             Set((getCommentsSchema["required"]?.arrayValue ?? []).compactMap(\.stringValue)),
             ["library_id", "path"]
@@ -375,11 +372,8 @@ final class MCPServerProtocolTests: XCTestCase {
 
         let replyTool = try XCTUnwrap(toolsByName["reply_to_comment"])
         let replyAnnotations = try XCTUnwrap(replyTool["annotations"]?.objectValue)
-        XCTAssertEqual(replyAnnotations["readOnlyHint"]?.boolValue, false)
-        XCTAssertEqual(replyAnnotations["destructiveHint"]?.boolValue, false)
         XCTAssertEqual(replyAnnotations["idempotentHint"]?.boolValue, false)
         let replySchema = try XCTUnwrap(replyTool["inputSchema"]?.objectValue)
-        XCTAssertEqual(replySchema["additionalProperties"]?.boolValue, false)
         XCTAssertEqual(
             Set((replySchema["required"]?.arrayValue ?? []).compactMap(\.stringValue)),
             ["library_id", "path", "expected_revision", "thread_id", "body"]

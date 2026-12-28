@@ -510,8 +510,6 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         XCTAssertFalse(webView.configuration.defaultWebpagePreferences.allowsContentJavaScript)
         XCTAssertTrue(previewController.hasInstalledContentRules)
 
-        // Now immediately trigger a successor load on the SAME WKWebView without awaiting between
-        // invalidate() and the successor load, verifying successor highlights are unaffected.
         let controllerB = PassageSelectionController()
         let bridgeB = PassageHTMLWebViewBridge(themeColors: makeThemeColors())
         bridgeB.attach(
@@ -1351,14 +1349,12 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         }
         XCTAssertTrue(doc1Ready)
 
-        // Duplicate load of the same URL/root/revision returns false from both willStartLoad and load.
         XCTAssertFalse(
             previewController.willStartLoad(documentURL: doc1URL, libraryRootURL: libraryRoot, contentRevision: "rev-1")
         )
         XCTAssertFalse(
             previewController.load(documentURL: doc1URL, libraryRootURL: libraryRoot, contentRevision: "rev-1")
         )
-        // forceReload or changed revision returns true.
         XCTAssertTrue(
             previewController.willStartLoad(
                 documentURL: doc1URL,

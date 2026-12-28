@@ -129,7 +129,6 @@ final class ThemeAndCodecTests: XCTestCase {
     // MARK: - Low-Contrast Custom Overrides
 
     func testLowContrastCustomOverridesTriggerWarningsWithAccurateRatios() throws {
-        // Verify reference contrast ratios first
         let black = try XCTUnwrap(HexColor("#000000"))
         let white = try XCTUnwrap(HexColor("#FFFFFF"))
         XCTAssertEqual(black.contrastRatio(with: white), 21.0, accuracy: 0.001)
@@ -217,7 +216,6 @@ final class ThemeAndCodecTests: XCTestCase {
         XCTAssertEqual(prefs.snapshot(for: .light).typography, customTypography)
         XCTAssertEqual(prefs.snapshot(for: .dark).typography, customTypography)
 
-        // Missing selected ID falls back cleanly to default for each appearance
         prefs.selectedLightThemeID = "deleted-custom-light"
         prefs.selectedDarkThemeID = "deleted-custom-dark"
         XCTAssertEqual(prefs.resolvedTheme(for: .light).id, "paper")
@@ -283,7 +281,6 @@ final class ThemeAndCodecTests: XCTestCase {
 
         let exportedData = try ThemeJSONCodec.exportJSON(theme: customTheme)
 
-        // Fresh import with no existing custom themes
         let preview1 = try ThemeJSONCodec.validateAndPreview(
             data: exportedData,
             existingCustomThemes: []
@@ -307,7 +304,6 @@ final class ThemeAndCodecTests: XCTestCase {
         XCTAssertEqual(preview1.resolvedColors.text, deepWaterBase.text)
         XCTAssertEqual(preview1.resolvedColors.codeBackground, deepWaterBase.codeBackground)
 
-        // Duplicate name detection against existing custom theme
         let previewDuplicate = try ThemeJSONCodec.validateAndPreview(
             data: exportedData,
             existingCustomThemes: [customTheme]
@@ -315,7 +311,6 @@ final class ThemeAndCodecTests: XCTestCase {
         XCTAssertTrue(previewDuplicate.hasDuplicateName)
         XCTAssertEqual(previewDuplicate.suggestedName, "Coral Reef 2")
 
-        // When "Coral Reef 2" also exists, suggests "Coral Reef 3"
         let secondExisting = ThemeDefinition(
             id: "custom-coral-reef-2",
             name: "Coral Reef 2",

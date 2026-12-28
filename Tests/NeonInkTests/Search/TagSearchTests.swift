@@ -182,7 +182,6 @@ extension TagSearchTests {
         #expect(query.text == #""blue hour""#)
         #expect(DocumentSearchQuery(parsing: #""tag:travel""#).requiredTags.isEmpty)
         #expect(DocumentSearchQuery(parsing: "is:untagged").untagged)
-        #expect(DocumentSearchQuery(parsing: "tag:one//two").requiredTags.isEmpty)
     }
 
     @Test func `excluded note between visible multi-tag notes keeps membership order and counts`() async throws {

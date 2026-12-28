@@ -23,7 +23,6 @@ final class WelcomeResourcesTests: XCTestCase {
         }
         let track = try AVAudioPlayer(contentsOf: XCTUnwrap(WelcomeResources.soundtrack))
         XCTAssertEqual(track.duration, 40, accuracy: 0.1)
-        XCTAssertFalse(track.isPlaying)
     }
 
     func testMissingAudioCanBeStoppedSafely() {

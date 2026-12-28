@@ -274,10 +274,8 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
         let uuidSymlinkURL = snapshotsDir.appendingPathComponent(uuidSymlinkName)
         try FileManager.default.createSymbolicLink(at: uuidSymlinkURL, withDestinationURL: externalTargetURL)
 
-        // Re-open triggers loadState() -> pruneOrphanSnapshots(keeping:).
         let reopened = try RevisionReviewStore(stateURL: stateURL)
 
-        // Also exercise deleteSnapshotFiles directly against non-eligible names/types.
         engine.deleteSnapshotFiles([
             "notes.md",
             "custom.utf8",
@@ -348,7 +346,6 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
             0o600
         )
 
-        // Verify no leftover temporary staging files in either storage directory.
         let rootEntries = try FileManager.default.contentsOfDirectory(atPath: store.storageDirectoryURL.path)
         XCTAssertFalse(rootEntries.contains { $0.hasSuffix(".tmp") })
         XCTAssertFalse(snapshotEntries.contains { $0.hasSuffix(".tmp") })

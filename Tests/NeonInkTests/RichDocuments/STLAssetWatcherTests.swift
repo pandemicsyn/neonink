@@ -33,7 +33,6 @@ final class STLAssetWatcherTests: XCTestCase {
         }
 
         func waitForCount(atLeast target: Int, timeout: Duration = .seconds(2)) async -> Bool {
-            if count >= target { return true }
             let clock = ContinuousClock()
             let deadline = clock.now.advanced(by: timeout)
             while count < target {

@@ -94,7 +94,6 @@ struct SearchExtractionAndSyncTests {
             let index = try SearchIndex(databaseURL: database)
             _ = try await index.syncLibrary(library)
             let rows = try await references(index)
-            #expect(rows.count == 3)
             #expect(Set(rows.map(\.id)).count == 3)
             #expect(rows.map(\.linkText) == ["the lagoon", "tripod", nil])
             #expect(rows.map(\.sourceHeadingSlug) == ["exposure", "exposure-1", nil])
@@ -188,8 +187,6 @@ struct SearchExtractionAndSyncTests {
         try await withTempWorkspace { workspace in
             let libRoot = workspace.appendingPathComponent("Docs", isDirectory: true)
             let outsideRoot = workspace.appendingPathComponent("Outside", isDirectory: true)
-            try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
 
             let outsideSecret = try writeUTF8("# Outside Secret\n", to: "secret.md", in: outsideRoot)
             _ = try writeUTF8("# Target Guide\n", to: "guide.md", in: libRoot)
@@ -259,7 +256,6 @@ struct SearchExtractionAndSyncTests {
 
             // Fallback to filename stem when no H1 heading exists.
             let noH1Source = "## Subsection Only\n\nPlain body paragraph."
-            _ = try writeUTF8(noH1Source, to: "notes/plain-note.md", in: libRoot)
             let noH1Record = SearchRecord.make(
                 item: makeItem(relativePath: "notes/plain-note.md", in: library),
                 library: library,
@@ -278,8 +274,6 @@ struct SearchExtractionAndSyncTests {
         try await withTempWorkspace { workspace in
             let libRoot = workspace.appendingPathComponent("Reports", isDirectory: true)
             let outsideRoot = workspace.appendingPathComponent("Outside", isDirectory: true)
-            try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
 
             _ = try writeUTF8("# Outside\n", to: "outside.md", in: outsideRoot)
             _ = try writeUTF8("# Migration Plan\n", to: "plans/migration.md", in: libRoot)
@@ -358,7 +352,6 @@ struct SearchExtractionAndSyncTests {
 
             // HTML without <title> falls back to first <h1>, then filename stem.
             let h1OnlyHTML = "<html><body><h1>Headline Fallback</h1><p>Body text</p></body></html>"
-            _ = try writeUTF8(h1OnlyHTML, to: "reports/h1only.html", in: libRoot)
             let h1Record = SearchRecord.make(
                 item: makeItem(relativePath: "reports/h1only.html", in: library),
                 library: library,
@@ -368,7 +361,6 @@ struct SearchExtractionAndSyncTests {
             #expect(h1Record.title == "Headline Fallback")
 
             let untitledHTML = "<html><body><p>Just prose</p></body></html>"
-            _ = try writeUTF8(untitledHTML, to: "reports/plain-report.html", in: libRoot)
             let plainRecord = SearchRecord.make(
                 item: makeItem(relativePath: "reports/plain-report.html", in: library),
                 library: library,
@@ -415,7 +407,6 @@ struct SearchExtractionAndSyncTests {
         try await withTempWorkspace { workspace in
             let libRoot = workspace.appendingPathComponent("WorkspaceLib", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("app-support/search.sqlite", isDirectory: false)
-            try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
             _ = try writeUTF8("# Alpha Plan\n\nSee [Target](./target.md) for details.\n", to: "alpha.md", in: libRoot)
             _ = try writeUTF8("# Target Spec\n\nOriginal target body.\n", to: "target.md", in: libRoot)
@@ -439,7 +430,6 @@ struct SearchExtractionAndSyncTests {
 
             // Default exclusions skipped node_modules.
             #expect(try await index.search("vendor phrase", allowedLibraryIDs: [library.id]).isEmpty)
-            // Backlinks to target.md come from both alpha.md and report.html.
             let targetBacklinks = try await index.backlinks(
                 libraryID: library.id,
                 relativePath: "target.md",
@@ -447,13 +437,11 @@ struct SearchExtractionAndSyncTests {
             )
             #expect(targetBacklinks.map(\.relativePath) == ["alpha.md", "report.html"])
 
-            // Second sync with no changes skips all files.
             let noopSync = try await index.syncLibrary(library)
             #expect(noopSync.indexedCount == 0)
             #expect(noopSync.unchangedCount == 5)
             #expect(noopSync.deletedCount == 0)
 
-            // Edit alpha.md to replace its content and point to secondary.md instead of target.md.
             _ = try writeUTF8("# Alpha Revised\n\nUpdated narrative pointing to [Secondary](./secondary.md).\n", to: "alpha.md", in: libRoot)
             let singleUpdated = try await index.syncDocument(relativePath: "alpha.md", in: library)
             #expect(singleUpdated == true)
@@ -465,7 +453,6 @@ struct SearchExtractionAndSyncTests {
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "target.md", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["report.html"])
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "secondary.md", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["alpha.md"])
 
-            // Exclude drafts/ and delete report.html from disk.
             library.exclusions.append("drafts")
             try FileManager.default.removeItem(at: libRoot.appendingPathComponent("report.html"))
 
@@ -490,10 +477,6 @@ struct SearchExtractionAndSyncTests {
             let libCRoot = workspace.appendingPathComponent("LibC", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("db/search.sqlite", isDirectory: false)
 
-            try FileManager.default.createDirectory(at: libARoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: libBRoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: libCRoot, withIntermediateDirectories: true)
-
             _ = try writeUTF8("# Shared Topic\n\nAlpha [Target](target.md).\n", to: "note.md", in: libARoot)
             _ = try writeUTF8("# Target\n", to: "target.md", in: libARoot)
 
@@ -513,10 +496,8 @@ struct SearchExtractionAndSyncTests {
             #expect(rebuildSummary.totalIndexedDocuments == 6)
             #expect(rebuildSummary.unavailableLibraryIDs.isEmpty)
 
-            // Disconnect libB by removing its folder on disk.
             try FileManager.default.removeItem(at: libBRoot)
 
-            // All connected libraries -> only libA and libC.
             let connectedHits = try await index.search("Shared Topic", in: libraries)
             #expect(Set(connectedHits.map(\.libraryID)) == [libA.id, libC.id])
 
@@ -567,8 +548,6 @@ struct SearchExtractionAndSyncTests {
             let libARoot = workspace.appendingPathComponent("Notes", isDirectory: true)
             let libBRoot = workspace.appendingPathComponent("Reports", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("cache/search.sqlite", isDirectory: false)
-            try FileManager.default.createDirectory(at: libARoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: libBRoot, withIntermediateDirectories: true)
 
             _ = try writeUTF8("# Architecture\n\nSee [Storage](storage.md) for SQLite FTS5 design.\n", to: "arch.md", in: libARoot)
             _ = try writeUTF8("# Storage Engine\n\nDisposable index.\n", to: "storage.md", in: libARoot)
@@ -593,11 +572,9 @@ struct SearchExtractionAndSyncTests {
             #expect(expectedBacklinksA.map(\.relativePath) == ["arch.md"])
             #expect(expectedBacklinksB.map(\.relativePath) == ["latency.html"])
 
-            // Delete the SQLite database completely from disk.
             try SearchIndex.deleteDatabase(at: dbURL)
             #expect(!FileManager.default.fileExists(atPath: dbURL.path))
 
-            // Open a fresh index at the deleted path and rebuild from the libraries.
             let rebuilt = try SearchIndex(databaseURL: dbURL)
             #expect(try await rebuilt.documentCount() == 0)
             let summary = try await rebuilt.rebuild(libraries: libraries)
@@ -608,7 +585,6 @@ struct SearchExtractionAndSyncTests {
             #expect(try await rebuilt.backlinks(libraryID: libA.id, relativePath: "storage.md", in: libraries) == expectedBacklinksA)
             #expect(try await rebuilt.backlinks(libraryID: libB.id, relativePath: "notes.md", in: libraries) == expectedBacklinksB)
 
-            // User library directories remain untouched.
             #expect(try snapshotDirectoryInventory(at: libARoot) == invABefore)
             #expect(try snapshotDirectoryInventory(at: libBRoot) == invBBefore)
         }
@@ -953,7 +929,6 @@ struct SearchExtractionAndSyncTests {
         try await withTempWorkspace { workspace in
             let libRoot = workspace.appendingPathComponent("Mixed", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("cache/search.sqlite", isDirectory: false)
-            try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
             _ = try writeUTF8("# Normal Note\n\nSearchable normal phrase.\n", to: "normal.md", in: libRoot)
             _ = try writeUTF8("", to: "empty-note.md", in: libRoot)
@@ -995,7 +970,6 @@ struct SearchExtractionAndSyncTests {
         try await withTempWorkspace { workspace in
             let libRoot = workspace.appendingPathComponent("CustomRev", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("cache/search.sqlite", isDirectory: false)
-            try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
             _ = try writeUTF8("# Public Note\n\nVisible text.\n", to: "docs/public.md", in: libRoot)
             _ = try writeUTF8("# Private Note\n\nSubpath excluded text.\n", to: "docs/private/secret.md", in: libRoot)
@@ -1064,8 +1038,6 @@ struct SearchExtractionAndSyncTests {
             let libRoot = workspace.appendingPathComponent("Vault", isDirectory: true)
             let outsideRoot = workspace.appendingPathComponent("Outside", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("cache/search.sqlite", isDirectory: false)
-            try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
 
             _ = try writeUTF8("# Outside Secret\n", to: "secret.md", in: outsideRoot)
 
@@ -1248,8 +1220,6 @@ struct SearchExtractionAndSyncTests {
             let libARoot = workspace.appendingPathComponent("LibA", isDirectory: true)
             let libBRoot = workspace.appendingPathComponent("LibB", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("cache/search.sqlite", isDirectory: false)
-            try FileManager.default.createDirectory(at: libARoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: libBRoot, withIntermediateDirectories: true)
 
             _ = try writeUTF8("# Source A\n\nSee [Shared](../shared.md).\n", to: "notes/source.md", in: libARoot)
             _ = try writeUTF8("# Source B\n\nSee [Shared](../shared.md).\n", to: "notes/source.md", in: libBRoot)
@@ -1263,13 +1233,11 @@ struct SearchExtractionAndSyncTests {
             #expect(try await index.backlinks(libraryID: libA.id, relativePath: "shared.md", allowedLibraryIDs: [libA.id, libB.id]).isEmpty)
             #expect(try await index.backlinks(libraryID: libB.id, relativePath: "shared.md", allowedLibraryIDs: [libA.id, libB.id]).isEmpty)
 
-            // Target appears ONLY in LibA.
             _ = try writeUTF8("# Shared A\n", to: "shared.md", in: libARoot)
             _ = try await index.syncDocument(relativePath: "shared.md", in: libA)
             #expect(try await index.backlinks(libraryID: libA.id, relativePath: "shared.md", allowedLibraryIDs: [libA.id, libB.id]).map(\.libraryID) == [libA.id])
             #expect(try await index.backlinks(libraryID: libB.id, relativePath: "shared.md", allowedLibraryIDs: [libA.id, libB.id]).isEmpty)
 
-            // Target appears in LibB, then disappears in LibA.
             _ = try writeUTF8("# Shared B\n", to: "shared.md", in: libBRoot)
             _ = try await index.syncLibrary(libB)
             try FileManager.default.removeItem(at: libARoot.appendingPathComponent("shared.md"))
@@ -1287,8 +1255,6 @@ struct SearchExtractionAndSyncTests {
             let libARoot = workspace.appendingPathComponent("Alpha", isDirectory: true)
             let libBRoot = workspace.appendingPathComponent("Beta", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("cache/search.sqlite", isDirectory: false)
-            try FileManager.default.createDirectory(at: libARoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: libBRoot, withIntermediateDirectories: true)
 
             _ = try writeUTF8("# Alpha Anchor\n\nSee [Target](alpha-target.md) and [Later](future.md).\n", to: "alpha.md", in: libARoot)
             _ = try writeUTF8("# Alpha Target\n\nOriginal baseline content.\n", to: "alpha-target.md", in: libARoot)

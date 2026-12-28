@@ -9,8 +9,6 @@ final class ReviewInboxStoreTests: XCTestCase {
     /// and real filesystem device/inode identities.
     private func scanSyntheticSnapshot(
         for library: LibraryRecord,
-        renames: [DocumentID: DocumentID] = [:],
-        excludedDocumentIDs: Set<DocumentID> = [],
         capturedAt: Date = Date()
     ) throws -> ReviewLibrarySnapshot {
         let items = try LibraryFileSystem.scanLibrary(library).get()
@@ -34,8 +32,6 @@ final class ReviewInboxStoreTests: XCTestCase {
         return ReviewLibrarySnapshot(
             libraryID: library.id,
             documents: docs,
-            renames: renames,
-            excludedDocumentIDs: excludedDocumentIDs,
             activeExclusions: library.exclusions,
             capturedAt: capturedAt
         )
@@ -54,10 +50,8 @@ final class ReviewInboxStoreTests: XCTestCase {
         return ReviewSnapshotDocument(
             id: id,
             title: title ?? stem,
-            format: id.format,
             contentRevision: revision,
             fileSize: size,
-            modifiedAt: nil,
             filesystemIdentity: identity
         )
     }
@@ -305,7 +299,6 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(afterReadCounts.unread, 1)
         XCTAssertEqual(afterReadCounts.readPendingReview, 1)
 
-        // Mark planV1 reviewed -> leaves pending inbox.
         let reviewedPlan = try await store.markReviewed(
             documentID: planV1.id,
             expectedRevision: "plan-v1",
@@ -422,7 +415,6 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertFalse(revertedState.isCurrentRevisionReviewed)
         XCTAssertTrue(revertedState.isPendingInInbox)
 
-        // Format filter works cleanly.
         let htmlOnly = await store.documents(in: libID, filter: .pending, format: .html)
         let mdOnly = await store.documents(in: libID, filter: .pending, format: .markdown)
         XCTAssertEqual(htmlOnly.map(\.id), [reportV2.id])
@@ -516,7 +508,6 @@ final class ReviewInboxStoreTests: XCTestCase {
             )
         )
 
-        // Stale markRead / markReviewed / markUnreviewed / applyReviewRequest on A with rev-1.
         let staleRead = try await store.markRead(documentID: docA.id, expectedRevision: "rev-1", sourceText: "old")
         XCTAssertEqual(staleRead, .rejected(.staleRevision(documentID: docA.id, expectedRevision: "rev-1", currentRevision: "rev-2")))
 
@@ -547,7 +538,6 @@ final class ReviewInboxStoreTests: XCTestCase {
         let deletedAction = try await store.markReviewed(documentID: docD.id, expectedRevision: "rev-d1")
         XCTAssertEqual(deletedAction, .rejected(.documentUnavailable(documentID: docD.id, presence: .deleted)))
 
-        // Unknown document returns unknownDocument.
         let unknownID = DocumentID(libraryID: libID, relativePath: "NeverExisted.md")
         let unknownAction = try await store.markRead(documentID: unknownID, expectedRevision: "rev-1")
         XCTAssertEqual(unknownAction, .rejected(.unknownDocument(unknownID)))
@@ -1028,7 +1018,6 @@ final class ReviewInboxStoreTests: XCTestCase {
         let preDisconnectCounts = await store.counts(in: libID)
         XCTAssertEqual(preDisconnectCounts.pending, 1)
 
-        // Disconnect the library (folder unavailable).
         try await store.markLibraryDisconnected(
             libraryID: libID,
             reason: "External drive not mounted",
@@ -1205,7 +1194,6 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertNil(doc2ClearedSource)
         XCTAssertEqual(snapshotFileCount(in: store), 1)
 
-        // Attach source via markRead(sourceText:) for the current revision.
         let attachedRead = try await store.markRead(documentID: doc2v2.id, expectedRevision: "2-v2", sourceText: "doc2 v2 body", at: t0.addingTimeInterval(10))
         XCTAssertTrue(attachedRead.isApplied)
         let doc2Attached = await store.retainedLastReadSource(for: doc2v2.id)
@@ -1252,7 +1240,6 @@ final class ReviewInboxStoreTests: XCTestCase {
         try FileManager.default.createDirectory(at: rebuildableSearchIndexURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("mock-sqlite-search-index-bytes".utf8).write(to: rebuildableSearchIndexURL, options: .atomic)
 
-        // Populate synthetic user library with Markdown & HTML.
         _ = try writeUTF8("# Handbook\n\nOriginal baseline content.\n", to: "Handbook.md", in: userLibraryRoot)
         _ = try writeUTF8("# Rename Me\n\nStable notes.\n", to: "Draft.md", in: userLibraryRoot)
         _ = try writeUTF8("# Delete Me\n\nTemporary note.\n", to: "Scratch.md", in: userLibraryRoot)
@@ -1341,7 +1328,6 @@ final class ReviewInboxStoreTests: XCTestCase {
             "# Handbook\n\nOriginal baseline content.\n"
         )
 
-        // Reconcile fresh scan from disk.
         let postRestartSnapshot = try scanSyntheticSnapshot(for: library, capturedAt: t0.addingTimeInterval(300))
         let reconcileSummary = try await store2.reconcile(postRestartSnapshot)
 
@@ -1444,7 +1430,6 @@ final class ReviewInboxStoreTests: XCTestCase {
         _ = try await store.markRead(documentID: betaDocID, expectedRevision: betaRev, sourceText: "# Beta Doc\n", at: t0.addingTimeInterval(6))
         XCTAssertEqual(snapshotFileCount(in: store), 2)
 
-        // Remove Alpha from the review store.
         try await store.removeLibrary(alphaLib.id)
 
         let alphaLibAfterRemove = await store.libraryState(for: alphaLib.id)

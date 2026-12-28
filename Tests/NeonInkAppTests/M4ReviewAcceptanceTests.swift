@@ -259,7 +259,6 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         defer { harness.cleanup() }
 
         let docID = harness.documentID(spec.path)
-        let personalID = harness.documentID("notes/personal.md")
         let baseTime = Date(timeIntervalSince1970: 1_765_000_000)
 
         // 1. Initial agent submission via live create_document -> delivered into Inbox.
@@ -296,7 +295,6 @@ final class M4ReviewAcceptanceTests: XCTestCase {
 
         let initialRows = await harness.inboxRows()
         XCTAssertEqual(initialRows.map(\.documentID), [docID], file: file, line: line)
-        XCTAssertFalse(initialRows.contains { $0.documentID == personalID }, file: file, line: line)
 
         // 2. Quoted shared question + captureBaselineIfNeeded + private note using real TextQuoteAnchor.
         let loadedV1 = try await loadSurface(harness, spec.path)

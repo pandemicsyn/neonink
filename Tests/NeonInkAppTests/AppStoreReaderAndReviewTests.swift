@@ -1680,7 +1680,6 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         XCTAssertEqual(ReviewInboxView.scopeOptionLabel(for: onlineLib), "Notes")
         XCTAssertEqual(ReviewInboxView.scopeOptionLabel(for: offlineLib), "Archive (Offline)")
 
-        // Normal online availability produces no offline state.
         XCTAssertNil(ReviewInboxView.offlineState(libraries: [onlineLib], scope: .allLibraries))
 
         // Scoped to an offline library shows scoped offline state (not "Inbox is clear").
@@ -1689,7 +1688,6 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
             .scopedLibraryOffline(libraryID: offlineID, libraryName: "Archive", hasOtherConnectedLibraries: true)
         )
 
-        // Scoped to the online library stays normal.
         XCTAssertNil(
             ReviewInboxView.offlineState(libraries: [onlineLib, offlineLib], scope: .library(onlineID))
         )
@@ -1699,7 +1697,6 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
             ReviewInboxView.offlineState(libraries: [onlineLib, offlineLib], scope: .allLibraries)
         )
 
-        // Single offline library or all libraries offline produces allLibrariesOffline state.
         XCTAssertEqual(
             ReviewInboxView.offlineState(libraries: [offlineLib], scope: .allLibraries),
             .allLibrariesOffline(singleLibraryID: offlineID, singleLibraryName: "Archive")

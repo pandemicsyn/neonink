@@ -192,7 +192,7 @@ final class HumanSaveRescanTests: XCTestCase {
         XCTAssertEqual(restored.st_mtimespec.tv_nsec, originalStat.st_mtimespec.tv_nsec)
     }
 
-    // MARK: - 1. Overlapping Human Saves Keep Library Monitored & Observe Latest Bytes
+    // MARK: - Overlapping Human Saves Keep Library Monitored & Observe Latest Bytes
 
     func testRefreshSupersedingSaveScanKeepsReceiptUntilReconciliation() async throws {
         try await checkRefreshDuringSave(externalEdit: nil)
@@ -294,8 +294,6 @@ final class HumanSaveRescanTests: XCTestCase {
         XCTAssertTrue(harness.store.humanSavePendingDirtyPaths[harness.library.id]?.isEmpty ?? true)
     }
 
-    // MARK: - 2. Different Files Rehash Both Without Full-Library Rehash
-
     func testOverlappingSavesThroughHardLinksAlsoRecoverUnreportedChanges() async throws {
         let aV1 = "# File A\n\nBody v1.\n"
         let bV1 = "# File B\n\nBody v1.\n"
@@ -320,7 +318,7 @@ final class HumanSaveRescanTests: XCTestCase {
         let docB = DocumentID(libraryID: harness.library.id, relativePath: "b.md")
         let docUntouched = DocumentID(libraryID: harness.library.id, relativePath: "untouched.md")
 
-        // Part A: second file saved while first file's rescan is mid-flight.
+        // Second file saved while first file's rescan is mid-flight.
         let aV2 = "# File A\n\nBody v2.\n"
         let bV2 = "# File B\n\nBody v2.\n"
         let untouchedV2 = "# Untouch\nBody v2.\n"
@@ -349,7 +347,7 @@ final class HumanSaveRescanTests: XCTestCase {
             "A hard link may change through an unreported alias even with the same size and timestamp"
         )
 
-        // Part B: back-to-back synchronous saves for two different files coalesce without losing either.
+        // Back-to-back synchronous saves for two different files coalesce without losing either.
         let aV3 = "# File A\n\nBody v3.\n"
         let bV3 = "# File B\n\nBody v3.\n"
         let untouchedV3 = "# Untouch\nBody v3.\n"
@@ -375,7 +373,7 @@ final class HumanSaveRescanTests: XCTestCase {
         )
     }
 
-    // MARK: - 3. Preserves Accumulated Dirty Paths & Full-Scan Obligations
+    // MARK: - Preserves Accumulated Dirty Paths & Full-Scan Obligations
 
     func testHumanSavePreservesAccumulatedDirtyPathsAndFullScanObligations() async throws {
         let aV1 = "# File A\n\nBody v1.\n"
@@ -401,7 +399,6 @@ final class HumanSaveRescanTests: XCTestCase {
         let docFSEvent = DocumentID(libraryID: harness.library.id, relativePath: "fsevent.md")
         let docUntouched = DocumentID(libraryID: harness.library.id, relativePath: "untouched.md")
 
-        // Part A: pending FSEvents dirty path is merged with the human-saved path while untouched stays cached.
         let aV2 = "# File A\n\nBody v2.\n"
         let fsEventV2 = "# Event \n\nBody v2.\n"
         let untouchedV2 = "# Untouch\nBody v2.\n"
@@ -428,7 +425,7 @@ final class HumanSaveRescanTests: XCTestCase {
         XCTAssertEqual(snapA?.documents[docFSEvent]?.revision, sha256(fsEventV2))
         XCTAssertEqual(snapA?.documents[docUntouched]?.revision, sha256(untouchedV2))
 
-        // Part B: confirm a history gap forces hashing even the unchanged alias.
+        // Confirm a history gap forces hashing even the unchanged alias.
         harness.barrier.hashes.withLock { $0.removeAll() }
         let aV3 = "# File A\n\nBody v3.\n"
         try overwriteViaAliasPreservingStat(aV3, relativePath: "a.md", in: harness)
@@ -456,7 +453,7 @@ final class HumanSaveRescanTests: XCTestCase {
         )
     }
 
-    // MARK: - 4. Unmonitored Cold Start Overlap
+    // MARK: - Unmonitored Cold Start Overlap
 
     func testOverlappingHumanSavesBeforeMonitoringStartsKeepLibraryMonitoredAndObserveLatestBytes() async throws {
         let harness = try makeHarness(
@@ -500,7 +497,7 @@ final class HumanSaveRescanTests: XCTestCase {
         XCTAssertEqual(snapshot?.documents[docB]?.revision, sha256(bV2))
     }
 
-    // MARK: - 5. Removal & Shutdown Guards Remain Enforced
+    // MARK: - Removal & Shutdown Guards Remain Enforced
 
     func testRemoveLibraryDuringInFlightHumanSaveStopsMonitoring() async throws {
         let harness = try makeHarness(

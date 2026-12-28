@@ -33,7 +33,6 @@ final class MCPWriteServiceTests: XCTestCase {
 
         stateURL = stateDir.appendingPathComponent("state.json", isDirectory: false)
         library = LibraryRecord(
-            id: UUID(),
             displayName: "SharedDocs",
             rootPath: libraryRoot.path,
             exclusions: LibraryRecord.defaultExclusions + ["private", "*.draft.md"]
@@ -171,7 +170,6 @@ final class MCPWriteServiceTests: XCTestCase {
     // MARK: - Public Signature & Contract Tests
 
     func testExactEightParameterPublicSignatureCompilesAndRuns() throws {
-        // Verify unapplied function reference matches exact convergence contract signature.
         let applyRef: (
             LibraryRecord,
             String,
@@ -203,7 +201,6 @@ final class MCPWriteServiceTests: XCTestCase {
         XCTAssertNil(result.previousRevision)
         XCTAssertEqual(result.revision.count, 64)
         XCTAssertEqual(result.revision, result.revision.lowercased())
-        // Preview must not create any files or directories
         XCTAssertEqual(try allEntries(in: libraryRoot), [])
     }
 
@@ -256,7 +253,6 @@ final class MCPWriteServiceTests: XCTestCase {
             XCTAssertNil(conflict.expectedRevision)
             XCTAssertEqual(conflict.currentRevision, mdResult.revision)
         }
-        // Original content untouched
         XCTAssertEqual(
             try Data(contentsOf: libraryRoot.appendingPathComponent("plans/v1/migration.md")),
             Data(mdContent.utf8)
@@ -523,7 +519,6 @@ final class MCPWriteServiceTests: XCTestCase {
         let written = try Data(contentsOf: fileURL)
         XCTAssertEqual(result.revision, DocumentRevisionHasher.sha256Hex(data: written))
 
-        // Exact prefix and suffix must be preserved bit-for-bit!
         XCTAssertEqual(written.prefix(prefixBytes.count), prefixBytes)
         XCTAssertEqual(written.suffix(suffixBytes.count), suffixBytes)
 
@@ -553,7 +548,6 @@ final class MCPWriteServiceTests: XCTestCase {
 
         let written = try String(contentsOf: fileURL, encoding: .utf8)
         XCTAssertEqual(written, "# Guide\n\n## Alpha\nNew A\n\n## Beta\nOld B\n")
-        XCTAssertFalse(written.contains("\r"))
         XCTAssertEqual(result.revision, DocumentRevisionHasher.sha256Hex(data: Data(written.utf8)))
     }
 
@@ -1421,7 +1415,6 @@ final class MCPWriteServiceTests: XCTestCase {
         let flowExpected = Data((flowFrontmatter + "# Real Heading\n\nUpdated body.\n").utf8)
         let flowWritten = try Data(contentsOf: flowURL)
         XCTAssertEqual(flowWritten, flowExpected)
-        XCTAssertEqual(flowWritten.prefix(flowFrontmatter.utf8.count), Data(flowFrontmatter.utf8))
         XCTAssertEqual(flowWrite.revision, DocumentRevisionHasher.sha256Hex(data: flowExpected))
 
         // Case 2: `$schema` and `@context` keys in CRLF frontmatter with UTF-8 BOM
@@ -1459,10 +1452,6 @@ final class MCPWriteServiceTests: XCTestCase {
         schemaExpected.append(Data((schemaFrontmatter + "# Real Heading\r\n\r\nRevised body.\r\n").utf8))
         let schemaWritten = try Data(contentsOf: schemaURL)
         XCTAssertEqual(schemaWritten, schemaExpected)
-        XCTAssertEqual(
-            schemaWritten.prefix(bom.count + schemaFrontmatter.utf8.count),
-            bom + Data(schemaFrontmatter.utf8)
-        )
         XCTAssertEqual(schemaWrite.revision, DocumentRevisionHasher.sha256Hex(data: schemaExpected))
     }
 }

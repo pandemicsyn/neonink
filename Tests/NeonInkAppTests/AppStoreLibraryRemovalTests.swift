@@ -424,7 +424,6 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
         await flushDocumentWork(store)
         XCTAssertNil(store.loadedDocument, "Document should be unloaded while library folder is offline.")
 
-        // Reconnect library to moved folder.
         store.reconnectLibrary(id: library.id, to: movedRoot)
         await store.lastMonitoringTask?.value
         await flushDocumentWork(store)

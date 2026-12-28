@@ -1284,7 +1284,6 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
 
         let orphanText = "# Orphan\n\nOrphan passage.\n"
         let offlineText = "# Offline\n\nOffline passage.\n"
-        _ = try writeUTF8(orphanText, to: "orphan.md", in: rootOrphan)
         let offlineURL = try writeUTF8(offlineText, to: "offline.md", in: rootOffline)
 
         let orphanLib = LibraryRecord(displayName: "Orphan", rootPath: rootOrphan.path)

@@ -231,7 +231,6 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         let targetRange = nsVisible.range(of: targetPhrase)
         XCTAssertNotEqual(targetRange.location, NSNotFound)
 
-        // Select text on real NSTextView.
         textView.setSelectedRange(targetRange)
 
         XCTAssertTrue(controller.hasActionableSelection)
@@ -309,7 +308,6 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertNotEqual(sharedRange.location, NSNotFound)
         XCTAssertNotEqual(findRange.location, NSNotFound)
 
-        // Apply persistent private note and shared comment highlights.
         let hlResult = await controller.setHighlights([
             PassageHighlight(id: "note-1", utf16Range: privateRange, role: .privateNote, isEmphasized: false),
             PassageHighlight(id: "comment-1", utf16Range: sharedRange, role: .sharedComment, isEmphasized: true),
@@ -435,7 +433,6 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
             renderedDocument: nil,
             sourceText: loaded.sourceText,
             sourceRevision: loaded.contentRevision,
-            isSourceMode: false,
             controller: controller
         )
         defer { withExtendedLifetime((coordinator, scrollView)) {} }
@@ -584,7 +581,6 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
             sel.addRange(range);
             document.dispatchEvent(new Event('selectionchange'));
             document.dispatchEvent(new Event('mouseup'));
-            return sel.toString();
             """,
             arguments: [:],
             in: nil,
@@ -770,7 +766,6 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
             await controller.capturePassageSnapshot()
         }
 
-        // Wait a tick so the mock adapter receives the request.
         let received = await waitUntil(timeout: 2.0) { adapter.pendingSnapshotContinuation != nil }
         XCTAssertTrue(received)
 
@@ -1254,7 +1249,6 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
             sourceText: loaded.sourceText,
             sourceRevision: loaded.contentRevision,
             findMatches: [findRange],
-            activeFindMatchIndex: 0,
             findRevision: 1,
             controller: controller
         )
@@ -1660,7 +1654,6 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(controller.activeHighlights.count, 3)
         XCTAssertEqual(adapter.lastAppliedHighlights.count, 3)
 
-        // Once the timer expires, transientHighlight clears while persistent highlights remain intact.
         let expired = await waitUntil(timeout: 2.0) {
             controller.transientHighlight == nil && adapter.lastAppliedHighlights == [persistentA, persistentB]
         }

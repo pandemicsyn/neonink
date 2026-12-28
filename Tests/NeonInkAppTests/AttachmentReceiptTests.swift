@@ -332,7 +332,6 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             space.store.sourceEditor.selectMode(.source)
             let plain = await waitUntil { space.layout(); return view.livePreview == nil && hint.hint == nil }
             XCTAssertTrue(plain)
-            XCTAssertNil(view.livePreview?.selectedModel)
             XCTAssertFalse(view.previewSelectedModel())
         }
     }
