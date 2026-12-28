@@ -70,6 +70,76 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         }
     }
 
+    func testFirstClickShowsMarkdownOnlyOnTheClickedLine() throws {
+        let window = FocusWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 420),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let source = "# Trip\n\nPack **wool** socks.\n"
+        let (view, _) = makeEditor(text: source)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
+        scroll.documentView = view
+        view.frame = scroll.bounds
+        window.contentView = scroll
+        window.orderBack(nil)
+        defer { window.close() }
+        let folder = FileManager.default.temporaryDirectory
+        view.setPresentation(LivePreviewDocument(fileURL: folder.appending(path: "Trip.md"), libraryRoot: folder), theme: lightTheme)
+        window.makeFirstResponder(nil)
+        window.layoutIfNeeded()
+
+        let preview = try XCTUnwrap(view.livePreview)
+        let content = try XCTUnwrap(view.textContentStorage)
+        let text = source as NSString
+        func shown(_ word: String) -> String {
+            let line = text.paragraphRange(for: text.range(of: word))
+            return preview.textContentStorage(content, textParagraphWith: line)?.attributedString.string ?? text.substring(with: line)
+        }
+        let title = shown("Trip")
+        let body = shown("Pack")
+        XCTAssertNotEqual(title, "# Trip\n")
+
+        // Focus changes before the caret moves, so this samples the title during the press.
+        var pressed: [String] = []
+        window.onFocus = { if window.firstResponder === view { pressed.append(shown("Trip")) } }
+        defer { window.onFocus = nil }
+        func click(_ word: String) throws {
+            let glyph = try XCTUnwrap(preview.glyphRect(at: text.range(of: word).location))
+            let point = view.convert(NSPoint(x: glyph.minX + 1, y: glyph.midY), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                NSApp.postEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                    pressure: type == .leftMouseDown ? 1 : 0
+                )), atStart: false)
+            }
+            // Take the press from the queue so it becomes the current event. AppKit drops clicks
+            // while tests run in the background, so focus the view and send the press as it would.
+            let press = try XCTUnwrap(NSApp.nextEvent(matching: .leftMouseDown, until: Date(), inMode: .default, dequeue: true))
+            window.makeFirstResponder(view)
+            view.mouseDown(with: press)
+            _ = NSApp.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true)
+        }
+
+        try click("Pack")
+        XCTAssertTrue(window.firstResponder === view)
+        XCTAssertFalse(pressed.isEmpty)
+        XCTAssertEqual(Set(pressed), [title])
+        XCTAssertEqual(view.selectedRange().location, text.range(of: "Pack").location)
+        XCTAssertEqual(shown("Trip"), title)
+        XCTAssertNotEqual(shown("Pack"), body)
+
+        // A click that leaves the caret where it was still shows that line’s Markdown.
+        window.makeFirstResponder(nil)
+        XCTAssertEqual(shown("Pack"), body)
+        try click("Pack")
+        XCTAssertNotEqual(shown("Pack"), body)
+
+        // Keyboard focus shows it right away.
+        window.makeFirstResponder(nil)
+        window.makeFirstResponder(view)
+        XCTAssertNotEqual(shown("Pack"), body)
+    }
+
     func testTextViewUsesTextKit2DisablesSmartSubstitutionsAndConfiguresAccessibility() {
         let textView = MarkdownSourceTextView.makeTextKit2Editor(
             accessibilityLabel: "Markdown source editor for Migration Plan"
@@ -1163,5 +1233,16 @@ private final class CharacterEditCounter: NSObject {
 
     @objc private func edited(_ notification: Notification) {
         if (notification.object as? NSTextStorage)?.editedMask.contains(.editedCharacters) == true { count += 1 }
+    }
+}
+
+private final class FocusWindow: NSWindow {
+    var onFocus: (() -> Void)?
+
+    @discardableResult
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        let accepted = super.makeFirstResponder(responder)
+        onFocus?()
+        return accepted
     }
 }
