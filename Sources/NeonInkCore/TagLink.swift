@@ -25,8 +25,9 @@ public struct TagLink: Sendable {
 
     private static let entity = try! NSRegularExpression(pattern: #"&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|num);"#)
 
-    static func nodes(_ displayed: String, source: String, followsWiki: Bool) -> [MarkdownNode] {
-        let value = displayed as NSString
+    private static func mapped(_ displayed: String, source: String) -> [(link: Self, start: Int)] {
+        guard source.utf8.contains(35) else { return [] }
+        let raw = source as NSString
         // Match by hash ordinal so escaped hashes stay plain even if
         // smart punctuation or escaped Markdown shifts character offsets.
         let hashes = displayed.utf16.enumerated().compactMap { $0.element == 35 ? $0.offset : nil }
@@ -36,7 +37,13 @@ public struct TagLink: Sendable {
             // position but must never become a tag action.
             var positions = Set(originals)
             for match in entity.matches(in: source, range: NSRange(location: 0, length: source.utf16.count)) {
-                let token = (source as NSString).substring(with: match.range).lowercased()
+                // CommonMark consumes backslashes in pairs. An odd final
+                // backslash makes the ampersand literal, so the source and
+                // displayed hashes already correspond for this token.
+                var start = match.range.location
+                while start > 0, raw.character(at: start - 1) == 92 { start -= 1 }
+                guard (match.range.location - start).isMultiple(of: 2) else { continue }
+                let token = raw.substring(with: match.range).lowercased()
                 positions.remove(match.range.location + 1)
                 let hex = token.hasPrefix("&#x")
                 if token == "&num;" || Int(token.dropFirst(hex ? 3 : 2).dropLast(), radix: hex ? 16 : 10) == 35 {
@@ -45,15 +52,49 @@ public struct TagLink: Sendable {
             }
             originals = positions.sorted()
         }
-        guard hashes.count == originals.count else { return [TextNode(range: nil, text: displayed)] }
-        let positions = Dictionary(uniqueKeysWithValues: zip(originals, hashes))
+        guard hashes.count == originals.count else { return [] }
+        let positions = Dictionary(uniqueKeysWithValues: zip(hashes, originals))
+        return matches(displayed).compactMap { link in
+            guard let start = positions[link.range.location], raw.character(at: start) == 35,
+                  start == 0 || raw.character(at: start - 1) != 92 else { return nil }
+            return (link, start)
+        }
+    }
+
+    /// Live Preview keeps the source spelling. Count an escape or entity as one decoded
+    /// scalar while extending the hit area across the entire original tag.
+    package static func sourceMatches(_ source: String, displayed: String) -> [Self] {
+        guard source != displayed else { return matches(source) }
+        return mapped(displayed, source: source).compactMap { link, start in
+            let index = String.Index(utf16Offset: start, in: source)
+            let scalars = source.unicodeScalars
+            var cursor = index
+            for scalar in ("#" + link.tag).unicodeScalars {
+                guard cursor < scalars.endIndex else { return nil }
+                // Only consume escapes for punctuation allowed inside a tag.
+                // mapped already excludes escaped and entity-encoded hashes.
+                if scalars[cursor] == "\\", scalar == "_" || scalar == "-" || scalar == "/" {
+                    scalars.formIndex(after: &cursor)
+                    guard cursor < scalars.endIndex else { return nil }
+                }
+                if scalars[cursor] == scalar { scalars.formIndex(after: &cursor) }
+                else if scalars[cursor] == "&", let end = scalars[cursor...].prefix(34).firstIndex(of: ";") {
+                    cursor = scalars.index(after: end)
+                } else { return nil }
+            }
+            let range = NSRange(index..<cursor, in: source)
+            return Self(range: range, tag: link.tag)
+        }
+    }
+
+    static func nodes(_ displayed: String, source: String, followsWiki: Bool) -> [MarkdownNode] {
+        let value = displayed as NSString
         var nodes: [MarkdownNode] = []
         var cursor = 0
-        for link in matches(source) {
-            if followsWiki && link.range.location == 0 { continue }
-            guard let offset = positions[link.range.location], offset >= cursor else { continue }
-            let range = NSRange(location: offset, length: link.range.length)
-            guard NSMaxRange(range) <= value.length, value.substring(with: range) == "#" + link.tag else { continue }
+        for (link, start) in mapped(displayed, source: source) {
+            if followsWiki && start == 0 { continue }
+            let range = link.range
+            let offset = range.location
             if offset > cursor { nodes.append(TextNode(range: nil, text: value.substring(with: NSRange(location: cursor, length: offset - cursor)))) }
             let label = TextNode(range: nil, text: value.substring(with: range))
             nodes.append(LinkNode(range: nil, destination: link.href, title: "Search tag " + link.tag, children: [label]))

@@ -5,16 +5,30 @@ import SwiftUI
 /// never removes the previous rule or lets Save silently drop what is in the field.
 struct ExclusionRuleEditor {
     var draft: LibraryExclusionsDraft
-    var input = ""
-    var editing: String?
+    var input = "" {
+        didSet {
+            if !isEditing { singleRule = false }
+        }
+    }
 
+    var editing: String?
+    var singleRule = false
+
+    var hasSeparators: Bool { input.rangeOfCharacter(from: CharacterSet(charactersIn: ",\n")) != nil }
     var hasInput: Bool { !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var isEditing: Bool { hasInput || editing != nil }
 
     var proposal: Result<LibraryExclusionsDraft, LibraryExclusionValidationError> {
         guard isEditing else { return .success(draft) }
         var next = draft
-        if let editing { next.removePattern(editing) }
+        if let editing {
+            if input == editing && (singleRule || !hasSeparators) { return .success(draft) }
+            next.removePattern(editing)
+        }
+        if singleRule {
+            if case .failure(let error) = next.addPattern(input) { return .failure(error) }
+            return .success(next)
+        }
         let outcome = next.addPatterns(fromBatchInput: input)
         if let error = outcome.errors.first { return .failure(error) }
         return .success(next)
@@ -23,10 +37,12 @@ struct ExclusionRuleEditor {
     mutating func edit(_ rule: String) {
         editing = rule
         input = rule
+        singleRule = hasSeparators
     }
 
     mutating func clear() {
         editing = nil
+        singleRule = false
         input = ""
     }
 
@@ -143,8 +159,13 @@ struct LibraryExclusionsEditorView: View {
                 }.buttonStyle(.borderedProminent)
                     .disabled(!rules.hasInput || query == nil)
             }
-            Text("Try Archive, Iceland/Lagoon.md or *.generated.html. Separate rules with commas.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if rules.hasSeparators || rules.singleRule {
+                Toggle("Treat as one rule", isOn: $rules.singleRule)
+                    .font(.callout)
+            } else {
+                Text("Try Archive, Iceland/Lagoon.md or *.generated.html. Separate rules with commas.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if case .failure(let error) = rules.proposal {
                 Label(error.localizedDescription, systemImage: "exclamationmark.circle")
                     .font(.callout).foregroundStyle(.orange)

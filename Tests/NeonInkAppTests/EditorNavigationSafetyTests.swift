@@ -515,7 +515,8 @@ final class EditorNavigationSafetyTests: XCTestCase, AppStoreFactoryTestSupport,
         let originalB = "# Doc B\n\nOriginal B.\n"
         let fileB = try writeUTF8(originalB, to: "b.md", in: root)
 
-        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let identity = try XCTUnwrap(LibraryRootIdentity.capture(at: root))
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path, rootIdentity: identity)
         let docB = DocumentID(libraryID: library.id, relativePath: "b.md")
 
         let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [library])

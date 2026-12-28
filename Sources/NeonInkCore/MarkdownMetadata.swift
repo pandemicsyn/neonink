@@ -145,12 +145,19 @@ public struct MarkdownMetadata: Sendable, Equatable {
     }
 
     public static func validTag(_ value: String) -> String? {
+        try? validateTag(value).get()
+    }
+
+    package enum TagError: Error { case syntax, numeric, tooLong, tooDeep }
+
+    package static func validateTag(_ value: String) -> Result<String, TagError> {
         let tag = value.hasPrefix("#") ? String(value.dropFirst()) : value
-        guard !tag.isEmpty, tag.utf8.count <= 256, tag.contains(where: { $0.isLetter || $0 == "_" || $0 == "-" }),
-              tag.allSatisfy({ $0.isLetter || $0.isNumber || "_-/".contains($0) }),
-              !tag.hasPrefix("/"), !tag.hasSuffix("/"), !tag.contains("//"),
-              tag.split(separator: "/").count <= 16 else { return nil }
-        return tag
+        guard tag.utf8.count <= 256 else { return .failure(.tooLong) }
+        guard !tag.isEmpty, tag.allSatisfy({ $0.isLetter || $0.isNumber || "_-/".contains($0) }),
+              !tag.hasPrefix("/"), !tag.hasSuffix("/"), !tag.contains("//") else { return .failure(.syntax) }
+        guard tag.split(separator: "/").count <= 16 else { return .failure(.tooDeep) }
+        guard tag.contains(where: { $0.isLetter || $0 == "_" || $0 == "-" }) else { return .failure(.numeric) }
+        return .success(tag)
     }
 
     // CommonMark decodes escapes and entities. Mask literal hashes before

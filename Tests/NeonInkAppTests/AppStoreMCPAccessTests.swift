@@ -768,6 +768,66 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(store.mcpGrantStatus(for: library.id), .active(.readWrite))
     }
 
+    func testErasingANewRuleRestoresBatchInputButKeepsAnActiveEditLiteral() throws {
+        var rules = ExclusionRuleEditor(draft: LibraryExclusionsDraft(patterns: ["Jan, Feb"]))
+        rules.input = "Mar, Apr"
+        rules.singleRule = true
+        XCTAssertEqual(try rules.proposal.get().patterns, ["Jan, Feb", "Mar, Apr"])
+        rules.input = ""
+        XCTAssertFalse(rules.isEditing)
+        XCTAssertFalse(rules.singleRule)
+        rules.input = "May, Jun"
+        rules.apply()
+        XCTAssertEqual(rules.draft.patterns, ["Jan, Feb", "May", "Jun"])
+
+        rules.edit("Jan, Feb")
+        rules.input = ""
+        XCTAssertTrue(rules.isEditing)
+        rules.input = "Jul, Aug"
+        rules.apply()
+        XCTAssertEqual(rules.draft.patterns, ["May", "Jun", "Jul, Aug"])
+    }
+
+    func testCommaFolderRuleStaysLiteralThroughPreviewAndUpdate() throws {
+        var rules = ExclusionRuleEditor(draft: LibraryExclusionsDraft(patterns: ["Jan, Feb", "Archive"]))
+        rules.edit("Jan, Feb")
+        XCTAssertEqual(try rules.proposal.get().patterns, rules.draft.patterns)
+        rules.apply()
+        XCTAssertEqual(rules.draft.patterns, ["Jan, Feb", "Archive"])
+        rules.edit("Jan, Feb")
+        rules.input = "Feb, Mar"
+        rules.apply()
+        XCTAssertTrue(LibraryFileSystem.isPathExcluded(relativePath: "Feb, Mar/One.md", exclusions: rules.draft.patterns))
+        XCTAssertFalse(LibraryFileSystem.isPathExcluded(relativePath: "Feb/One.md", exclusions: rules.draft.patterns))
+        rules.input = "Apr, May"
+        rules.apply()
+        XCTAssertEqual(rules.draft.patterns, ["Archive", "Feb, Mar", "Apr", "May"])
+        rules.edit("Archive")
+        rules.input = "Jun, Jul"
+        rules.singleRule = true
+        rules.apply()
+        XCTAssertEqual(rules.draft.patterns, ["Feb, Mar", "Apr", "May", "Jun, Jul"])
+    }
+
+    func testSuggestedFoldersUseLiteralRulesInPreviewAndRescan() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = ["[AB]/one.md", "A/two.md", "Q?/three.md"]
+        for path in paths { try writeUTF8("Note", to: path, in: root) }
+        var library = LibraryRecord(displayName: "Notes", rootPath: root.path, exclusions: [])
+        var draft = LibraryExclusionsDraft(patterns: [])
+        let suggestions = draft.availableSuggestions(from: ["[AB]", "A", "Q?", "B*", " leading", "trailing "])
+        XCTAssertEqual(suggestions, ["A"])
+        _ = try draft.addPattern(XCTUnwrap(suggestions.first)).get()
+        let inventory = try await ExclusionInventory.load(library)
+        let impact = try await inventory.impact(saved: [], proposed: draft.patterns)
+        XCTAssertEqual(impact.newlyExcluded.sample, ["A/two.md"])
+        library.exclusions = draft.patterns
+        XCTAssertEqual(Set(try LibraryFileSystem.scanLibrary(library).get().map(\.relativePath)), ["[AB]/one.md", "Q?/three.md"])
+        library.exclusions = ["[AB]"]
+        XCTAssertEqual(Set(try LibraryFileSystem.scanLibrary(library).get().map(\.relativePath)), ["[AB]/one.md", "Q?/three.md"])
+    }
+
     func testRuleEditsAreAtomicAndClearRestoresAnEditedRule() {
         var rules = ExclusionRuleEditor(draft: LibraryExclusionsDraft(patterns: ["vendor", "archive"]))
         rules.edit("archive")

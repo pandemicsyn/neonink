@@ -214,7 +214,8 @@ enum SearchLinkResolver {
 
     /// Computes candidate canonical library-relative target paths that `href` could resolve to
     /// inside `library`, without requiring the target file to currently exist on disk.
-    /// Rejects anchors, external/unsupported schemes, self-links, and paths escaping `library.rootURL`.
+    /// Rejects anchors, external/unsupported schemes, and paths escaping `library.rootURL`.
+    /// Self-links are excluded unless `includeSelf` is true.
     static func candidateTargets(
         forHref href: String,
         from documentID: DocumentID,
@@ -331,6 +332,18 @@ enum WhitespaceNormalizer {
     }
 }
 
+/// Both text extractors allow </head> and <body> to be omitted after metadata.
+enum HTMLHeadContent {
+    static let tags: Set<String> = [
+        "html", "head", "base", "basefont", "bgsound", "link", "meta", "noframes",
+        "noscript", "script", "style", "template", "title"
+    ]
+
+    static func startsBody(_ text: String.UnicodeScalarView.SubSequence) -> Bool {
+        text.contains { $0 != " " && $0 != "\t" && $0 != "\r" && $0 != "\n" && $0 != "\u{0C}" }
+    }
+}
+
 // MARK: - Script-Free HTML Record Extractor
 
 enum HTMLRecordExtractor {
@@ -438,6 +451,9 @@ enum HTMLRecordExtractor {
                 while index < end && scalars[index] != "<" {
                     index = scalars.index(after: index)
                 }
+                if headDepth > 0, templateDepth == 0, HTMLHeadContent.startsBody(scalars[textStart..<index]) {
+                    headDepth = 0
+                }
                 if isVisible() {
                     let rawChunk = String(scalars[textStart..<index])
                     appendVisibleText(HTMLEntityDecoder.decode(rawChunk))
@@ -447,6 +463,7 @@ enum HTMLRecordExtractor {
 
             let next = scalars.index(after: index)
             if next == end {
+                if templateDepth == 0 { headDepth = 0 }
                 appendVisibleText("<")
                 break
             }
@@ -493,10 +510,10 @@ enum HTMLRecordExtractor {
             if nextScalar == "/" {
                 let nameStart = scalars.index(after: next)
                 let (tagName, afterName) = readTagName(from: nameStart, in: scalars)
-                index = advancePastTagEnd(from: afterName, in: scalars)
+                index = parseTagAttributes(from: afterName, in: scalars).nextIndex
 
                 switch tagName {
-                case "head":
+                case "head" where templateDepth == 0:
                     headDepth = max(0, headDepth - 1)
                 case "template":
                     templateDepth = max(0, templateDepth - 1)
@@ -520,8 +537,18 @@ enum HTMLRecordExtractor {
                 let (hrefValue, isSelfClosing, afterTag) = parseTagAttributes(from: afterName, in: scalars, attribute: tagName == "img" ? "src" : "href")
                 index = afterTag
 
-                // Raw-text non-indexed executable/style elements: never index text or links inside.
-                if tagName == "script" || tagName == "style" {
+                if headDepth > 0, templateDepth == 0, !HTMLHeadContent.tags.contains(tagName) {
+                    headDepth = 0
+                }
+
+                if tagName == "textarea" {
+                    let (content, afterClose) = scanRawTextUntilClosingTag(tagName, from: index, in: scalars)
+                    if isVisible() { appendVisibleText(HTMLEntityDecoder.decode(content)) }
+                    index = afterClose
+                    continue
+                }
+
+                if tagName == "script" || tagName == "style" || (headDepth > 0 && (tagName == "noscript" || tagName == "noframes")) {
                     if !isSelfClosing {
                         let (_, afterClose) = scanRawTextUntilClosingTag(tagName, from: index, in: scalars)
                         index = afterClose
@@ -545,12 +572,10 @@ enum HTMLRecordExtractor {
                 }
 
                 switch tagName {
-                case "head":
+                case "head" where templateDepth == 0:
                     if !isSelfClosing {
                         headDepth += 1
                     }
-                case "body":
-                    headDepth = 0
                 case "template":
                     if !isSelfClosing {
                         templateDepth += 1
@@ -583,6 +608,7 @@ enum HTMLRecordExtractor {
             }
 
             // 5. Literal `<` (e.g. `1 < 2`)
+            if templateDepth == 0 { headDepth = 0 }
             appendVisibleText("<")
             index = next
         }
@@ -605,13 +631,6 @@ enum HTMLRecordExtractor {
         (scalar.value >= 65 && scalar.value <= 90) || (scalar.value >= 97 && scalar.value <= 122)
     }
 
-    private static func isTagNameScalar(_ scalar: UnicodeScalar) -> Bool {
-        isASCIILetter(scalar)
-            || (scalar.value >= 48 && scalar.value <= 57)
-            || scalar == "-"
-            || scalar == ":"
-    }
-
     private static func isASCIIWhitespace(_ scalar: UnicodeScalar) -> Bool {
         scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" || scalar == "\u{0C}"
     }
@@ -628,7 +647,7 @@ enum HTMLRecordExtractor {
         in scalars: String.UnicodeScalarView
     ) -> (String, String.UnicodeScalarView.Index) {
         var cursor = start
-        while cursor < scalars.endIndex && isTagNameScalar(scalars[cursor]) {
+        while cursor < scalars.endIndex && !isASCIIWhitespace(scalars[cursor]) && scalars[cursor] != "/" && scalars[cursor] != ">" {
             cursor = scalars.index(after: cursor)
         }
         let name = String(scalars[start..<cursor]).lowercased()
@@ -651,7 +670,7 @@ enum HTMLRecordExtractor {
 
     private static func parseTagAttributes(
         from start: String.UnicodeScalarView.Index,
-        in scalars: String.UnicodeScalarView, attribute: String
+        in scalars: String.UnicodeScalarView, attribute: String? = nil
     ) -> (href: String?, isSelfClosing: Bool, nextIndex: String.UnicodeScalarView.Index) {
         let end = scalars.endIndex
         var cursor = start
@@ -719,15 +738,8 @@ enum HTMLRecordExtractor {
                             }
                             cursor = scalars.index(after: cursor)
                         }
-                        var valEnd = cursor
-                        if valEnd > valStart {
-                            let prev = scalars.index(before: valEnd)
-                            if scalars[prev] == "/" && cursor < end && scalars[cursor] == ">" {
-                                valEnd = prev
-                                isSelfClosing = true
-                            }
-                        }
-                        attrValue = String(scalars[valStart..<valEnd])
+                        // A trailing slash belongs to an unquoted value, even immediately before >.
+                        attrValue = String(scalars[valStart..<cursor])
                     }
                 }
             }
@@ -757,7 +769,7 @@ enum HTMLRecordExtractor {
                     || scalars[afterNeedle] == ">"
                     || scalars[afterNeedle] == "/" {
                     let content = String(scalars[start..<cursor])
-                    let nextIndex = advancePastTagEnd(from: afterNeedle, in: scalars)
+                    let nextIndex = parseTagAttributes(from: afterNeedle, in: scalars).nextIndex
                     return (content, nextIndex)
                 }
             }
@@ -816,7 +828,9 @@ enum HTMLRecordExtractor {
 
 // MARK: - Single-Pass HTML Entity Decoder
 
-private enum HTMLEntityDecoder {
+/// Search and MCP decode numeric scalars and this bounded set of common names once.
+/// Preserve unknown references literally. Accented letter names are case-sensitive.
+enum HTMLEntityDecoder {
     private static let namedEntities: [String: String] = [
         "amp": "&",
         "lt": "<",
@@ -907,6 +921,10 @@ private enum HTMLEntityDecoder {
             return String(scalar)
         }
 
-        return namedEntities[token.lowercased()]
+        switch token {
+        case "eacute": return "é"
+        case "Eacute": return "É"
+        default: return namedEntities[token.lowercased()]
+        }
     }
 }

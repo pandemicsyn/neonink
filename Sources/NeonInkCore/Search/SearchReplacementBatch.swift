@@ -74,7 +74,7 @@ package extension SearchIndex {
     func hasIndexedReplacement(_ library: LibraryRecord) -> Bool {
         guard let token = library.pendingCollectionIndex, let coverage = synchronizedLibraries[library.id],
               coverage.collectionReplacementID == token, coverage.rootPath == library.rootPath,
-              coverage.exclusions == library.exclusions else { return false }
+              LibraryFileSystem.sameExclusions(coverage.exclusions, library.exclusions) else { return false }
         return (try? SearchLibraryCoverage.verifiedRoot(of: library, expecting: coverage.root)) != nil
     }
 }

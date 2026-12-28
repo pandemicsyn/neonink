@@ -233,15 +233,15 @@ extension SearchIndex {
 
     /// Whether this note still passes every other filter now that it has no
     /// unfinished tasks. A changed tag or date is a different reason to leave.
-    func matchesWithoutTasks(_ input: String, document: DocumentID, time: SearchTime) throws -> Bool {
+    func revisionWithoutUnfinishedTasks(_ input: String, document: DocumentID, time: SearchTime) throws -> String? {
         var query = DocumentSearchQuery(parsing: input)
-        guard query.predicates.contains(.task(true)) else { return false }
+        guard query.predicates.contains(.task(true)) else { return nil }
         query.predicates = query.predicates.map { $0 == .task(true) ? .task(false) : $0 }
-        guard let plan = Self.match(query, scope: [document.libraryID], time: time) else { return false }
-        var found = false
-        try database.run("SELECT 1 " + plan.source + " AND d.path = ?",
-                         bindings: plan.bindings + [.text(document.relativePath)]) { _ in found = true }
-        return found
+        guard let plan = Self.match(query, scope: [document.libraryID], time: time) else { return nil }
+        var revision: String?
+        try database.run("SELECT d.revision " + plan.source + " AND d.path = ?",
+                         bindings: plan.bindings + [.text(document.relativePath)]) { revision = SearchDatabase.text($0, 0) }
+        return revision
     }
 
     /// Exclusions can change before the inventory catches up. Keep the ordinary
@@ -260,6 +260,7 @@ extension SearchIndex {
         var offset = 0
         var size = min(limit, 1024)
         while let plan = Self.selection(query, scope: scope, limit: size, offset: offset, time: time) {
+            try Task.checkCancellation()
             let page = try fetch(plan)
             for row in page {
                 let item = result(row)
@@ -356,7 +357,7 @@ extension SearchIndex {
         let required = Set(plan.query.requiredTags.map(MarkdownMetadata.key))
         let tagColumn = required.isEmpty ? "NULL" : "(SELECT group_concat(tag, ' ') FROM document_tags WHERE source = d.id)"
         var rows: [SearchSnippetResult] = []
-        try database.run("SELECT d.library, d.path, d.revision, d.title, " + tagColumn + ", d.task, d.modified " + plan.sql, bindings: plan.bindings) { row in
+        try database.readCancellable("SELECT d.library, d.path, d.revision, d.title, " + tagColumn + ", d.task, d.modified " + plan.sql, bindings: plan.bindings) { row in
             guard let library = UUID(uuidString: SearchDatabase.text(row, 0)) else { return }
             let result = SearchResult(libraryID: library, relativePath: SearchDatabase.text(row, 1),
                                       revision: SearchDatabase.text(row, 2), title: SearchDatabase.text(row, 3))

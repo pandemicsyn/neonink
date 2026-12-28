@@ -5,6 +5,83 @@ import Synchronization
 import Testing
 
 struct SearchExtractionAndSyncTests {
+    @Test(arguments: [-1, Int.max])
+    func `invalid byte limits leave every sync path unchanged`(_ limit: Int) async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            try writeUTF8("Original", to: "Plan.md", in: root)
+            _ = try await index.syncLibrary(library)
+            try writeUTF8("Changed", to: "Plan.md", in: root)
+            await #expect(throws: (any Error).self) { try await index.syncDocument(relativePath: "Plan.md", in: library, maxFileBytes: limit) }
+            await #expect(throws: (any Error).self) { try await index.syncLibrary(library, maxFileBytes: limit) }
+            await #expect(throws: (any Error).self) { try await index.rebuild(libraries: [library], maxFileBytes: limit) }
+            #expect(try await index.search("Original", in: [library]).count == 1)
+        }
+    }
+
+    @Test func `excerpts trim only incomplete valid UTF8 scalars`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            try writeUTF8("A🌳", to: "Valid.md", in: root)
+            try writeBytes(Data([0x41, 0xFF, 0x42, 0x43]), to: "Invalid.md", in: root)
+            try writeBytes(Data([0x41, 0xED, 0xA0, 0x80]), to: "Surrogate.md", in: root)
+            let summary = try await index.syncLibrary(library, maxFileBytes: 3)
+            #expect(summary.skippedCount == 2)
+            #expect(try await index.search("A", in: [library]).map(\.relativePath) == ["Valid.md"])
+        }
+    }
+
+    @Test func `a replacement folder cannot expose or overwrite the registered library`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let moved = workspace.appendingPathComponent("Moved")
+            try writeUTF8("Original #travel", to: "Plan.md", in: root)
+            let identity = try #require(LibraryRootIdentity.capture(at: root))
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path, rootIdentity: identity)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            _ = try await index.syncLibrary(library)
+            #expect(try await index.tagCounts(in: [library]) == ["travel": 1])
+            try FileManager.default.moveItem(at: root, to: moved)
+            #expect(try await index.search("Original", in: [library]).isEmpty)
+            try writeUTF8("Replacement", to: "Plan.md", in: root)
+            #expect(try await index.search("Original", in: [library]).isEmpty)
+            #expect(try await index.searchWithSnippets("tag:travel", in: [library]).isEmpty)
+            #expect(try await index.tagCounts(in: [library]).isEmpty)
+            #expect(try await index.matchCount("Original", in: [library], allowedLibraryIDs: [library.id]) == 0)
+            await #expect(throws: LibraryScanError.folderUnavailable(library.rootPath)) {
+                try await index.syncDocument(relativePath: "Plan.md", in: library)
+            }
+            try FileManager.default.removeItem(at: root)
+            try FileManager.default.moveItem(at: moved, to: root)
+            #expect(try await index.search("Original", in: [library]).count == 1)
+            #expect(try await index.search("Replacement", in: [library]).isEmpty)
+        }
+    }
+
+    @Test func `direct sync respects Finder visibility and package boundaries`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            let paths = ["Plan.md", "Hidden/Plan.md", "Archive.app/Plan.md", "Visible/Plan.md"]
+            for path in paths { try writeUTF8("Original", to: path, in: root) }
+            for path in ["Plan.md", "Hidden"] {
+                var url = root.appendingPathComponent(path)
+                var values = URLResourceValues()
+                values.isHidden = true
+                try url.setResourceValues(values)
+            }
+            let discovered = try LibraryFileSystem.scanLibrary(library).get()
+            #expect(discovered.map(\.relativePath) == ["Visible/Plan.md"])
+            for path in paths { try await index.syncDocument(relativePath: path, in: library) }
+            #expect(try await index.search("Original", in: [library]).map(\.relativePath) == ["Visible/Plan.md"])
+        }
+    }
+
     @Test func `backlink offset identifies the linked repetition`() throws {
         let result = MarkdownRecordExtractor.extract(source: "The plan, see [plan](Plan.md).", fallbackTitle: "Test") { _ in }
         let reference = try #require(result.references["Plan.md"]?.first)
@@ -111,6 +188,45 @@ struct SearchExtractionAndSyncTests {
             #expect(try await references(reopened) == rows)
             let stable = try await reopened.syncLibrary(library)
             #expect(stable.unchangedCount == 3)
+        }
+    }
+
+    @Test func `heading destinations use the full marked title and every prior slug`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let title = "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen Lagoon"
+            try writeUTF8("## FooBar\n## Foo.Bar\n## \(title)\n\nUnrelated prose", to: "Plan.md", in: root)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            _ = try await index.syncLibrary(library)
+            let long = try await index.searchWithSnippets("lag", in: [library])
+            let hit = try #require(long.first)
+            #expect(hit.matchedHeading == title)
+            #expect(hit.matchedHeadingSlug == OutlineHeading.makeSlug(from: title))
+            let range = (hit.snippet as NSString).range(of: "Lagoon")
+            #expect(hit.highlights == [.init(location: range.location, length: range.length)])
+            let second = try await index.searchWithSnippets("bar", in: [library])
+            #expect(second.first?.matchedHeading == "Foo.Bar")
+            #expect(second.first?.matchedHeadingSlug == "foobar-1")
+        }
+    }
+
+    @Test func `phrase matches cannot cross heading boundaries`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            try writeUTF8("## Alpha\n\nUnrelated text\n\n## Beta", to: "Apart.md", in: root)
+            try writeUTF8("## Intro\n\n## Alpha Beta", to: "Together.md", in: root)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            _ = try await index.syncLibrary(library)
+            let query = "alpha be"
+            #expect(try await index.search(query, in: [library]).map(\.relativePath) == ["Together.md"])
+            #expect(try await index.matchCount(query, in: [library], allowedLibraryIDs: [library.id]) == 1)
+            let hits = try await index.searchWithSnippets(query, in: [library])
+            #expect(hits.map(\.matchedHeading) == ["Alpha Beta"])
+            #expect(hits.first?.snippet == "Intro Alpha Beta")
+            #expect(hits.first?.highlights == [.init(location: 6, length: 10)])
+            #expect(try await index.search("\u{E000}", in: [library]).isEmpty)
         }
     }
 

@@ -169,6 +169,30 @@ final class EditorDiskAuthorizationTests: XCTestCase {
 
     // MARK: - 1. Removed / Unregistered Library
 
+    func testOpenEditorRechecksPendingRemovalsBeforeSaving() async throws {
+        let workspace = try makeWorkspace()
+        let id = DocumentID(libraryID: workspace.library.id, relativePath: "plan.md")
+        let url = try writeUTF8("Original", to: id.relativePath, in: workspace.libraryURL)
+        let session = MarkdownEditorSession(stateURL: workspace.stateURL, draftStore: workspace.draftStore)
+        let original = try await WorkspaceDocument.read(id, in: workspace.library)
+        _ = await session.open(document: original.document, in: workspace.library)
+        session.updateText("My draft")
+
+        for libraries: [LibraryRecord] in [[workspace.library], []] {
+            var snapshot = AppStateSnapshot(libraries: libraries)
+            snapshot.pendingLibraryRemovals = [id.libraryID]
+            try JSONEncoder().encode(snapshot).write(to: workspace.stateURL, options: .atomic)
+            XCTAssertEqual(workspace.persistence.loadResult(), libraries.isEmpty ? .loaded(snapshot) : .invalid)
+            guard case .failed = await session.save() else { return XCTFail("Removal must block the save") }
+            XCTAssertEqual(try Data(contentsOf: url), Data("Original".utf8))
+            XCTAssertEqual(session.text, "My draft")
+        }
+        try workspace.persistence.save(AppStateSnapshot(libraries: [workspace.library]))
+        guard case .saved = await session.save() else { return XCTFail("Expected a save after restoring registration") }
+        XCTAssertEqual(try Data(contentsOf: url), Data("My draft".utf8))
+        _ = await session.close()
+    }
+
     func testRemovedLibraryBlocksUseDiskVersionRefreshAndReopenWithoutDiscardingDraft() async throws {
         let workspace = try makeWorkspace()
         let initialText = "# Plan\n\nInitial version.\n"

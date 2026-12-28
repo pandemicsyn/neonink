@@ -512,7 +512,7 @@ public actor SearchIndexCoordinator {
 
         mutating func append(_ next: Self) {
             let sameRoot = library.rootPath == next.library.rootPath && library.rootIdentity == next.library.rootIdentity
-            let sameScope = sameRoot && library.exclusions == next.library.exclusions &&
+            let sameScope = sameRoot && LibraryFileSystem.sameExclusions(library.exclusions, next.library.exclusions) &&
                 library.pendingCollectionIndex == next.library.pendingCollectionIndex &&
                 (expectedRoot == nil || next.expectedRoot == nil || expectedRoot == next.expectedRoot)
             if advancesGenerationOnly || next.advancesGenerationOnly {
@@ -541,7 +541,6 @@ public actor SearchIndexCoordinator {
     }
 
     private var index: SearchIndex?
-    private var openedDatabaseIdentity: FilesystemIdentity?
     private var didReportInitialRecovery: Bool = false
     private var requiresRebuildAfterRecovery: Bool = false
 
@@ -579,7 +578,6 @@ public actor SearchIndexCoordinator {
     ) {
         self.databaseURL = databaseURL
         self.index = initialIndex
-        self.openedDatabaseIdentity = initialIndex != nil ? LibraryFileSystem.fileIdentity(of: databaseURL) : nil
         self.requiresRebuildAfterRecovery = initialIndex?.didRecoverFromCorruption ?? false
         self.incrementalBatchLimit = max(1, incrementalBatchLimit)
         self.onProgress = onProgress
@@ -611,7 +609,6 @@ public actor SearchIndexCoordinator {
         if let index { return index }
         let opened = try SearchIndex(databaseURL: databaseURL)
         index = opened
-        openedDatabaseIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
         if opened.didRecoverFromCorruption { requiresRebuildAfterRecovery = true }
         return opened
     }
@@ -655,7 +652,7 @@ public actor SearchIndexCoordinator {
         var delta: SearchIndexDelta?
         if !forceFullSync, let reconciliation {
             if !retry, reconciliation.libraryID == library.id,
-               snapshot.map({ $0.libraryID == library.id && $0.scannedExclusions == library.exclusions }) ?? true {
+               snapshot.map({ $0.libraryID == library.id && LibraryFileSystem.sameExclusions($0.scannedExclusions, library.exclusions) }) ?? true {
                 delta = SearchIndexDelta(reconciliation, snapshot: snapshot)
             }
             // A folder-only update still connects two published inventories. Ignore
@@ -774,11 +771,12 @@ public actor SearchIndexCoordinator {
                         self.requiresRebuildAfterRecovery = false
                     } catch let dbError as SearchDatabaseError where dbError.isCorruption {
                         // Release every reference to the live handle before unlinking & recreating.
+                        guard let identity = targetIndex?.databaseIdentity else { throw dbError }
                         targetIndex = nil
                         invalidateCorruptIndex()
-                        let recreated = try SearchIndex.recreate(databaseURL: databaseURL)
+                        try SearchDatabase.discardCorruptDatabase(at: databaseURL, expecting: identity)
+                        let recreated = try SearchIndex(databaseURL: databaseURL)
                         self.index = recreated
-                        self.openedDatabaseIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
                         self.didReportInitialRecovery = true
                         let retryLibraries = librariesToBuild.filter { !removedLibraryIDs.contains($0.id) }
                         lastSummary = try await recreated.rebuild(libraries: retryLibraries, onProgress: onProgress)
@@ -847,6 +845,7 @@ public actor SearchIndexCoordinator {
                                 }
                             }
 
+                            let drainIdentity = index?.databaseIdentity
                             do {
                                 try await drainLibrary(libID, allowDuringRebuildDrain: true)
                                 drainedAnyLibraryInCycle = true
@@ -861,7 +860,8 @@ public actor SearchIndexCoordinator {
                             } catch let dbError as SearchDatabaseError where dbError.isCorruption && drainCorruptionRecoveriesRemaining > 0 {
                                 drainCorruptionRecoveriesRemaining -= 1
                                 invalidateCorruptIndex()
-                                try SearchDatabase.discardCorruptDatabase(at: databaseURL)
+                                guard let drainIdentity else { throw dbError }
+                                try SearchDatabase.discardCorruptDatabase(at: databaseURL, expecting: drainIdentity)
                                 needsCorruptionRetry = true
                                 break
                             }
@@ -967,11 +967,9 @@ public actor SearchIndexCoordinator {
         return try index.matchingIDs(query, in: scope, time: time)
     }
 
-    /// Whether a note left a collection because someone checked its last task.
+    /// Whether the open note still has checked tasks and no unfinished ones.
     package func finishedTasks(_ query: String, document: DocumentID, in library: LibraryRecord, time: SearchTime = .live) async throws -> Bool {
         try Task.checkCancellation()
-        guard library.id == document.libraryID, SearchLibraryScope(library).isReachable,
-              !SearchExclusions.isExcluded(relativePath: document.relativePath, in: library) else { return false }
         let activeIndex = try loadIndex()
         guard !requiresRebuildAfterRecovery else { return false }
         return try await activeIndex.finishedTasks(query, document: document, in: library, time: time)
@@ -1056,7 +1054,6 @@ public actor SearchIndexCoordinator {
 
     private func invalidateOpenIndex() {
         self.index = nil
-        self.openedDatabaseIdentity = nil
     }
 
     private func invalidateCorruptIndex() {
@@ -1128,7 +1125,7 @@ public actor SearchIndexCoordinator {
         let currentIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
         if let existing = index,
            let currentIdentity,
-           currentIdentity == openedDatabaseIdentity {
+           currentIdentity == existing.databaseIdentity {
             // Keep existing live connection and rebuild transactionally without unlinking!
             return existing
         }

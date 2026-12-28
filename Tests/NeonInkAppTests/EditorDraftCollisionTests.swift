@@ -17,7 +17,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
     }
 
     private func makeScratchWorkspace(
-        prefix: String = "EditorDraftCollisionTests"
+        prefix: String = "EditorDraftCollisionTests", bindRoot: Bool = false
     ) throws -> ScratchWorkspace {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
@@ -33,7 +33,10 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         }
 
         let stateURL = appSupportURL.appendingPathComponent("state.json", isDirectory: false)
-        let library = LibraryRecord(displayName: "Docs", rootPath: libraryURL.path)
+        var library = LibraryRecord(displayName: "Docs", rootPath: libraryURL.path)
+        if bindRoot {
+            library.rootIdentity = try XCTUnwrap(LibraryRootIdentity.capture(at: libraryURL))
+        }
         let persistence = PersistenceStore(fileURL: stateURL)
         try persistence.save(
             AppStateSnapshot(
@@ -81,7 +84,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
     // MARK: - 1. Objection 1: Dirty Rename Onto Deleted Document With Persisted Draft
 
     func testDirtyRenameOntoDeletedDocWithPersistedDraftProtectsBothDraftsAndLiveBuffer() async throws {
-        let workspace = try makeScratchWorkspace(prefix: "DirtyRenameCollision")
+        let workspace = try makeScratchWorkspace(prefix: "DirtyRenameCollision", bindRoot: true)
         let originalA = "# Alpha\n\nOriginal A content.\n"
         let originalB = "# Beta\n\nOriginal B content.\n"
         let originalC = "# Gamma\n\nOriginal C content.\n"

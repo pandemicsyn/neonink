@@ -100,6 +100,7 @@ public actor SearchIndex {
     public nonisolated let databaseURL: URL
     public nonisolated let didRecoverFromCorruption: Bool
 
+    nonisolated let databaseIdentity: FilesystemIdentity
     let database: SearchDatabase
     private var pendingRecoveryID: UUID?
     var lastMembership: Membership?
@@ -132,7 +133,7 @@ public actor SearchIndex {
     }
 
     public static func recreate(databaseURL: URL) throws -> SearchIndex {
-        try SearchDatabase.discardCorruptDatabase(at: databaseURL)
+        try SearchDatabase.discardCorruptDatabase(at: databaseURL, expecting: LibraryFileSystem.fileIdentity(of: databaseURL))
         return try SearchIndex(databaseURL: databaseURL)
     }
 
@@ -146,7 +147,7 @@ public actor SearchIndex {
             if let allowedLibraryIDs, !allowedLibraryIDs.contains(library.id) {
                 continue
             }
-            if LibraryFileSystem.isDirectoryAvailable(library.rootURL) {
+            if SearchLibraryScope(library).isReachable {
                 connected.insert(library.id)
             }
         }
@@ -154,11 +155,16 @@ public actor SearchIndex {
     }
 
     public init(databaseURL: URL) throws {
+        try self.init(databaseURL: databaseURL, beforeVerification: {})
+    }
+
+    init(databaseURL: URL, beforeVerification: () throws -> Void) throws {
         self.databaseURL = databaseURL
-        self.database = try Self.openAndInitializeDatabase(at: databaseURL)
-        let recoveryID = try SearchDatabase.pendingRecovery(at: databaseURL)
-        self.pendingRecoveryID = recoveryID
-        self.didRecoverFromCorruption = recoveryID != nil
+        let opened = try Self.openAndInitializeDatabase(at: databaseURL, beforeVerification: beforeVerification)
+        self.database = opened.database
+        self.databaseIdentity = opened.identity
+        self.pendingRecoveryID = opened.recoveryID
+        self.didRecoverFromCorruption = opened.recoveryID != nil
     }
 
     public func upsert(_ record: SearchRecord) throws {
@@ -222,9 +228,7 @@ public actor SearchIndex {
 
     /// Clears all indexed documents, FTS entries, and backlinks.
     public func reset() throws {
-        try database.transaction {
-            try database.run("DELETE FROM documents")
-        }
+        try database.transaction { try clearDocuments() }
         synchronizedLibraries.removeAll()
     }
 
@@ -237,12 +241,43 @@ public actor SearchIndex {
         }
     }
 
+    /// unicode61 indexes private-use scalars as tokens. Reserve one position
+    /// between headings so a phrase cannot span two unrelated sections.
+    private static let headingBoundary = "\u{E000}"
+
+    private static let headingSeparator = "\n" + headingBoundary + "\n"
+
+    /// Double literal occurrences in both the index and the query. Even a
+    /// prefix search for the scalar then needs two consecutive copies and cannot match the single boundary token.
+    private static func indexedText(_ text: String) -> String {
+        guard text.utf8.contains(0xEE) else { return text }
+        return text.replacingOccurrences(of: headingBoundary, with: headingBoundary + headingBoundary, options: .literal)
+    }
+
+    /// A clipped snippet may start or end at a boundary. Keep pairs and
+    /// discard singletons before measuring the highlight offsets.
+    private static func sourceText(_ text: String) -> String {
+        guard text.utf8.contains(0xEE) else { return text }
+        var result = ""
+        var pending = false
+        for scalar in text.unicodeScalars {
+            if scalar == "\u{E000}" {
+                pending.toggle()
+                if pending { continue }
+            } else {
+                pending = false
+            }
+            result.unicodeScalars.append(scalar)
+        }
+        return result
+    }
+
     /// FTS5 treats only the last token as a prefix when the star follows the closing quote.
     /// Keep all user input inside the quotes so it cannot introduce search operators.
     static func prefixPhrase(for query: String) -> String? {
         let input = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty, !input.utf8.contains(0) else { return nil }
-        return "\"" + input.replacingOccurrences(of: "\"", with: "\"\"") + "\"*"
+        return "\"" + indexedText(input).replacingOccurrences(of: "\"", with: "\"\"") + "\"*"
     }
 
     /// Matches consecutive words, allowing a prefix for the final word.
@@ -283,16 +318,19 @@ public actor SearchIndex {
             return try filterResults(plan)
         }
 
-        let startMarker = "\u{1E}"
-        let endMarker = "\u{1F}"
-        let bindings: [SQLiteBinding] = [.text(startMarker), .text(endMarker), .text(startMarker), .text(endMarker)] + plan.bindings
+        // Literal record separators can occur in indexed text. Give only this
+        // query's FTS insertions a shared nonce, bounded by grapheme breaks.
+        let nonce = UUID().uuidString
+        let startMarker = "\u{1E}\(nonce)\u{1E}"
+        let endMarker = "\u{1F}\(nonce)\u{1F}"
+        let bindings: [SQLiteBinding] = [.text(startMarker), .text(endMarker)] + plan.bindings
 
         var matches: [SearchSnippetResult] = []
-        try database.run(
+        try database.readCancellable(
             """
             SELECT d.library, d.path, d.revision, d.title,
-                   snippet(content_fts, 1, ?, ?, '…', 12),
-                   snippet(content_fts, 2, ?, ?, '…', 24), content_fts.headings
+                   snippet(content_fts, 1, ?1, ?2, '…', 12),
+                   snippet(content_fts, 2, ?1, ?2, '…', 24), highlight(content_fts, 1, ?1, ?2)
             \(plan.sql)
             """,
             bindings: bindings
@@ -304,25 +342,16 @@ public actor SearchIndex {
                 revision: SearchDatabase.text(statement, 2),
                 title: SearchDatabase.text(statement, 3)
             )
-            let rawHeadingSnippet = SearchDatabase.text(statement, 4)
-            let rawBodySnippet = SearchDatabase.text(statement, 5)
-
-            let matchedHeading: String? = Self.extractMatchedHeading(
-                from: rawHeadingSnippet,
-                startMarker: startMarker,
-                endMarker: endMarker
+            let rawHeadingSnippet = Self.sourceText(
+                SearchDatabase.text(statement, 4).replacingOccurrences(of: Self.headingSeparator, with: "\n")
             )
-            let matchedHeadingSlug = matchedHeading.map { title in
-                let base = OutlineHeading.makeSlug(from: title)
-                // Only a numbered title can collide with an earlier generated slug.
-                guard base.last?.isNumber == true, base.contains("-") else { return base }
-                var slugs = MarkdownSource.HeadingSlugs()
-                for heading in SearchDatabase.text(statement, 6).split(separator: "\n", omittingEmptySubsequences: false) {
-                    let slug = slugs.next(for: String(heading))
-                    if heading == title { return slug }
-                }
-                return base
-            }
+            let rawBodySnippet = Self.sourceText(SearchDatabase.text(statement, 5))
+
+            // A snippet can start halfway through a heading. Replay the reader's
+            // slug allocation through the marked line in the full column.
+            let heading = rawHeadingSnippet.contains(startMarker) ? Self.extractMatchedHeading(
+                from: SearchDatabase.text(statement, 6), startMarker: startMarker, endMarker: endMarker
+            ) : nil
 
             let bodyParsed = Self.parseMarkedSnippet(
                 rawBodySnippet,
@@ -334,7 +363,7 @@ public actor SearchIndex {
             if !bodyParsed.highlights.isEmpty {
                 finalSnippet = bodyParsed.text
                 finalHighlights = bodyParsed.highlights
-            } else if !bodyParsed.text.isEmpty {
+            } else if heading == nil, !bodyParsed.text.isEmpty {
                 finalSnippet = bodyParsed.text
                 finalHighlights = []
             } else {
@@ -350,8 +379,8 @@ public actor SearchIndex {
             matches.append(
                 SearchSnippetResult(
                     result: searchResult,
-                    matchedHeading: matchedHeading,
-                    matchedHeadingSlug: matchedHeadingSlug,
+                    matchedHeading: heading?.title,
+                    matchedHeadingSlug: heading?.slug,
                     snippet: finalSnippet,
                     highlights: finalHighlights
                 )
@@ -375,16 +404,14 @@ public actor SearchIndex {
         from raw: String,
         startMarker: String,
         endMarker: String
-    ) -> String? {
-        guard raw.contains(startMarker) else { return nil }
-        for line in raw.components(separatedBy: .newlines) where line.contains(startMarker) {
-            let cleaned = line
-                .replacingOccurrences(of: startMarker, with: "")
-                .replacingOccurrences(of: endMarker, with: "")
-                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "…")))
-            if !cleaned.isEmpty {
-                return cleaned
+    ) -> (title: String, slug: String)? {
+        var slugs = MarkdownSource.HeadingSlugs()
+        for line in raw.split(separator: "\n", omittingEmptySubsequences: false) where line != headingBoundary {
+            if line.contains(startMarker) {
+                let title = sourceText(String(line)).replacingOccurrences(of: startMarker, with: "").replacingOccurrences(of: endMarker, with: "")
+                return (title, slugs.next(for: title))
             }
+            _ = slugs.next(for: sourceText(String(line)))
         }
         return nil
     }
@@ -403,26 +430,22 @@ public actor SearchIndex {
         var output = ""
         var highlights: [SearchSnippetHighlight] = []
         var currentUTF16Offset = 0
-        var highlightStartUTF16: Int?
-
-        let startChar = startMarker.first
-        let endChar = endMarker.first
-
-        for ch in collapsed {
-            if ch == startChar {
-                highlightStartUTF16 = currentUTF16Offset
-            } else if ch == endChar {
-                if let start = highlightStartUTF16, currentUTF16Offset > start {
-                    highlights.append(
-                        SearchSnippetHighlight(location: start, length: currentUTF16Offset - start)
-                    )
-                }
-                highlightStartUTF16 = nil
-            } else {
-                output.append(ch)
-                currentUTF16Offset += ch.utf16.count
+        var remaining = collapsed[...]
+        while let start = remaining.range(of: startMarker, options: .literal),
+              let end = remaining[start.upperBound...].range(of: endMarker, options: .literal) {
+            let prefix = remaining[..<start.lowerBound]
+            let match = remaining[start.upperBound..<end.lowerBound]
+            output.append(contentsOf: prefix)
+            currentUTF16Offset += prefix.utf16.count
+            if !match.isEmpty {
+                let length = match.utf16.count
+                highlights.append(SearchSnippetHighlight(location: currentUTF16Offset, length: length))
+                output.append(contentsOf: match)
+                currentUTF16Offset += length
             }
+            remaining = remaining[end.upperBound...]
         }
+        output.append(contentsOf: remaining)
 
         let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
@@ -465,7 +488,7 @@ public actor SearchIndex {
             LEFT JOIN link_candidates c ON c.source = l.source AND c.candidate_target = l.target AND c.resolved = 1
             WHERE d.library = ? AND l.target = ? ORDER BY d.path, c.raw_href
             """,
-            [libraryID.uuidString, relativePath]
+            [libraryID.uuidString, Self.linkKey(relativePath)]
         ) { statement in
             let path = SearchDatabase.text(statement, 0)
             if matches.last?.relativePath != path {
@@ -622,7 +645,7 @@ public actor SearchIndex {
         return Int(count)
     }
 
-    /// Verifies both SQLite B-tree integrity and FTS5 index consistency.
+    /// Verifies SQLite, FTS5 and the correspondence between document and full-text IDs.
     public func integrityCheck() throws -> Bool {
         var quickCheckOK = true
         var rowCount = 0
@@ -635,8 +658,7 @@ public actor SearchIndex {
         guard quickCheckOK, rowCount > 0 else { return false }
 
         do {
-            try database.run("INSERT INTO content_fts(content_fts) VALUES('integrity-check')")
-            return true
+            return try Self.hasFullTextCoverage(database)
         } catch let error as SearchDatabaseError where error.isCorruption {
             return false
         }
@@ -648,16 +670,38 @@ public actor SearchIndex {
         try database.transaction(operation)
     }
 
+    private static func hasFullTextCoverage(_ db: SearchDatabase) throws -> Bool {
+        try db.run("INSERT INTO content_fts(content_fts) VALUES('integrity-check')")
+        // Equal counts plus containment prove equality. Probe the compact
+        // docsize primary keys without sorting or loading full-text bodies.
+        var covered = false
+        try db.run("""
+        SELECT (SELECT count(*) FROM documents) = (SELECT count(*) FROM content_fts_docsize)
+           AND NOT EXISTS (
+               SELECT 1 FROM documents d
+               WHERE NOT EXISTS (SELECT 1 FROM content_fts_docsize f WHERE f.id = d.id)
+           )
+        """) { covered = SearchDatabase.int64($0, 0) == 1 }
+        return covered
+    }
+
+    private func clearDocuments() throws {
+        try database.run("DELETE FROM documents")
+        // The delete trigger cannot reach orphaned full-text rows.
+        try database.run("DELETE FROM content_fts")
+    }
+
     func performRebuild(_ populate: () throws -> Void) throws {
         try database.transaction {
-            try database.run("DELETE FROM documents")
+            try clearDocuments()
             try populate()
         }
         // A rollback leaves both the previous rows and their coverage valid.
         synchronizedLibraries.removeAll()
         // Only a committed, full rebuild makes the replacement safe to reuse on launch.
         if let pendingRecoveryID {
-            self.pendingRecoveryID = try SearchDatabase.pendingRecovery(at: databaseURL, completing: pendingRecoveryID)
+            try SearchDatabase.completeRecovery(at: databaseURL, expecting: databaseIdentity, id: pendingRecoveryID)
+            self.pendingRecoveryID = nil
         }
     }
 
@@ -675,11 +719,25 @@ public actor SearchIndex {
     func refreshBacklinksInTransaction(
         in library: LibraryRecord,
         changedTargetPaths: Set<String>,
+        obsoleteSpellings: [String] = [],
         excludingSourcePaths: Set<String>
     ) throws {
-        guard !changedTargetPaths.isEmpty else { return }
-
-        let sortedTargets = changedTargetPaths.sorted()
+        // Keep the byte-exact former SQLite keys outside the Swift set, which
+        // collapses canonically equivalent names. Repair candidate keys too so
+        // excerpts and later re-additions still find unchanged referring notes.
+        var sortedTargets = Array(changedTargetPaths) + obsoleteSpellings
+        for old in sortedTargets {
+            guard let key = Self.unicodePathKey(old), !key.utf8.elementsEqual(old.utf8) else { continue }
+            if Task.isCancelled { throw LibraryScanError.cancelled }
+            sortedTargets.append(key)
+            try database.run("""
+            UPDATE OR REPLACE link_candidates SET candidate_target = ?
+            WHERE candidate_target = ? AND EXISTS (
+                SELECT 1 FROM documents d WHERE d.id = link_candidates.source AND d.library = ?
+            )
+            """, [key, old, library.id.uuidString])
+        }
+        sortedTargets.sort()
         let chunkSize = 499
         var affectedSources: [Int64: String] = [:]
 
@@ -738,7 +796,7 @@ public actor SearchIndex {
                     ) {
                         try database.run(
                             "UPDATE link_candidates SET resolved = 1 WHERE source = ? AND candidate_target = ? AND raw_href = ?",
-                            bindings: [.int64(rowID), .text(target), .text(rawHref)]
+                            bindings: [.int64(rowID), .text(Self.linkKey(target)), .text(rawHref)]
                         )
                         if seenTargets.insert(target).inserted { resolvedTargets.append(target) }
                     }
@@ -767,7 +825,7 @@ public actor SearchIndex {
             for target in resolvedTargets {
                 try database.run(
                     "INSERT INTO links(source, target) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                    bindings: [.int64(rowID), .text(target)]
+                    bindings: [.int64(rowID), .text(Self.linkKey(target))]
                 )
             }
         }
@@ -782,13 +840,26 @@ public actor SearchIndex {
         )
     }
 
+    /// Keep the original spelling for display and exact lookups. Only Unicode
+    /// paths need a second key for normalization changes on disk.
+    static func unicodePathKey(_ path: String) -> String? {
+        path.utf8.allSatisfy { $0 < 128 } ? nil : path.precomposedStringWithCanonicalMapping
+    }
+
+    /// Links compare by Unicode equivalence, independently of the spelling
+    /// supplied by the source href or returned by directory enumeration.
+    private static func linkKey(_ path: String) -> String {
+        unicodePathKey(path) ?? path
+    }
+
     private func replace(_ record: SearchRecord) throws {
         try erase(record.libraryID, record.relativePath)
         try database.run(
-            "INSERT INTO documents(library, path, revision, title, modified, task, attachment) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO documents(library, path, revision, title, modified, task, attachment, unicode_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             bindings: [.text(record.libraryID.uuidString), .text(record.relativePath), .text(record.revision), .text(record.title),
                        .timestamp(record.modifiedAt), record.facts.map { .text($0.task) } ?? .null,
-                       record.facts.map { .int64($0.attachment ? 1 : 0) } ?? .null]
+                       record.facts.map { .int64($0.attachment ? 1 : 0) } ?? .null,
+                       Self.unicodePathKey(record.relativePath).map(SQLiteBinding.text) ?? .null]
         )
         let rowID = database.lastID
         try insertMetadata(record.metadata, source: rowID)
@@ -796,15 +867,15 @@ public actor SearchIndex {
             "INSERT INTO content_fts(rowid, title, headings, body) VALUES (?, ?, ?, ?)",
             bindings: [
                 .int64(rowID),
-                .text(record.title),
-                .text(record.headings.joined(separator: "\n")),
-                .text(record.body)
+                .text(Self.indexedText(record.title)),
+                .text(record.headings.map(Self.indexedText).joined(separator: Self.headingSeparator)),
+                .text(Self.indexedText(record.body))
             ]
         )
         for target in record.outboundLinks {
             try database.run(
                 "INSERT INTO links(source, target) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                bindings: [.int64(rowID), .text(target)]
+                bindings: [.int64(rowID), .text(Self.linkKey(target))]
             )
         }
         let encoder = JSONEncoder()
@@ -815,7 +886,7 @@ public actor SearchIndex {
                 INSERT INTO link_candidates(source, candidate_target, raw_href, excerpts, resolved)
                 VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
                 """,
-                bindings: [.int64(rowID), .text(candidate.candidateTarget), .text(candidate.rawHref),
+                bindings: [.int64(rowID), .text(Self.linkKey(candidate.candidateTarget)), .text(candidate.rawHref),
                            .text(String(decoding: excerpts, as: UTF8.self)),
                            .int64(record.resolvedHrefs[candidate.rawHref] == candidate.candidateTarget ? 1 : 0)]
             )
@@ -824,7 +895,7 @@ public actor SearchIndex {
 
     func results(_ sql: String, bindings: [SQLiteBinding]) throws -> [SearchResult] {
         var matches: [SearchResult] = []
-        try database.run(sql, bindings: bindings) { statement in
+        try database.readCancellable(sql, bindings: bindings) { statement in
             guard let library = UUID(uuidString: SearchDatabase.text(statement, 0)) else { return }
             matches.append(
                 SearchResult(
@@ -840,24 +911,58 @@ public actor SearchIndex {
 
     // MARK: - Open & Recovery
 
-    private static func openAndInitializeDatabase(at databaseURL: URL) throws -> SearchDatabase {
-        let original = LibraryFileSystem.fileIdentity(of: databaseURL)
-        do {
-            return try openAndPrepareSchema(at: databaseURL, verifyExisting: original != nil)
-        } catch let error as SearchDatabaseError where error.isCorruption {
-            // Only discard the corrupt cache we tried to open. A concurrently replaced file
-            // or a non-regular entry is never a safe recovery target.
-            guard let original, original == LibraryFileSystem.fileIdentity(of: databaseURL) else { throw error }
-            try SearchDatabase.discardCorruptDatabase(at: databaseURL)
-            return try openAndPrepareSchema(at: databaseURL, verifyExisting: false)
-        }
+    private struct Opened {
+        let database: SearchDatabase
+        let identity: FilesystemIdentity
+        let recoveryID: UUID?
     }
 
-    private static func openAndPrepareSchema(at databaseURL: URL, verifyExisting: Bool) throws -> SearchDatabase {
-        let db = try SearchDatabase(url: databaseURL)
+    private static func openAndInitializeDatabase(at url: URL, retry: Bool = true, beforeVerification: () throws -> Void) throws -> Opened {
+        var original: FilesystemIdentity?
+        do {
+            let opened = try SearchDatabase.withRecoveryLock(at: url) { directory, marker in
+                let recoveryID = try SearchDatabase.recoveryID(in: directory, marker: marker)
+                original = LibraryFileSystem.fileIdentity(of: url)
+                let db = try SearchDatabase(url: url)
+                guard let identity = LibraryFileSystem.fileIdentity(of: url), original == nil || original == identity else {
+                    throw POSIXError(.ESTALE)
+                }
+                // Do not expose a new, unversioned database to another opener.
+                if original == nil { try prepareSchema(db, verifyExisting: false) }
+                return Opened(database: db, identity: identity, recoveryID: recoveryID)
+            }
+            // Keep potentially long integrity checks outside the marker lock.
+            if original != nil {
+                try beforeVerification()
+                try prepareSchema(opened.database, verifyExisting: true)
+            }
+            guard opened.identity == LibraryFileSystem.fileIdentity(of: url) else { throw POSIXError(.ESTALE) }
+            return opened
+        } catch let error as POSIXError where retry && error.code == .ESTALE {
+            // Another opener replaced the file during verification.
+        } catch let error as SearchDatabaseError {
+            guard retry, let original else { throw error }
+            if error.isCorruption {
+                do {
+                    try SearchDatabase.discardCorruptDatabase(at: url, expecting: original)
+                } catch let stale as POSIXError where stale.code == .ESTALE {
+                    // A competing recovery already published its own marker.
+                }
+            } else if LibraryFileSystem.fileIdentity(of: url) == original {
+                // SQLite can also report a moved file during schema validation.
+                throw error
+            }
+        }
+        // Reopen once. A stale operation must never discard its replacement.
+        try Task.checkCancellation()
+        return try openAndInitializeDatabase(at: url, retry: false, beforeVerification: {})
+    }
+
+    private static func prepareSchema(_ db: SearchDatabase, verifyExisting: Bool) throws {
         try db.run("PRAGMA foreign_keys = ON")
 
-        let currentVersion: Int64 = 8
+        // Refresh Unicode path keys, heading boundaries and task and attachment facts together.
+        let currentVersion: Int64 = 9
         if verifyExisting {
             var checkResult: String?
             try db.run("PRAGMA quick_check(1)") { statement in
@@ -880,13 +985,15 @@ public actor SearchIndex {
                 guard version == currentVersion else {
                     throw SearchDatabaseError(code: SQLITE_FORMAT, message: "Unsupported search index version.")
                 }
-                try db.run("SELECT id, library, path, revision, title, excerpt_source_revision, modified, task, attachment FROM documents LIMIT 0")
+                try db.run("SELECT id, library, path, revision, title, excerpt_source_revision, modified, task, attachment, unicode_path FROM documents LIMIT 0")
                 try db.run("SELECT source, tag FROM document_tags LIMIT 0")
                 try db.run("SELECT source, position, alias FROM document_aliases LIMIT 0")
                 try db.run("SELECT title, headings, body FROM content_fts LIMIT 0")
                 try db.run("SELECT source, target FROM links LIMIT 0")
                 try db.run("SELECT source, candidate_target, raw_href, excerpts, resolved FROM link_candidates LIMIT 0")
-                try db.run("INSERT INTO content_fts(content_fts) VALUES('integrity-check')")
+                guard try hasFullTextCoverage(db) else {
+                    throw SearchDatabaseError(code: SQLITE_CORRUPT, message: "Search document and full-text IDs differ.")
+                }
             } catch let error as SearchDatabaseError where (error.code & 0xFF) == SQLITE_ERROR {
                 throw SearchDatabaseError(code: SQLITE_CORRUPT, message: "Incompatible search index schema: \(error.message)")
             }
@@ -898,11 +1005,12 @@ public actor SearchIndex {
                 CREATE TABLE IF NOT EXISTS documents (
                     id INTEGER PRIMARY KEY, library TEXT NOT NULL, path TEXT NOT NULL,
                     revision TEXT NOT NULL, title TEXT NOT NULL, excerpt_source_revision TEXT,
-                    modified INTEGER, task TEXT, attachment INTEGER,
+                    modified INTEGER, task TEXT, attachment INTEGER, unicode_path TEXT,
                     UNIQUE(library, path)
                 )
                 """
             )
+            try db.run("CREATE INDEX IF NOT EXISTS documents_by_unicode_path ON documents(library, unicode_path) WHERE unicode_path IS NOT NULL")
             try db.run("CREATE INDEX IF NOT EXISTS documents_by_date ON documents(library, modified)")
             try db.run("CREATE INDEX IF NOT EXISTS documents_with_tasks ON documents(library, path) WHERE task <> ''")
             try db.run("CREATE INDEX IF NOT EXISTS documents_with_attachments ON documents(library, path) WHERE attachment = 1")
@@ -941,7 +1049,5 @@ public actor SearchIndex {
             }
             try db.run("CREATE INDEX IF NOT EXISTS link_candidates_by_target ON link_candidates(candidate_target)")
         }
-
-        return db
     }
 }

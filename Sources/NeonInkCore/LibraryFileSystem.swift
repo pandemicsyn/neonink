@@ -96,8 +96,13 @@ public extension LibraryFileSystem {
         return result
     }
 
-    private static func hasWildcard(_ pattern: String) -> Bool {
+    internal static func hasWildcard(_ pattern: String) -> Bool {
         pattern.contains("*") || pattern.contains("?") || pattern.contains("[")
+    }
+
+    /// fnmatch sees the original UTF-8 bytes, even for canonically equivalent globs.
+    internal static func sameExclusions(_ saved: [String]?, _ current: [String]) -> Bool {
+        saved?.elementsEqual(current) { $0.utf8.elementsEqual($1.utf8) } == true
     }
 
     /// Compile once when checking many paths in the same library. Most scopes

@@ -769,6 +769,73 @@ struct SearchReplacementBatchTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func `Unicode target changes refresh unchanged referrers and their excerpts`(direct: Bool) async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let path = "Café/Résumé.md"
+        let mixed = "Cafe\u{301}/Résume\u{301}.md"
+        let file = try writeUTF8("Original", to: path, in: root)
+        try writeUTF8("See [the plan](Caf%C3%A9/R%C3%A9sum%C3%A9.md).", to: "Index.md", in: root)
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        _ = try await index.syncLibrary(library)
+        let db = try SearchDatabase(url: index.databaseURL)
+        func seedOldSpelling() throws {
+            try db.run("UPDATE documents SET path = ? WHERE path <> 'Index.md'", [mixed])
+            try db.run("UPDATE links SET target = ?", [mixed])
+            try db.run("UPDATE link_candidates SET candidate_target = ?", [mixed])
+        }
+        func sync() async throws {
+            if direct { try await index.syncDocument(relativePath: path, in: library) }
+            else { _ = try await index.syncLibrary(library) }
+        }
+        func checkLinks() async throws {
+            for spelling in [path, mixed] {
+                let rows = try await index.backlinks(libraryID: library.id, relativePath: spelling, in: [library])
+                #expect(rows.map(\.relativePath) == ["Index.md"])
+                #expect(rows.first?.references.count == 1)
+            }
+        }
+        try await checkLinks()
+        try seedOldSpelling()
+        try await sync()
+        try await checkLinks()
+        try seedOldSpelling()
+        try FileManager.default.removeItem(at: file)
+        try await sync()
+        var remaining = -1
+        try db.run("SELECT count(*) FROM links") { remaining = Int(SearchDatabase.int64($0, 0)) }
+        #expect(remaining == 0)
+        #expect(try await index.backlinks(libraryID: library.id, relativePath: path, in: [library]).isEmpty)
+        try writeUTF8("Restored", to: path, in: root)
+        try await sync()
+        try await checkLinks()
+    }
+
+    @Test func `direct sync reconciles mixed Unicode spellings across path components`() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let path = "Café/Résumé.md"
+        let mixed = "Cafe\u{301}/Résume\u{301}.md"
+        let file = try writeUTF8("Original", to: path, in: root)
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        try await index.syncDocument(relativePath: path, in: library)
+        let db = try SearchDatabase(url: index.databaseURL)
+        try db.run("UPDATE documents SET path = ?", [mixed])
+        try writeUTF8("Revised", to: path, in: root)
+        try await index.syncDocument(relativePath: path, in: library)
+        #expect(try await index.documentCount() == 1)
+        #expect(try await index.search("Revised", in: [library]).count == 1)
+        try db.run("UPDATE documents SET path = ?", [mixed])
+        try FileManager.default.removeItem(at: file)
+        try await index.syncDocument(relativePath: path, in: library)
+        #expect(try await index.documentCount() == 0)
+    }
+
     @Test func `an older snapshot cannot erase a newer addition and current exclusions win`() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -879,6 +946,29 @@ struct SearchReplacementBatchTests {
             #expect(try await index.indexedRevision(libraryID: library.id, relativePath: "Remote.md") == nil)
             try await checkAgainstRebuild(index, library: library, targets: ["A.md", "B.md"])
         }
+    }
+
+    @Test func `scan reuse respects the bytes of exclusion globs`() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        var library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("Lagoon", to: "Café.md", in: root)
+        let discovered = try LibraryFileSystem.scanLibrary(library).get()
+        let spelling = try #require(discovered.first?.relativePath)
+        let pattern = String(spelling.dropLast(2)) + "*"
+        library.exclusions = [pattern]
+        let scanner = LibrarySnapshotScanner()
+        let before = try await scanner.scanSnapshot(for: library).get()
+        try #require(before.documents.isEmpty)
+        library.exclusions = [pattern.utf8.elementsEqual("Café.*".utf8) ? "Cafe\u{301}.*" : "Café.*"]
+        try #require(library.exclusions == [pattern])
+        let rescanned = try LibraryFileSystem.scanLibrary(library).get()
+        try #require(rescanned.count == 1)
+        #expect(!before.matchesExclusions(library.exclusions))
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        _ = try await index.syncLibrary(library, snapshot: before)
+        #expect(try await index.search("Lagoon", in: [library]).count == 1)
     }
 
     @Test(arguments: [false, true])

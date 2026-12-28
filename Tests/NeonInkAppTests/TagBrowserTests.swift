@@ -79,6 +79,13 @@ import XCTest
         model.toggle("travel/iceland")
         XCTAssertEqual(model.matches.count, 4)
         let target = try XCTUnwrap(model.matches.first { $0.libraryID == second.id })
+        model.scope = second.id
+        try await wait { model.matches == [target] }
+        model.navigate(.leftArrow)
+        XCTAssertEqual(model.selected, "travel")
+        model.scope = nil
+        try await wait { model.rows.contains("travel/iceland/winter") }
+        model.select("travel/iceland")
         // Rename needs no selected note. Escape leaves the browser as it was.
         // Send the key through the window because the focused control sees it first.
         XCTAssertNil(model.document)
@@ -181,6 +188,24 @@ import XCTest
         XCTAssertFalse(store.isPresentingWhatsNew)
         XCTAssertNil(store.focusedLibraryItem)
         XCTAssertEqual(store.loadedDocument?.id, target)
+    }
+
+    func testEmptyBrowserOnlyShowsProgressInScope() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AppStore(persistence: PersistenceStore(fileURL: root.appendingPathComponent("state.json")), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let first = LibraryRecord(displayName: "Notes", rootPath: root.appendingPathComponent("Notes").path)
+        let second = LibraryRecord(displayName: "Studio", rootPath: root.appendingPathComponent("Studio").path)
+        store.libraries = [first, second]
+        let model = TagBrowserModel()
+        let progress = SearchIndexProgress(libraryID: second.id, completed: 1, total: 2)
+        store.indexingStatus.receive(progress)
+        try await wait { model.indexingProgress(in: store) == progress }
+        model.scope = first.id
+        XCTAssertNil(model.indexingProgress(in: store))
+        model.scope = second.id
+        XCTAssertEqual(model.indexingProgress(in: store), progress)
     }
 
     func testTagBrowserCopyAndFooterStates() {

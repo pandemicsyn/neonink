@@ -225,7 +225,7 @@ final class CollectionRulesTests: XCTestCase {
             for: DocumentItem(id: DocumentID(libraryID: UUID(), relativePath: "A.md"), title: "A", fileName: "A.md", relativePath: "A.md",
                               directoryPath: "", format: .markdown, fileSize: 0, modifiedAt: nil),
             libraryName: "Northlight", finished: true
-        ).hasPrefix("All tasks done, A.md"), true)
+        ).hasPrefix("No unfinished tasks, A.md"), true)
     }
 
     private struct Presenter: View {

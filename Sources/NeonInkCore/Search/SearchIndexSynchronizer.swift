@@ -42,6 +42,13 @@ public struct SearchRebuildSummary: Sendable, Equatable {
 }
 
 private enum BoundedDocumentReader {
+    struct InvalidByteLimit: Error {}
+
+    static func validate(_ limit: Int) throws {
+        // A full read probes one extra byte to detect growth after seekToEnd.
+        guard limit >= 0, limit < Int.max else { throw InvalidByteLimit() }
+    }
+
     struct LoadedSource {
         let source: String
         let revisionData: Data
@@ -162,8 +169,26 @@ private enum BoundedDocumentReader {
         if let exact = String(data: data, encoding: .utf8) {
             return exact
         }
+        // Only discard a prefix of a legal scalar. Complete the sequence
+        // with the smallest valid continuation bytes and let UTF-8 validation
+        // reject malformed input, overlong encodings and surrogates.
         let maxTrim = min(3, data.count)
         for trim in 1...maxTrim {
+            var suffix = Array(data.suffix(trim))
+            let lead = suffix[0]
+            let width: Int
+            switch lead {
+            case 0xC2...0xDF: width = 2
+            case 0xE0...0xEF: width = 3
+            case 0xF0...0xF4: width = 4
+            default: continue
+            }
+            guard trim < width else { continue }
+            if trim == 1 {
+                suffix.append(lead == 0xE0 ? 0xA0 : lead == 0xF0 ? 0x90 : 0x80)
+            }
+            suffix.append(contentsOf: repeatElement(0x80, count: width - suffix.count))
+            guard String(validating: suffix, as: UTF8.self) != nil else { return nil }
             let candidate = data.prefix(data.count - trim)
             if let decoded = String(data: candidate, encoding: .utf8) {
                 return decoded
@@ -242,18 +267,28 @@ private struct SearchDocumentPreparation: Sendable {
 public extension SearchIndex {
     /// Whether a note passes the rest of `query` now that all of its tasks are checked.
     func finishedTasks(_ query: String, document: DocumentID, in library: LibraryRecord, time: SearchTime) throws -> Bool {
-        guard try matchesWithoutTasks(query, document: document, time: time) else { return false }
+        guard document.libraryID == library.id, SearchLibraryScope(library).isReachable,
+              !SearchExclusions.isExcluded(relativePath: document.relativePath, in: library),
+              let revision = try revisionWithoutUnfinishedTasks(query, document: document, time: time) else { return false }
         // The index records only unfinished tasks. Read the note to tell a checked list from a deleted one.
         guard let url = LibraryFileSystem.resolveDocumentURL(relativePath: document.relativePath, in: library.rootURL),
-              case .loaded(let loaded)? = BoundedDocumentReader.read(fileURL: url, maxFileBytes: DocumentLoader.defaultMaxRenderBytes) else { return false }
+              case .loaded(let loaded)? = BoundedDocumentReader.read(fileURL: url, maxFileBytes: DocumentLoader.defaultMaxRenderBytes),
+              !loaded.isTruncatedExcerpt, DocumentRevisionHasher.sha256Hex(data: loaded.revisionData) == revision else { return false }
         return MarkdownRecordExtractor.hasCheckedTask(loaded.source)
     }
 
-    /// APFS may return the other normalization of a path previously stored in SQLite.
-    private static func alternateSpellings(_ path: String) -> [String] {
-        guard !path.utf8.allSatisfy({ $0 < 128 }) else { return [] }
-        return [path.precomposedStringWithCanonicalMapping, path.decomposedStringWithCanonicalMapping]
-            .filter { !$0.utf8.elementsEqual(path.utf8) }
+    /// A mix of composed and decomposed components can differ from both
+    /// whole-path spellings. Probe the partial index once per Unicode name.
+    private func alternateSpellings(of paths: Set<String>, in libraryID: UUID) throws -> [String] {
+        var alternatives: [String] = []
+        for path in paths {
+            guard let key = Self.unicodePathKey(path) else { continue }
+            try database.run("SELECT path FROM documents WHERE library = ? AND unicode_path = ? AND path <> ?",
+                             [libraryID.uuidString, key, path]) { row in
+                alternatives.append(SearchDatabase.text(row, 0))
+            }
+        }
+        return alternatives
     }
 
     /// Incrementally updates or deletes a single document inside `library`, converging backlinks
@@ -270,12 +305,23 @@ public extension SearchIndex {
         forceReindex: Bool = false,
         revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
     ) throws -> Bool {
+        try BoundedDocumentReader.validate(maxFileBytes)
+        let root = try SearchLibraryCoverage.verifiedRoot(of: library)
         let normalizedInputPath = normalizeRelativePath(relativePath)
 
-        func deleteAndRefreshBacklinks(_ targetPath: String) throws -> Bool {
+        func commit(_ write: () throws -> Void) throws {
             try performTransaction {
+                try write()
+                _ = try SearchLibraryCoverage.verifiedRoot(of: library, expecting: root)
+            }
+            synchronizedLibraries[library.id] = nil
+        }
+
+        func deleteAndRefreshBacklinks(_ targetPath: String) throws -> Bool {
+            try commit {
                 try eraseInTransaction(libraryID: library.id, relativePath: targetPath)
-                for spelling in Self.alternateSpellings(targetPath) {
+                let obsolete = try alternateSpellings(of: [targetPath], in: library.id)
+                for spelling in obsolete {
                     try eraseInTransaction(libraryID: library.id, relativePath: spelling)
                 }
                 if targetPath != relativePath {
@@ -284,10 +330,10 @@ public extension SearchIndex {
                 try refreshBacklinksInTransaction(
                     in: library,
                     changedTargetPaths: Set([targetPath, relativePath].filter { !$0.isEmpty }),
+                    obsoleteSpellings: obsolete,
                     excludingSourcePaths: []
                 )
             }
-            synchronizedLibraries[library.id] = nil
             return false
         }
 
@@ -306,9 +352,15 @@ public extension SearchIndex {
         guard LibraryFileSystem.pathComponentsContain(root: canonicalRoot, candidate: directCandidateURL) else {
             return try deleteAndRefreshBacklinks(normalizedInputPath)
         }
-        if let directValues = try? directCandidateURL.resourceValues(forKeys: [.isSymbolicLinkKey]),
-           directValues.isSymbolicLink == true {
-            return try deleteAndRefreshBacklinks(normalizedInputPath)
+        // Discovery skips hidden files, symlinks and package descendants.
+        var candidate = canonicalRoot
+        for component in directCandidateURL.pathComponents.dropFirst(canonicalRoot.pathComponents.count) {
+            candidate.appendPathComponent(component)
+            guard let values = try? candidate.resourceValues(forKeys: [.isSymbolicLinkKey, .isHiddenKey, .isPackageKey]),
+                  values.isSymbolicLink == false, values.isHidden == false,
+                  candidate.path == directCandidateURL.path || values.isPackage == false else {
+                return try deleteAndRefreshBacklinks(normalizedInputPath)
+            }
         }
 
         guard let fileURL = LibraryFileSystem.resolveDocumentURL(
@@ -351,8 +403,7 @@ public extension SearchIndex {
 
         let existingRevision = try indexedRevision(libraryID: library.id, relativePath: canonicalPath)
         if !forceReindex, existingRevision == revision {
-            try updateModification(item.id, to: item.modifiedAt)
-            synchronizedLibraries[library.id] = nil
+            try commit { try updateModification(item.id, to: item.modifiedAt) }
             return false
         }
 
@@ -364,22 +415,21 @@ public extension SearchIndex {
         )
         let wasNewlyAdded = (existingRevision == nil)
 
-        try performTransaction {
-            if wasNewlyAdded {
-                for spelling in Self.alternateSpellings(canonicalPath) {
-                    try eraseInTransaction(libraryID: library.id, relativePath: spelling)
-                }
+        try commit {
+            let obsolete = wasNewlyAdded ? try alternateSpellings(of: [canonicalPath], in: library.id) : []
+            for spelling in obsolete {
+                try eraseInTransaction(libraryID: library.id, relativePath: spelling)
             }
             try replaceInTransaction(extracted)
             if wasNewlyAdded || forceReindex {
                 try refreshBacklinksInTransaction(
                     in: library,
                     changedTargetPaths: [canonicalPath],
+                    obsoleteSpellings: obsolete,
                     excludingSourcePaths: [canonicalPath]
                 )
             }
         }
-        synchronizedLibraries[library.id] = nil
         return true
     }
 
@@ -402,14 +452,14 @@ public extension SearchIndex {
         var boundLibrary = library
         if boundLibrary.rootIdentity == nil { boundLibrary.rootIdentity = LibraryRootIdentity(filesystemIdentity: root) }
         let scoped = snapshot.flatMap { scan -> LibrarySnapshot? in
-            guard scan.libraryID == library.id, scan.scannedExclusions == library.exclusions,
+            guard scan.libraryID == library.id, LibraryFileSystem.sameExclusions(scan.scannedExclusions, library.exclusions),
                   scan.scannedRootIdentity == root,
                   scan.rootPath == LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL).path else { return nil }
             return scan
         }
         let follows = delta?.follows(previous?.generation) ?? true
         guard let delta, let coverage = previous, follows, coverage.root == root,
-              coverage.rootPath == library.rootPath, coverage.exclusions == library.exclusions,
+              coverage.rootPath == library.rootPath, LibraryFileSystem.sameExclusions(coverage.exclusions, library.exclusions),
               library.pendingCollectionIndex == nil || coverage.collectionReplacementID == library.pendingCollectionIndex,
               snapshot == nil || scoped != nil,
               coverage.canApply(delta, snapshot: scoped, queued: verifyMembership, limit: batchLimit) else {
@@ -498,13 +548,14 @@ public extension SearchIndex {
         onProgress: SearchIndexProgress.Handler?,
         revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
     ) throws -> SearchSyncSummary {
+        try BoundedDocumentReader.validate(maxFileBytes)
         let rootIdentity = try SearchLibraryCoverage.verifiedRoot(of: library)
         var progress = SearchIndexProgressReporter(onProgress)
         defer { progress.finish() }
         let inventory: LibrarySnapshot?
         if let snapshot, !forceReindex, revisionProvider == nil,
            maxFileBytes == DocumentLoader.defaultMaxRenderBytes,
-           snapshot.libraryID == library.id, snapshot.scannedExclusions == library.exclusions,
+           snapshot.libraryID == library.id, LibraryFileSystem.sameExclusions(snapshot.scannedExclusions, library.exclusions),
            let root = snapshot.scannedRootIdentity {
             // The library can be disconnected or replaced while waiting for the index.
             guard snapshot.rootPath == LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL).path,
@@ -573,7 +624,9 @@ public extension SearchIndex {
         progress.update(libraryID: library.id, completed: 0, total: items.count)
         let paths = Set(items.map(\.relativePath))
         var obsoleteSpellings: [String] = []
-        let lookup = replacements.map { Array($0.delta.paths) + $0.delta.additions.flatMap(Self.alternateSpellings) }
+        let lookup = try replacements.map { batch in
+            try Array(batch.delta.paths) + alternateSpellings(of: batch.delta.additions, in: library.id)
+        }
         let existing = try indexedDocuments(for: library.id, paths: lookup) { stored in
             // Swift folds canonically equivalent Unicode names. SQLite keys are
             // byte-exact, so erase the old spelling before inserting the new one.
@@ -636,9 +689,9 @@ public extension SearchIndex {
             progress.update(libraryID: library.id, completed: completed, total: items.count)
         }
 
-        if unchanged > 0 || replacements != nil, !changedMembership.isEmpty {
+        if unchanged > 0 || replacements != nil, !changedMembership.isEmpty || !obsoleteSpellings.isEmpty {
             try refreshBacklinksInTransaction(
-                in: library, changedTargetPaths: changedMembership, excludingSourcePaths: upserted
+                in: library, changedTargetPaths: changedMembership, obsoleteSpellings: obsoleteSpellings, excludingSourcePaths: upserted
             )
         }
         // A target may have disappeared since discovery. Recheck even freshly
@@ -668,6 +721,7 @@ public extension SearchIndex {
         onProgress: SearchIndexProgress.Handler? = nil,
         revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
     ) throws -> SearchRebuildSummary {
+        try BoundedDocumentReader.validate(maxFileBytes)
         var progress = SearchIndexProgressReporter(onProgress)
         defer { progress.finish() }
         var summaries: [SearchSyncSummary] = []

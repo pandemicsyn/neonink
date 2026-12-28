@@ -23,12 +23,12 @@ struct SearchFilterTests {
         let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
         let clock = try time("2026-03-08T18:00:00Z")
         let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-        let positives = ["![[Part.STL]]", "[[archive.zip]]", "[file](assets/x:y.pdf)", "[file](file:///tmp/a.pdf)",
+        let positives = ["![[Map?draft.png]]", "[Plan](Plan%2Epdf?draft)", "![[Part.STL]]", "[[archive.zip]]", "[file](assets/x:y.pdf)", "[file](file:///tmp/a.pdf)",
                          "[image](./images/frame.png)", "[data](./results.csv)",
                          "[Guide](guide.pdf#section:1)", "[Video](clip.mp4?t=01:23)", "[Photo](12:30.png)",
                          "![Photo](2026-12-26_12:30.png)", "[Slides](talk.odp)", "[Data](data.tsv)",
                          "[Draft](draft.rtfd)", "[Part](part.stp)"]
-        let negatives = ["[[2026.12.26]]", "[[v1.2 plan]]", "[Site](example.com)", "[Site](example.app)",
+        let negatives = ["[[Plan%2Epdf]]", "[[2026.12.26]]", "[[v1.2 plan]]", "[Site](example.com)", "[Site](example.app)",
                          "[Site](https://example.com/%ZZ/report.pdf)", "![x](data:image/png;%ZZ,foo.png)",
                          "[Site](custom+v1://%ZZ/file.pdf)", "[file](file://other/tmp/a.pdf)",
                          "[file](file:///tmp/%ZZ/a.pdf)", "  <!-- ![[photo.png]] -->", "[[unknown.xyzzy]]"]
@@ -46,6 +46,36 @@ struct SearchFilterTests {
             let pinned = try MCPReadService.search(query: filter, in: [library], time: clock)
             #expect(Set(indexed.map(\.relativePath)) == paths)
             #expect(Set(pinned.hits.map(\.path)) == paths)
+        }
+    }
+
+    @Test func `partial parses match neither side of content filters`() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let task = "- [ ] Pack ![map](map.png)"
+        try writeUTF8("> " + task, to: "Shallow.md", in: root)
+        try writeUTF8(String(repeating: "> ", count: 60) + task, to: "Deep.md", in: root)
+        try writeUTF8("Plain", to: "Plain.md", in: root)
+        _ = try await index.syncLibrary(library)
+        for filter in ["has:task", "has:attachment"] {
+            for (query, expected) in [(filter, "Shallow.md"), ("-" + filter, "Plain.md")] {
+                let hits = try await index.search(query, in: [library])
+                #expect(hits.map(\.relativePath) == [expected])
+            }
+        }
+    }
+
+    @Test func `oversized headings preserve literal hashes and respect fence closers`() {
+        let padding = String(repeating: "x", count: 2 * 1024 * 1024)
+        let source = "````swift\n```\n# Example\n````\n~~~~\n````\n# Hidden\n~~~~~\n# C# ###\n## #Topic"
+        for suffix in ["", "\n" + padding] {
+            let content = MarkdownRecordExtractor.extract(source: source + suffix, fallbackTitle: "Fallback") { _ in }
+            #expect(content.title == "C#")
+            #expect(content.headings == ["C#", "#Topic"])
+            #expect((content.facts == nil) == !suffix.isEmpty)
         }
     }
 
@@ -126,6 +156,24 @@ struct SearchFilterTests {
         }
     }
 
+    @Test func `checked tasks and collection filters must describe the same revision`() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let document = DocumentID(libraryID: library.id, relativePath: "Plan.md")
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let checked = "- [x] A #travel"
+        let query = "has:task tag:travel"
+        try writeUTF8(checked, to: document.relativePath, in: root)
+        _ = try await index.syncLibrary(library)
+        #expect(try await index.finishedTasks(query, document: document, in: library, time: .live))
+        for changed in [checked + "\n- [ ] B", "- [x] A #home"] {
+            try writeUTF8(changed, to: document.relativePath, in: root)
+            #expect(try await index.finishedTasks(query, document: document, in: library, time: .live) == false)
+        }
+    }
+
     @Test func `checked tasks follow the index rules`() {
         for note in ["- [x] Ship", "> - [x] Ship", "> 1. [X] Ship", "Text\n\n- One\n  - [x] Two", "---\ntags: [film]\n---\n> - [x] Ship"] {
             #expect(MarkdownRecordExtractor.hasCheckedTask(note), "\(note)")
@@ -138,7 +186,7 @@ struct SearchFilterTests {
 
     @Test func `unfinished filters need a choice`() {
         for token in ["has:", "-HAS:ta", "has:attach", "modified:", "-modified:yes", "modified:7", "modified:2026-12", "modified:..",
-                      "modified:2026-12-26..2026-12-01", "tag:", "-tag:#", "tag:travel/"] {
+                      "modified:2026-12-26..2026-12-01", "tag:", "-tag:#", "tag:travel/", "tag:2026/", "-tag:#2026/"] {
             #expect(DocumentSearchQuery.isUnfinishedFilter(token), "\(token)")
             #expect(DocumentSearchQuery.unfinishedFilter(in: "film \(token) tag:sky") == token)
             #expect(DocumentSearchQuery.unfinishedFilter(in: "film \"\(token)\" tag:sky") == nil)
@@ -491,10 +539,14 @@ extension SearchFilterTests {
         }
         try await index.upsert(records)
         await index.observeStatementsForTesting { sql in
-            if sql.contains("content_fts MATCH") { withUnsafeCurrentTask { $0?.cancel() } }
+            if sql.contains("content_fts MATCH") || sql.contains("ORDER BY d.library") { withUnsafeCurrentTask { $0?.cancel() } }
         }
         let cancelled = Task { try await coordinator.collectionMatches("blue", in: [library]) }
         await #expect(throws: CancellationError.self) { try await cancelled.value }
+        for query in ["blue", "is:untagged"] {
+            let page = Task { try await coordinator.searchWithSnippets(query, in: [library]) }
+            await #expect(throws: CancellationError.self) { try await page.value }
+        }
         await index.observeStatementsForTesting(nil)
         #expect(try await coordinator.collectionMatches("blue", in: [library])?.count == records.count)
         #expect(try await index.searchWithSnippets("blue", in: [library], limit: 1).first?.highlights.isEmpty == false)

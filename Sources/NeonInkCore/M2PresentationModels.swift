@@ -7,8 +7,14 @@ public enum M2KeyboardNavigation {
     /// Returns `0` when `count <= 0`.
     public static func movedIndex(current: Int, delta: Int, count: Int) -> Int {
         guard count > 0 else { return 0 }
-        let normalizedCurrent = ((current % count) + count) % count
-        return (normalizedCurrent + (delta % count) + count) % count
+        func normalized(_ value: Int) -> Int {
+            let residue = value % count
+            return residue < 0 ? residue + count : residue
+        }
+        let start = normalized(current)
+        let step = normalized(delta)
+        let wrapAt = count - step
+        return start >= wrapAt ? start - wrapAt : start + step
     }
 
     /// Clamps a zero-based selection index into `0..<count`, or returns `nil` when `count <= 0`.
@@ -603,8 +609,8 @@ public struct LibraryExclusionsDraft: Equatable, Sendable {
         var result: [String] = []
         for rawPath in folderPaths {
             let normalized = Self.normalizePattern(rawPath)
-            guard !normalized.isEmpty,
-                  !normalized.hasPrefix("/"),
+            guard normalized == rawPath, !LibraryFileSystem.hasWildcard(rawPath),
+                  !normalized.isEmpty, !normalized.hasPrefix("/"),
                   !normalized.split(separator: "/").contains(".."),
                   !existing.contains(normalized),
                   !seen.contains(normalized) else {

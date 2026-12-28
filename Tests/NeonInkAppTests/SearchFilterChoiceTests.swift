@@ -131,6 +131,25 @@ final class SearchFilterChoiceTests: XCTestCase {
         }
     }
 
+    func testPastingOverAChoicePreservesThePastedSpace() async throws {
+        try await start(["Trip.md": "personal task"])
+        try await replace("has:")
+        try press(36, "\r")
+        try await settle { self.store.searchQuery == "has:task " && self.queryHasFocus }
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.selectAll(nil)
+        let pasted = "personal task "
+        editor.insertText(pasted, replacementRange: editor.selectedRange())
+        try await settle { self.store.searchQuery == pasted }
+        let sheet = try await openSaveSheet()
+        let name = try XCTUnwrap(sheet.firstResponder as? NSTextView)
+        name.insertText("Pasted", replacementRange: name.selectedRange())
+        try await settle { name.string == "Pasted" }
+        try pressReturnToSave(in: sheet)
+        try await finishClosing()
+        XCTAssertEqual(store.savedSearches.last.map { Array($0.query.utf8) }, Array(pasted.utf8))
+    }
+
     func testSavingAfterAChoiceLeavesOutItsSpace() async throws {
         try await start(["Trip.md": "#travel\n- [ ] Pack"])
         for query in ["has: film", "tag:travel has:"] {

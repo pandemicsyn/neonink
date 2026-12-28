@@ -76,6 +76,12 @@ final class TagInteractionTests: XCTestCase {
 
         XCTAssertNil(TagInput("tag:tra film"))
         // Every filter that holds Save Collection offers a way to finish it.
+        let numeric = try XCTUnwrap(TagInput("-tag:#2026/"))
+        XCTAssertTrue(numeric.unfinished)
+        let coast = TagSuggestion(name: "2026/coast", count: 1)
+        XCTAssertEqual(numeric.options([coast]), [coast])
+        let completed = numeric.replacing(in: "-tag:#2026/", with: coast.name).query
+        XCTAssertEqual(DocumentSearchQuery(parsing: completed).excludedTags, ["2026/coast"])
         let nested = "-tag:#Travel/ film"
         let branch = try XCTUnwrap(TagInput(nested))
         XCTAssertEqual(branch.token, DocumentSearchQuery.unfinishedFilter(in: nested))
@@ -146,7 +152,17 @@ final class TagInteractionTests: XCTestCase {
         for typed in ["has:task \u{301}", "has:task \u{301} film"] {
             XCTAssertEqual(Array(try accept("has:", [typed]).utf8), Array(typed.utf8))
         }
-        for pasted in ["aurora ", "hello aurora "] { XCTAssertEqual(try accept("has:", [pasted]), pasted) }
+        for pasted in ["aurora ", "hello aurora ", "personal task "] { XCTAssertEqual(try accept("has:", [pasted]), pasted) }
+
+        let original = "has:task "
+        let pasted = "has:other task "
+        var selected = AddedSpaces()
+        selected.add(before: original.endIndex, in: original)
+        var inserted = selected
+        selected.update(to: pasted, editedRange: NSRange(location: 0, length: pasted.utf16.count))
+        inserted.update(to: pasted, editedRange: NSRange(location: 4, length: 6))
+        XCTAssertEqual(selected.removed(from: pasted), pasted)
+        XCTAssertEqual(inserted.removed(from: pasted), "has:other task")
 
         // Removing the word between two added spaces keeps one between the rest.
         var spaces = AddedSpaces()

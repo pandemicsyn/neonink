@@ -1,5 +1,6 @@
+import Darwin
 import Foundation
-import NeonInkCore
+@testable import NeonInkCore
 import SQLite3
 import Testing
 
@@ -87,6 +88,45 @@ struct SearchIndexTests {
             let hit = try #require(body.first)
             let word = (hit.snippet as NSString).range(of: "Swift")
             #expect(hit.highlights == [.init(location: word.location, length: word.length)])
+        }
+    }
+
+    @Test func `private use characters remain searchable beside heading boundaries`() async throws {
+        try await withIndex { index, _ in
+            let mark = "\u{E000}"
+            let title = "Icon " + mark
+            let heading = "Section " + mark + mark
+            let body = mark + " text " + mark + mark + " end"
+            try await index.upsert(SearchRecord(libraryID: a, relativePath: path, revision: "1", title: title,
+                                                headings: ["Intro", heading], body: body, outboundLinks: []))
+            try await index.upsert(record(b))
+            let hits = try await index.searchWithSnippets(mark, allowedLibraryIDs: [a, b])
+            #expect(hits.map(\.result.libraryID) == [a])
+            let hit = try #require(hits.first)
+            #expect(hit.result.title == title)
+            #expect(hit.matchedHeading == heading)
+            #expect(hit.snippet == body)
+            #expect(hit.highlights == [.init(location: 0, length: 1), .init(location: 7, length: 2)])
+            for phrase in [title, heading, body] {
+                #expect(try await index.search(phrase, allowedLibraryIDs: [a, b]).map(\.libraryID) == [a])
+            }
+        }
+    }
+
+    @Test func `literal separators are source text and only real matches are highlighted`() async throws {
+        try await withIndex { index, _ in
+            let body = "Start 🖋 \u{1E}Other\u{1F} needle"
+            for heading in ["\u{1E}Other", "\u{1E}Other\u{1F}"] {
+                try await index.upsert(SearchRecord(libraryID: a, relativePath: path, revision: "1", title: "Title",
+                                                    headings: [heading], body: body, outboundLinks: []))
+                let hits = try await index.searchWithSnippets("needle", allowedLibraryIDs: [a])
+                let hit = try #require(hits.first)
+                #expect(hit.matchedHeading == nil)
+                #expect(hit.matchedHeadingSlug == nil)
+                #expect(hit.snippet == body)
+                let range = (body as NSString).range(of: "needle")
+                #expect(hit.highlights == [.init(location: range.location, length: range.length)])
+            }
         }
     }
 
@@ -215,6 +255,45 @@ struct SearchIndexTests {
         }
     }
 
+    @Test func `missing full text fails integrity and requests recovery on reopen`() async throws {
+        try await withIndex { index, url in
+            try await index.upsert(record(a))
+            try SearchDatabase(url: url).run("DELETE FROM content_fts")
+            #expect(try await index.documentCount() == 1)
+            #expect(try await index.search("setup", allowedLibraryIDs: [a]).isEmpty)
+            #expect(try await index.integrityCheck() == false)
+            let reopened = try SearchIndex(databaseURL: url)
+            #expect(reopened.didRecoverFromCorruption)
+            try await reopened.rebuild([record(a)])
+            #expect(try await reopened.search("setup", allowedLibraryIDs: [a]).count == 1)
+            #expect(try await reopened.integrityCheck())
+        }
+    }
+
+    @Test func `equal counts with shifted full text IDs require recovery on reopen`() async throws {
+        try await withIndex { index, url in
+            try await index.upsert(record(a))
+            try SearchDatabase(url: url).run("UPDATE content_fts SET rowid = rowid + 10")
+            let reopened = try SearchIndex(databaseURL: url)
+            #expect(reopened.didRecoverFromCorruption)
+            #expect(try await reopened.documentCount() == 0)
+        }
+    }
+
+    @Test func `explicit integrity compares row IDs and rebuild removes orphaned full text`() async throws {
+        try await withIndex { index, url in
+            try await index.upsert(record(a))
+            try SearchDatabase(url: url).run("UPDATE content_fts SET rowid = rowid + 10")
+            #expect(try await index.integrityCheck() == false)
+            try await index.rebuild([record(a)])
+            #expect(try await index.integrityCheck())
+            #expect(try await index.search("setup", allowedLibraryIDs: [a]).count == 1)
+            try SearchDatabase(url: url).run("UPDATE content_fts SET rowid = rowid + 10")
+            try await index.reset()
+            #expect(try await index.integrityCheck())
+        }
+    }
+
     @Test func `recovers from corrupt database file and creates missing parent directory`() async throws {
         let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
@@ -273,6 +352,101 @@ struct SearchIndexTests {
             #expect(throws: (any Error).self) { _ = try SearchIndex(databaseURL: url) }
             #expect(try Data(contentsOf: marker) == notes)
             #expect(try Data(contentsOf: url) == damage)
+        }
+    }
+
+    @Test func `a contending opener reads the marker published before the lock is released`() async throws {
+        try await withIndex { _, url in
+            let marker = url.appendingPathExtension("rebuilding")
+            let replacement = UUID()
+            let observed = try await Task.detached {
+                var lock = Darwin.open(marker.appendingPathExtension("lock").path, O_RDWR | O_EXLOCK | O_NONBLOCK)
+                try #require(lock >= 0)
+                defer { if lock >= 0 { Darwin.close(lock) } }
+                var elapsed: UInt32 = 0
+                return try SearchDatabase.withRecoveryLock(at: url, waitForRetry: { delay in
+                    // Simulate a flush longer than the original 25 ms budget.
+                    elapsed += delay
+                    guard elapsed >= 50_000 else { return }
+                    try Data(replacement.uuidString.utf8).write(to: marker, options: .atomic)
+                    Darwin.close(lock)
+                    lock = -1
+                }) { directory, marker in
+                    try SearchDatabase.recoveryID(in: directory, marker: marker)
+                }
+            }.value
+            #expect(observed == replacement)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func `an opener joins a concurrent recovery without replacing its marker`(damaged: Bool) async throws {
+        try await withIndex { _, url in
+            if damaged { try SearchDatabase(url: url).run("PRAGMA user_version = 8") }
+            let marker = url.appendingPathExtension("rebuilding")
+            var winner: SearchIndex?
+            var published: Data?
+            let joined = try SearchIndex(databaseURL: url, beforeVerification: {
+                winner = try SearchIndex.recreate(databaseURL: url)
+                published = try Data(contentsOf: marker)
+            })
+            let replacement = try #require(winner)
+            #expect(joined.databaseIdentity == replacement.databaseIdentity)
+            #expect(joined.didRecoverFromCorruption)
+            #expect(try Data(contentsOf: marker) == published)
+            try await joined.rebuild([record(a)])
+            #expect(try await replacement.search("setup", allowedLibraryIDs: [a]).count == 1)
+            #expect(try !SearchIndex(databaseURL: url).didRecoverFromCorruption)
+        }
+    }
+
+    @Test func `cancellation stops a contending recovery before it acquires the lock`() async throws {
+        try await withIndex { _, url in
+            let path = url.appendingPathExtension("rebuilding.lock").path
+            let lock = Darwin.open(path, O_RDWR | O_EXLOCK | O_NONBLOCK)
+            try #require(lock >= 0)
+            defer { Darwin.close(lock) }
+            let waiter = Task<Void, Error> {
+                try SearchDatabase.withRecoveryLock(at: url, waitForRetry: { _ in
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }) { _, _ in _ = Issue.record("Cancelled opener acquired the lock") }
+            }
+            await #expect(throws: CancellationError.self) { try await waiter.value }
+        }
+    }
+
+    @Test func `recovery publication and completion respect the same writer lock`() async throws {
+        try await withIndex { _, url in
+            let older = try SearchIndex.recreate(databaseURL: url)
+            let marker = url.appendingPathExtension("rebuilding")
+            let original = try Data(contentsOf: marker)
+            do {
+                let lock = Darwin.open(marker.appendingPathExtension("lock").path, O_RDWR | O_EXLOCK | O_NONBLOCK)
+                try #require(lock >= 0)
+                defer { Darwin.close(lock) }
+                #expect(throws: POSIXError(.EAGAIN)) { _ = try SearchIndex(databaseURL: url) }
+                await #expect(throws: POSIXError(.EAGAIN)) { try await older.rebuild([]) }
+                #expect(throws: POSIXError.self) { try SearchDatabase.discardCorruptDatabase(at: url, expecting: older.databaseIdentity) }
+                #expect(try Data(contentsOf: marker) == original)
+            }
+            let newer = try SearchIndex.recreate(databaseURL: url)
+            let replacement = try Data(contentsOf: marker)
+            #expect(replacement != original)
+            let oldID = try #require(UUID(uuidString: String(decoding: original, as: UTF8.self)))
+            #expect(throws: POSIXError(.ESTALE)) {
+                try SearchDatabase.completeRecovery(at: url, expecting: newer.databaseIdentity, id: oldID)
+            }
+            let currentID = try #require(UUID(uuidString: String(decoding: replacement, as: UTF8.self)))
+            #expect(throws: POSIXError(.ESTALE)) {
+                try SearchDatabase.completeRecovery(at: url, expecting: older.databaseIdentity, id: currentID)
+            }
+            #expect(throws: POSIXError(.ESTALE)) {
+                try SearchDatabase.discardCorruptDatabase(at: url, expecting: older.databaseIdentity)
+            }
+            #expect(LibraryFileSystem.fileIdentity(of: url) == newer.databaseIdentity)
+            #expect(try Data(contentsOf: marker) == replacement)
+            try await newer.rebuild([])
+            #expect(try !SearchIndex(databaseURL: url).didRecoverFromCorruption)
         }
     }
 

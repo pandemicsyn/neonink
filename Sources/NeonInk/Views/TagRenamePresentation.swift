@@ -7,6 +7,16 @@ struct TagRenamePresentation {
     let tag: String
     var result: TagRenameResult?
 
+    static func nameHint(_ name: String) -> String? {
+        guard !name.isEmpty, case .failure(let reason) = MarkdownMetadata.validateTag(name) else { return nil }
+        return switch reason {
+        case .numeric: "Include at least one letter, hyphen or underscore. For example, try 2026/travel."
+        case .tooLong: "Shorten the tag to 256 UTF-8 bytes or less. Some characters take more than one byte."
+        case .tooDeep: "Use up to 16 levels, including the first tag."
+        case .syntax: "Use letters, numbers, hyphens or underscores. Separate nested tags with a slash."
+        }
+    }
+
     static func count(_ count: Int, _ noun: String) -> String {
         count == 1 ? "1 \(noun)" : "\(count.formatted()) \(noun)s"
     }

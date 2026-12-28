@@ -409,7 +409,7 @@ public struct LibrarySnapshot: Equatable, Sendable {
     /// Synthetic snapshots can omit the scope. A scan of an older scope cannot
     /// establish the current catalog after a change to library exclusions.
     package func matchesExclusions(_ exclusions: [String]) -> Bool {
-        scannedExclusions == nil || scannedExclusions == exclusions
+        scannedExclusions == nil || LibraryFileSystem.sameExclusions(scannedExclusions, exclusions)
     }
 
     /// Keep binary searches of the published catalog in lockstep with full discovery.

@@ -89,27 +89,8 @@ package struct TagRenamePreview: Sendable {
             defer { root.close() }
             guard library.rootIdentity != nil, ICloudDrive.current.metadata(at: library.rootURL).isLocal else { throw ItemOperationError.unavailable }
             let drafts = EditorDraftStore(stateURL: stateURL)
-            var skipped = [String: String]()
-            var excluded = [Exclusion]()
-            let listing = LibraryFileSystem.scanLibrary(library) { url, path, info, isExcluded in
-                guard info.isDirectory == true || DocumentFormat.from(fileExtension: (path as NSString).pathExtension) == .markdown else { return false }
-                if isExcluded {
-                    excluded.append(Exclusion(id: path, isFolder: info.isDirectory == true))
-                    return false
-                }
-                let status = ICloudDrive.current.metadata(at: url)
-                if ICloudDrive.logicalName(forPlaceholder: url.lastPathComponent) != nil || status.needsDownload {
-                    skipped[path] = "Not downloaded from iCloud"
-                    return false
-                }
-                guard status.isLocal else {
-                    skipped[path] = "Unavailable"
-                    return false
-                }
-                return true
-            }
-            try Task.checkCancellation()
-            let items = try listing.get()
+            let (items, initialSkipped, excluded) = try Self.inventory(library)
+            var skipped = initialSkipped
             let target = MarkdownMetadata.key(rename.new)
             let vault = ObsidianSettings.isVault(root)
             for item in items where item.format == .markdown {
@@ -173,6 +154,50 @@ package struct TagRenamePreview: Sendable {
         }
     }
 
+    private static func inventory(_ library: LibraryRecord) throws -> ([DocumentItem], [String: String], [Exclusion]) {
+        var skipped = [String: String]()
+        var excluded = [Exclusion]()
+        let listing = LibraryFileSystem.scanLibrary(library) { url, path, info, isExcluded in
+            guard info.isDirectory == true || DocumentFormat.from(fileExtension: (path as NSString).pathExtension) == .markdown else { return false }
+            if isExcluded {
+                excluded.append(Exclusion(id: path, isFolder: info.isDirectory == true))
+                return false
+            }
+            let status = ICloudDrive.current.metadata(at: url)
+            if ICloudDrive.logicalName(forPlaceholder: url.lastPathComponent) != nil || status.needsDownload {
+                skipped[path] = "Not downloaded from iCloud"
+                return false
+            }
+            guard status.isLocal else {
+                skipped[path] = "Unavailable"
+                return false
+            }
+            return true
+        }
+        try Task.checkCancellation()
+        let items = try listing.get()
+        return (items, skipped, excluded)
+    }
+
+    /// Only needed after writing notes for an All Libraries filter. Compare
+    /// bytes against the approved inventory, allowing exactly our own writes.
+    package func stillCoversLibrary() throws -> Bool {
+        try ICloudDrive.withoutMaterializing {
+            let root = try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
+            defer { root.close() }
+            let (items, skipped, excluded) = try Self.inventory(library)
+            guard skipped.isEmpty, excluded.isEmpty else { return false }
+            var expected = revisions
+            for row in rows { expected[row.id] = written[row.id] }
+            for item in items where item.format == .markdown {
+                let path = item.relativePath
+                guard let revision = expected.removeValue(forKey: path),
+                      try Self.read(path, library: library, root: root).revision == revision else { return false }
+            }
+            return expected.isEmpty
+        }
+    }
+
     private static func read(_ path: String, library: LibraryRecord, root: PinnedFileAccess.PinnedRoot) throws
         -> (text: String, revision: String, inode: UInt64, writable: Bool) {
         var info = stat()
@@ -212,6 +237,8 @@ package struct TagRenamePreview: Sendable {
         }
     }
 
+    private struct VaultChanged: Error {}
+
     package func apply(stateURL: URL, openNote: String?, beforeWrite: (String) throws -> Void = { _ in }) throws -> LinkImpact.MoveResult {
         try ICloudDrive.withoutMaterializing {
             let fresh = try Self(library: library, rename: rename, stateURL: stateURL, blocked: blocked, retry: retryScope)
@@ -229,13 +256,16 @@ package struct TagRenamePreview: Sendable {
                     try Task.checkCancellation()
                     try beforeWrite(row.id)
                     try Task.checkCancellation()
+                    let vault = ObsidianSettings.isVault(root)
                     let file = try Self.read(row.id, library: library, root: root)
                     guard file.revision == row.revision, file.inode == row.inode, file.writable,
-                          let change = try rename.rewrite(file.text, metadata: .extract(from: file.text)) else { throw ItemOperationError.changed }
+                          let change = try rename.rewrite(file.text, metadata: .extract(from: file.text), hidesComments: vault) else { throw ItemOperationError.changed }
+                    guard change.hiddenCount == row.hiddenCount else { throw VaultChanged() }
                     let write = try HumanMarkdownSaveService.save(library: library, path: row.id, expectedRevision: row.revision,
                                                                   data: change.data, stateURL: stateURL) {
                         try Task.checkCancellation()
                         let live = try authorize()
+                        guard ObsidianSettings.isVault(root) == vault else { throw VaultChanged() }
                         guard live.rootIdentity == library.rootIdentity, live.rootPath == library.rootPath,
                               live.exclusions == library.exclusions, live.pendingReviewReset == nil else { throw ItemOperationError.changed }
                         try drafts.requireNoDraft(DocumentID(libraryID: library.id, relativePath: row.id))
@@ -246,11 +276,15 @@ package struct TagRenamePreview: Sendable {
                     }
                     if row.id == openNote { result.openNote = (write, change.data) }
                 } catch {
-                    if error is CancellationError || Task.isCancelled {
-                        guard index > 0 else { throw CancellationError() }
+                    if error is VaultChanged || error is CancellationError || Task.isCancelled {
+                        let reason = error is VaultChanged ? "Vault settings changed" : "Cancelled before saving"
+                        if index == 0 {
+                            if error is VaultChanged { throw Stale(path: row.id, reason: reason) }
+                            throw CancellationError()
+                        }
                         for pending in rows[index...] {
                             result.remaining.append(pending.id)
-                            result.failureReasons[pending.id] = "Cancelled before saving"
+                            result.failureReasons[pending.id] = reason
                         }
                         break
                     }

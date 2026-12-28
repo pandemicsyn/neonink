@@ -72,9 +72,8 @@ struct TagInput: Equatable {
                 if partial || DocumentSearchQuery.isTagBranch(value), fallback == nil { fallback = word }
                 continue
             }
-            let branch = !hash && value.hasSuffix("/")
-            let base = branch ? String(value.dropLast()) : value
-            guard partial || (!base.hasPrefix("#") || !hash) && MarkdownMetadata.validTag(base) != nil else { continue }
+            let branch = !hash && DocumentSearchQuery.isTagBranch(value)
+            guard partial || branch || (!value.hasPrefix("#") || !hash) && MarkdownMetadata.validTag(value) != nil else { continue }
             range = word.startIndex..<word.endIndex
             token = String(word)
             prefix = MarkdownMetadata.key(String(value.dropFirst(value.hasPrefix("#") ? 1 : 0)))
@@ -133,6 +132,7 @@ struct TagInput: Equatable {
 struct AddedSpaces {
     private var query: [UInt8] = []
     private var offsets: [Int] = []
+    var hasMarkers: Bool { !offsets.isEmpty }
 
     mutating func add(before caret: String.Index, in text: String) {
         update(to: text)
@@ -141,16 +141,24 @@ struct AddedSpaces {
 
     /// Follow each space through an edit. Forget it when the edit replaces it
     /// or the text right before it, since a pasted search can end in a space too.
-    mutating func update(to text: String) {
+    mutating func update(to text: String, editedRange: NSRange? = nil) {
         let updated = Array(text.utf8)
         defer { query = updated }
         guard !offsets.isEmpty, updated != query else { return }
-        let prefix = zip(query, updated).prefix { $0 == $1 }.count
-        let suffix = zip(query.dropFirst(prefix).reversed(), updated.dropFirst(prefix).reversed()).prefix { $0 == $1 }.count
+        // The field editor reports the replacement in the new text. A paste
+        // may share both a prefix and a suffix with the deleted selection.
+        let edit = editedRange.flatMap { Range($0, in: text) }
+        let before = edit.map { text[..<$0.lowerBound].utf8.count } ?? updated.count
+        let after = edit.map { text[$0.upperBound...].utf8.count } ?? updated.count
+        let prefix = zip(query, updated.prefix(before)).prefix { $0 == $1 }.count
+        let suffix = zip(query.dropFirst(prefix).reversed(), updated.dropFirst(prefix).suffix(after).reversed()).prefix { $0 == $1 }.count
         let end = query.count - suffix
         offsets = offsets.compactMap { offset in
             if offset < prefix { return offset }
             guard offset > end || (offset == end && prefix == end) else { return nil }
+            // Without an editor range, a shared word ending alone doesn't
+            // establish that the completed token survived a replacement.
+            if edit == nil, prefix < end, !query[end..<offset].contains(where: { $0 == 32 || $0 == 9 || $0 == 10 }) { return nil }
             return offset + updated.count - query.count
         }
     }

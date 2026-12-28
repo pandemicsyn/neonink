@@ -13,13 +13,16 @@ enum MarkdownRecordExtractor {
         if MarkdownPrefilter.hasWikiMarker(source) { parser.plugins.append(WikiPlugin(source)) }
         let outcome = parser.parseOutcome(source)
         switch outcome {
-        case .parsed(let documentNode, _):
-            return extractFromAST(
+        case .parsed(let documentNode, let diagnostics):
+            var content = extractFromAST(
                 documentNode, source: source,
                 fallbackTitle: fallbackTitle,
                 includeImages: includeImages,
                 recordLink: recordLink
             )
+            // Missing subtrees cannot establish the absence of tasks or attachments.
+            if !diagnostics.isEmpty { content.facts = nil }
+            return content
         case .rejected:
             return extractFallback(
                 source: source,
@@ -248,22 +251,30 @@ enum MarkdownRecordExtractor {
         var firstH1: String?
         var headings: [String] = []
         var bodyLines: [String] = []
-        var inFence = false
+        var fence: MarkdownContainerFence?
 
         for rawLine in source.components(separatedBy: .newlines) {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                inFence.toggle()
+            if let open = fence {
+                switch open.classify(rawLine) {
+                case .closing: fence = nil; continue
+                case .outside: fence = nil
+                case .body: break
+                }
+            }
+            if fence == nil, let opening = MarkdownContainerFence(rawLine, continuationIndent: 0) {
+                fence = opening
                 continue
             }
-            if !inFence, trimmed.hasPrefix("#") {
+            if fence == nil, trimmed.hasPrefix("#") {
                 let hashes = trimmed.prefix(while: { $0 == "#" })
                 if hashes.count >= 1, hashes.count <= 6 {
                     let afterHashes = trimmed.dropFirst(hashes.count)
                     if afterHashes.isEmpty || afterHashes.first == " " || afterHashes.first == "\t" {
-                        let headingText = WhitespaceNormalizer.inline(
-                            String(afterHashes).trimmingCharacters(in: CharacterSet(charactersIn: " \t#"))
-                        )
+                        let closing = afterHashes.reversed().prefix { $0 == "#" }.count
+                        let prefix = afterHashes.dropLast(closing)
+                        let title = prefix.last == " " || prefix.last == "\t" ? prefix : afterHashes
+                        let headingText = WhitespaceNormalizer.inline(String(title))
                         headings.append(headingText)
                         if !headingText.isEmpty, hashes.count == 1, firstH1 == nil {
                             firstH1 = headingText
