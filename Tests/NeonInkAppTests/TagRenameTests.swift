@@ -881,6 +881,27 @@ final class TagRenameTests: XCTestCase {
         XCTAssertEqual(try f.read("C.md"), "#trips")
     }
 
+    func testReviewResetDuringApplyStopsTheNextWrite() throws {
+        for reset in [LibraryRecord.PendingReviewReset.inboxOnly, .queueAndInbox] {
+            let f = try Fixture()
+            defer { f.cleanup() }
+            for name in ["A.md", "B.md"] { try f.write(name, "#travel") }
+            let plan = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state)
+            let persistence = PersistenceStore(fileURL: f.state)
+            let result = try plan.apply(stateURL: f.state, openNote: nil) { path in
+                if path == "B.md" {
+                    var snapshot = persistence.load()
+                    snapshot.libraries[0].pendingReviewReset = reset
+                    try persistence.save(snapshot)
+                }
+            }
+            XCTAssertEqual(persistence.load().libraries.first?.pendingReviewReset, reset)
+            XCTAssertEqual(result.remaining, ["B.md"])
+            XCTAssertEqual(try f.read("A.md"), "#trips")
+            XCTAssertEqual(try f.read("B.md"), "#travel")
+        }
+    }
+
     func testRemovedRegistrationDuringApply() throws {
         let f = try Fixture()
         defer { f.cleanup() }

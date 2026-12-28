@@ -669,6 +669,39 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
         }
     }
 
+    func testReusedPathDoesNotBindAnUnverifiedLibraryWithPrivateNotesOnRelaunch() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let moved = workspace.appendingPathComponent("Moved")
+        let text = "Private passage"
+        try writeUTF8(text, to: "plan.md", in: root)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        let persistence = PersistenceStore(fileURL: workspace.appendingPathComponent("Support/state.json"))
+        try persistence.save(AppStateSnapshot(libraries: [library], currentDocument: id))
+        let notes = PrivateNoteStore(stateURL: persistence.fileURL)
+        let anchor = try captureAnchor(in: text, quote: text, surface: .markdownSource, revision: sha256(text))
+        _ = try await notes.createNote(documentID: id, anchor: anchor, body: "Keep private")
+        try FileManager.default.moveItem(at: root, to: moved)
+        try writeUTF8(text, to: "plan.md", in: root)
+        XCTAssertNotEqual(try XCTUnwrap(LibraryRootIdentity.capture(at: moved)), try XCTUnwrap(LibraryRootIdentity.capture(at: root)))
+
+        let store = AppStore(persistence: persistence)
+        defer { store.shutdownMonitoring() }
+        await store.restoreOnLaunchTask?.value
+        let offline = await waitUntil { store.offlineLibraryIDs.contains(library.id) }
+        XCTAssertTrue(offline)
+        XCTAssertNil(store.loadedDocument)
+        XCTAssertNil(try XCTUnwrap(store.library(for: library.id)).rootIdentity)
+        store.reconnectLibrary(id: library.id, to: root)
+        XCTAssertNil(try XCTUnwrap(store.library(for: library.id)).rootIdentity)
+        store.saveImmediately()
+        XCTAssertNil(try XCTUnwrap(persistence.load().libraries.first).rootIdentity)
+        let preserved = try await notes.notes(for: id)
+        XCTAssertEqual(preserved.map(\.body), ["Keep private"])
+    }
+
     // MARK: - 7. Unbound Legacy Reconnect vs Known Clean Replacement & Stale Loaded Document Guard
 
     func testUnboundLegacyReconnectRestoresActiveDocumentAndClearsStaleLoadedDocumentWhileKnownReplacementClearsSelection() async throws {

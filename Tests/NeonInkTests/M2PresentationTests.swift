@@ -9,6 +9,11 @@ final class M2PresentationTests: XCTestCase {
         XCTAssertEqual(M2KeyboardNavigation.movedIndex(current: 0, delta: 1, count: 0), 0)
         XCTAssertEqual(M2KeyboardNavigation.movedIndex(current: 0, delta: -1, count: 0), 0)
         XCTAssertNil(M2KeyboardNavigation.clampedIndex(0, count: 0))
+        XCTAssertEqual(M2KeyboardNavigation.movedIndex(current: 1, delta: 0, count: .max), 1)
+        XCTAssertEqual(M2KeyboardNavigation.movedIndex(current: 0, delta: 1, count: .max), 1)
+        XCTAssertEqual(M2KeyboardNavigation.movedIndex(current: .max - 1, delta: 1, count: .max), 0)
+        XCTAssertEqual(M2KeyboardNavigation.movedIndex(current: 0, delta: .min, count: .max), .max - 1)
+        XCTAssertEqual(M2KeyboardNavigation.movedIndex(current: .min, delta: .min, count: .max), .max - 2)
 
         XCTAssertEqual(M2KeyboardNavigation.movedIndex(current: 0, delta: 1, count: 4), 1)
         XCTAssertEqual(M2KeyboardNavigation.movedIndex(current: 3, delta: 1, count: 4), 0)
