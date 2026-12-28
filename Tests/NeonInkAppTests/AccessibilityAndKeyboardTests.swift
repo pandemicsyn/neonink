@@ -9,7 +9,7 @@ import WebKit
 import XCTest
 
 @MainActor
-final class AccessibilityAndKeyboardTests: XCTestCase {
+final class AccessibilityAndKeyboardTests: XCTestCase, BoolWaitUntilTestSupport {
     // MARK: - Helpers
 
     private actor ImmediateMermaidRenderer: MermaidSnapshotRendering {
@@ -34,18 +34,6 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         let dir = try makeTempDirectory(prefix: prefix)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         return dir
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 3.0,
-        condition: @MainActor () async -> Bool
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if await condition() { return true }
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
-        return await condition()
     }
 
     private func makeReaderView(

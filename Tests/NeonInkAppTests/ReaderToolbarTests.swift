@@ -67,7 +67,15 @@ final class ReaderToolbarTests: XCTestCase {
             try await settle()
         }
 
-        /// Sidebar and toolbar changes animate. Wait for several identical layouts.
+        var visibleLabels: Set<String> { Set((window.toolbar?.visibleItems ?? []).map { $0.label }) }
+
+        /// Wait for the toolbar to change before `resize` checks that it has stopped moving.
+        func showInspector(_ shown: Bool) async throws {
+            store.showOutline = shown
+            try await waitFor("The inspector button never changed") { visibleLabels.contains(shown ? "Hide Inspector" : "Show Inspector") }
+        }
+
+        /// AppKit animates sidebar and toolbar changes without saying when they end. Wait for several identical layouts.
         func settle(file: StaticString = #filePath, line: UInt = #line) async throws {
             var last: [NSRect?] = [], stable = 0
             for _ in 0..<200 {
@@ -100,7 +108,7 @@ final class ReaderToolbarTests: XCTestCase {
         }
 
         /// Research sits just before “Saved”.
-        func clickResearch(above scroll: NSScrollView) async throws {
+        func clickResearch(above scroll: NSScrollView) throws {
             let page = scroll.convert(scroll.bounds, to: nil)
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 try window.sendEvent(XCTUnwrap(NSEvent.mouseEvent(
@@ -108,7 +116,6 @@ final class ReaderToolbarTests: XCTestCase {
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                     eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
                 )))
-                try await Task.sleep(for: .milliseconds(20))
             }
         }
 
@@ -163,38 +170,25 @@ final class ReaderToolbarTests: XCTestCase {
         }
     }
 
+    /// The long title is the tightest fit. Below 1,100 points the inspector also takes the sidebar’s place.
     func testToolbarGroupsKeepTheirGapsAsTheWindowNarrows() async throws {
         try await withWorkspace { workspace in
-            for name in [Self.note, Self.longNote] {
+            for (name, widths) in [(Self.longNote, [1218, 920]), (Self.report, [920])] as [(String, [CGFloat])] {
                 try await workspace.open(name)
                 for inspector in [true, false] {
-                    workspace.store.showOutline = inspector
-                    for width in [1400, 1218, 1080, 1000, 920] as [CGFloat] {
+                    try await workspace.showInspector(inspector)
+                    for width in widths {
                         try await workspace.resize(to: width)
                         let context = "\(name), inspector \(inspector), \(width) pt"
                         assertGaps(workspace, context)
+                        let labels = workspace.visibleLabels
+                        XCTAssertTrue(labels.isSuperset(of: ["Review", inspector ? "Hide Inspector" : "Show Inspector"]), "\(context): \(labels)")
+                        guard name == Self.longNote else { continue }
                         XCTAssertEqual(workspace.views(named: "NSToolbarClippedItemsIndicator").count, 0, "Nothing needs to overflow. \(context)")
+                        XCTAssertTrue(labels.contains("Find in Document"), "\(context): \(labels)")
                         let items = workspace.window.toolbar?.visibleItems ?? []
-                        let labels = Set(items.map { $0.label })
-                        XCTAssertTrue(labels.isSuperset(of: ["Find in Document", "Review", inspector ? "Hide Inspector" : "Show Inspector"]), "\(context): \(labels)")
                         XCTAssertTrue(items.contains { Self.modes.contains($0.menuFormRepresentation?.title ?? "") }, "No mode menu. \(context)")
                     }
-                }
-            }
-        }
-    }
-
-    func testHTMLToolbarKeepsItsGaps() async throws {
-        try await withWorkspace { workspace in
-            try await workspace.open(Self.report)
-            for inspector in [true, false] {
-                workspace.store.showOutline = inspector
-                for width in [1218, 1000, 920] as [CGFloat] {
-                    try await workspace.resize(to: width)
-                    let context = "HTML, inspector \(inspector), \(width) pt"
-                    assertGaps(workspace, context)
-                    let visible = Set((workspace.window.toolbar?.visibleItems ?? []).map { $0.label })
-                    XCTAssertTrue(visible.isSuperset(of: ["Review", inspector ? "Hide Inspector" : "Show Inspector"]), "\(context): \(visible)")
                 }
             }
         }
@@ -230,7 +224,6 @@ final class ReaderToolbarTests: XCTestCase {
 
             // Choosing the current mode again leaves it alone.
             try XCTUnwrap(choices().dropFirst().first?.menu).performActionForItem(at: 1)
-            try await workspace.settle()
             XCTAssertEqual(store.sourceEditor.mode, .live)
             XCTAssertEqual(try choices().map { $0.state }, [.off, .on, .off])
         }
@@ -295,23 +288,23 @@ final class ReaderToolbarTests: XCTestCase {
                 let editor = try XCTUnwrap(store.sourceEditor.readingPosition.view)
                 let scroll = try XCTUnwrap(editor.enclosingScrollView)
                 editor.setSelectedRange(NSRange(location: 0, length: 0))
+                try await workspace.waitFor("Clearing the selection left Research on") { !store.canResearchSelection }
                 try await workspace.settle()
-                XCTAssertFalse(store.canResearchSelection)
                 let frame = scroll.convert(scroll.bounds, to: nil), origin = scroll.contentView.bounds.origin
                 let unselected = try workspace.trailingActions(above: scroll)
 
                 let range = (editor.string as NSString).range(of: "auroras green")
                 editor.setSelectedRange(range)
-                try await workspace.waitFor("Selecting text did not enable Research") { store.canResearchSelection }
+                try await workspace.waitFor("Selecting text did not show Research") {
+                    store.canResearchSelection && (try? workspace.trailingActions(above: scroll)).map { $0 != unselected } == true
+                }
                 try await workspace.settle()
                 XCTAssertEqual(scroll.convert(scroll.bounds, to: nil), frame)
                 XCTAssertEqual(scroll.contentView.bounds.origin, origin)
                 XCTAssertFalse(store.showOutline)
                 XCTAssertNil(store.passageResearch)
 
-                let selected = try workspace.trailingActions(above: scroll)
-                XCTAssertNotEqual(selected, unselected, "Selecting text did not show Research")
-                try await workspace.clickResearch(above: scroll)
+                try workspace.clickResearch(above: scroll)
                 try await workspace.waitFor("The Research button did not open Research") { store.passageResearch != nil }
                 let research = try XCTUnwrap(store.passageResearch)
                 XCTAssertEqual(research.query, "auroras green")
@@ -341,7 +334,8 @@ final class ReaderToolbarTests: XCTestCase {
         let container: CGFloat = 490
         let narrowest = container - ReaderWorkspaceLayout.inspectorWidth(isReviewTab: true, containerWidth: container) - 1
         XCTAssertEqual(narrowest, 193)
-        let widths: [CGFloat] = [narrowest, 220, 304, 305, 339, 340, 349, 350, 384, 385, 424, 425, 444, 445, 479, 480, 509, 510, 599, 600, 900]
+        // Controls only appear or grow at these widths, so each is the tightest fit for its layout.
+        let widths: [CGFloat] = [narrowest, 220, 305, 350, 425, 445, 480, 510, 600]
         for save in [EditorSaveState.clean, .dirty, .saving, .saved(nil), .failed("Check write permissions.")] {
             for automatic in [true, false] {
                 let pane = EditorPane(

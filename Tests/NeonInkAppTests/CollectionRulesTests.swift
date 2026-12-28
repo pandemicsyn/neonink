@@ -55,26 +55,31 @@ final class CollectionRulesTests: XCTestCase {
         try await start(["Route Cards.md": unfinished, "Other.md": "Nothing to do"])
         let id = try await open("has:task has:attachment", note: "Route Cards.md")
         store.documentsCursor = id
-        for _ in 0..<2 {
-            XCTAssertEqual(store.visibleDocuments.map(\.id), [id])
-            XCTAssertNil(store.finishedCollectionNote)
-            XCTAssertEqual(store.collectionRows.map(\.id), [id])
-            try write(done, to: "Route Cards.md")
-            try await scan()
-            XCTAssertTrue(store.visibleDocuments.isEmpty)
-            XCTAssertEqual(store.finishedCollectionNote, id)
-            XCTAssertEqual(store.collectionRows.map(\.id), [id])
-            XCTAssertEqual(store.currentDocumentID, id)
-            XCTAssertEqual(store.documentsCursor, id)
-            // Another index pass must not drop the row.
-            store.refreshCollection()
-            await store.collectionResults.task?.value
-            XCTAssertEqual(store.finishedCollectionNote, id)
-            try write(unfinished, to: "Route Cards.md")
-            try await scan()
+        func expectUnfinished(line: UInt = #line) {
+            XCTAssertEqual(store.visibleDocuments.map(\.id), [id], line: line)
+            XCTAssertNil(store.finishedCollectionNote, line: line)
+            XCTAssertEqual(store.collectionRows.map(\.id), [id], line: line)
         }
+        expectUnfinished()
         try write(done, to: "Route Cards.md")
         try await scan()
+        XCTAssertTrue(store.visibleDocuments.isEmpty)
+        XCTAssertEqual(store.finishedCollectionNote, id)
+        XCTAssertEqual(store.collectionRows.map(\.id), [id])
+        XCTAssertEqual(store.currentDocumentID, id)
+        XCTAssertEqual(store.documentsCursor, id)
+        // Another index pass must not drop the row.
+        store.refreshCollection()
+        await store.collectionResults.task?.value
+        XCTAssertEqual(store.finishedCollectionNote, id)
+
+        // Reopening the task counts the note again. Finishing it again keeps the row.
+        try write(unfinished, to: "Route Cards.md")
+        try await scan()
+        expectUnfinished()
+        try write(done, to: "Route Cards.md")
+        try await scan()
+        XCTAssertEqual(store.finishedCollectionNote, id)
         store.listFilterQuery = "route"
         XCTAssertNil(store.finishedCollectionNote)
         store.listFilterQuery = ""
@@ -102,8 +107,7 @@ final class CollectionRulesTests: XCTestCase {
     func testOtherReasonsToLeaveStayNeutral() async throws {
         for (query, after) in [
             ("has:task tag:travel", "# Route Cards\n\n- [x] Blue hour"), // The tag went too.
-            ("has:task", "# Route Cards\nNo list any more"), // Deleted, not finished.
-            ("has:task", "# Route Cards\n\n```md\n- [x] Example\n```\n\nText\n\n    - [x] Example"), // Only in code.
+            ("has:task", "# Route Cards\n\n```md\n- [x] Example\n```\n\nText\n\n    - [x] Example"), // Deleted, not finished. The rest is only code.
             ("has:attachment", "# Route Cards\n- [x] Blue hour") // Never a task rule.
         ] {
             if store == nil { try await start(["Route Cards.md": unfinished]) } else {
@@ -301,6 +305,7 @@ final class CollectionRulesTests: XCTestCase {
 
     func testReturnSelectsADuplicateNameThenSavesOneCollection() async throws {
         _ = NSApplication.shared
+        publishAccessibility()
         try await start(["Route Cards.md": unfinished])
         let note = DocumentID(libraryID: library.id, relativePath: "Route Cards.md")
         store.openDocument(note)
@@ -313,28 +318,26 @@ final class CollectionRulesTests: XCTestCase {
         window.contentView = NSHostingView(rootView: Presenter(store: store, draft: draft))
         window.orderBack(nil)
         defer { window.close() }
-        func settle(line: UInt = #line, _ ready: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(5)
-            repeat {
-                if ready() { return }
-                try await Task.sleep(for: .milliseconds(20))
-            } while ContinuousClock.now < deadline
-            XCTFail("Did not settle", line: line)
-        }
-        try await settle { window.attachedSheet?.firstResponder is NSTextView }
+        try await waitFor { window.attachedSheet?.firstResponder is NSTextView }
         let sheet = try XCTUnwrap(window.attachedSheet)
         let editor = try XCTUnwrap(sheet.firstResponder as? NSTextView)
+        // The sheet warns about a taken name once it sees the text.
+        func warnsAboutName() -> Bool {
+            guard let content = sheet.contentView else { return false }
+            content.layoutSubtreeIfNeeded()
+            return accessibilityStaticText(under: content).contains("You already have a collection with this name.")
+        }
         editor.insertText("photos", replacementRange: editor.selectedRange())
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitFor { warnsAboutName() }
         try pressReturnToSave(in: sheet)
-        try await settle { (sheet.firstResponder as? NSTextView)?.selectedRange() == NSRange(location: 0, length: 6) }
+        try await waitFor { (sheet.firstResponder as? NSTextView)?.selectedRange() == NSRange(location: 0, length: 6) }
         XCTAssertNotNil(window.attachedSheet)
         XCTAssertEqual(store.savedSearches.count, 1)
         let field = try XCTUnwrap(sheet.firstResponder as? NSTextView)
         field.insertText("To finish", replacementRange: field.selectedRange())
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitFor { !warnsAboutName() }
         try pressReturnToSave(in: sheet)
-        try await settle { self.store.savedSearches.count == 2 }
+        try await waitFor { self.store.savedSearches.count == 2 }
         let saved = try XCTUnwrap(store.savedSearches.last)
         XCTAssertEqual(saved.name, "To finish")
         XCTAssertTrue(saved.query.utf8.elementsEqual(draft.query.utf8))

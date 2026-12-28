@@ -18,7 +18,7 @@ final class MarkdownWindowTests: XCTestCase, BoolWaitUntilTestSupport {
             received.append(url)
         }
         delegate.application(NSApplication.shared, open: [files[2]])
-        for _ in 0..<100 where received.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        _ = await waitUntil { received.count >= 3 }
         XCTAssertEqual(received, files)
     }
 
@@ -182,9 +182,9 @@ final class MarkdownWindowTests: XCTestCase, BoolWaitUntilTestSupport {
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         await file.edit()
-        for _ in 0..<100 where !(window.firstResponder is MarkdownSourceTextView) {
+        _ = await waitUntil {
             host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(5))
+            return window.firstResponder is MarkdownSourceTextView
         }
         let view = try XCTUnwrap(firstSubview(of: MarkdownSourceTextView.self, in: host))
         XCTAssertTrue(window.firstResponder === view)
@@ -193,14 +193,14 @@ final class MarkdownWindowTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertTrue(window.makeFirstResponder(nil))
         XCTAssertTrue(view.isEditable)
         owner.quitting = true
-        for _ in 0..<100 where view.isEditable { try await Task.sleep(for: .milliseconds(5)) }
+        _ = await waitUntil { !view.isEditable }
         XCTAssertFalse(view.isEditable)
         owner.quitting = false
-        for _ in 0..<100 where !view.isEditable { try await Task.sleep(for: .milliseconds(5)) }
+        _ = await waitUntil { view.isEditable }
         XCTAssertTrue(view.isEditable)
         XCTAssertFalse(window.firstResponder === view, "Refreshing the editor must not steal focus")
         view.onReturnToReaderShortcut?()
-        for _ in 0..<100 where file.session.isOpen { try await Task.sleep(for: .milliseconds(5)) }
+        _ = await waitUntil { !file.session.isOpen }
         XCTAssertFalse(file.session.isOpen)
 
         let draft = try MarkdownWindow(target: target, document: target.load(), store: store, owner: owner)
@@ -210,16 +210,16 @@ final class MarkdownWindowTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertTrue(closed)
         await file.edit()
         XCTAssertTrue(file.session.hasRecoverableDraft)
-        for _ in 0..<100 where firstSubview(of: MarkdownSourceTextView.self, in: host) == nil {
+        _ = await waitUntil {
             host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(5))
+            return firstSubview(of: MarkdownSourceTextView.self, in: host) != nil
         }
         let recovery = try XCTUnwrap(firstSubview(of: MarkdownSourceTextView.self, in: host))
         XCTAssertFalse(recovery.isEditable)
-        for _ in 0..<100 where recovery.visibleRect.minY > 5 { try await Task.sleep(for: .milliseconds(5)) }
+        _ = await waitUntil { recovery.visibleRect.minY < 5 }
         XCTAssertLessThan(recovery.visibleRect.minY, 5)
         _ = await file.session.discardDraft()
-        for _ in 0..<100 where window.firstResponder !== recovery { try await Task.sleep(for: .milliseconds(5)) }
+        _ = await waitUntil { window.firstResponder === recovery }
         XCTAssertTrue(window.firstResponder === recovery)
     }
 

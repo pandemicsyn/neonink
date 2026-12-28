@@ -51,19 +51,20 @@ final class InboxWarningLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
             window.close()
         }
         window.contentView = host
+        // The first library can establish the Inbox baseline while the other is still publishing.
         let scanned = await waitUntil {
             store.latestSnapshotsByLibrary.count == 2 && store.scanningLibraryIDs.isEmpty && store.reviewBaselineEstablished
+                && store.libraries.allSatisfy { !store.isPublishingSnapshot(for: $0.id) }
         }
         guard scanned else { return XCTFail("The initial library scans did not finish") }
 
         if storageFails {
             // An empty list shows the error in its place, below the offline notice.
             let id = DocumentID(libraryID: store.libraries[0].id, relativePath: "Plan.md")
-            _ = try await XCTUnwrap(store.reviewInboxStore).applyReviewRequest(documentID: id, expectedRevision: sha256("# Plan\n"))
+            let outcome = try await XCTUnwrap(store.reviewInboxStore).applyReviewRequest(documentID: id, expectedRevision: sha256("# Plan\n"))
+            guard case .requested = outcome else { return XCTFail("Could not seed the Inbox: \(outcome)") }
             await store.refreshReviewInboxFromStore()
-            // A refresh left over from the first scans can replace this one.
-            let listed = await waitUntil { store.visibleInbox.map(\.documentID) == [id] }
-            guard listed else { return XCTFail("Inbox did not list the review request") }
+            XCTAssertEqual(store.visibleInbox.map(\.documentID), [id])
         }
 
         // The default and minimum window sizes. The workspace needs 600 points below the toolbar,

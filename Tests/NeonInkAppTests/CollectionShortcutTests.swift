@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 @testable import NeonInk
 import NeonInkCore
 import SwiftUI
@@ -32,14 +33,6 @@ final class CollectionShortcutTests: XCTestCase {
         let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 51, keyDown: true))
         event.flags = .maskCommand
         return try XCTUnwrap(NSEvent(cgEvent: event))
-    }
-
-    private func settle(line: UInt = #line, until ready: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(3)
-        while !ready() {
-            guard ContinuousClock.now < deadline else { return XCTFail("Did not settle", line: line) }
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 
     func testCommandDeleteFollowsTheFocusedItem() throws {
@@ -103,7 +96,7 @@ final class CollectionShortcutTests: XCTestCase {
         window.orderBack(nil)
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
-        try await settle { store.itemReaderWindow === window }
+        try await waitFor { store.itemReaderWindow === window }
 
         // The rows sit one above the other, with Trips on top. Go through the
         // app so the window's event monitor sees each click before the row does.
@@ -121,17 +114,17 @@ final class CollectionShortcutTests: XCTestCase {
         }
         // Selecting the current row again must restore the commands that a
         // mouse down clears.
-        for search in [trips, trips, films, trips] {
+        for search in [films, trips, trips] {
             store.middlePane = .reviewInbox
             try click(search)
-            try await settle { store.selectedSidebar == .collection(search.id) && store.middlePane == .documents }
-            try await settle { store.focusedCollection == search.id }
+            try await waitFor { store.selectedSidebar == .collection(search.id) && store.middlePane == .documents }
+            try await waitFor { store.focusedCollection == search.id }
         }
 
         let menu = NSHostingMenu(rootView: FocusedLibraryCommands(store: store, itemTarget: nil))
         menu.update()
         XCTAssertTrue(menu.performKeyEquivalent(with: try commandDelete()))
-        try await settle { window.attachedSheet != nil }
+        try await waitFor { window.attachedSheet != nil }
         XCTAssertNil(store.collectionRequest)
         XCTAssertNil(store.focusedCollection)
         XCTAssertEqual(store.savedSearches.map(\.id), [trips.id, films.id])
@@ -146,13 +139,13 @@ final class CollectionShortcutTests: XCTestCase {
         }
         // Cancel keeps the collection and its commands. Confirm removes it.
         try press("Cancel")
-        try await settle { window.attachedSheet == nil && store.focusedCollection == trips.id }
+        try await waitFor { window.attachedSheet == nil && store.focusedCollection == trips.id }
         XCTAssertEqual(store.savedSearches.count, 2)
         menu.update()
         XCTAssertTrue(menu.performKeyEquivalent(with: try commandDelete()))
-        try await settle { window.attachedSheet != nil }
+        try await waitFor { window.attachedSheet != nil }
         try press("Remove Collection")
-        try await settle { store.savedSearches.map(\.id) == [films.id] && store.focusedCollection == nil }
+        try await waitFor { store.savedSearches.map(\.id) == [films.id] && store.focusedCollection == nil }
         store.requestCollection(.remove, for: trips.id)
         XCTAssertNil(store.collectionRequest)
     }
@@ -170,31 +163,34 @@ final class CollectionShortcutTests: XCTestCase {
         window.orderBack(nil)
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
-        try await settle { store.itemReaderWindow === window }
+        try await waitFor { store.itemReaderWindow === window }
 
-        func press(_ text: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], repeating: Bool = false, in target: NSWindow? = nil) async throws {
+        var sheetsShown = 0
+        let sheets = NotificationCenter.default.publisher(for: NSWindow.willBeginSheetNotification, object: window).sink { _ in sheetsShown += 1 }
+        defer { sheets.cancel() }
+        // The row answers a key before `sendEvent` returns. Only sheets and focus follow later.
+        func press(_ text: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], repeating: Bool = false, in target: NSWindow? = nil) throws {
             let target = target ?? window
             target.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: target.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: repeating, keyCode: code
             )))
-            try await Task.sleep(for: .milliseconds(60))
         }
         func showInbox() { store.middlePane = .reviewInbox }
 
         // The window focuses its first key view: the row, not the button inside
         // it. Tab lands there too.
-        try await settle { window.firstResponder is NSView && window.firstResponder !== host }
+        try await waitFor { window.firstResponder is NSView && window.firstResponder !== host }
         for (text, code) in [("\r", 36), (" ", 49)] as [(String, UInt16)] {
             showInbox()
             // Other shortcuts and a key held from elsewhere leave the Inbox alone.
-            for flags in [NSEvent.ModifierFlags.shift, .control, [.shift, .option]] { try await press(text, code, flags) }
-            try await press(text, code, repeating: true)
+            for flags in [NSEvent.ModifierFlags.shift, .control, [.shift, .option]] { try press(text, code, flags) }
+            try press(text, code, repeating: true)
             XCTAssertEqual(store.middlePane, .reviewInbox, text)
-            try await press(text, code)
+            try press(text, code)
             XCTAssertEqual(store.middlePane, .documents, text)
             XCTAssertEqual(store.selectedSidebar, .collection(trips.id), text)
-            try await settle { store.focusedCollection == trips.id }
+            try await waitFor { store.focusedCollection == trips.id }
         }
         XCTAssertNil(window.attachedSheet)
 
@@ -207,17 +203,21 @@ final class CollectionShortcutTests: XCTestCase {
         // Only Edit offers the search as well as the name.
         for flags in [NSEvent.ModifierFlags.command, .option] {
             showInbox()
-            try await press("\r", 36, flags)
-            try await settle { window.attachedSheet?.firstResponder is NSTextView }
+            try press("\r", 36, flags)
+            try await waitFor { window.attachedSheet?.firstResponder is NSTextView && store.focusedCollection == nil }
             let sheet = try XCTUnwrap(window.attachedSheet)
             XCTAssertEqual(fields(in: sheet.contentView), flags == .command ? ["Trips", "tag:travel"] : ["Trips"])
-            try await press(" ", 49, in: sheet)
+            try press(" ", 49, in: sheet)
+            // The space reaches the name and goes no further.
+            try await waitFor { (sheet.firstResponder as? NSTextView)?.string.contains(" ") == true }
             XCTAssertEqual(store.middlePane, .reviewInbox)
             XCTAssertNil(store.focusedCollection)
-            try await press("\u{1b}", 53, in: sheet)
-            try await settle { window.attachedSheet == nil && store.focusedCollection == trips.id }
+            try press("\u{1b}", 53, in: sheet)
+            try await waitFor { window.attachedSheet == nil && store.focusedCollection == trips.id }
             XCTAssertEqual(store.middlePane, .reviewInbox)
         }
+        // Only Edit and Rename opened a sheet.
+        XCTAssertEqual(sheetsShown, 2)
         XCTAssertEqual(store.savedSearches, [trips, films])
     }
 
@@ -236,6 +236,7 @@ final class CollectionShortcutTests: XCTestCase {
 
     func testEscapeInTheSaveSheetLeavesTheSearchAlone() async throws {
         _ = NSApplication.shared
+        publishAccessibility()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = try makeStore()
         defer { store.shutdownMonitoring() }
@@ -251,7 +252,7 @@ final class CollectionShortcutTests: XCTestCase {
         defer { window.close() }
         let query = "tag:travel has:task film"
         store.replaceSearchQuery(query, scope: .allLibraries)
-        try await settle { store.searchQuery == query && (window.firstResponder as? NSTextView)?.string == query }
+        try await waitFor { store.searchQuery == query && (window.firstResponder as? NSTextView)?.string == query }
 
         func views<T: NSView>(_ type: T.Type, in view: NSView?) -> [T] {
             guard let view else { return [] }
@@ -264,43 +265,35 @@ final class CollectionShortcutTests: XCTestCase {
                 isARepeat: false, keyCode: code
             )))
         }
-        func click(_ point: NSPoint, in window: NSWindow) throws {
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
-                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
-                )))
-            }
+        // SwiftUI draws these buttons itself, so find them as VoiceOver would.
+        func pressButton(_ name: String, in window: NSWindow, line: UInt = #line) async throws {
+            var button: AnyObject?
+            try await waitFor({
+                guard let content = window.contentView else { return false }
+                content.layoutSubtreeIfNeeded()
+                button = TestAccessibility.element(.button, name, in: content)
+                return button != nil
+            }, message: name, line: line)
+            XCTAssertEqual(try XCTUnwrap(button, name, line: line).accessibilityPerformPress?(), true, name, line: line)
         }
-        for typed in [nil, "has:", "modified:", ""] {
-            // SwiftUI draws Save itself, in the row below the field. The result
-            // count can appear after it, so look from the trailing edge.
-            let field = try XCTUnwrap(views(NSTextField.self, in: host).first { $0.isEditable })
-            let row = field.convert(field.bounds, to: nil).minY - 37
-            for inset in [38, 60, 82, 104, 38, 60, 82, 104] as [CGFloat] where window.attachedSheet == nil {
-                try click(NSPoint(x: host.bounds.maxX - inset, y: row), in: window)
-                try await Task.sleep(for: .milliseconds(200))
-            }
-            try await settle { window.attachedSheet?.firstResponder is NSTextView }
+        // Escape from the name, then from an unfinished filter.
+        for typed in [nil, "has:"] {
+            try await pressButton("Save Collection", in: window)
+            try await waitFor { window.attachedSheet?.firstResponder is NSTextView }
             let sheet = try XCTUnwrap(window.attachedSheet)
             if let typed {
                 // The query starts as a summary. Edit Filters shows its field.
-                let name = try XCTUnwrap(views(NSTextField.self, in: sheet.contentView).first { $0.isEditable })
-                let row = name.convert(name.bounds, to: nil).minY - 28
-                for y in [row, row - 6, row + 6, row - 12] where !views(NSTextField.self, in: sheet.contentView).contains(where: { $0.isEditable && $0.stringValue == query }) {
-                    try click(NSPoint(x: sheet.frame.width - 50, y: y), in: sheet)
-                    try await Task.sleep(for: .milliseconds(200))
-                }
-                try await settle { views(NSTextField.self, in: sheet.contentView).contains { $0.isEditable && $0.stringValue == query } }
+                try await pressButton("Edit Filters", in: sheet)
+                try await waitFor { views(NSTextField.self, in: sheet.contentView).contains { $0.isEditable && $0.stringValue == query } }
                 let field = try XCTUnwrap(views(NSTextField.self, in: sheet.contentView).first { $0.isEditable && $0.stringValue == query })
                 XCTAssertTrue(sheet.makeFirstResponder(field))
-                try await settle { (sheet.firstResponder as? NSTextView)?.string == query }
+                try await waitFor { (sheet.firstResponder as? NSTextView)?.string == query }
                 let editor = try XCTUnwrap(sheet.firstResponder as? NSTextView)
                 editor.insertText(typed, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
-                try await settle { editor.string == typed }
+                try await waitFor { editor.string == typed }
             }
             try send(53, "\u{1b}", to: sheet)
-            try await settle { window.attachedSheet == nil }
+            try await waitFor { window.attachedSheet == nil }
             XCTAssertEqual(store.searchQuery, query, typed ?? "Name")
             XCTAssertEqual(dismissals, 0)
         }

@@ -31,11 +31,12 @@ final class ReportComparisonTests: XCTestCase {
         window.contentView = host
         defer { window.contentView = nil; window.close() }
 
-        func settle(_ width: CGFloat) async throws {
+        func resize(_ width: CGFloat, line: UInt = #line, until ready: () -> Bool) async throws {
             window.setContentSize(NSSize(width: width, height: 680))
-            host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(80))
-            host.layoutSubtreeIfNeeded()
+            try await waitFor({
+                host.layoutSubtreeIfNeeded()
+                return ready()
+            }, message: "Comparison layout didn't update at \(width)", line: line)
         }
         func descendants(_ view: NSView) -> [NSView] {
             [view] + view.subviews.flatMap { descendants($0) }
@@ -55,7 +56,7 @@ final class ReportComparisonTests: XCTestCase {
             let mode = try picker("Rendered")
             return mode.convert(mode.bounds, to: host)
         }
-        try await settle(1040)
+        try await resize(1040) { self.firstSubview(of: ReportPairHost.self, in: host)?.bounds.width == 1040 }
         let pair = try XCTUnwrap(descendants(host).compactMap { $0 as? ReportPairHost }.first)
         let pages = pair.subviews.compactMap { $0 as? WKWebView }
         guard pages.count == 2 else { return XCTFail("Expected two comparison panes, found \(pages.count)") }
@@ -69,36 +70,37 @@ final class ReportComparisonTests: XCTestCase {
         }
         XCTAssertTrue(pages.allSatisfy { $0.url != nil && !$0.isLoading })
         pair.preferences.linked = false
-        try await settle(760)
+        try await resize(760) { pages[0].isHidden && pages[1].frame.width == 760 }
         try select("Review", 0)
-        try await settle(760)
+        try await waitFor {
+            host.layoutSubtreeIfNeeded()
+            return !pages[0].isHidden && pages[1].isHidden
+        }
         let offsets = [640.0, 2100.0]
         for (page, offset) in zip(pages, offsets) {
             _ = try await page.callAsyncJavaScript("window.scrollTo(0, y)", arguments: ["y": offset], in: nil, contentWorld: .defaultClient)
         }
-        for _ in 0..<2 {
-            let frame = try modeFrame()
-            try select("Rendered", 1)
-            try await settle(760)
-            XCTAssertTrue(pair.isHiddenOrHasHiddenAncestor)
-            XCTAssertEqual(try modeFrame(), frame)
-            try select("Rendered", 0)
-            try await settle(760)
-            XCTAssertEqual(try picker("Review").selectedSegment, 0)
-            XCTAssertIdentical(descendants(host).compactMap { $0 as? ReportPairHost }.first, pair)
-            XCTAssertFalse(pair.preferences.linked)
-            XCTAssertFalse(pages[0].isHiddenOrHasHiddenAncestor)
-            XCTAssertTrue(pages[1].isHidden)
-            try await settle(1040)
-            XCTAssertEqual(try picker("One at a time").selectedSegment, 1)
-            XCTAssertFalse(pages[1].isHidden)
-            for (page, offset) in zip(pages, offsets) {
-                let value = try await page.callAsyncJavaScript("return window.scrollY", arguments: [:], in: nil, contentWorld: .defaultClient)
-                XCTAssertEqual(value as? Double, offset)
-            }
-            try await settle(760)
+        let frame = try modeFrame()
+        try select("Rendered", 1)
+        try await waitFor {
+            host.layoutSubtreeIfNeeded()
+            return pair.isHiddenOrHasHiddenAncestor
         }
-        try await settle(1040)
+        XCTAssertEqual(try modeFrame(), frame)
+        try select("Rendered", 0)
+        try await waitFor {
+            host.layoutSubtreeIfNeeded()
+            return !pages[0].isHiddenOrHasHiddenAncestor && pages[1].isHidden
+        }
+        XCTAssertEqual(try picker("Review").selectedSegment, 0)
+        XCTAssertIdentical(firstSubview(of: ReportPairHost.self, in: host), pair)
+        XCTAssertFalse(pair.preferences.linked)
+        try await resize(1040) { !pages[1].isHidden && pages[1].frame.width == 520 }
+        XCTAssertEqual(try picker("One at a time").selectedSegment, 1)
+        for (page, offset) in zip(pages, offsets) {
+            let value = try await page.callAsyncJavaScript("return window.scrollY", arguments: [:], in: nil, contentWorld: .defaultClient)
+            XCTAssertEqual(value as? Double, offset)
+        }
 
         // The toggle alone must resynchronize the panes, without a resize,
         // mode switch or scroll event to trigger another representable update.
@@ -121,8 +123,8 @@ final class ReportComparisonTests: XCTestCase {
         }
         XCTAssertEqual(synced, destination, accuracy: 0.002)
         try select("One at a time", 0)
-        try await settle(760)
-        try await settle(1040)
+        try await resize(760) { pages[0].frame.width == 760 && pages[1].isHidden }
+        try await resize(1040) { pages[0].frame.width == 1040 && pages[1].isHidden }
         XCTAssertEqual(try picker("One at a time").selectedSegment, 0)
         XCTAssertEqual(try picker("Review").selectedSegment, 0)
     }

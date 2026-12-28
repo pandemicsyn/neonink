@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 @testable import NeonInk
 @testable import NeonInkCore
 import SwiftUI
@@ -97,6 +98,9 @@ import XCTest
         window.orderFront(nil)
         publishAccessibility()
         let rows = model.rows
+        var sheetsShown = 0
+        let sheets = NotificationCenter.default.publisher(for: NSWindow.willBeginSheetNotification, object: window).sink { _ in sheetsShown += 1 }
+        defer { sheets.cancel() }
         func press(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], in target: NSWindow? = nil) throws {
             let target = target ?? window
             target.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
@@ -112,13 +116,11 @@ import XCTest
             let sheet = try XCTUnwrap(window.attachedSheet)
             let content = try XCTUnwrap(sheet.contentView)
             var texts: [String] = []
-            for _ in 0..<100 {
+            try await wait {
                 content.layoutSubtreeIfNeeded()
                 texts = accessibilityStaticText(under: content)
-                if texts.contains("Rename Tag") { break }
-                try await Task.sleep(for: .milliseconds(20))
+                return texts.contains("Rename Tag")
             }
-            XCTAssertTrue(texts.contains("Rename Tag"), "\(place): \(texts)")
             XCTAssertEqual(texts.filter { $0.hasPrefix("#") }, ["#travel/iceland"], place)
             try press("\u{1b}", 53, in: sheet)
             try await wait { window.attachedSheet == nil }
@@ -144,10 +146,9 @@ import XCTest
         try await renameThenEscape("tags")
         XCTAssertNil(model.document)
         for flags in [NSEvent.ModifierFlags.shift, .control] {
+            // Moving to the notes happens before the key returns. A sheet would open later, so count those below.
             try press("\r", 36, flags)
-            try await Task.sleep(for: .milliseconds(50))
             XCTAssertNil(model.document)
-            XCTAssertNil(window.attachedSheet)
         }
         // Return still moves to the notes, where Rename works too.
         try press("\r", 36)
@@ -155,7 +156,10 @@ import XCTest
         XCTAssertNil(window.attachedSheet)
         XCTAssertEqual(model.document, model.matches.first)
         try await wait { window.firstResponder is NSTableView }
+        XCTAssertNil(window.attachedSheet)
         try await renameThenEscape("notes")
+        // One each from the filter, the tags and the notes. The other Returns opened none.
+        XCTAssertEqual(sheetsShown, 3)
         // The notes list gets the keyboard back: the arrows move between notes, not tags.
         try await wait { window.firstResponder is NSTableView }
         let next = try XCTUnwrap(model.matches.dropFirst().first)
