@@ -1098,16 +1098,18 @@ final class TagRenameTests: XCTestCase {
         defer { f.cleanup() }
         try f.write("A.md", "#travel")
         try f.write("B.md", "%% #travel %%")
+        try f.write("C.md", "#travel")
         let plan = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state)
-        XCTAssertEqual(plan.rows.map(\.hiddenCount), [0, 0])
+        XCTAssertEqual(plan.rows.map(\.hiddenCount), [0, 0, 0])
         let result = try plan.apply(stateURL: f.state, openNote: nil) { path in
             if path == "B.md" { try FileManager.default.createDirectory(at: f.file(".obsidian"), withIntermediateDirectories: false) }
         }
-        XCTAssertEqual(result.remaining, ["B.md"])
+        XCTAssertEqual(result.remaining, ["B.md", "C.md"])
         XCTAssertEqual(try f.read("A.md"), "#trips")
         XCTAssertEqual(try f.read("B.md"), "%% #travel %%")
+        XCTAssertEqual(try f.read("C.md"), "#travel")
         let retry = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state, retry: plan.retry(result))
-        XCTAssertEqual(retry.rows.map(\.hiddenCount), [1])
+        XCTAssertEqual(retry.rows.map(\.hiddenCount), [1, 0])
         XCTAssertTrue(try retry.apply(stateURL: f.state, openNote: nil).remaining.isEmpty)
         XCTAssertEqual(try f.read("B.md"), "%% #trips %%")
     }

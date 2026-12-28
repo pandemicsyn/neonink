@@ -237,6 +237,8 @@ package struct TagRenamePreview: Sendable {
         }
     }
 
+    private struct VaultChanged: Error {}
+
     package func apply(stateURL: URL, openNote: String?, beforeWrite: (String) throws -> Void = { _ in }) throws -> LinkImpact.MoveResult {
         try ICloudDrive.withoutMaterializing {
             let fresh = try Self(library: library, rename: rename, stateURL: stateURL, blocked: blocked, retry: retryScope)
@@ -257,13 +259,14 @@ package struct TagRenamePreview: Sendable {
                     let vault = ObsidianSettings.isVault(root)
                     let file = try Self.read(row.id, library: library, root: root)
                     guard file.revision == row.revision, file.inode == row.inode, file.writable,
-                          let change = try rename.rewrite(file.text, metadata: .extract(from: file.text), hidesComments: vault),
-                          change.hiddenCount == row.hiddenCount else { throw ItemOperationError.changed }
+                          let change = try rename.rewrite(file.text, metadata: .extract(from: file.text), hidesComments: vault) else { throw ItemOperationError.changed }
+                    guard change.hiddenCount == row.hiddenCount else { throw VaultChanged() }
                     let write = try HumanMarkdownSaveService.save(library: library, path: row.id, expectedRevision: row.revision,
                                                                   data: change.data, stateURL: stateURL) {
                         try Task.checkCancellation()
                         let live = try authorize()
-                        guard ObsidianSettings.isVault(root) == vault, live.rootIdentity == library.rootIdentity, live.rootPath == library.rootPath,
+                        guard ObsidianSettings.isVault(root) == vault else { throw VaultChanged() }
+                        guard live.rootIdentity == library.rootIdentity, live.rootPath == library.rootPath,
                               live.exclusions == library.exclusions, live.pendingReviewReset == nil else { throw ItemOperationError.changed }
                         try drafts.requireNoDraft(DocumentID(libraryID: library.id, relativePath: row.id))
                         var info = stat()
@@ -273,11 +276,15 @@ package struct TagRenamePreview: Sendable {
                     }
                     if row.id == openNote { result.openNote = (write, change.data) }
                 } catch {
-                    if error is CancellationError || Task.isCancelled {
-                        guard index > 0 else { throw CancellationError() }
+                    if error is VaultChanged || error is CancellationError || Task.isCancelled {
+                        let reason = error is VaultChanged ? "Vault settings changed" : "Cancelled before saving"
+                        if index == 0 {
+                            if error is VaultChanged { throw Stale(path: row.id, reason: reason) }
+                            throw CancellationError()
+                        }
                         for pending in rows[index...] {
                             result.remaining.append(pending.id)
-                            result.failureReasons[pending.id] = "Cancelled before saving"
+                            result.failureReasons[pending.id] = reason
                         }
                         break
                     }
