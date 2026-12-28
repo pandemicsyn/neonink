@@ -150,6 +150,7 @@ enum MCPHTMLTextExtractor {
             let tagLine = currentLine
             let next = scalars.index(after: index)
             if next == end {
+                if templateDepth == 0 { headDepth = 0 }
                 appendSourceText(index..<next, lineNumber: tagLine)
                 index = end
                 break
@@ -197,11 +198,11 @@ enum MCPHTMLTextExtractor {
             if nextScalar == "/" {
                 let nameStart = scalars.index(after: next)
                 let (tagName, afterName) = readTagName(from: nameStart, in: scalars)
-                let target = advancePastTagEnd(from: afterName, in: scalars)
+                let target = parseTagAttributes(from: afterName, in: scalars).nextIndex
                 advanceIndex(index, to: target)
 
                 switch tagName {
-                case "head":
+                case "head" where templateDepth == 0:
                     headDepth = max(0, headDepth - 1)
                 case "template":
                     templateDepth = max(0, templateDepth - 1)
@@ -263,7 +264,7 @@ enum MCPHTMLTextExtractor {
                 }
 
                 switch tagName {
-                case "head":
+                case "head" where templateDepth == 0:
                     if !isSelfClosing { headDepth += 1 }
                 case "template":
                     if !isSelfClosing { templateDepth += 1 }
@@ -307,6 +308,7 @@ enum MCPHTMLTextExtractor {
             }
 
             // 5. Literal `<`
+            if templateDepth == 0 { headDepth = 0 }
             appendSourceText(index..<next, lineNumber: tagLine)
             advanceIndex(index, to: next)
         }
@@ -475,7 +477,7 @@ enum MCPHTMLTextExtractor {
                 let afterName = scalars.index(cursor, offsetBy: needle.unicodeScalars.count)
                 if isTagBoundary(afterName, in: scalars) {
                     let content = start..<cursor
-                    let afterClose = advancePastTagEnd(from: afterName, in: scalars)
+                    let afterClose = parseTagAttributes(from: afterName, in: scalars).nextIndex
                     return (content, afterClose)
                 }
             }

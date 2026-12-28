@@ -37,6 +37,31 @@ final class HTMLTextExtractionTests: XCTestCase {
         checkExtraction(head + "Plain text", title: "Bench", body: "Plain text")
     }
 
+    func testClosingTagsOnlyHonorQuotesAroundAttributeValues() {
+        for suffix in [" '>", " title='>'>"] {
+            let link = "<a href=Real.md>Real</a>"
+            checkExtraction("<textarea>draft</textarea" + suffix + link, body: "draftReal", links: ["Real.md"])
+            checkExtraction("<span>draft</span" + suffix + link, body: "draftReal", links: ["Real.md"])
+        }
+    }
+
+    func testTemplateHeadTagsCannotChangeOuterVisibility() {
+        checkExtraction(
+            "<head><template></head></template><noscript><a href=Hidden.md>Hidden</a></noscript><p>Visible</p>",
+            body: "Visible"
+        )
+        checkExtraction(
+            "<body><template><head></template><noscript><a href=Real.md>Real</a></noscript>",
+            body: "Real", links: ["Real.md"]
+        )
+    }
+
+    func testLiteralLessThanStartsImplicitBody() {
+        for text in ["< 5 items", "<"] {
+            checkExtraction("<head><title>Bench</title>" + text, title: "Bench", body: text)
+        }
+    }
+
     func testTrailingSlashInUnquotedValueDoesNotEndScript() {
         for value in ["/assets/", "'/assets/'"] {
             checkExtraction(
@@ -44,7 +69,9 @@ final class HTMLTextExtractionTests: XCTestCase {
                 body: "Visible", links: ["Real.md"]
             )
         }
-        checkExtraction("<script src=app.js /><a href=folder/>Visible</a>", body: "Visible", links: ["folder/"])
+        let source = "<script src=app.js /><a href=folder/>Visible</a>"
+        checkExtraction(source, body: "Visible", links: ["folder/"])
+        XCTAssertEqual(MCPHTMLTextExtractor.extractLinks(from: source).map(\.context), ["Visible"])
     }
 
     func testOnlyCompleteLinkAndImageTagNamesMatch() {

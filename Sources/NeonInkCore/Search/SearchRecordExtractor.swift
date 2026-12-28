@@ -463,6 +463,7 @@ enum HTMLRecordExtractor {
 
             let next = scalars.index(after: index)
             if next == end {
+                if templateDepth == 0 { headDepth = 0 }
                 appendVisibleText("<")
                 break
             }
@@ -509,10 +510,10 @@ enum HTMLRecordExtractor {
             if nextScalar == "/" {
                 let nameStart = scalars.index(after: next)
                 let (tagName, afterName) = readTagName(from: nameStart, in: scalars)
-                index = advancePastTagEnd(from: afterName, in: scalars)
+                index = parseTagAttributes(from: afterName, in: scalars).nextIndex
 
                 switch tagName {
-                case "head":
+                case "head" where templateDepth == 0:
                     headDepth = max(0, headDepth - 1)
                 case "template":
                     templateDepth = max(0, templateDepth - 1)
@@ -571,7 +572,7 @@ enum HTMLRecordExtractor {
                 }
 
                 switch tagName {
-                case "head":
+                case "head" where templateDepth == 0:
                     if !isSelfClosing {
                         headDepth += 1
                     }
@@ -607,6 +608,7 @@ enum HTMLRecordExtractor {
             }
 
             // 5. Literal `<` (e.g. `1 < 2`)
+            if templateDepth == 0 { headDepth = 0 }
             appendVisibleText("<")
             index = next
         }
@@ -668,7 +670,7 @@ enum HTMLRecordExtractor {
 
     private static func parseTagAttributes(
         from start: String.UnicodeScalarView.Index,
-        in scalars: String.UnicodeScalarView, attribute: String
+        in scalars: String.UnicodeScalarView, attribute: String? = nil
     ) -> (href: String?, isSelfClosing: Bool, nextIndex: String.UnicodeScalarView.Index) {
         let end = scalars.endIndex
         var cursor = start
@@ -767,7 +769,7 @@ enum HTMLRecordExtractor {
                     || scalars[afterNeedle] == ">"
                     || scalars[afterNeedle] == "/" {
                     let content = String(scalars[start..<cursor])
-                    let nextIndex = advancePastTagEnd(from: afterNeedle, in: scalars)
+                    let nextIndex = parseTagAttributes(from: afterNeedle, in: scalars).nextIndex
                     return (content, nextIndex)
                 }
             }
