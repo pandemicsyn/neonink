@@ -909,7 +909,8 @@ struct SearchReplacementBatchTests {
         let root = workspace.appendingPathComponent("Notes")
         var library = LibraryRecord(displayName: "Notes", rootPath: root.path)
         try writeUTF8("Lagoon", to: "Café.md", in: root)
-        let spelling = try #require(LibraryFileSystem.scanLibrary(library).get().first?.relativePath)
+        let discovered = try LibraryFileSystem.scanLibrary(library).get()
+        let spelling = try #require(discovered.first?.relativePath)
         let pattern = String(spelling.dropLast(2)) + "*"
         library.exclusions = [pattern]
         let scanner = LibrarySnapshotScanner()
@@ -917,7 +918,8 @@ struct SearchReplacementBatchTests {
         try #require(before.documents.isEmpty)
         library.exclusions = [pattern.utf8.elementsEqual("Café.*".utf8) ? "Cafe\u{301}.*" : "Café.*"]
         try #require(library.exclusions == [pattern])
-        try #require(LibraryFileSystem.scanLibrary(library).get().count == 1)
+        let rescanned = try LibraryFileSystem.scanLibrary(library).get()
+        try #require(rescanned.count == 1)
         #expect(!before.matchesExclusions(library.exclusions))
         let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
         _ = try await index.syncLibrary(library, snapshot: before)

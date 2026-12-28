@@ -773,13 +773,20 @@ public actor SearchIndex {
         )
     }
 
+    /// Keep the original spelling for display and exact lookups. Only Unicode
+    /// paths need a second key for normalization changes on disk.
+    static func unicodePathKey(_ path: String) -> String? {
+        path.utf8.allSatisfy { $0 < 128 } ? nil : path.precomposedStringWithCanonicalMapping
+    }
+
     private func replace(_ record: SearchRecord) throws {
         try erase(record.libraryID, record.relativePath)
         try database.run(
-            "INSERT INTO documents(library, path, revision, title, modified, task, attachment) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO documents(library, path, revision, title, modified, task, attachment, unicode_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             bindings: [.text(record.libraryID.uuidString), .text(record.relativePath), .text(record.revision), .text(record.title),
                        .timestamp(record.modifiedAt), record.facts.map { .text($0.task) } ?? .null,
-                       record.facts.map { .int64($0.attachment ? 1 : 0) } ?? .null]
+                       record.facts.map { .int64($0.attachment ? 1 : 0) } ?? .null,
+                       Self.unicodePathKey(record.relativePath).map(SQLiteBinding.text) ?? .null]
         )
         let rowID = database.lastID
         try insertMetadata(record.metadata, source: rowID)
@@ -871,7 +878,7 @@ public actor SearchIndex {
                 guard version == currentVersion else {
                     throw SearchDatabaseError(code: SQLITE_FORMAT, message: "Unsupported search index version.")
                 }
-                try db.run("SELECT id, library, path, revision, title, excerpt_source_revision, modified, task, attachment FROM documents LIMIT 0")
+                try db.run("SELECT id, library, path, revision, title, excerpt_source_revision, modified, task, attachment, unicode_path FROM documents LIMIT 0")
                 try db.run("SELECT source, tag FROM document_tags LIMIT 0")
                 try db.run("SELECT source, position, alias FROM document_aliases LIMIT 0")
                 try db.run("SELECT title, headings, body FROM content_fts LIMIT 0")
@@ -889,11 +896,12 @@ public actor SearchIndex {
                 CREATE TABLE IF NOT EXISTS documents (
                     id INTEGER PRIMARY KEY, library TEXT NOT NULL, path TEXT NOT NULL,
                     revision TEXT NOT NULL, title TEXT NOT NULL, excerpt_source_revision TEXT,
-                    modified INTEGER, task TEXT, attachment INTEGER,
+                    modified INTEGER, task TEXT, attachment INTEGER, unicode_path TEXT,
                     UNIQUE(library, path)
                 )
                 """
             )
+            try db.run("CREATE INDEX IF NOT EXISTS documents_by_unicode_path ON documents(library, unicode_path) WHERE unicode_path IS NOT NULL")
             try db.run("CREATE INDEX IF NOT EXISTS documents_by_date ON documents(library, modified)")
             try db.run("CREATE INDEX IF NOT EXISTS documents_with_tasks ON documents(library, path) WHERE task <> ''")
             try db.run("CREATE INDEX IF NOT EXISTS documents_with_attachments ON documents(library, path) WHERE attachment = 1")

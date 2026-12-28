@@ -277,17 +277,15 @@ public extension SearchIndex {
         return MarkdownRecordExtractor.hasCheckedTask(loaded.source)
     }
 
-    /// APFS can return mixed normalization even within one path. On a
-    /// Unicode addition or deletion, stream just the covering index once
-    /// for the batch. Replacements and ASCII names keep exact point lookups.
+    /// A mix of composed and decomposed components can differ from both
+    /// whole-path spellings. Probe the partial index once per Unicode name.
     private func alternateSpellings(of paths: Set<String>, in libraryID: UUID) throws -> [String] {
-        let unicode = paths.filter { !$0.utf8.allSatisfy { $0 < 128 } }
-        guard !unicode.isEmpty else { return [] }
         var alternatives: [String] = []
-        try database.readCancellable("SELECT path FROM documents WHERE library = ?", bindings: [.text(libraryID.uuidString)]) { row in
-            let stored = SearchDatabase.text(row, 0)
-            if let position = unicode.firstIndex(of: stored), !unicode[position].utf8.elementsEqual(stored.utf8) {
-                alternatives.append(stored)
+        for path in paths {
+            guard let key = Self.unicodePathKey(path) else { continue }
+            try database.run("SELECT path FROM documents WHERE library = ? AND unicode_path = ? AND path <> ?",
+                             [libraryID.uuidString, key, path]) { row in
+                alternatives.append(SearchDatabase.text(row, 0))
             }
         }
         return alternatives
