@@ -864,6 +864,7 @@ public actor SearchIndex {
         let db = try SearchDatabase(url: databaseURL)
         try db.run("PRAGMA foreign_keys = ON")
 
+        // Refresh Unicode path keys, heading boundaries and task and attachment facts together.
         let currentVersion: Int64 = 9
         if verifyExisting {
             var checkResult: String?

@@ -147,7 +147,13 @@ struct SearchContentFacts: Equatable, Sendable {
 
     mutating func inspect(_ href: String) {
         guard !attachment else { return }
-        let target = WikiLink.decode(href)?.path ?? href.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let wiki = WikiLink.decode(href) {
+            // Wiki paths name literal files, including question marks and percent escapes.
+            guard !wiki.path.hasSuffix("/"), !wiki.path.hasPrefix("//"), !wiki.path.contains(":") else { return }
+            attachment = Self.attachmentExtensions.contains((wiki.path as NSString).pathExtension.lowercased())
+            return
+        }
+        let target = href.trimmingCharacters(in: .whitespacesAndNewlines)
         let raw = String(target.prefix { $0 != "#" && $0 != "?" })
         guard !raw.isEmpty, !raw.hasPrefix("//") else { return }
         // Reject schemes before URL parsing can fail or repair malformed escapes.
