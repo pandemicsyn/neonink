@@ -71,6 +71,10 @@ final class WelcomeFlowTests: XCTestCase {
         var state = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: old.fileURL)) as? [String: Any])
         state["schemaVersion"] = 2
         try JSONSerialization.data(withJSONObject: state).write(to: old.fileURL)
+        let recoveryFile = old.fileURL.appendingPathExtension("notes")
+        let recoveryBackup = recoveryFile.appendingPathExtension("6F0E6C5B-6C0C-4B57-9F0A-3C1E7B0B8D11")
+        try Self.betaUnfiledNotes(library: lib).write(to: recoveryFile)
+        try Data(#"[{"id":"unreadable"#.utf8).write(to: recoveryBackup)
         let before = try directorySnapshot(at: legacy)
 
         let persistence = PersistenceStore(fileURL: WorkspaceLocation.stateURL(in: root))
@@ -79,6 +83,8 @@ final class WelcomeFlowTests: XCTestCase {
         XCTAssertNil(store.workspaceError)
         XCTAssertEqual(store.welcomeFlow.step, .welcome)
         XCTAssertTrue(store.libraries.isEmpty)
+        XCTAssertTrue(store.noteDrafts.items.isEmpty)
+        XCTAssertNil(store.noteDrafts.launchNotice)
         let added = try XCTUnwrap(store.addLibrary(url: folder))
         await store.lastMonitoringTask?.value
         try await waitFor { store.documentsByLibrary[added.id]?.count == 2 && !store.isPublishingSnapshot(for: added.id) }
@@ -101,14 +107,57 @@ final class WelcomeFlowTests: XCTestCase {
         try await waitFor { next.documentsByLibrary[added.id]?.count == 2 && !next.isPublishingSnapshot(for: added.id) }
         await next.lastSearchSyncTask?.value
         XCTAssertEqual(next.libraries.map(\.id), [added.id])
+        XCTAssertTrue(next.noteDrafts.items.isEmpty)
+        XCTAssertNil(next.noteDrafts.launchNotice)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: persistence.fileURL.appendingPathExtension("notes").path))
         XCTAssertTrue(next.welcomeFlow.isComplete)
         XCTAssertEqual(try next.mcpAccessStore.accessLevel(for: added.id), .off)
         XCTAssertEqual(try directorySnapshot(at: folder), files)
         let after = try directorySnapshot(at: legacy)
-        XCTAssertGreaterThanOrEqual(before.count, 3)
+        XCTAssertGreaterThanOrEqual(before.count, 5)
         for (path, data) in before {
             XCTAssertEqual(after[path], data, path)
         }
+        let unexpected = after.keys.filter { before[$0] == nil && !$0.contains("Workspace-v3/") }
+        XCTAssertEqual(unexpected, [], "Setup must not write beside the older workspace")
+    }
+
+    /// Proves the beta fixture is readable, so the upgrade test can't pass on a file no version would open.
+    func testOpeningAnOlderProfileDirectlyRecoversItsUnfiledNotes() throws {
+        let root = try makeTempDirectory(prefix: "BetaProfile").resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appending(path: "Notes")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let library = LibraryRecord(displayName: "Earlier notes", rootPath: folder.path,
+                                    rootIdentity: LibraryRootIdentity.capture(at: folder))
+        let state = root.appending(path: "state.json")
+        let bytes = try Self.betaUnfiledNotes(library: library)
+        let file = try writeData(bytes, to: "state.json.notes", in: root)
+
+        let drafts = NoteDrafts(state: state)
+        XCTAssertNil(drafts.launchNotice)
+        XCTAssertEqual(drafts.items.map(\.buffer.text), ["# Packing\n\nWool socks and a head torch."])
+        let note = try XCTUnwrap(drafts.items.first?.buffer)
+        XCTAssertEqual(note.name, "Packing list")
+        XCTAssertEqual(note.selection, EditorSelection(location: 2, length: 7))
+        XCTAssertEqual(note.location?.directory, "Trips")
+        XCTAssertEqual(note.location?.library.id, library.id)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+    }
+
+    /// The literal shape written by v1.0.0-beta.8 through beta.12. Current types can't encode it,
+    /// because a library no longer stores `readingPositions`.
+    private static func betaUnfiledNotes(library: LibraryRecord) throws -> Data {
+        let identity = try XCTUnwrap(library.rootIdentity)
+        let volume = identity.volumeUUID.map { #","volumeUUID":"\#($0)""# } ?? ""
+        let root = #"{"systemNumber":\#(identity.systemNumber),"fileNumber":\#(identity.fileNumber)\#(volume)}"#
+        return Data(#"""
+        [{"id":"0B9D7C52-0F0B-4E55-8E0D-5B1B1C0F6A21","location":{"library":{"id":"\#(library.id.uuidString)",\#
+        "displayName":"Earlier notes","rootPath":"\#(library.rootPath)","rootIdentity":\#(root),\#
+        "exclusions":[".git","node_modules"],"readingPositions":{}},"directory":"Trips"},"parent":\#(root),\#
+        "requiresChoice":false,"text":"# Packing\n\nWool socks and a head torch.","name":"Packing list",\#
+        "selection":{"location":2,"length":7}}]
+        """#.utf8)
     }
 
     func testPreTourEmptyWorkspaceBypassesSetup() throws {
