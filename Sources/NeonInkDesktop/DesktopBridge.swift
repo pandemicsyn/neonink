@@ -55,6 +55,12 @@ public actor DesktopBridge {
     private var ended = false
     private var completion: CheckedContinuation<Void, Never>?
     private let lookup = DispatchQueue(label: "app.neonink.desktop.connection")
+    private var lookupQueued: (@Sendable () -> Void)?
+
+    func observeQueuedLookupsForTesting(_ observer: @escaping @Sendable () -> Void) {
+        lookupQueued = observer
+    }
+
     private let limit = 4 * 1024 * 1024
     static let version = "2026-07-28"
     static let handshakes = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
@@ -238,9 +244,15 @@ public actor DesktopBridge {
         case .string(let string): raw = String(decoding: string, as: UTF8.self)
         }
         let unknown = "The connection was interrupted. Check whether the change was saved before trying again."
-        guard !Task.isCancelled else { return }
+        // Capture this request's handle before suspending. The client may cancel and reuse
+        // its ID while the serial queue waits for another Keychain prompt.
+        guard !Task.isCancelled, let task = pending[id] else { return }
         let credentials: (Int, String)? = await withCheckedContinuation { continuation in
-            lookup.async { [connection] in continuation.resume(returning: try? connection()) }
+            lookup.async { [connection] in
+                guard !task.isCancelled else { return continuation.resume(returning: nil) }
+                continuation.resume(returning: try? connection())
+            }
+            lookupQueued?()
         }
         guard !Task.isCancelled else { return }
         guard let (port, token) = credentials, (1024...65535).contains(port),
