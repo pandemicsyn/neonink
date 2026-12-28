@@ -499,6 +499,39 @@ class LocalCommandsTests(unittest.TestCase):
             finally:
                 extra.unlink()
 
+    def test_discovery_checks_inheritance_even_without_visible_test_methods(self):
+        target = self.repo / "Tests" / "ExampleTests"
+        target.mkdir(parents=True)
+        (target / "Base.swift").write_text(
+            "class BaseTests: XCTestCase { func testInherited() {} }\n"
+            "typealias Case = XCTestCase\n"
+        )
+        source = target / "Example.swift"
+        source.write_text(
+            "/* Helper class for decoding */\n"
+            "final class Helper: NSObject {}\n"
+            "// Helper class for decoding\n"
+            "final class Example: BaseTests /* ; { */ { func testOne() {} }\n"
+        )
+        suites = TEST_MOD.discover_xctest_suites(target.parent, target.name)
+        with self.subTest(declaration="commented local subclass"):
+            self.assertEqual([name for name, _ in suites or []], ["ExampleTests.BaseTests", "ExampleTests.Example"])
+
+        for declaration in (
+            "class Example: Helpers.RemoteBase { override func setUp() {}\n func testA() {} }",
+            "class Example: Helpers.RemoteBase {}",
+            "class Example: RemoteBase // a; b\n{ var value: Int { 1 }\n func testA() {} }",
+            "class Example: `Case` {}",
+            "class Example: Case // a; b\n{ func testA() {} }",
+            "class Example: Case /* a; { */ { func testA() {} }",
+            "enum Outer { final class Example: BaseTests {} }",
+            "enum Outer { final class Example: BaseTests { override func setUp() {}\n func testA() {} } }",
+            "class Example<T>: BaseTests { override func setUp() {}\n func testA() {} }",
+        ):
+            with self.subTest(declaration=declaration):
+                source.write_text(declaration)
+                self.assertIsNone(TEST_MOD.discover_xctest_suites(target.parent, target.name))
+
     def test_missing_filtered_summary_fails_even_when_xctest_exits_successfully(self):
         self.make_bundles()
         self.make_test_sources()
