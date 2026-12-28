@@ -155,8 +155,12 @@ public actor SearchIndex {
     }
 
     public init(databaseURL: URL) throws {
+        try self.init(databaseURL: databaseURL, beforeVerification: {})
+    }
+
+    init(databaseURL: URL, beforeVerification: () throws -> Void) throws {
         self.databaseURL = databaseURL
-        let opened = try Self.openAndInitializeDatabase(at: databaseURL)
+        let opened = try Self.openAndInitializeDatabase(at: databaseURL, beforeVerification: beforeVerification)
         self.database = opened.database
         self.databaseIdentity = opened.identity
         self.pendingRecoveryID = opened.recoveryID
@@ -913,7 +917,7 @@ public actor SearchIndex {
         let recoveryID: UUID?
     }
 
-    private static func openAndInitializeDatabase(at url: URL, retry: Bool = true) throws -> Opened {
+    private static func openAndInitializeDatabase(at url: URL, retry: Bool = true, beforeVerification: () throws -> Void) throws -> Opened {
         var original: FilesystemIdentity?
         do {
             let opened = try SearchDatabase.withRecoveryLock(at: url) { directory, marker in
@@ -928,14 +932,30 @@ public actor SearchIndex {
                 return Opened(database: db, identity: identity, recoveryID: recoveryID)
             }
             // Keep potentially long integrity checks outside the marker lock.
-            if original != nil { try prepareSchema(opened.database, verifyExisting: true) }
+            if original != nil {
+                try beforeVerification()
+                try prepareSchema(opened.database, verifyExisting: true)
+            }
             guard opened.identity == LibraryFileSystem.fileIdentity(of: url) else { throw POSIXError(.ESTALE) }
             return opened
-        } catch let error as SearchDatabaseError where error.isCorruption {
+        } catch let error as POSIXError where retry && error.code == .ESTALE {
+            // Another opener replaced the file during verification.
+        } catch let error as SearchDatabaseError {
             guard retry, let original else { throw error }
-            try SearchDatabase.discardCorruptDatabase(at: url, expecting: original)
-            return try openAndInitializeDatabase(at: url, retry: false)
+            if error.isCorruption {
+                do {
+                    try SearchDatabase.discardCorruptDatabase(at: url, expecting: original)
+                } catch let stale as POSIXError where stale.code == .ESTALE {
+                    // A competing recovery already published its own marker.
+                }
+            } else if LibraryFileSystem.fileIdentity(of: url) == original {
+                // SQLite can also report a moved file during schema validation.
+                throw error
+            }
         }
+        // Reopen once. A stale operation must never discard its replacement.
+        try Task.checkCancellation()
+        return try openAndInitializeDatabase(at: url, retry: false, beforeVerification: {})
     }
 
     private static func prepareSchema(_ db: SearchDatabase, verifyExisting: Bool) throws {

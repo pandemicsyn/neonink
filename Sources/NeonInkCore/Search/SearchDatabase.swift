@@ -225,21 +225,26 @@ final class SQLiteConnection {
     }
 
     /// A stable sibling covers marker publication, opening the corresponding
-    /// file and conditional completion. Allow brief contention without parking
-    /// a cooperative worker for a long fsync or a stalled process.
-    private static func lockRecovery(in directory: Int32, marker: URL, waitForRetry: () throws -> Void) throws -> Int32 {
-        let deadline = ContinuousClock.now + .milliseconds(25)
+    /// file and conditional completion. Give a background opener time for a
+    /// durable marker flush or initial schema commit, with short cancellable waits.
+    private static func lockRecovery(in directory: Int32, marker: URL, waitForRetry: (UInt32) throws -> Void) throws -> Int32 {
+        var remaining: UInt32 = Thread.isMainThread ? 25_000 : 250_000
+        let deadline = ContinuousClock.now + .microseconds(Int(remaining))
+        var delay: UInt32 = 1000
         var fd: Int32
         repeat {
+            try Task.checkCancellation()
             fd = Darwin.openat(directory, marker.lastPathComponent + ".lock",
                                O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_EXLOCK | O_NONBLOCK, mode_t(0o600))
             if fd >= 0 { break }
             let code = errno
-            guard code == EAGAIN || code == EINTR, ContinuousClock.now < deadline else {
+            guard code == EAGAIN || code == EINTR, remaining > 0, ContinuousClock.now < deadline else {
                 throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
             }
-            try Task.checkCancellation()
-            try waitForRetry()
+            let wait = min(delay, remaining)
+            try waitForRetry(wait)
+            remaining -= wait
+            delay = min(delay * 2, 8000)
         } while true
         var info = stat()
         guard Darwin.fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else {
@@ -249,7 +254,7 @@ final class SQLiteConnection {
         return fd
     }
 
-    static func withRecoveryLock<T>(at url: URL, waitForRetry: () throws -> Void = { _ = Darwin.usleep(1000) },
+    static func withRecoveryLock<T>(at url: URL, waitForRetry: (UInt32) throws -> Void = { _ = Darwin.usleep($0) },
                                     _ operation: (Int32, URL) throws -> T) throws -> T {
         guard let directory = try AppStateFileStorage.openBaseDirectory(
             at: url.deletingLastPathComponent(), createIfMissing: true

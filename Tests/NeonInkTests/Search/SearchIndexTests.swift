@@ -358,19 +358,60 @@ struct SearchIndexTests {
     @Test func `a contending opener reads the marker published before the lock is released`() async throws {
         try await withIndex { _, url in
             let marker = url.appendingPathExtension("rebuilding")
-            var lock = Darwin.open(marker.appendingPathExtension("lock").path, O_RDWR | O_EXLOCK | O_NONBLOCK)
-            try #require(lock >= 0)
-            defer { if lock >= 0 { Darwin.close(lock) } }
             let replacement = UUID()
-            let observed = try SearchDatabase.withRecoveryLock(at: url, waitForRetry: {
-                // Complete the other writer at the first contention, without racing a timer.
-                try Data(replacement.uuidString.utf8).write(to: marker, options: .atomic)
-                Darwin.close(lock)
-                lock = -1
-            }) { directory, marker in
-                try SearchDatabase.recoveryID(in: directory, marker: marker)
-            }
+            let observed = try await Task.detached {
+                var lock = Darwin.open(marker.appendingPathExtension("lock").path, O_RDWR | O_EXLOCK | O_NONBLOCK)
+                try #require(lock >= 0)
+                defer { if lock >= 0 { Darwin.close(lock) } }
+                var elapsed: UInt32 = 0
+                return try SearchDatabase.withRecoveryLock(at: url, waitForRetry: { delay in
+                    // Simulate a flush longer than the original 25 ms budget.
+                    elapsed += delay
+                    guard elapsed >= 50_000 else { return }
+                    try Data(replacement.uuidString.utf8).write(to: marker, options: .atomic)
+                    Darwin.close(lock)
+                    lock = -1
+                }) { directory, marker in
+                    try SearchDatabase.recoveryID(in: directory, marker: marker)
+                }
+            }.value
             #expect(observed == replacement)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func `an opener joins a concurrent recovery without replacing its marker`(damaged: Bool) async throws {
+        try await withIndex { _, url in
+            if damaged { try SearchDatabase(url: url).run("PRAGMA user_version = 8") }
+            let marker = url.appendingPathExtension("rebuilding")
+            var winner: SearchIndex?
+            var published: Data?
+            let joined = try SearchIndex(databaseURL: url, beforeVerification: {
+                winner = try SearchIndex.recreate(databaseURL: url)
+                published = try Data(contentsOf: marker)
+            })
+            let replacement = try #require(winner)
+            #expect(joined.databaseIdentity == replacement.databaseIdentity)
+            #expect(joined.didRecoverFromCorruption)
+            #expect(try Data(contentsOf: marker) == published)
+            try await joined.rebuild([record(a)])
+            #expect(try await replacement.search("setup", allowedLibraryIDs: [a]).count == 1)
+            #expect(try !SearchIndex(databaseURL: url).didRecoverFromCorruption)
+        }
+    }
+
+    @Test func `cancellation stops a contending recovery before it acquires the lock`() async throws {
+        try await withIndex { _, url in
+            let path = url.appendingPathExtension("rebuilding.lock").path
+            let lock = Darwin.open(path, O_RDWR | O_EXLOCK | O_NONBLOCK)
+            try #require(lock >= 0)
+            defer { Darwin.close(lock) }
+            let waiter = Task<Void, Error> {
+                try SearchDatabase.withRecoveryLock(at: url, waitForRetry: { _ in
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }) { _, _ in _ = Issue.record("Cancelled opener acquired the lock") }
+            }
+            await #expect(throws: CancellationError.self) { try await waiter.value }
         }
     }
 
