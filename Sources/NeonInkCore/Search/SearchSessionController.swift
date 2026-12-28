@@ -305,7 +305,7 @@ public final class SearchSessionController {
         reconciliation: LibraryReconciliation?,
         forceFullSync: Bool,
         snapshot: LibrarySnapshot? = nil,
-        onQueuedSyncCompleted: (@Sendable () async -> Void)? = nil,
+        onQueuedSyncCompleted: SearchIndexCoordinator.QueuedSyncCompletion? = nil,
         isLibraryPresent: @escaping @MainActor () -> Bool,
         onSynced: @escaping @MainActor () -> Void,
         onCorruption: @escaping @MainActor () -> Void

@@ -34,6 +34,7 @@ final class LibraryIndexUpdates {
         var aliases = false
         var links = false
 
+        static let all = Changes(content: true, dates: true, tags: true, aliases: true, links: true)
         var hasChanges: Bool { content || dates || tags || aliases || links }
 
         func affects(_ query: DocumentSearchQuery) -> Bool {
@@ -102,7 +103,7 @@ final class LibraryIndexUpdates {
                 effects.links = effects.content && (before.values.contains(where: \.hasLinks) || after.values.contains(where: \.hasLinks))
             } else {
                 // Discovery, recovery or an unavailable metadata read.
-                effects = Changes(content: true, dates: true, tags: true, aliases: true, links: true)
+                effects = .all
             }
             guard generation == token else { return }
             publish(effects, failed)

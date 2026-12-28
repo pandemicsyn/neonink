@@ -565,6 +565,49 @@ extension CollectionTests: BoolWaitUntilTestSupport {
         XCTAssertNil(try XCTUnwrap(persistence.load().libraries.first).pendingCollectionIndex)
     }
 
+    func testOrdinaryEditQueuedBehindFailedRebuildRefreshesTagsAndCollectionAfterRetry() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let library = try library(count: 20)
+        let search = SavedSearch(name: "Coast", query: "tag:coast sunset")
+        let store = try await openCollection(search, in: [library])
+        defer { store.shutdownMonitoring() }
+        XCTAssertTrue(store.collectionIDs.isEmpty)
+        let index = try await store.searchCoordinator.openIndex().index
+        let started = expectation(description: "Rebuild started")
+        let committed = expectation(description: "Queued edit committed")
+        let rebuild = AsyncStream<Void>.makeStream()
+        let retry = AsyncStream<Void>.makeStream()
+        defer { rebuild.continuation.finish(); retry.continuation.finish() }
+        await store.searchCoordinator.setHooks(onLibrarySyncCompleted: { _ in committed.fulfill() }, onRebuildDidStart: {
+            started.fulfill()
+            for await _ in rebuild.stream {}
+        })
+        await store.searchCoordinator.beforeRetryForTesting {
+            for await _ in retry.stream {}
+        }
+        try await index.blockCollectionTestWrites()
+        store.rebuildSearchIndex()
+        await fulfillment(of: [started], timeout: 5)
+        try Data("# Sunset\n#coast".utf8).write(to: library.rootURL.appending(path: "0.md"))
+        try await scan(library, in: store)
+        rebuild.continuation.finish()
+        let failed = await waitUntil { !store.isRebuildingSearchIndex }
+        XCTAssertTrue(failed)
+        guard case .error = store.searchState else { return XCTFail("Expected the rebuild to fail") }
+        await store.collectionResults.task?.value
+        XCTAssertTrue(store.collectionIDs.isEmpty)
+        let tags = store.tagInventoryRevision
+        try await index.allowCollectionTestWrites()
+        retry.continuation.finish()
+        await fulfillment(of: [committed], timeout: 5)
+        let id = DocumentID(libraryID: library.id, relativePath: "0.md")
+        let matches = try await store.searchCoordinator.collectionMatches(search.query, in: [library])
+        XCTAssertEqual(matches, [id])
+        let updated = await waitUntil { store.collectionIDs == [id] && store.tagInventoryRevision != tags }
+        XCTAssertTrue(updated)
+        await assertCount(.ready(1), for: search, in: store)
+    }
+
     func testReplacementQueuedBehindFailedRebuildBecomesReadyAfterRetryWithoutAnotherScan() async throws {
         defer { try? FileManager.default.removeItem(at: base) }
         let original = try library()

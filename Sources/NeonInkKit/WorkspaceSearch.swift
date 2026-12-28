@@ -40,7 +40,7 @@ public extension SearchSessionController {
     func indexSnapshot(
         for library: LibraryRecord, snapshot: LibrarySnapshot? = nil,
         reconciliation: LibraryReconciliation?, initialBaseline: Bool,
-        onQueuedSyncCompleted: (@Sendable () async -> Void)? = nil,
+        onQueuedSyncCompleted: SearchIndexCoordinator.QueuedSyncCompletion? = nil,
         pendingFullSync: inout Set<UUID>, isLibraryPresent: @escaping @MainActor () -> Bool,
         onSynced: @escaping @MainActor () -> Void
     ) -> Task<Void, Never> {

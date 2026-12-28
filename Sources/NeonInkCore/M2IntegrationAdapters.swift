@@ -490,6 +490,8 @@ public enum SearchPresentationAdapter {
 /// overlapping rebuild requests coalesce cleanly, and normal rebuilds run transactionally
 /// without unlinking a live SQLite database handle.
 public actor SearchIndexCoordinator {
+    public typealias QueuedSyncCompletion = @Sendable (_ recoveredAfterFailure: Bool) async -> Void
+
     public nonisolated let databaseURL: URL
     /// The default (.max) selects by library size. A finite limit overrides only the cost
     /// estimate, so callers can compare strategies without bypassing verification.
@@ -504,7 +506,7 @@ public actor SearchIndexCoordinator {
         var expectedRoot: FilesystemIdentity?
         /// A caller has already returned, so the next worker cannot cancel this work.
         var includesQueuedRequest: Bool
-        var onQueuedSyncCompleted: (@Sendable () async -> Void)?
+        var onQueuedSyncCompleted: SearchIndexCoordinator.QueuedSyncCompletion?
 
         var advancesGenerationOnly: Bool { delta?.paths.isEmpty == true }
 
@@ -639,12 +641,13 @@ public actor SearchIndexCoordinator {
     /// Keep the union of dirty paths and the latest scan for verifying individual files.
     /// A queued scan alone cannot authorize deleting rows from a newer inventory.
     /// The latest completion supplied for coalesced work follows it through retries and runs only after commit.
+    /// A retry can finish after its original caller has already published the failure.
     public func enqueueSync(
         for library: LibraryRecord,
         reconciliation: LibraryReconciliation?,
         forceFullSync: Bool,
         snapshot: LibrarySnapshot? = nil,
-        onQueuedSyncCompleted: (@Sendable () async -> Void)? = nil
+        onQueuedSyncCompleted: SearchIndexCoordinator.QueuedSyncCompletion? = nil
     ) async throws {
         guard !removedLibraryIDs.contains(library.id) else { return }
 
@@ -1186,9 +1189,9 @@ public actor SearchIndexCoordinator {
                     try await activeIndex.removeLibrary(libraryID)
                     break
                 }
-                failedLibrarySyncs.remove(libraryID)
+                let recovered = failedLibrarySyncs.remove(libraryID) != nil
                 if let completed = work.onQueuedSyncCompleted {
-                    Task { await completed() }
+                    Task { await completed(recovered) }
                 }
                 onLibrarySyncCompleted?(libraryID)
             }
