@@ -252,6 +252,22 @@ final class EditorDraftOwnershipTests: XCTestCase, BoolWaitUntilTestSupport {
         }
     }
 
+    func testChangedRecoveryReoffersAgainstCurrentRevision() async throws {
+        let (editor, source, _, url) = try await offeredMovedDraft(explicit: true)
+        let originalSummary = editor.draftRecovery?.summary
+        try Data("External".utf8).write(to: url, options: .atomic)
+        try await editor.draftStore.save(EditorDraft(documentID: source, baseRawData: Data("Original".utf8), editedText: "Other", version: 2))
+        let result = await editor.recoverDraft()
+        XCTAssertEqual(result, .superseded)
+        XCTAssertEqual(editor.text, "External")
+        XCTAssertEqual(editor.draftRecovery?.canRecover, true)
+        XCTAssertNotEqual(editor.draftRecovery?.summary, originalSummary)
+        let confirmed = await editor.recoverDraft()
+        XCTAssertEqual(confirmed, .recovered(hasConflict: true))
+        XCTAssertEqual(editor.text, "Other")
+        XCTAssertEqual(editor.conflict?.diskText, "External")
+    }
+
     func testChangedRecoveryOffersDiscardForActualUnreadableSlot() async throws {
         for corruptTarget in [false, true] {
             let (editor, source, target, _) = try await offeredMovedDraft(explicit: true)
