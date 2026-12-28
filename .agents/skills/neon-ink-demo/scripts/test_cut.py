@@ -46,6 +46,7 @@ class CutTests(unittest.TestCase):
 
     def test_music(self):
         for name, codec, layout in [("mono.wav", "pcm_s16le", "mono"),
+                                    ("mono.m4a", "aac", "mono"),
                                     ("lossless.m4a", "alac", "stereo"),
                                     ("score.mp4", "aac", "stereo")]:
             with self.subTest(name=name):
@@ -56,7 +57,7 @@ class CutTests(unittest.TestCase):
                 self.cut([0.2], "--music", source).check_returncode()
                 info = ffmpeg("-i", self.output, "-map", "0:a", "-f", "null", "-")
                 self.assertRegex(info.stderr, rb"Audio: aac .*? Hz, stereo,")
-                if codec == "aac":
+                if codec == "aac" and layout == "stereo":
                     def packets(path):
                         return ffmpeg("-i", path, "-map", "0:a", "-c:a", "copy",
                                       "-f", "adts", "-").stdout
