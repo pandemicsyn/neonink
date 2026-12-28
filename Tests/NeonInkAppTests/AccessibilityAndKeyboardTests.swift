@@ -126,7 +126,6 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
 
         let textView = try XCTUnwrap(coordinator.textView)
 
-        // Light mode appearance and rendered-mode VoiceOver label.
         scrollView.frame = NSRect(x: 0, y: 0, width: 920, height: 600)
         coordinator.applyViewUpdate(initialView)
         XCTAssertEqual(scrollView.appearance?.name, .aqua)
@@ -674,7 +673,6 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(webView.accessibilityLabel(), "Isolated HTML preview: benchmark.html")
         XCTAssertEqual(webView.accessibilityValue() as? String, "JavaScript On")
 
-        // Switch to Dark colors and disable JavaScript in preferences.
         finishedGeneration = nil
         defaults.set(false, forKey: HTMLPreviewPreferences.javaScriptEnabledKey)
         host.rootView = makePreview(theme: dark)
@@ -1202,7 +1200,6 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(textView.accessibilityLabel(), "Document reader: plan.md")
         XCTAssertLessThanOrEqual(textView.textContainerInset.width, 28)
 
-        // Resize wide and switch to Dark mode.
         store.appearance.mode = .dark
         window.setContentSize(NSSize(width: 1120, height: 760))
         host.frame = NSRect(x: 0, y: 0, width: 1120, height: 760)

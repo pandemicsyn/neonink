@@ -228,7 +228,6 @@ struct ObsidianVaultTests {
     }
 
     @Test func `suggestion counts and document summaries use plain singular and plural wording`() throws {
-        // O01: 0, 1, and 2 Obsidian-listed folders.
         #expect(ObsidianRegistry.suggestionCountLabel(0) == nil)
         #expect(ObsidianRegistry.suggestionCountLabel(1) == "1 folder listed by Obsidian")
         #expect(ObsidianRegistry.suggestionCountLabel(2) == "2 folders listed by Obsidian")
@@ -236,7 +235,6 @@ struct ObsidianVaultTests {
         let root = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
 
-        // O03: 0 total
         let empty = VaultPreview.inspectFolder(root, libraries: [])
         #expect(empty.documentSummary == "No Markdown or HTML files found.")
         #expect(empty.cloudDocumentsSummary == nil)
@@ -246,14 +244,12 @@ struct ObsidianVaultTests {
         let singleMarkdown = VaultPreview.inspectFolder(root, libraries: [])
         #expect(singleMarkdown.documentSummary == "1 Markdown note")
 
-        // O03: 4 Markdown notes
         for index in 2...4 {
             try Data("# \(index)".utf8).write(to: root.appending(path: "\(index).md"))
         }
         let fourMarkdown = VaultPreview.inspectFolder(root, libraries: [])
         #expect(fourMarkdown.documentSummary == "4 Markdown notes")
 
-        // O03: Mixed Markdown + HTML
         try Data("<p>Report</p>".utf8).write(to: root.appending(path: "Report.html"))
         let mixed = VaultPreview.inspectFolder(root, libraries: [])
         #expect(mixed.documentSummary == "4 Markdown notes · 1 HTML file")

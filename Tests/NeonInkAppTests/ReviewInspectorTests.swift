@@ -449,7 +449,6 @@ final class ReviewInspectorTests: XCTestCase {
         let noteTarget = ReviewAnnotationTarget(id: UUID(), kind: .privateNote)
         store.requestDeleteConfirmation(target: noteTarget, documentID: docA.documentID)
 
-        // Switch from doc A to doc B.
         store.handleDocumentChange(from: docA.documentID, to: docB.documentID)
 
         // Doc B sees a clean default composer and no confirmation from doc A.

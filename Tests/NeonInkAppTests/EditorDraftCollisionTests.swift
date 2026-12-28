@@ -113,7 +113,6 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         let snap1 = try await scanSnapshot(for: workspace.library)
         await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: true)
 
-        // Open a.md and edit it in the editor.
         await openAndLoad(docA, in: store)
         editor.beginEditing()
         let openedA = await waitUntil { editor.isEditing && editor.paneState?.relativePath == "a.md" }

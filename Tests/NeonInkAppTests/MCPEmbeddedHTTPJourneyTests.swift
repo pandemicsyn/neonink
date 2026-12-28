@@ -1207,7 +1207,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertEqual(reportStateAfterRead?.isCurrentRevisionRead, true)
             XCTAssertEqual(reportStateAfterRead?.isCurrentRevisionReviewed, false)
 
-            // Mark HTML report reviewed via AppStore.
             store1.markCurrentDocumentReviewed()
             let reportMarkedReviewed = await waitUntil {
                 guard let state = await reviewStore1.documentState(for: reportID),

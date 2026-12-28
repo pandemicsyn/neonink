@@ -2484,12 +2484,10 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertFalse(editor.isEditing)
         XCTAssertNil(editor.paneState)
 
-        // Valid Markdown document -> eligible.
         let noteID = DocumentID(libraryID: library.id, relativePath: "note.md")
         await openAndLoad(noteID, in: store)
         XCTAssertTrue(editor.canBeginEditing)
 
-        // Standalone HTML report -> never editable.
         let htmlID = DocumentID(libraryID: library.id, relativePath: "report.html")
         editor.documentWillChange()
         await openAndLoad(htmlID, in: store)
@@ -2514,13 +2512,11 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         editor.beginEditing()
         XCTAssertFalse(editor.isEditing)
 
-        // Excluded Markdown path -> never editable.
         let excludedID = DocumentID(libraryID: library.id, relativePath: "private/secret.md")
         editor.documentWillChange()
         await openAndLoad(excludedID, in: store)
         XCTAssertFalse(editor.canBeginEditing)
 
-        // Offline library -> never editable.
         editor.documentWillChange()
         await openAndLoad(noteID, in: store)
         XCTAssertTrue(editor.canBeginEditing)
@@ -2765,7 +2761,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         let flushed = await editor.flushPendingDraft()
         XCTAssertNotNil(editor.paneState?.saveState.failureMessage)
 
-        // Disk remains untouched and draft stays safely recoverable.
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), originalText)
         XCTAssertTrue(flushed)
         let persistedDraft = await store.editorDraftStore.loadDraft(for: docID)
@@ -2831,7 +2826,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertTrue(recovered)
         XCTAssertEqual(editor.selection, NeonInkCore.EditorSelection(location: 10, length: 7))
 
-        // Further edit + simulated quit flush persists cleanly.
         editor.selectMode(.source)
         editor.text = "# Doc A\n\nUnsaved edits before quit.\n"
         XCTAssertTrue(editor.needsDraftFlush)
@@ -2929,7 +2923,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let flushResult = await editor.flushPendingDraft()
         XCTAssertNotNil(editor.paneState?.statusMessage)
-        // Editor must remain open with edits preserved in memory when draft flush fails.
         XCTAssertTrue(editor.isEditing)
         XCTAssertEqual(editor.text, unsavedText)
         XCTAssertFalse(flushResult)
@@ -3100,7 +3093,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         editor.text = "# Plan\n\nHuman draft edit.\n"
 
-        // Simulate external agent edit on disk while human has unsaved edits.
         _ = try writeUTF8("# Plan\n\nAgent revision on disk.\n", to: "plan.md", in: libraryRoot)
         editor.libraryDidChange(library.id)
 

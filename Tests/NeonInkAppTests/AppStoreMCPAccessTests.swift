@@ -42,13 +42,11 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         let libB = try XCTUnwrap(store.addLibrary(url: rootB))
         await store.lastMonitoringTask?.value
 
-        // Both libraries default to Off.
         XCTAssertEqual(store.mcpAccessLevel(for: libA.id), .off)
         XCTAssertEqual(store.mcpAccessLevel(for: libB.id), .off)
         let serverView = MCPAccessStore(stateURL: persistence.fileURL)
         XCTAssertTrue(try serverView.sharedLibraries().isEmpty)
 
-        // Grant explicit Read Only to A and Read & Write to B.
         XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: libA.id))
         XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: libB.id))
 

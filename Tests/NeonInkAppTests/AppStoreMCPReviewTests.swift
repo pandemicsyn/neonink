@@ -69,12 +69,10 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let (store, _, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
 
-        // Establish silent baseline so inbox starts empty.
         let baselineSnap = try await scanSnapshot(for: library)
         await store.applySuccessfulSnapshot(baselineSnap, reconciliation: nil, isInitialBaseline: true)
         XCTAssertTrue(store.reviewInboxEntries.isEmpty)
 
-        // Start MCP review queue monitoring on the open app and grant read/write access.
         XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
         store.startMCPReviewQueueMonitoring()
 
@@ -138,7 +136,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertTrue(try externalQueue.submit(library: library, path: "plans/rollout.md", revision: sha256(agentPlan)))
         XCTAssertTrue(try externalQueue.submit(library: library, path: "reports/bench.html", revision: sha256(agentReport)))
 
-        // App cold-starts and runs initial baseline scan.
         let (store, _, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
 
@@ -150,12 +147,10 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         }
         XCTAssertTrue(settled, "Cold-start baseline must surface only requested docs while keeping existing notes quiet.")
 
-        // Existing note remains silent baseline.
         let archiveState = await reviewStore.documentState(for: oldNoteID)
         XCTAssertEqual(archiveState?.status, .baseline)
         XCTAssertFalse(store.reviewInboxEntries.contains { $0.documentID == oldNoteID })
 
-        // Both Markdown plan and HTML report appear in inbox as unread & needs review.
         let planRow = try XCTUnwrap(store.reviewInboxEntries.first { $0.documentID == planID })
         let reportRow = try XCTUnwrap(store.reviewInboxEntries.first { $0.documentID == reportID })
         XCTAssertEqual(planRow.format, .markdown)
@@ -357,7 +352,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let baselineSnap = try await scanSnapshot(for: library)
         await store.applySuccessfulSnapshot(baselineSnap, reconciliation: nil, isInitialBaseline: true)
 
-        // Human opens and reads the baseline document.
         store.openDocument(guideID, userInitiated: true)
         await flushDocumentWork(store)
         let afterRead = await reviewStore.documentState(for: guideID)
@@ -418,7 +412,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let externalQueue = MCPReviewQueue(stateURL: persistence.fileURL)
 
-        // Create acknowledged receipts for both libA and libB.
         XCTAssertTrue(try externalQueue.submit(library: libA, path: "a1.md", revision: sha256(a1Text)))
         XCTAssertTrue(try externalQueue.submit(library: libB, path: "b1.md", revision: sha256(b1Text)))
         await store.drainMCPReviewQueue()
@@ -433,7 +426,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertEqual(try externalQueue.pendingRequests(forLibraryID: libA.id).count, 1)
         XCTAssertEqual(try externalQueue.pendingRequests(forLibraryID: libB.id).count, 1)
 
-        // Remove libA through AppStore and wait for removal cleanup.
         store.removeLibrary(id: libA.id)
         await store.lastRemoveLibraryTask?.value
 
@@ -444,11 +436,9 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let libAReviewState = await reviewStore.libraryState(for: libA.id)
         XCTAssertNil(libAReviewState)
 
-        // libB's pending and acknowledged entries must remain intact.
         XCTAssertEqual(try externalQueue.pendingRequests(forLibraryID: libB.id).count, 1)
         XCTAssertTrue(externalQueue.hasAcknowledged(libraryID: libB.id, path: "b1.md", revision: sha256(b1Text)))
 
-        // Neither library's files on disk were modified or deleted.
         XCTAssertEqual(try directorySnapshot(at: rootA), beforeRootA)
         XCTAssertEqual(try directorySnapshot(at: rootB), beforeRootB)
     }
@@ -775,7 +765,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
                 autoLaunchRestore: false
             )
 
-            // Establish baseline for libB and stage a pending MCP request for libB.
             let snapB = try await scanSnapshot(for: libB)
             await store.applySuccessfulSnapshot(snapB, reconciliation: nil, isInitialBaseline: true)
             let queue = MCPReviewQueue(stateURL: persistence.fileURL)

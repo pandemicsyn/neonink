@@ -159,7 +159,6 @@ final class MarkdownEditorSessionTests: XCTestCase {
         XCTAssertTrue(writeResult.applied)
         XCTAssertFalse(session.hasUnsavedChanges)
         if case .saved = session.saveState {
-            // Expected
         } else {
             XCTFail("Expected .saved state, got \(session.saveState)")
         }
@@ -1461,7 +1460,6 @@ final class MarkdownEditorSessionTests: XCTestCase {
         XCTAssertEqual(missingOutcome, .fileMissing)
         XCTAssertFalse(session.isEditable)
         if case .failed = session.saveState {
-            // Expected while missing
         } else {
             XCTFail("Expected .failed saveState when clean file is missing, got \(session.saveState)")
         }
@@ -1502,7 +1500,6 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let dirtyMissing = await dirtySession.handleExternalChange(for: dirtyLoaded.id)
         XCTAssertEqual(dirtyMissing, .fileMissing)
         if case .failed = dirtySession.saveState {
-            // Expected while missing
         } else {
             XCTFail("Expected .failed saveState when dirty file is missing, got \(dirtySession.saveState)")
         }
@@ -1549,7 +1546,6 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let missingInConflict = await conflictSession.handleExternalChange(for: conflictLoaded.id)
         XCTAssertEqual(missingInConflict, .fileMissing)
         if case .failed = conflictSession.saveState {
-            // Expected while missing
         } else {
             XCTFail("Expected .failed saveState when conflicted file is missing, got \(conflictSession.saveState)")
         }

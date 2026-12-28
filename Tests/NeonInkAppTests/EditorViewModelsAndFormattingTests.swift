@@ -953,7 +953,6 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
             let cache = EditorLineIndexCache()
         #endif
 
-        // Start of document
         let atStart = cache.cursorMetrics(for: text, selection: EditorSelection(location: 0, length: 0))
         XCTAssertEqual(atStart, EditorCursorMetrics(line: 1, column: 1, selectedCharacterCount: 0))
 

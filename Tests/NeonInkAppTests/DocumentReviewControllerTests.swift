@@ -215,7 +215,6 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         await controller.refresh()
         XCTAssertTrue(controller.state.storageWarnings.isEmpty)
 
-        // Edit private note.
         let editPrivateOp = UUID()
         controller.send(
             .editPrivateNote(
@@ -248,7 +247,6 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         await controller.waitForPendingTasks()
         XCTAssertTrue(controller.state.operations.isCompleted(replyOp))
 
-        // Simulate agent reply via SharedCommentStore and refresh.
         _ = try await store.sharedCommentStore.reply(
             documentID: docID,
             threadID: threadID,

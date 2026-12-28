@@ -294,8 +294,6 @@ final class HumanSaveRescanTests: XCTestCase {
         XCTAssertTrue(harness.store.humanSavePendingDirtyPaths[harness.library.id]?.isEmpty ?? true)
     }
 
-    // MARK: - 2. Different Files Rehash Both Without Full-Library Rehash
-
     func testOverlappingSavesThroughHardLinksAlsoRecoverUnreportedChanges() async throws {
         let aV1 = "# File A\n\nBody v1.\n"
         let bV1 = "# File B\n\nBody v1.\n"
@@ -401,7 +399,6 @@ final class HumanSaveRescanTests: XCTestCase {
         let docFSEvent = DocumentID(libraryID: harness.library.id, relativePath: "fsevent.md")
         let docUntouched = DocumentID(libraryID: harness.library.id, relativePath: "untouched.md")
 
-        // Part A: pending FSEvents dirty path is merged with the human-saved path while untouched stays cached.
         let aV2 = "# File A\n\nBody v2.\n"
         let fsEventV2 = "# Event \n\nBody v2.\n"
         let untouchedV2 = "# Untouch\nBody v2.\n"

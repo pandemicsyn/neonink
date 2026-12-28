@@ -145,7 +145,6 @@ final class FoldLayoutTests: XCTestCase, AppStoreFactoryTestSupport {
             let heading = try capitals(view, "At the dock")
             XCTAssertGreaterThan(gap, size * 2.6, "\(width) \(size)")
             XCTAssertLessThan(heading.middle, normal.middle)
-            // The control and the caret follow the text into its new position.
             let id = try XCTUnwrap(folding.state.model?.regions.last?.id)
             XCTAssertEqual(try XCTUnwrap(folding.buttons[id]).frame.midY, heading.middle, accuracy: 1.5)
             XCTAssertEqual(view.accessibilityValue(), "## Before\n\n- Cabin bag\n## At the dock\n\ntext\n")

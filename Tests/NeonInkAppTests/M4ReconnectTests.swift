@@ -271,7 +271,6 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
             XCTAssertEqual(persistence.load().libraries.first(where: { $0.id == libID })?.rootPath, canonicalDirAPath)
         }
 
-        // Remove DirA (old root now unavailable) and relaunch.
         try FileManager.default.removeItem(at: dirA)
 
         let (relaunched, persistence, _) = try makeStore(appSupportDir: appSupport)
