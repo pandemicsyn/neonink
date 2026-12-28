@@ -96,7 +96,7 @@ public extension LibraryFileSystem {
         return result
     }
 
-    private static func hasWildcard(_ pattern: String) -> Bool {
+    internal static func hasWildcard(_ pattern: String) -> Bool {
         pattern.contains("*") || pattern.contains("?") || pattern.contains("[")
     }
 

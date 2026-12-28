@@ -782,6 +782,11 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         rules.input = "Apr, May"
         rules.apply()
         XCTAssertEqual(rules.draft.patterns, ["Archive", "Feb, Mar", "Apr", "May"])
+        rules.edit("Archive")
+        rules.input = "Jun, Jul"
+        rules.singleRule = true
+        rules.apply()
+        XCTAssertEqual(rules.draft.patterns, ["Feb, Mar", "Apr", "May", "Jun, Jul"])
     }
 
     func testSuggestedFoldersUseLiteralRulesInPreviewAndRescan() async throws {
