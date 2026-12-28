@@ -601,62 +601,106 @@ final class AgentUILogicTests: XCTestCase {
 
     func testBoundedTerminationRepliesOnceWhenCleanupCompletesBeforeTimeout() async {
         let coordinator = AppSceneCoordinator()
-        var replyCount = 0
-        let replied = expectation(description: "replied after fast cleanup")
+        let gate = CleanupGate()
+        defer { gate.open() }
+        var cleanupFinished = false
+        var finishedAtReply: [Bool] = []
+        let entered = expectation(description: "cleanup started")
+        let replied = expectation(description: "replied after cleanup")
+        let repliedAgain = expectation(description: "no second reply")
+        repliedAgain.isInverted = true
 
+        // The timeout is far beyond every wait below, so only cleanup can cause the reply.
         let started = coordinator.beginBoundedTermination(
-            timeout: .seconds(5),
+            timeout: .seconds(60),
             cleanup: {
-                try? await Task.sleep(for: .milliseconds(20))
+                entered.fulfill()
+                await gate.wait()
+                cleanupFinished = true
             },
             reply: {
-                replyCount += 1
-                replied.fulfill()
+                finishedAtReply.append(cleanupFinished)
+                (finishedAtReply.count == 1 ? replied : repliedAgain).fulfill()
             }
         )
 
         XCTAssertTrue(started)
         XCTAssertFalse(
             coordinator.beginBoundedTermination(
-                timeout: .seconds(5),
-                cleanup: {},
-                reply: { replyCount += 1 }
+                timeout: .seconds(60),
+                cleanup: { XCTFail("A second termination must not start cleanup") },
+                reply: { XCTFail("A second termination must not reply") }
             )
         )
 
-        await fulfillment(of: [replied], timeout: 1.0)
-        try? await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(replyCount, 1)
+        await fulfillment(of: [entered], timeout: 5)
+        XCTAssertEqual(finishedAtReply, [], "Quit replied while cleanup was still running")
+        XCTAssertFalse(coordinator.hasRepliedToTermination)
+
+        gate.open()
+        await fulfillment(of: [replied], timeout: 5)
+        await fulfillment(of: [repliedAgain], timeout: 0.1)
+        XCTAssertEqual(finishedAtReply, [true], "The one reply must follow completed cleanup")
         XCTAssertTrue(coordinator.hasRepliedToTermination)
     }
 
     func testBoundedTerminationRepliesOnceOnTimeoutEvenWhenCleanupIgnoresCancellation() async {
         let coordinator = AppSceneCoordinator()
-        var replyCount = 0
+        let gate = CleanupGate()
+        defer { gate.open() }
+        var cleanupFinished = false
+        var cleanupWasCancelled = false
+        var finishedAtReply: [Bool] = []
+        let entered = expectation(description: "cleanup started")
         let replied = expectation(description: "replied on timeout")
+        let completed = expectation(description: "cleanup finished after the reply")
+        let repliedAgain = expectation(description: "no second reply")
+        repliedAgain.isInverted = true
 
+        // Cleanup stays suspended until the test opens the gate, so only the timeout can reply.
         let started = coordinator.beginBoundedTermination(
             timeout: .milliseconds(60),
             cleanup: {
-                // Deliberately ignore Task cancellation using a non-cooperative continuation
-                await withCheckedContinuation { continuation in
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                        continuation.resume()
-                    }
-                }
+                entered.fulfill()
+                await gate.wait()
+                cleanupWasCancelled = Task.isCancelled
+                cleanupFinished = true
+                completed.fulfill()
             },
             reply: {
-                replyCount += 1
-                replied.fulfill()
+                finishedAtReply.append(cleanupFinished)
+                (finishedAtReply.count == 1 ? replied : repliedAgain).fulfill()
             }
         )
 
         XCTAssertTrue(started)
-        await fulfillment(of: [replied], timeout: 1.0)
-        XCTAssertEqual(replyCount, 1)
+        await fulfillment(of: [entered, replied], timeout: 5)
+        XCTAssertEqual(finishedAtReply, [false], "The timeout must reply while cleanup is still suspended")
+        XCTAssertFalse(cleanupFinished)
 
-        // Wait past the delayed non-cooperative cleanup completion to verify no duplicate reply occurs.
-        try? await Task.sleep(for: .milliseconds(250))
-        XCTAssertEqual(replyCount, 1)
+        gate.open()
+        await fulfillment(of: [completed], timeout: 5)
+        await fulfillment(of: [repliedAgain], timeout: 0.1)
+        XCTAssertTrue(cleanupWasCancelled)
+        XCTAssertEqual(finishedAtReply, [false], "Late cleanup must not reply again")
+    }
+}
+
+/// Suspends cleanup without observing cancellation. Opening it more than once is safe, so a
+/// failed test can always release the suspended task.
+@MainActor
+private final class CleanupGate {
+    private var isOpen = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+
+    func open() {
+        isOpen = true
+        waiter?.resume()
+        waiter = nil
     }
 }
