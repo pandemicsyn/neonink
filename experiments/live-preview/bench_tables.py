@@ -12,6 +12,9 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "script"))
+from swift_work import checkout_lock
+
 TEST = "NeonInkAppTests.AppEditorControllerTests/testLiveWorkspaceTypingBenchmark"
 BUNDLE = ".build/release/NeonInkAppTests.xctest"
 
@@ -61,26 +64,27 @@ def main() -> None:
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
-    if not args.skip_build:
-        build = subprocess.run(
-            ["swift", "test", "-c", "release", "-Xswiftc", "-warnings-as-errors", "--filter", "LivePreviewTableTests"],
-            cwd=ROOT, stdout=sys.stderr,
-        )
-        if build.returncode:
-            sys.exit(build.returncode)
+    with checkout_lock(ROOT):
+        if not args.skip_build:
+            build = subprocess.run(
+                ["swift", "test", "-c", "release", "-Xswiftc", "-warnings-as-errors", "--filter", "LivePreviewTableTests"],
+                cwd=ROOT, stdout=sys.stderr,
+            )
+            if build.returncode:
+                sys.exit(build.returncode)
 
-    sizes = list(dict.fromkeys(args.shapes))
-    by_size = {size: [] for size in sizes}
-    order = sizes.copy()
-    for iteration in range(args.runs):
-        if iteration:
-            random.Random(iteration).shuffle(order)
-        for rows, columns in order:
-            print(f"Run {iteration + 1}/{args.runs} · {rows}x{columns}", file=sys.stderr, flush=True)
-            result = sample(rows, columns, "scale")
-            if args.below:
-                result["exit_below_ms"] = sample(rows, columns, "below")["exit_below_ms"]
-            by_size[rows, columns].append(result)
+        sizes = list(dict.fromkeys(args.shapes))
+        by_size = {size: [] for size in sizes}
+        order = sizes.copy()
+        for iteration in range(args.runs):
+            if iteration:
+                random.Random(iteration).shuffle(order)
+            for rows, columns in order:
+                print(f"Run {iteration + 1}/{args.runs} · {rows}x{columns}", file=sys.stderr, flush=True)
+                result = sample(rows, columns, "scale")
+                if args.below:
+                    result["exit_below_ms"] = sample(rows, columns, "below")["exit_below_ms"]
+                by_size[rows, columns].append(result)
 
     output = csv.writer(sys.stdout)
     metrics = ["first_draw_ms", "enter_ms", "typing_live_ms", "typing_source_ms", "scroll_ms",

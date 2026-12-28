@@ -93,10 +93,10 @@ def _pos_arg(raw: str, *, integer: bool):
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="script/bench", description="Run release-mode Neon Ink reader benchmarks or compare JSON reports.")
-    p.add_argument("--runs", type=lambda s: _pos_arg(s, integer=True), default=5, metavar="N", help="Measured samples (default: 5).")
+    p.add_argument("--runs", type=lambda s: _pos_arg(s, integer=True), metavar="N", help="Measured samples (default: 5).")
     p.add_argument("--corpus", nargs="?", const=AUTO_CORPUS, default=None, metavar="PATH", help="Add Harbor/Ridge corpus (PATH, NEONINK_CORPUS_DIR, .build/reader-corpus, or worktree).")
     p.add_argument("--skip-build", action="store_true", help="Skip rebuild and reuse .build/bench test bundle.")
-    p.add_argument("--frame-budget-ms", type=lambda s: _pos_arg(s, integer=False), default=DEFAULT_FRAME_BUDGET_MS, metavar="MS", help="Primary scroll hitch budget in ms (default: 16.67; 8.33 for 120 Hz).")
+    p.add_argument("--frame-budget-ms", type=lambda s: _pos_arg(s, integer=False), metavar="MS", help="Primary scroll hitch budget in ms (default: 16.67; 8.33 for 120 Hz).")
     p.add_argument("--output", default=None, metavar="PATH", help="Write JSON report to new PATH (refuses overwrite).")
     p.add_argument("--baseline", default=None, metavar="PATH", help="Compare current run against saved JSON report.")
     p.add_argument("--compare", nargs=2, default=None, metavar=("BASELINE", "CANDIDATE"), help="Compare two saved JSON reports.")
@@ -110,6 +110,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             raise BenchError("--compare requires two non-empty JSON report paths.")
         if args.baseline is not None or args.skip_build or args.corpus is not None:
             raise BenchError("Cannot combine --compare with --baseline, --skip-build, or --corpus.")
+        if args.runs is not None or args.frame_budget_ms is not None:
+            raise BenchError("Cannot combine --compare with --runs or --frame-budget-ms.")
+    else:
+        args.runs = args.runs or 5
+        args.frame_budget_ms = args.frame_budget_ms or DEFAULT_FRAME_BUDGET_MS
     return args
 
 
@@ -182,7 +187,7 @@ def _resolve_corpus_with_source(
     )
 
 
-def _num(obj: dict, key: str, label: str, *, allow_zero: bool = True, decimals: int = 2, integer: bool = False, minimum: int = 0):
+def _num(obj: dict, key: str, label: str, *, allow_zero: bool = True, decimals: int | None = 2, integer: bool = False, minimum: int = 0):
     raw = obj.get(key)
     if integer:
         if isinstance(raw, bool) or not isinstance(raw, int) or raw < minimum:
@@ -192,7 +197,7 @@ def _num(obj: dict, key: str, label: str, *, allow_zero: bool = True, decimals: 
         raise BenchError(f"Missing or invalid number {label}.{key}: {raw!r}.")
     if (raw < 0) if allow_zero else (raw <= 0):
         raise BenchError(f"Out-of-range {label}.{key}: {raw!r}.")
-    return round(float(raw), decimals)
+    return float(raw) if decimals is None else round(float(raw), decimals)
 
 
 def _rel_path(raw: object, label: str) -> str:
@@ -450,12 +455,16 @@ def load_report(path: Path) -> dict:
     return data
 
 
-def _metric_rows(w: dict) -> list[tuple[str, str, str, float, int]]:
+def _budget_label(scroll: dict) -> str:
+    value = scroll.get("frame_budget_ms")
+    return "unknown" if _is_missing_meta(value) else f"{value}ms"
+
+
+def _metric_rows(w: dict, budget: str) -> list[tuple[str, str, str, float, int]]:
     rows: list[tuple[str, str, str, float, int]] = []
     ms = w.get("metrics_ms") if isinstance(w.get("metrics_ms"), dict) else {}
     sc = w.get("scroll") if isinstance(w.get("scroll"), dict) else None
     mem = w.get("memory_mib") if isinstance(w.get("memory_mib"), dict) else {}
-    b = sc.get("frame_budget_ms", DEFAULT_FRAME_BUDGET_MS) if sc else DEFAULT_FRAME_BUDGET_MS
     groups: list[tuple[str, dict, tuple[tuple[str, str, str], ...]]] = [
         ("metrics_ms", ms, (("load", "Load", "ms"), ("render", "Render", "ms"), ("layout_display", "Layout + display", "ms"), ("first_readable", "First readable", "ms"), ("total", "Load + render", "ms"), ("cold_render", "Mermaid cold", "ms"), ("memory_hit", "Mermaid memory", "ms"), ("disk_hit", "Mermaid disk", "ms"))),
         ("memory_mib", mem, (("peak_footprint", "Peak footprint", "MiB"), ("delta_footprint", "Delta footprint", "MiB"), ("resident", "Resident", "MiB"))),
@@ -463,13 +472,19 @@ def _metric_rows(w: dict) -> list[tuple[str, str, str, float, int]]:
     if sc is not None:
         groups.insert(1, ("scroll", sc, (
             ("step_median_ms", "Scroll median", "ms"), ("step_p95_ms", "Scroll p95", "ms"), ("step_max_ms", "Scroll max", "ms"),
-            ("hitch_count", f"Hitches (>{b}ms)", "count"), ("over_budget_ms", f"Over-budget ({b}ms)", "ms"),
+            ("hitch_count", f"Hitches (>{budget})", "count"), ("over_budget_ms", f"Over-budget ({budget})", "ms"),
             ("hitch_count_120hz", "Hitches 120Hz", "count"), ("over_budget_120hz_ms", "Over-budget 120Hz", "ms"),
         )))
     for prefix, section, specs in groups:
         for k, label, unit in specs:
-            if isinstance(v := section.get(k), dict) and isinstance(v.get("median"), (int, float)):
-                rows.append((f"{prefix}.{k}", label, unit, float(v["median"]), 4 if k in FINE_MS_KEYS else 2))
+            if k not in section:
+                continue
+            metric = f"{prefix}.{k}"
+            if not isinstance(section[k], dict):
+                raise BenchError(f"Invalid measurement {metric}.")
+            decimals = 4 if k in FINE_MS_KEYS else 2
+            median = _num(section[k], "median", metric, decimals=None)
+            rows.append((metric, label, unit, median, decimals))
     return rows
 
 
@@ -536,21 +551,25 @@ def compare_reports(baseline: dict, candidate: dict) -> dict:
         fields = DOC_WORKLOAD_FIELDS if kind == "doc" else MERMAID_WORKLOAD_FIELDS
         for field in fields:
             _check_meta(warnings, f"{name}.{field}", bw.get(field), cw.get(field))
+        b_sc = bw.get("scroll") if isinstance(bw.get("scroll"), dict) else {}
+        c_sc = cw.get("scroll") if isinstance(cw.get("scroll"), dict) else {}
         if kind == "doc":
-            b_sc = bw.get("scroll") if isinstance(bw.get("scroll"), dict) else {}
-            c_sc = cw.get("scroll") if isinstance(cw.get("scroll"), dict) else {}
             scroll_fields: tuple[str, ...] = ("step_count", "step_points")
             if not ctx_budget_warned or _is_missing_meta(b_sc.get("frame_budget_ms")) or _is_missing_meta(c_sc.get("frame_budget_ms")):
                 scroll_fields = (*scroll_fields, "frame_budget_ms")
             for field in scroll_fields:
                 _check_meta(warnings, f"{name}.scroll.{field}", b_sc.get(field), c_sc.get(field))
-        b_map = {m_id: val for m_id, _, _, val, _ in _metric_rows(bw)}
+        before, after = _budget_label(b_sc), _budget_label(c_sc)
+        budget = before if before == after else f"{before} -> {after}"
+        b_map = {m_id: val for m_id, _, _, val, _ in _metric_rows(bw, budget)}
         diffs = [
             {"metric": m_id, "label": label, "unit": unit, "baseline": round(b_map[m_id], dec), "candidate": round(c_val, dec), "delta": round(c_val - b_map[m_id], dec), "delta_pct": round((c_val - b_map[m_id]) / b_map[m_id] * 100.0, 1) if b_map[m_id] != 0 else None}
-            for m_id, label, unit, c_val, dec in _metric_rows(cw) if m_id in b_map
+            for m_id, label, unit, c_val, dec in _metric_rows(cw, budget) if m_id in b_map
         ]
         if diffs:
             workloads_diff[name] = diffs
+        else:
+            warnings.append(f"{name} has no matching measurements.")
     if not workloads_diff:
         warnings.append("The reports have no matching measurements.")
     return {
@@ -656,12 +675,13 @@ def format_comparison(comp: dict) -> str:
     lines += [f"  Warning: {w}" for w in comp.get("warnings", [])]
     for name, diffs in comp.get("workloads", {}).items():
         title = WORKLOAD_SPECS[name][1] if name in WORKLOAD_SPECS else name
-        lines += [f"\n  {title}", f"    {'Metric':<24}{'Baseline':>13}{'Current':>13}{'Delta':>13}{'Change':>9}"]
+        width = max(24, max(len(row["label"]) + 1 for row in diffs))
+        lines += [f"\n  {title}", f"    {'Metric':<{width}}{'Baseline':>13}{'Current':>13}{'Delta':>13}{'Change':>9}"]
         for r in diffs:
             fine = r["metric"].split(".")[-1] in FINE_MS_KEYS
             pct = f"{r['delta_pct']:+.1f}%" if r["delta_pct"] is not None else "n/a"
             sign = "+" if r["delta"] >= 0 else ""
-            lines.append(f"    {r['label']:<24}{_fmt_val(r['baseline'], r['unit'], fine=fine):>13}{_fmt_val(r['candidate'], r['unit'], fine=fine):>13}{sign + _fmt_val(r['delta'], r['unit'], fine=fine):>13}{pct:>9}")
+            lines.append(f"    {r['label']:<{width}}{_fmt_val(r['baseline'], r['unit'], fine=fine):>13}{_fmt_val(r['candidate'], r['unit'], fine=fine):>13}{sign + _fmt_val(r['delta'], r['unit'], fine=fine):>13}{pct:>9}")
     lines += [f"  {lbl}: {', '.join(comp[k])}" for lbl, k in (("Only in baseline", "only_in_baseline"), ("Only in current", "only_in_candidate")) if comp.get(k)]
     return "\n".join(lines)
 

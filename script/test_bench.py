@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from unittest import mock
@@ -125,6 +125,55 @@ class BenchTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def test_table_sweep_locks_checkout_for_build_and_samples(self):
+        path = BENCH_PATH.parents[1] / "experiments/live-preview/bench_tables.py"
+        spec = importlib.util.spec_from_file_location("bench_tables", path)
+        tables = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "path", sys.path.copy()):
+            spec.loader.exec_module(tables)
+        with tempfile.TemporaryDirectory() as tmp:
+            tables.ROOT = Path(tmp)
+            lock = tables.ROOT / ".build/neonink.lock"
+            lock.parent.mkdir()
+
+            def check_lock(*args, **kwargs):
+                with lock.open("a") as handle, self.assertRaises(BlockingIOError):
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return cp() if kwargs else {"exit_below_ms": 1}
+
+            for flags in ([], ["--skip-build"]):
+                with mock.patch.object(sys, "argv", ["bench_tables", "4", "--runs", "2", "--below", *flags]), \
+                        mock.patch.object(subprocess, "run", side_effect=check_lock) as build, \
+                        mock.patch.object(tables, "sample", side_effect=check_lock) as sample, \
+                        redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    tables.main()
+                    self.assertEqual(build.call_count, 0 if flags else 1)
+                    self.assertEqual(sample.call_count, 4)
+
+    def test_explicit_corpus_rejects_unreadable_subdirectory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            corpus = make_corpus(Path(tmp))
+            assets = corpus / "Harbor/assets"
+            assets.mkdir()
+            scan = os.scandir
+
+            def deny_assets(path):
+                if Path(path).resolve() == assets.resolve():
+                    raise PermissionError("unreadable assets")
+                return scan(path)
+
+            with mock.patch("os.scandir", deny_assets), self.assertRaisesRegex(bench.BenchError, "unreadable assets"):
+                bench._validate_corpus(corpus, "--corpus")
+
+    def test_compare_rejects_explicit_measurement_options(self):
+        compare = ["--compare", "a", "b", "--output", "out", "--json"]
+        self.assertTrue(bench.parse_args(compare).json_output)
+        for option, value in (("--runs", "1"), ("--runs", "5"), ("--frame-budget-ms", "8.33"),
+                              ("--frame-budget-ms", "16.67")):
+            for flags in ([option, value], [f"{option}={value}"]):
+                with self.subTest(flags=flags), self.assertRaises(bench.BenchError):
+                    bench.parse_args(compare + flags)
+
     def test_parse_validation_metadata_and_subms_precision(self):
         doc = bench.parse_sample(
             "log\n" + doc_line(
@@ -209,6 +258,21 @@ class BenchTests(unittest.TestCase):
 
         a, b = report("a" * 64), report("b" * 64)
         self.assertTrue(bench.compare_reports(a, a)["compatible"])
+        empty = report(DEFAULT_REV)
+        for section in ("metrics_ms", "memory_mib"):
+            empty["workloads"]["mermaid_cache"][section].clear()
+        partial = bench.compare_reports(a, empty)
+        self.assertFalse(partial["compatible"])
+        self.assertIn("synthetic_2mib", partial["workloads"])
+        self.assertTrue(any("mermaid_cache" in w and "no matching" in w for w in partial["warnings"]))
+
+        for group, key in (("metrics_ms", "load"), ("scroll", "hitch_count"), ("memory_mib", "resident")):
+            for raw in ("true", "1e999"):
+                invalid = report(DEFAULT_REV)
+                invalid["workloads"]["synthetic_2mib"][group][key]["median"] = json.loads(raw)
+                with self.subTest(group=group, raw=raw), self.assertRaisesRegex(bench.BenchError, "median"):
+                    bench.compare_reports(a, invalid)
+
         mismatch = bench.compare_reports(a, b)
         self.assertFalse(mismatch["compatible"])
         self.assertTrue(any("document_revision" in w for w in mismatch["warnings"]))
@@ -471,6 +535,9 @@ class BenchTests(unittest.TestCase):
                     "mermaid_cache": {"diagrams": 2, "metrics_ms": {"memory_hit": {"median": 0.0425}}},
                 },
             }
+            for report in (base, cand):
+                scroll = report["workloads"]["synthetic_2mib"]["scroll"]
+                scroll.update(over_budget_ms={"median": 1}, hitch_count_120hz={"median": 2})
             base_p.write_text(json.dumps(base), encoding="utf-8")
             cand_p.write_text(json.dumps(cand), encoding="utf-8")
 
@@ -484,6 +551,13 @@ class BenchTests(unittest.TestCase):
             mer_rows = {r["metric"]: r for r in diff["workloads"]["mermaid_cache"]}
             self.assertEqual((syn_rows["metrics_ms.load"]["delta"], syn_rows["scroll.hitch_count"]["delta_pct"]), (-10.0, None))
             self.assertEqual(mer_rows["metrics_ms.memory_hit"]["delta"], -0.0075)
+            for key in ("scroll.hitch_count", "scroll.over_budget_ms"):
+                self.assertIn("16.67ms -> 8.33ms", syn_rows[key]["label"])
+                self.assertIn(syn_rows[key]["label"], bench.format_comparison(diff))
+            self.assertEqual(syn_rows["scroll.hitch_count_120hz"]["label"], "Hitches 120Hz")
+            del base["workloads"]["synthetic_2mib"]["scroll"]["frame_budget_ms"]
+            unknown = bench.compare_reports(base, cand)
+            self.assertIn("unknown -> 8.33ms", bench.format_comparison(unknown))
             self.assertIn("[INCOMPATIBLE]", bench.format_comparison(diff))
 
             repo = Path(tmp) / "repo"
