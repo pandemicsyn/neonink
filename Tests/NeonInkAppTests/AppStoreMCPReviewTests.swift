@@ -58,7 +58,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let planText = "# Migration Plan\n\nExisting baseline document.\n"
         _ = try writeUTF8(planText, to: "plan.md", in: libRoot)
@@ -119,7 +118,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let oldNote = "# Personal Note\n\nTen-year archive entry.\n"
         let agentPlan = "# Rollout Plan\n\nWritten directly to disk by an agent.\n"
@@ -193,7 +191,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let v1 = "<!doctype html><html><body><h1>Report v1</h1></body></html>"
         let v2 = "<!doctype html><html><body><h1>Report v2</h1></body></html>"
@@ -309,7 +306,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Existing\n", to: "existing.md", in: libRoot)
         let library = LibraryRecord(displayName: "Workspace", rootPath: libRoot.path)
@@ -347,7 +343,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let guideText = "# Architecture Guide\n\nAlready read by human.\n"
         _ = try writeUTF8(guideText, to: "guide.md", in: libRoot)
@@ -396,8 +391,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let rootA = workspace.appendingPathComponent("LibA", isDirectory: true)
         let rootB = workspace.appendingPathComponent("LibB", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
 
         let a1Text = "# Alpha One\n"
         let a2Text = "<!doctype html><html><body><p>Alpha Two</p></body></html>"
@@ -468,8 +461,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let rootB1 = workspace.appendingPathComponent("LibB1", isDirectory: true)
         let rootB2 = workspace.appendingPathComponent("LibB2", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB1, withIntermediateDirectories: true)
 
         let docAText = "# Race Doc A\n"
         let docB2Text = "<!doctype html><html><body><h1>Reconnected Report</h1></body></html>"
@@ -530,7 +521,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let replacement = workspace.appendingPathComponent("Replacement", isDirectory: true)
         let text = "# Same bytes"
         for root in [original, replacement] {
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             _ = try writeUTF8(text, to: "plan.md", in: root)
         }
         let library = LibraryRecord(displayName: "Project", rootPath: original.path)
@@ -620,9 +610,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let rootOffline = workspace.appendingPathComponent("Offline", isDirectory: true)
         let rootOfflineMoved = workspace.appendingPathComponent("OfflineMoved", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        for dir in [rootA, rootRemoved, rootOffline] {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
 
         let alphaText = "# Alpha Plan\n"
         let removedText = "# Removed Plan\n"
@@ -761,8 +748,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let rootA = workspace.appendingPathComponent("Alpha", isDirectory: true)
         let rootB = workspace.appendingPathComponent("Beta", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
 
         let alphaText = "# Alpha\n"
         let betaText = "# Beta\n"
@@ -864,8 +849,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let rootSharedMoved = workspace.appendingPathComponent("SharedProjectMoved", isDirectory: true)
         let rootSurvivor = workspace.appendingPathComponent("SurvivorNotes", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootShared, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootSurvivor, withIntermediateDirectories: true)
 
         let planV1 = "# Migration Plan\n\nInitial version.\n"
         let planV2 = "# Migration Plan\n\nUpdated after reconnect.\n"
@@ -990,7 +973,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Existing\n", to: "existing.md", in: libRoot)
         let packageDocText = "# Inside Package\n\nRejected by MCP package descendant policy.\n"
@@ -1146,7 +1128,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Existing\n", to: "existing.md", in: libRoot)
         let library = LibraryRecord(displayName: "Workspace", rootPath: libRoot.path)
@@ -1196,7 +1177,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let planText = "# Crash Recovery Plan\n\nSubmitted while store is tearing down.\n"
         _ = try writeUTF8(planText, to: "plan.md", in: libRoot)
@@ -1252,8 +1232,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let libMoved = workspace.appendingPathComponent("LibMoved", isDirectory: true)
         let libReplacement = workspace.appendingPathComponent("LibReplacement", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: libReplacement, withIntermediateDirectories: true)
 
         let planV1 = "# Plan\n\n## Rollout\n\nInitial steps.\n"
         _ = try writeUTF8(planV1, to: "plan.md", in: libRoot)
@@ -1377,7 +1355,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let docAText = "# Doc A\n"
         let docBText = "# Doc B\n"
@@ -1471,7 +1448,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let planV1 = "# Migration Plan\n\nInitial agent draft.\n"
         _ = try writeUTF8(planV1, to: "plan.md", in: libRoot)
@@ -1656,7 +1632,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let contentA = "# Rollout Plan\n\nRevision A bytes.\n"
         let contentB = "# Rollout Plan\n\nIntermediate disk edit B.\n"
@@ -1767,7 +1742,6 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let contentA = "# Rollout Plan\n\nSame bytes across delete and recreate.\n"
         let revA = sha256(contentA)

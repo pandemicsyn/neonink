@@ -52,7 +52,6 @@ final class MCPReadSecurityTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let libRoot = workspace.appendingPathComponent("SharedLib", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
         try writeUTF8("# Outside Secret\n", to: "outside.md", in: workspace)
         try writeUTF8("# Inside\n", to: "docs/note.md", in: libRoot)
 
@@ -119,8 +118,6 @@ final class MCPReadSecurityTests: XCTestCase {
 
         let privateRoot = workspace.appendingPathComponent("Private", isDirectory: true)
         let sharedRoot = workspace.appendingPathComponent("Shared", isDirectory: true)
-        try FileManager.default.createDirectory(at: privateRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: sharedRoot, withIntermediateDirectories: true)
 
         let privateSecret = try writeUTF8("# Private Secret\nNeedleExternal\n", to: "secret.md", in: privateRoot)
         let normalDoc = try writeUTF8("# Normal\nNeedleNormal\n", to: "normal.md", in: sharedRoot)
@@ -139,7 +136,6 @@ final class MCPReadSecurityTests: XCTestCase {
 
         // 4. Internal intermediate directory symlink
         let realSubdir = sharedRoot.appendingPathComponent("real-dir", isDirectory: true)
-        try FileManager.default.createDirectory(at: realSubdir, withIntermediateDirectories: true)
         try writeUTF8("# Nested\nNeedleNested\n", to: "real-dir/inside.md", in: sharedRoot)
         let internalDirLink = sharedRoot.appendingPathComponent("alias-dir")
         try FileManager.default.createSymbolicLink(at: internalDirLink, withDestinationURL: realSubdir)
@@ -197,7 +193,6 @@ final class MCPReadSecurityTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let root = workspace.appendingPathComponent("Lib", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try writeUTF8("# Valid\n", to: "valid.md", in: root)
 
         // Directory with .md extension
@@ -233,7 +228,6 @@ final class MCPReadSecurityTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let root = workspace.appendingPathComponent("Lib", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 
         try writeUTF8("# Visible MD\nSharedToken\n", to: "visible.md", in: root)
         try writeUTF8("<html><title>Report</title><body><p>SharedToken</p></body></html>", to: "report.html", in: root)
@@ -303,8 +297,6 @@ final class MCPReadSecurityTests: XCTestCase {
 
         let sharedRoot = workspace.appendingPathComponent("SharedProject", isDirectory: true)
         let privateRoot = workspace.appendingPathComponent("TopSecretPersonalNotes", isDirectory: true)
-        try FileManager.default.createDirectory(at: sharedRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: privateRoot, withIntermediateDirectories: true)
 
         try writeUTF8("# Public\nCommonPhrase\n", to: "public.md", in: sharedRoot)
         try writeUTF8("# Private\nPrivateOnlyPhrase CommonPhrase\n", to: "diary.md", in: privateRoot)
@@ -341,7 +333,6 @@ final class MCPReadSecurityTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let root = workspace.appendingPathComponent("Lib", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 
         let invalidBytes = Data([0xFF, 0xFE, 0x00, 0x80])
         try writeBytes(invalidBytes, to: "broken.md", in: root)
@@ -403,8 +394,6 @@ final class MCPReadSecurityTests: XCTestCase {
         let parentDir = workspace.appendingPathComponent("Parent", isDirectory: true)
         let sharedRoot = parentDir.appendingPathComponent("SharedLib", isDirectory: true)
         let vaultRoot = workspace.appendingPathComponent("PrivateVault", isDirectory: true)
-        try FileManager.default.createDirectory(at: sharedRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: vaultRoot, withIntermediateDirectories: true)
 
         try writeUTF8("# Shared\nSharedContent\n", to: "note.md", in: sharedRoot)
         try writeUTF8("# Vault Secret\nVaultOnlySecret\n", to: "note.md", in: vaultRoot)
@@ -444,7 +433,6 @@ final class MCPReadSecurityTests: XCTestCase {
         // 3. Swap an ANCESTOR directory (`Parent`) with a symlink to `AltParent` containing a real `SharedLib`
         let altParent = workspace.appendingPathComponent("AltParent", isDirectory: true)
         let altShared = altParent.appendingPathComponent("SharedLib", isDirectory: true)
-        try FileManager.default.createDirectory(at: altShared, withIntermediateDirectories: true)
         try writeUTF8("# Swapped Ancestor Secret\nAncestorSecret\n", to: "note.md", in: altShared)
 
         try FileManager.default.removeItem(at: parentDir)
@@ -476,7 +464,6 @@ final class MCPReadSecurityTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let root = workspace.appendingPathComponent("Lib", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 
         try writeUTF8("# Public\nVisibleToken\n", to: "public.md", in: root)
         let secretFile = try writeUTF8("# Secret\nExcludedAliasToken\n", to: "SecretDir/plan.md", in: root)
@@ -535,7 +522,6 @@ final class MCPReadSecurityTests: XCTestCase {
 
         let root = workspace.appendingPathComponent("Lib", isDirectory: true)
         let outside = workspace.appendingPathComponent("Outside", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
 
         let moveTargetRead = try writeUTF8("# Read Me\nSecret\n", to: "docs/note.md", in: root)
@@ -729,7 +715,6 @@ final class MCPReadSecurityTests: XCTestCase {
 
         let root = workspace.appendingPathComponent("Lib", isDirectory: true)
         let outside = workspace.appendingPathComponent("Outside", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
 
         try writeUTF8("# Top\n", to: "top.md", in: root)

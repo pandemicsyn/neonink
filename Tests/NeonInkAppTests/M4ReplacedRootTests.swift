@@ -15,7 +15,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         let backupOriginal = workspace.appendingPathComponent("WorkspaceOriginalBackup", isDirectory: true)
         let movedImpostor = workspace.appendingPathComponent("WorkspaceImpostorMoved", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
 
         let planAText = "# Original Plan\n\nConfidential migration steps.\n"
         let extraAText = "# Original Extra\n\nPrivate runbook notes.\n"
@@ -77,7 +76,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
 
         // Swap the directory in-place: move DirA away and mount unrelated DirB at the exact same path.
         try FileManager.default.moveItem(at: dirPath, to: backupOriginal)
-        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
         _ = try writeUTF8(planBText, to: "plan.md", in: dirPath)
 
         let snapB = try await scanner.scanSnapshot(for: lib).get()
@@ -145,7 +143,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         let dirPath = workspace.appendingPathComponent("Project", isDirectory: true)
         let backupOriginal = workspace.appendingPathComponent("ProjectOriginal", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
 
         let planAText = "# Alpha Plan\n\nAlpha private details.\n"
         let extraAText = "# Alpha Extra\n\nOnly in Alpha.\n"
@@ -207,7 +204,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
 
         // Replace directory in-place while app is closed.
         try FileManager.default.moveItem(at: dirPath, to: backupOriginal)
-        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
         _ = try writeUTF8(planBText, to: "plan.md", in: dirPath)
 
         // Relaunch with autoLaunchRestore enabled (restores currentDocument + starts cold-start monitoring).
@@ -268,7 +264,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         let dirPath = workspace.appendingPathComponent("SharedProject", isDirectory: true)
         let backupOriginal = workspace.appendingPathComponent("SharedProjectBackup", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
 
         let planAText = "# Secret Spec\n\nInternal rollback sequence.\n"
         let planBText = "# Replacement Spec\n\nPublic roadmap.\n"
@@ -294,7 +289,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
 
         // Swap the folder in-place at the registered path.
         try FileManager.default.moveItem(at: dirPath, to: backupOriginal)
-        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
         _ = try writeUTF8(planBText, to: "plan.md", in: dirPath)
 
         // Calling setMCPAccessLevel with non-off levels BEFORE any reconnect must fail closed.
@@ -347,7 +341,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         let backupA = workspace.appendingPathComponent("CleanRootBackupA", isDirectory: true)
         let backupB = workspace.appendingPathComponent("CleanRootBackupB", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
 
         let planAText = "# Old Root Plan\n\nShould never remain loaded under replacement root.\n"
         let docBText = "# New Root Doc\n\nReplacement content.\n"
@@ -369,7 +362,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
 
         // Swap DirA in-place with unrelated DirB.
         try FileManager.default.moveItem(at: dirPath, to: backupA)
-        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
         _ = try writeUTF8(docBText, to: "other.md", in: dirPath)
         let identityB = try XCTUnwrap(LibraryRootIdentity.capture(at: dirPath))
 
@@ -397,7 +389,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         XCTAssertEqual(delayedB.scannedRootIdentity, identityB.filesystemIdentity)
 
         try FileManager.default.moveItem(at: dirPath, to: backupB)
-        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
         _ = try writeUTF8(docCText, to: "third.md", in: dirPath)
         let identityC = try XCTUnwrap(LibraryRootIdentity.capture(at: dirPath))
 
@@ -430,7 +421,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
             let dirPath = workspace.appendingPathComponent("CorruptRoot", isDirectory: true)
             let backupOriginal = workspace.appendingPathComponent("CorruptOriginal", isDirectory: true)
             let movedImpostor = workspace.appendingPathComponent("CorruptImpostor", isDirectory: true)
-            try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
             _ = try writeUTF8("# Plan\n\nBody.\n", to: "plan.md", in: dirPath)
 
             let (store, _, _) = try makeStore(appSupportDir: appSupport)
@@ -449,7 +439,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
 
             // Swap root in-place -> both snapshot and non-off grant must fail closed.
             try FileManager.default.moveItem(at: dirPath, to: backupOriginal)
-            try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
             _ = try writeUTF8("# Impostor\n", to: "plan.md", in: dirPath)
 
             XCTAssertFalse(store.setMCPAccessLevel(.readWrite, for: lib.id))
@@ -479,7 +468,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
             let appSupport = workspace.appendingPathComponent("DraftSupport", isDirectory: true)
             let dirPath = workspace.appendingPathComponent("DraftRoot", isDirectory: true)
             let backupOriginal = workspace.appendingPathComponent("DraftOriginal", isDirectory: true)
-            try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
             let originalText = "# Drafted Plan\n\nOriginal.\n"
             _ = try writeUTF8(originalText, to: "plan.md", in: dirPath)
 
@@ -499,7 +487,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
             )
 
             try FileManager.default.moveItem(at: dirPath, to: backupOriginal)
-            try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
             _ = try writeUTF8("# Impostor\n", to: "plan.md", in: dirPath)
 
             XCTAssertFalse(store.setMCPAccessLevel(.readOnly, for: lib.id))
@@ -524,7 +511,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         let dirPath = workspace.appendingPathComponent("ExternalDriveNotes", isDirectory: true)
         let unpluggedBackup = workspace.appendingPathComponent("ExternalDriveUnplugged", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
 
         let planText = "# External Drive Plan\n\nImportant notes on external volume.\n"
         _ = try writeUTF8(planText, to: "plan.md", in: dirPath)
@@ -653,7 +639,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         let dirPath = workspace.appendingPathComponent("Repo", isDirectory: true)
         let backupOriginal = workspace.appendingPathComponent("RepoOriginal", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
 
         let planAText = "# Original Repo\n\nPinned paragraph.\n"
         _ = try writeUTF8(planAText, to: "plan.md", in: dirPath)
@@ -676,7 +661,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
 
         // Swap in-place with an unrelated directory.
         try FileManager.default.moveItem(at: dirPath, to: backupOriginal)
-        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
         _ = try writeUTF8("# Replacement v1\n", to: "plan.md", in: dirPath)
 
         let scanner = LibrarySnapshotScanner()
@@ -747,7 +731,6 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
             let backupA = workspace.appendingPathComponent("CleanWorkspaceBackupA", isDirectory: true)
             let separateB = workspace.appendingPathComponent("CleanWorkspaceSeparateB", isDirectory: true)
             let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-            try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
 
             let planAText = "# Old Directory Plan\n\nOld retained content that must not leak.\n"
             let oldOnlyText = "# Old Only\n\nExists only in DirA.\n"
@@ -800,13 +783,11 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
             // Prepare unrelated DirB with overlapping `plan.md` and distinct `new-only.md`.
             let targetDirB: URL
             if path == .reconnectLibrary {
-                try FileManager.default.createDirectory(at: separateB, withIntermediateDirectories: true)
                 _ = try writeUTF8(planBText, to: "plan.md", in: separateB)
                 _ = try writeUTF8(newOnlyText, to: "new-only.md", in: separateB)
                 targetDirB = separateB
             } else {
                 try FileManager.default.moveItem(at: dirPath, to: backupA)
-                try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
                 _ = try writeUTF8(planBText, to: "plan.md", in: dirPath)
                 _ = try writeUTF8(newOnlyText, to: "new-only.md", in: dirPath)
                 targetDirB = dirPath

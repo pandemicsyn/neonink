@@ -40,8 +40,6 @@ final class HumanRootIdentityTests: XCTestCase {
         let rootPathURL = tempRoot.appendingPathComponent("WorkspaceA", isDirectory: true)
         let movedOriginalURL = tempRoot.appendingPathComponent("WorkspaceA-MovedAside", isDirectory: true)
         let stagingUnrelatedURL = tempRoot.appendingPathComponent("WorkspaceB-Staging", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootPathURL, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: stagingUnrelatedURL, withIntermediateDirectories: true)
 
         let planBytes = Data("# Migration Plan\n\nRoll back using snapshot restore.\n".utf8)
         let expectedRevision = DocumentRevisionHasher.sha256Hex(data: planBytes)
@@ -116,8 +114,6 @@ final class HumanRootIdentityTests: XCTestCase {
         let rootPathURL = tempRoot.appendingPathComponent("AsymmetricRoot", isDirectory: true)
         let movedOriginalURL = tempRoot.appendingPathComponent("AsymmetricRoot-Old", isDirectory: true)
         let unrelatedURL = tempRoot.appendingPathComponent("AsymmetricRoot-New", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootPathURL, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: unrelatedURL, withIntermediateDirectories: true)
 
         let planBytes = Data("# Plan\n\nIdentical bytes.\n".utf8)
         let revision = DocumentRevisionHasher.sha256Hex(data: planBytes)
@@ -209,7 +205,6 @@ final class HumanRootIdentityTests: XCTestCase {
 
     func testNilLegacyRootIdentityPreservesCompatibilityAcrossReadSaveAndVerifier() throws {
         let rootURL = tempRoot.appendingPathComponent("LegacyFolder", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
 
         let originalBytes = Data("# Legacy Plan\n\nOriginal content.\n".utf8)
         let updatedBytes = Data("# Legacy Plan\n\nUpdated content.\n".utf8)
@@ -263,7 +258,6 @@ final class HumanRootIdentityTests: XCTestCase {
     func testSameFolderMovePreservingRootIdentitySucceedsAcrossReadSaveAndVerifier() throws {
         let originalRootURL = tempRoot.appendingPathComponent("OriginalLocation", isDirectory: true)
         let movedRootURL = tempRoot.appendingPathComponent("MovedLocation", isDirectory: true)
-        try FileManager.default.createDirectory(at: originalRootURL, withIntermediateDirectories: true)
 
         let originalBytes = Data("# Moved Plan\n\nStable inode.\n".utf8)
         let updatedBytes = Data("# Moved Plan\n\nSaved after move.\n".utf8)
@@ -319,7 +313,6 @@ final class HumanRootIdentityTests: XCTestCase {
 
     func testVolumeUUIDRemountSemanticsSucceedsOnDevChangeAndRejectsWrongVolume() throws {
         let rootURL = tempRoot.appendingPathComponent("RemountFolder", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
 
         let originalBytes = Data("# Remount Plan\n\nVolume UUID semantics.\n".utf8)
         let updatedBytes = Data("# Remount Plan\n\nSaved after remount.\n".utf8)
@@ -520,7 +513,6 @@ final class HumanRootIdentityTests: XCTestCase {
     func testMidFlightReboundPersistedRootIdentityRejectedBeforeCommit() throws {
         let rootA = tempRoot.appendingPathComponent("MidFlightA", isDirectory: true)
         let rootB = tempRoot.appendingPathComponent("MidFlightB", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
 
         let originalBytes = Data("# Mid-flight Plan\n\nOriginal.\n".utf8)

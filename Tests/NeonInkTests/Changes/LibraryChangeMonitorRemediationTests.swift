@@ -246,7 +246,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         let coldRoot = workspace.appendingPathComponent("ColdLib", isDirectory: true)
         let missingRoot = workspace.appendingPathComponent("MissingLib", isDirectory: true)
         try FileManager.default.createDirectory(at: emptyRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: coldRoot, withIntermediateDirectories: true)
         try writeUTF8("# Revised Offline\n", to: "Doc.md", in: coldRoot)
 
         let emptyLib = LibraryRecord(displayName: "Empty", rootPath: emptyRoot.path)
@@ -403,7 +402,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let docURL = try writeUTF8("alpha-1111", to: "Doc.md", in: libRoot)
         try writeUTF8("bravo-2222", to: "Untouched.md", in: libRoot)
@@ -476,10 +474,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
 
         for (index, trigger) in fullScanTriggerFlags.enumerated() {
             let libRoot = workspace.appendingPathComponent("Lib-\(trigger.name)-\(index)", isDirectory: true)
-            try FileManager.default.createDirectory(
-                at: libRoot.appendingPathComponent("sub", isDirectory: true),
-                withIntermediateDirectories: true
-            )
 
             let docURL = try writeUTF8("delta-1111", to: "sub/Doc.md", in: libRoot)
             let library = LibraryRecord(displayName: trigger.name, rootPath: libRoot.path)
@@ -524,7 +518,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let docURL = try writeUTF8("gamma-1111", to: "Doc.md", in: libRoot)
         let library = LibraryRecord(displayName: "Lib", rootPath: libRoot.path)
@@ -616,8 +609,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let outsideDir = workspace.appendingPathComponent("Outside", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
 
         let outsideSecret = try writeUTF8("TOP-SECRET-OUTSIDE-CONTENT", to: "secret.md", in: outsideDir)
         let targetNote = try writeUTF8("# Safe Before Swap\n", to: "Note.md", in: libRoot)
@@ -649,8 +640,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let outsideDir = workspace.appendingPathComponent("OutsideDir", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
 
         try writeUTF8("ESCAPED-DIRECTORY-SECRET", to: "Note.md", in: outsideDir)
         try writeUTF8("# Nested Safe Before Swap\n", to: "nested/Note.md", in: libRoot)
@@ -682,7 +671,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let targetNote = try writeUTF8("# Regular Before FIFO\n", to: "Note.md", in: libRoot)
         try writeUTF8("# Safe\n", to: "Safe.md", in: libRoot)
@@ -725,7 +713,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let noteURL = try writeUTF8("short\n", to: "Note.md", in: libRoot)
         let replacementContent = "much longer atomic replacement content with a new inode\n"
@@ -803,8 +790,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let movedAside = workspace.appendingPathComponent("LibMovedAside", isDirectory: true)
         let replacementRoot = workspace.appendingPathComponent("Replacement", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: replacementRoot, withIntermediateDirectories: true)
 
         try writeUTF8("# Original Note\n", to: "Note.md", in: libRoot)
         try writeUTF8("# Replacement Note\n", to: "Note.md", in: replacementRoot)
@@ -831,7 +816,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         let emptyMovedAside = workspace.appendingPathComponent("EmptyMovedAside", isDirectory: true)
         let emptyReplacement = workspace.appendingPathComponent("EmptyReplacement", isDirectory: true)
         try FileManager.default.createDirectory(at: emptyRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: emptyReplacement, withIntermediateDirectories: true)
         try writeUTF8("# Unexpected File\n", to: "Sneaky.md", in: emptyReplacement)
 
         let emptyLibrary = LibraryRecord(displayName: "EmptyLib", rootPath: emptyRoot.path)
@@ -856,7 +840,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let outsideRoot = workspace.appendingPathComponent("OutsideSecret", isDirectory: true)
-        try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
         try writeUTF8("OUTSIDE-ROOT-SECRET", to: "Note.md", in: outsideRoot)
 
         enum SwapStage: String, CaseIterable {
@@ -868,7 +851,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         for stage in SwapStage.allCases {
             let libRoot = workspace.appendingPathComponent("Lib-\(stage.rawValue)", isDirectory: true)
             let movedAside = workspace.appendingPathComponent("Aside-\(stage.rawValue)", isDirectory: true)
-            try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
             try writeUTF8("# Safe Original\n", to: "Note.md", in: libRoot)
 
             let swapToOutsideSymlink: @Sendable () -> Void = {
@@ -914,8 +896,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
 
         let realNotesA = workspace.appendingPathComponent("RealNotesA", isDirectory: true)
         let realNotesB = workspace.appendingPathComponent("RealNotesB", isDirectory: true)
-        try FileManager.default.createDirectory(at: realNotesA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: realNotesB, withIntermediateDirectories: true)
 
         try writeUTF8("# Guide A\n", to: "Guide.md", in: realNotesA)
         try writeUTF8("# Nested A\n", to: "nested/Sub.md", in: realNotesA)

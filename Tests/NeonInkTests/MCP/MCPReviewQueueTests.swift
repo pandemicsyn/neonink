@@ -22,8 +22,6 @@ final class MCPReviewQueueTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("PrivateLibrary", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         let html = "<!doctype html><html><body><h1>Bench</h1></body></html>"
         _ = try writeUTF8(html, to: "reports/bench.html", in: libRoot)
@@ -272,8 +270,6 @@ final class MCPReviewQueueTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let outsideDir = workspace.appendingPathComponent("Outside", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
 
         let mdText = "# Spec\n\nBody.\n"
         let htmlText = "<!doctype html><html><body><p>Report</p></body></html>"
@@ -347,7 +343,6 @@ final class MCPReviewQueueTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let planText = "# Migration Plan\n\nSame bytes across case-only rename.\n"
         let leafText = "# Leaf Note\n\nSame bytes.\n"
@@ -462,7 +457,6 @@ final class MCPReviewQueueTests: XCTestCase {
 
         let targetDir = workspace.appendingPathComponent("PrivateTarget", isDirectory: true)
         let subLibDir = targetDir.appendingPathComponent("SubLib", isDirectory: true)
-        try FileManager.default.createDirectory(at: subLibDir, withIntermediateDirectories: true)
         let secretText = "# Private Vault\n"
         _ = try writeUTF8(secretText, to: "secret.md", in: targetDir)
         _ = try writeUTF8(secretText, to: "secret.md", in: subLibDir)
@@ -515,7 +509,6 @@ final class MCPReviewQueueTests: XCTestCase {
         let values = try canonicalWorkspace.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
         if values.volumeSupportsCaseSensitiveNames == false {
             let realLibDir = canonicalWorkspace.appendingPathComponent("CaseLib", isDirectory: true)
-            try FileManager.default.createDirectory(at: realLibDir, withIntermediateDirectories: true)
             let draftText = "# Draft Plan\n"
             _ = try writeUTF8(draftText, to: "Drafts/plan.md", in: realLibDir)
 
@@ -578,7 +571,6 @@ final class MCPReviewQueueTests: XCTestCase {
 
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json")
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
         let content = "# Unchanged\n\nAlready on disk.\n"
         _ = try writeUTF8(content, to: "unchanged.md", in: libRoot)
         let library = LibraryRecord(displayName: "Lib", rootPath: libRoot.path)
@@ -1463,7 +1455,6 @@ final class MCPReviewQueueTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let libRoot = workspace.appendingPathComponent("Repo", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json")
         let library = LibraryRecord(
             displayName: "Repo",
@@ -1702,7 +1693,6 @@ final class MCPReviewQueueTests: XCTestCase {
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let reviewDir = workspace.appendingPathComponent("Review", isDirectory: true)
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json")
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let library = LibraryRecord(displayName: "Project", rootPath: libRoot.path)
         let docPath = "docs/plan.md"
@@ -2146,7 +2136,6 @@ final class MCPReviewQueueTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json")
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let library = LibraryRecord(displayName: "Repo", rootPath: libRoot.path)
         let queue = MCPReviewQueue(stateURL: stateURL)
@@ -2334,7 +2323,6 @@ final class MCPReviewQueueTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json")
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let library = LibraryRecord(displayName: "Repo", rootPath: libRoot.path)
         let queue = MCPReviewQueue(stateURL: stateURL)
@@ -2475,7 +2463,6 @@ final class MCPReviewQueueTests: XCTestCase {
         let libRoot = workspace.appendingPathComponent(secretRootName, isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
         try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         let stateURL = appSupport.appendingPathComponent("state.json", isDirectory: false)
         let library = LibraryRecord(displayName: "Project", rootPath: libRoot.path)
@@ -2611,7 +2598,6 @@ final class MCPReviewQueueTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json")
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         let library = LibraryRecord(displayName: "Repo", rootPath: libRoot.path)
         let queue = MCPReviewQueue(stateURL: stateURL)

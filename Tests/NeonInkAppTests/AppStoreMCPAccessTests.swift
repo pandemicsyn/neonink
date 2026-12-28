@@ -29,8 +29,6 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         let rootA = workspace.appendingPathComponent("Notes", isDirectory: true)
         let rootB = workspace.appendingPathComponent("Project", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
         _ = try writeUTF8("# Notes\n\nPrivate.\n", to: "notes.md", in: rootA)
         _ = try writeUTF8("# Plan\n\nShared.\n", to: "plan.md", in: rootB)
 
@@ -211,8 +209,6 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         let rootA = workspace.appendingPathComponent("Alpha", isDirectory: true)
         let rootB = workspace.appendingPathComponent("Beta", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
         _ = try writeUTF8("# Alpha\n", to: "alpha.md", in: rootA)
         _ = try writeUTF8("# Beta\n", to: "beta.md", in: rootB)
 
@@ -261,7 +257,6 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         let originalRoot = workspace.appendingPathComponent("Original", isDirectory: true)
         let movedRoot = workspace.appendingPathComponent("Moved", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: originalRoot, withIntermediateDirectories: true)
         _ = try writeUTF8("# Doc\n", to: "doc.md", in: originalRoot)
 
         let (store, persistence) = try makeStore(appSupportDir: appSupport)
@@ -309,7 +304,6 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let root = workspace.appendingPathComponent("Repo", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         _ = try writeUTF8("# Readme\n", to: "README.md", in: root)
 
         let (store, persistence) = try makeStore(appSupportDir: appSupport)
@@ -337,7 +331,6 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         let root = workspace.appendingPathComponent("Swappable", isDirectory: true)
         let backup = workspace.appendingPathComponent("SwappableBackup", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         _ = try writeUTF8("# Doc\n", to: "doc.md", in: root)
 
         let (store, persistence) = try makeStore(appSupportDir: appSupport)
@@ -393,7 +386,6 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         let rootB2 = workspace.appendingPathComponent("BetaMoved", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
         for dir in [rootA, rootA2, rootB, rootB2] {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             _ = try writeUTF8("# Doc\n", to: "doc.md", in: dir)
         }
 
@@ -461,7 +453,6 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let root = workspace.appendingPathComponent("Repo", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         _ = try writeUTF8("# Repo\n", to: "README.md", in: root)
 
         let (store, persistence) = try makeStore(appSupportDir: appSupport)
@@ -512,7 +503,6 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let rootA = workspace.appendingPathComponent("SharedA", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
         _ = try writeUTF8("# Doc\n", to: "doc.md", in: rootA)
 
         let (store, persistence) = try makeStore(appSupportDir: appSupport)
@@ -577,7 +567,6 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         let rootC = workspace.appendingPathComponent("Gamma", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
         for dir in [rootA, rootAMoved, rootB, rootC] {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             _ = try writeUTF8("# Doc\n", to: "doc.md", in: dir)
         }
 
@@ -659,7 +648,6 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let root = workspace.appendingPathComponent("Repo", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         _ = try writeUTF8("# Doc\n", to: "doc.md", in: root)
 
         let (store, persistence) = try makeStore(appSupportDir: appSupport)
@@ -800,7 +788,6 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let root = workspace.appendingPathComponent("Project", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         _ = try writeUTF8("# Plan\n", to: "plan.md", in: root)
 
         let (store, _) = try makeStore(appSupportDir: appSupport)

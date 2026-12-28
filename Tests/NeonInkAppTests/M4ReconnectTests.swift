@@ -86,7 +86,6 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
         let dirA = workspace.appendingPathComponent("DirA", isDirectory: true)
         let dirAMoved = workspace.appendingPathComponent("DirAMoved", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
 
         let planText = "# Migration Plan\n\nRoll back using snapshot restore.\n"
         let extraText = "# Extra Notes\n\nKeep private checklist.\n"
@@ -206,8 +205,6 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
         let dirA = workspace.appendingPathComponent("DirA", isDirectory: true)
         let dirB = workspace.appendingPathComponent("DirB", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
 
         let planAText = "# DirA Plan\n\nConfidential architecture details.\n"
         let extraAText = "# DirA Extra\n\nOnly exists in DirA.\n"
@@ -317,8 +314,6 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
         let dirA = workspace.appendingPathComponent("DirA", isDirectory: true)
         let dirB = workspace.appendingPathComponent("DirB", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
 
         let planAText = "# Secret Project\n\nInternal rollback credentials.\n"
         let planBText = "# Public Project\n\nPublic rollout steps.\n"
@@ -407,7 +402,6 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
         let dirA = workspace.appendingPathComponent("DirA", isDirectory: true)
         let dirABackup = workspace.appendingPathComponent("DirABackup", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
 
         let planAText = "# Original\n\nOriginal paragraph.\n"
         _ = try writeUTF8(planAText, to: "plan.md", in: dirA)
@@ -423,7 +417,6 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
 
         // Swap directory in-place: move real DirA to DirABackup and create a new DirA at the same path.
         try FileManager.default.moveItem(at: dirA, to: dirABackup)
-        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
         _ = try writeUTF8("# Impostor\n\nDifferent folder at same path.\n", to: "plan.md", in: dirA)
 
         // Reconnect to the impostor directory at the same path must fail closed.
@@ -472,7 +465,6 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
 
         let planText = "# Plan\n\nRollout section.\n"
         for dir in [dirNote, dirShared, dirBaseline, dirApproval, dirDraft, dirCleanA, dirCleanB, dirCleanC, dirUnrelated] {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             _ = try writeUTF8(planText, to: "plan.md", in: dir)
         }
 
@@ -583,7 +575,6 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
             let dirAMoved = workspace.appendingPathComponent("CorruptAMoved", isDirectory: true)
             let dirB = workspace.appendingPathComponent("CorruptB", isDirectory: true)
             for dir in [dirA, dirB] {
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 _ = try writeUTF8(planText, to: "plan.md", in: dir)
             }
 
@@ -619,7 +610,6 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
             let appSupport = workspace.appendingPathComponent("LegacyBookmarkSupport", isDirectory: true)
             let dirA = workspace.appendingPathComponent("LegacyBookmarkA", isDirectory: true)
             let dirAMoved = workspace.appendingPathComponent("LegacyBookmarkAMoved", isDirectory: true)
-            try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
             _ = try writeUTF8(planText, to: "plan.md", in: dirA)
 
             let canonicalA = LibraryFileSystem.canonicalDirectoryURL(for: dirA)
@@ -656,7 +646,6 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
             let appSupport = workspace.appendingPathComponent("LegacyNoBookmarkSupport", isDirectory: true)
             let missingDirA = workspace.appendingPathComponent("MissingLegacyA", isDirectory: true)
             let dirB = workspace.appendingPathComponent("LegacyReplacementB", isDirectory: true)
-            try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
             _ = try writeUTF8(planText, to: "plan.md", in: dirB)
 
             let legacyLib = LibraryRecord(
@@ -693,7 +682,6 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
             let appSupport = workspace.appendingPathComponent("LegacyMovedSupport", isDirectory: true)
             let originalRoot = workspace.appendingPathComponent("LegacyOriginal", isDirectory: true)
             let movedRoot = workspace.appendingPathComponent("LegacyMoved", isDirectory: true)
-            try FileManager.default.createDirectory(at: originalRoot, withIntermediateDirectories: true)
 
             let guideText = "# Legacy Guide\n\nRestored after offline move.\n"
             _ = try writeUTF8(guideText, to: "guide.md", in: originalRoot)
@@ -745,8 +733,6 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
             let appSupport = workspace.appendingPathComponent("LegacyStaleDocSupport", isDirectory: true)
             let oldRoot = workspace.appendingPathComponent("LegacyOldRoot", isDirectory: true)
             let replacementRoot = workspace.appendingPathComponent("LegacyReplacementRoot", isDirectory: true)
-            try FileManager.default.createDirectory(at: oldRoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: replacementRoot, withIntermediateDirectories: true)
 
             let oldGuideText = "# Old Guide\n\nMust never stay loaded under another folder.\n"
             _ = try writeUTF8(oldGuideText, to: "guide.md", in: oldRoot)
@@ -787,8 +773,6 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
             let appSupport = workspace.appendingPathComponent("KnownReplacementSupport", isDirectory: true)
             let dirA = workspace.appendingPathComponent("BoundDirA", isDirectory: true)
             let dirB = workspace.appendingPathComponent("BoundDirB", isDirectory: true)
-            try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
 
             let planAText = "# DirA Plan\n\nOriginal directory content.\n"
             let planBText = "# DirB Plan\n\nReplacement directory content.\n"
@@ -834,7 +818,6 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
         let dirAMoved = workspace.appendingPathComponent("FIFODirAMoved", isDirectory: true)
         let dirB = workspace.appendingPathComponent("FIFODirB", isDirectory: true)
         for dir in [dirA, dirB] {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             _ = try writeUTF8("# Plan\n\nBody.\n", to: "plan.md", in: dir)
         }
 
@@ -881,7 +864,6 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
 
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
         let dir = workspace.appendingPathComponent("LegacyDir", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         _ = try writeUTF8("# Legacy\n\nBody.\n", to: "doc.md", in: dir)
 
         let canonicalDir = LibraryFileSystem.canonicalDirectoryURL(for: dir)

@@ -1017,7 +1017,6 @@ final class MCPMarkdownSectionsTests: XCTestCase {
 
         let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
         let stateDir = workspace.appendingPathComponent("AppState", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
         let stateURL = stateDir.appendingPathComponent("state.json", isDirectory: false)
 

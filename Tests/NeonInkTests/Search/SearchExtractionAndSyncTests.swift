@@ -188,8 +188,6 @@ struct SearchExtractionAndSyncTests {
         try await withTempWorkspace { workspace in
             let libRoot = workspace.appendingPathComponent("Docs", isDirectory: true)
             let outsideRoot = workspace.appendingPathComponent("Outside", isDirectory: true)
-            try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
 
             let outsideSecret = try writeUTF8("# Outside Secret\n", to: "secret.md", in: outsideRoot)
             _ = try writeUTF8("# Target Guide\n", to: "guide.md", in: libRoot)
@@ -278,8 +276,6 @@ struct SearchExtractionAndSyncTests {
         try await withTempWorkspace { workspace in
             let libRoot = workspace.appendingPathComponent("Reports", isDirectory: true)
             let outsideRoot = workspace.appendingPathComponent("Outside", isDirectory: true)
-            try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
 
             _ = try writeUTF8("# Outside\n", to: "outside.md", in: outsideRoot)
             _ = try writeUTF8("# Migration Plan\n", to: "plans/migration.md", in: libRoot)
@@ -415,7 +411,6 @@ struct SearchExtractionAndSyncTests {
         try await withTempWorkspace { workspace in
             let libRoot = workspace.appendingPathComponent("WorkspaceLib", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("app-support/search.sqlite", isDirectory: false)
-            try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
             _ = try writeUTF8("# Alpha Plan\n\nSee [Target](./target.md) for details.\n", to: "alpha.md", in: libRoot)
             _ = try writeUTF8("# Target Spec\n\nOriginal target body.\n", to: "target.md", in: libRoot)
@@ -490,10 +485,6 @@ struct SearchExtractionAndSyncTests {
             let libCRoot = workspace.appendingPathComponent("LibC", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("db/search.sqlite", isDirectory: false)
 
-            try FileManager.default.createDirectory(at: libARoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: libBRoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: libCRoot, withIntermediateDirectories: true)
-
             _ = try writeUTF8("# Shared Topic\n\nAlpha [Target](target.md).\n", to: "note.md", in: libARoot)
             _ = try writeUTF8("# Target\n", to: "target.md", in: libARoot)
 
@@ -567,8 +558,6 @@ struct SearchExtractionAndSyncTests {
             let libARoot = workspace.appendingPathComponent("Notes", isDirectory: true)
             let libBRoot = workspace.appendingPathComponent("Reports", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("cache/search.sqlite", isDirectory: false)
-            try FileManager.default.createDirectory(at: libARoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: libBRoot, withIntermediateDirectories: true)
 
             _ = try writeUTF8("# Architecture\n\nSee [Storage](storage.md) for SQLite FTS5 design.\n", to: "arch.md", in: libARoot)
             _ = try writeUTF8("# Storage Engine\n\nDisposable index.\n", to: "storage.md", in: libARoot)
@@ -953,7 +942,6 @@ struct SearchExtractionAndSyncTests {
         try await withTempWorkspace { workspace in
             let libRoot = workspace.appendingPathComponent("Mixed", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("cache/search.sqlite", isDirectory: false)
-            try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
             _ = try writeUTF8("# Normal Note\n\nSearchable normal phrase.\n", to: "normal.md", in: libRoot)
             _ = try writeUTF8("", to: "empty-note.md", in: libRoot)
@@ -995,7 +983,6 @@ struct SearchExtractionAndSyncTests {
         try await withTempWorkspace { workspace in
             let libRoot = workspace.appendingPathComponent("CustomRev", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("cache/search.sqlite", isDirectory: false)
-            try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
             _ = try writeUTF8("# Public Note\n\nVisible text.\n", to: "docs/public.md", in: libRoot)
             _ = try writeUTF8("# Private Note\n\nSubpath excluded text.\n", to: "docs/private/secret.md", in: libRoot)
@@ -1064,8 +1051,6 @@ struct SearchExtractionAndSyncTests {
             let libRoot = workspace.appendingPathComponent("Vault", isDirectory: true)
             let outsideRoot = workspace.appendingPathComponent("Outside", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("cache/search.sqlite", isDirectory: false)
-            try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
 
             _ = try writeUTF8("# Outside Secret\n", to: "secret.md", in: outsideRoot)
 
@@ -1248,8 +1233,6 @@ struct SearchExtractionAndSyncTests {
             let libARoot = workspace.appendingPathComponent("LibA", isDirectory: true)
             let libBRoot = workspace.appendingPathComponent("LibB", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("cache/search.sqlite", isDirectory: false)
-            try FileManager.default.createDirectory(at: libARoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: libBRoot, withIntermediateDirectories: true)
 
             _ = try writeUTF8("# Source A\n\nSee [Shared](../shared.md).\n", to: "notes/source.md", in: libARoot)
             _ = try writeUTF8("# Source B\n\nSee [Shared](../shared.md).\n", to: "notes/source.md", in: libBRoot)
@@ -1287,8 +1270,6 @@ struct SearchExtractionAndSyncTests {
             let libARoot = workspace.appendingPathComponent("Alpha", isDirectory: true)
             let libBRoot = workspace.appendingPathComponent("Beta", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("cache/search.sqlite", isDirectory: false)
-            try FileManager.default.createDirectory(at: libARoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: libBRoot, withIntermediateDirectories: true)
 
             _ = try writeUTF8("# Alpha Anchor\n\nSee [Target](alpha-target.md) and [Later](future.md).\n", to: "alpha.md", in: libARoot)
             _ = try writeUTF8("# Alpha Target\n\nOriginal baseline content.\n", to: "alpha-target.md", in: libARoot)

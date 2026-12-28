@@ -507,7 +507,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(
             at: libRoot.appendingPathComponent("docs", isDirectory: true),
             withIntermediateDirectories: true
@@ -606,7 +605,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
         _ = try writeUTF8("# Note\n\nSearchable canceltesttoken.\n", to: "note.md", in: libRoot)
 
         let library = LibraryRecord(displayName: "CancelLib", rootPath: libRoot.path)
@@ -666,8 +664,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let rootA = workspace.appendingPathComponent("A", isDirectory: true)
         let rootB = workspace.appendingPathComponent("B", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
         _ = try writeUTF8("# Doc A\n\nAlpha coalescedtoken.\n", to: "a.md", in: rootA)
         _ = try writeUTF8("# Doc B\n\nBeta coalescedtoken.\n", to: "b.md", in: rootB)
 
@@ -761,8 +757,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let rootA = workspace.appendingPathComponent("A", isDirectory: true)
         let rootB = workspace.appendingPathComponent("B", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Doc A\n\nRemoved removaltoken linking to [Target](target.md).\n", to: "a.md", in: rootA)
         _ = try writeUTF8("# Target A\n\nTarget content.\n", to: "target.md", in: rootA)
@@ -809,8 +803,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let offlineRoot = workspace.appendingPathComponent("Offline", isDirectory: true)
         let parkedRoot = workspace.appendingPathComponent("OfflineParked", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: onlineRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: offlineRoot, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Online\n\nInitial online doc.\n", to: "online.md", in: onlineRoot)
         _ = try writeUTF8("# Offline\n\nInitial offline doc.\n", to: "offline.md", in: offlineRoot)
@@ -869,7 +861,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Hub\n\nSee [Guide](guide.md) for recovery.\n", to: "hub.md", in: libRoot)
         _ = try writeUTF8("# Guide\n\nDurable corruptionrecoveryphrase text.\n", to: "guide.md", in: libRoot)
@@ -944,8 +935,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let alphaRoot = workspace.appendingPathComponent("Alpha", isDirectory: true)
         let betaRoot = workspace.appendingPathComponent("Beta", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: alphaRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: betaRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: dbURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Alpha Hub\n\nPoints to [Target](target.md).\n", to: "hub.md", in: alphaRoot)
@@ -1089,7 +1078,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Hub\n\nLinks to [Target](target.md).\n", to: "hub.md", in: libRoot)
         _ = try writeUTF8("# Target\n\nContains busyconvergetoken.\n", to: "target.md", in: libRoot)
@@ -1207,7 +1195,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(
             at: libRoot.appendingPathComponent("docs", isDirectory: true),
             withIntermediateDirectories: true
@@ -1288,8 +1275,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let rootA = workspace.appendingPathComponent("A", isDirectory: true)
         let rootB = workspace.appendingPathComponent("B", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Doc A\n\nAlpha latesummaryrebuildtoken.\n", to: "a.md", in: rootA)
         _ = try writeUTF8("# Doc B\n\nBeta latesummaryrebuildtoken.\n", to: "b.md", in: rootB)
@@ -1358,8 +1343,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let rootA = workspace.appendingPathComponent("Alpha", isDirectory: true)
         let rootB = workspace.appendingPathComponent("Beta", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Alpha\n\nSurvivor tombstonesurvivortoken content.\n", to: "alpha.md", in: rootA)
         _ = try writeUTF8("# Beta Hub\n\nRemoved tombstonedbetatoken linking to [Target](target.md).\n", to: "hub.md", in: rootB)

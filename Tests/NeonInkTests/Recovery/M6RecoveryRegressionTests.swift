@@ -60,8 +60,6 @@ final class M6RecoveryRegressionTests: XCTestCase {
         let workspace = try makeWorkspace(prefix: "SearchSchemaCorruption")
         let libRoot = workspace.appendingPathComponent("Library", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         let sourceContent = "# Migration Plan\n\nContains schemarecoverytoken and links to [Notes](notes.md).\n"
         let notesContent = "# Notes\n\nSupporting details.\n"
@@ -248,8 +246,6 @@ final class M6RecoveryRegressionTests: XCTestCase {
         let alphaRoot = workspace.appendingPathComponent("Alpha", isDirectory: true)
         let betaRoot = workspace.appendingPathComponent("Beta", isDirectory: true)
         let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
-        try FileManager.default.createDirectory(at: alphaRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: betaRoot, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Hub\n\nReferences [Target](target.md).\n", to: "hub.md", in: alphaRoot)
         _ = try writeUTF8("# Target\n\nContains midsessionalphatoken.\n", to: "target.md", in: alphaRoot)
@@ -475,8 +471,6 @@ final class M6RecoveryRegressionTests: XCTestCase {
         let workspace = try makeWorkspace(prefix: "MarkdownSavePermissions")
         let libRoot = workspace.appendingPathComponent("Library", isDirectory: true)
         let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
-        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         let library = LibraryRecord(displayName: "Notes", rootPath: libRoot.path)
         let initialText = "# Plan\n\n## Rollout\nInitial step.\n"

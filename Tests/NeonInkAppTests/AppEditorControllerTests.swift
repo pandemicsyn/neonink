@@ -2459,7 +2459,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Editable Note\n\nBody text.\n", to: "note.md", in: libraryRoot)
@@ -2538,7 +2537,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         // UTF-8 BOM + CRLF + no trailing newline.
@@ -2680,7 +2678,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         var initialBytes = Data([0xEF, 0xBB, 0xBF])
@@ -2737,7 +2734,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         let originalText = "# Spec\n\nInitial content.\n"
@@ -2784,7 +2780,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         let docAOriginal = "# Doc A\n\nOriginal A.\n"
@@ -2869,7 +2864,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         let diskText = "# Note\n\nOn disk.\n"
@@ -2911,7 +2905,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Important\n\nOriginal.\n", to: "important.md", in: libraryRoot)
@@ -3028,7 +3021,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         defer { try? FileManager.default.removeItem(at: workspace) }
         let root = workspace.appendingPathComponent("Notes", isDirectory: true)
         let support = workspace.appendingPathComponent("Support", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         let url = try writeUTF8("# Plan\n\nInitial.\n", to: "plan.md", in: root)
         _ = try writeUTF8("# Another\n", to: "another.md", in: root)
@@ -3093,7 +3085,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         let fileURL = try writeUTF8("# Plan\n\nBase line.\n", to: "plan.md", in: libraryRoot)
@@ -3166,7 +3157,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         let oldURL = try writeUTF8("# Draft\n\nBefore rename.\n", to: "docs/old.md", in: libraryRoot)
@@ -3213,7 +3203,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         let initialMarkdown = """
@@ -3348,7 +3337,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let libraryRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Doc A\n\nAlpha.\n", to: "a.md", in: libraryRoot)
