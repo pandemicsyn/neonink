@@ -2177,6 +2177,50 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(rendered.resolveCharacterOffset(for: removed), offset)
     }
 
+    func testRelaunchKeepsTheTopEditorParagraphWithoutScrollingAgain() async throws {
+        let prose = String(repeating: "The path follows the old coast road. ", count: 5)
+        let source = (1...100).map { "## Paragraph \($0)\n\n\(prose)\n\n" }.joined()
+        for mode in [MarkdownWorkspaceMode.live, .source] {
+            try await withLiveWorkspace(source) { store, view, panel, _ in
+                let label = "## Paragraph 50"
+                try await scrollToParagraph(label, in: view)
+                store.sourceEditor.selectMode(mode)
+                let switched = await settled(panel) {
+                    (view.livePreview != nil) == (mode == .live) && self.topParagraph(view)?.hasPrefix(label) == true
+                }
+                XCTAssertTrue(switched)
+                store.saveImmediately()
+                let expected = store.currentLiveAnchor
+                let margin = try XCTUnwrap(expected.viewport?.lineY)
+                panel.contentView = nil
+                store.shutdownMonitoring()
+
+                for _ in 0..<2 {
+                    let reopened = AppStore(persistence: store.persistence, autoLaunchRestore: true)
+                    defer { reopened.shutdownMonitoring() }
+                    let reader = ReaderContainerView(store: reopened, reviewDraftSession: ReviewInspectorDraftSession())
+                    let host = NSHostingView(rootView: reader.environment(AppSceneCoordinator()))
+                    panel.contentView = host
+                    await reopened.restoreOnLaunchTask?.value
+                    await flushDocumentWork(reopened)
+                    let positioned = await settled(panel) {
+                        guard reopened.sourceEditor.mode == mode, let editor = self.sourceView(host),
+                              editor.pendingPositionRestore == nil else { return false }
+                        return self.topParagraph(editor)?.hasPrefix(label) == true
+                    }
+                    let editor = try XCTUnwrap(sourceView(host))
+                    XCTAssertTrue(positioned, "\(mode) reopened at \(topParagraph(editor) ?? "no paragraph")")
+                    let position = try XCTUnwrap(MarkdownViewport.capture(in: editor))
+                    XCTAssertEqual(position.offset, expected.characterOffset)
+                    XCTAssertEqual(position.y, margin, accuracy: 1)
+                    reopened.saveImmediately()
+                    XCTAssertEqual(reopened.currentLiveAnchor.characterOffset, expected.characterOffset)
+                    panel.contentView = nil
+                }
+            }
+        }
+    }
+
     func testLaunchResumesOnlyTheCurrentMarkdownModeAndPosition() async throws {
         for mode in [MarkdownWorkspaceMode.read, .live, .source] {
             let workspace = try makeTempDirectory()

@@ -40,6 +40,7 @@ final class EditorReadingPosition {
         pending = nil
         if let observer { NotificationCenter.default.removeObserver(observer) }
         if let liveScrollObserver { NotificationCenter.default.removeObserver(liveScrollObserver) }
+        self.view?.pendingPositionRestore = nil
         self.view?.onResearchSelection = nil
         self.view = view
         view?.onResearchSelection = { [weak store] in store?.researchSelection() }
@@ -50,10 +51,16 @@ final class EditorReadingPosition {
         parked = nil
         if let entry = store?.navigationDestination, entry.mode != .read {
             store?.navigationDestination = nil
-            restore(entry)
+            if entry.viewport != nil || entry.selection != nil || entry.anchor != nil || entry.linkHeading != nil || entry.backlink != nil {
+                restore(entry)
+            } else {
+                restoreSavedLine()
+            }
         } else if let returning, let store, returning.entry.mode == store.sourceEditor.mode,
                   returning.text == store.sourceEditor.text, returning.entry.selection == store.sourceEditor.selection.nsRange {
             restore(returning.entry)
+        } else {
+            restoreSavedLine()
         }
         clip.postsBoundsChangedNotifications = true
         observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
@@ -62,6 +69,25 @@ final class EditorReadingPosition {
         liveScrollObserver = NotificationCenter.default.addObserver(forName: NSScrollView.didLiveScrollNotification, object: scroll, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.didInteract() }
         }
+    }
+
+    /// Bringing the insertion point into view can put it near the middle of
+    /// the window. Reapply the saved margin after the initial layout, or the
+    /// next scroll sample moves the bookmark backwards on every launch.
+    private func restoreSavedLine() {
+        guard let store, let view, let id = store.currentDocumentID else { return }
+        let anchor = store.currentLiveAnchor
+        guard anchor.coordinateSpace == .editor, let viewport = anchor.viewport, anchor.characterOffset > 0 else { return }
+        let mode = store.sourceEditor.mode
+        view.pendingPositionRestore = { [weak self, weak view] in
+            guard let self, let view, self.view === view, let store = self.store,
+                  store.currentDocumentID == id, store.currentLiveAnchor == anchor, store.sourceEditor.mode == mode,
+                  store.sourceEditor.session.documentID == id, !store.sourceEditor.session.hasUnsavedChanges,
+                  store.sourceEditor.session.baseRevision == viewport.revision, view.textStorage?.length == viewport.length,
+                  view.selectedRange() == NSRange(location: anchor.characterOffset, length: 0) else { return }
+            MarkdownViewport(offset: anchor.characterOffset, y: viewport.lineY).restore(in: view)
+        }
+        view.needsLayout = true
     }
 
     func offsetIfCaretIsOffscreen() -> Int? {
@@ -117,6 +143,7 @@ final class EditorReadingPosition {
     }
 
     private func didInteract() {
+        view?.pendingPositionRestore = nil
         guard let store, store.sourceEditor.isEditing, !store.isPresentingWhatsNew,
               store.currentDocumentID == store.displayedReadingDocument, store.loadedDocument != nil else { return }
         store.readingPositionUnresolved = false
@@ -126,11 +153,12 @@ final class EditorReadingPosition {
         guard pending != nil else { return }
         pending?.cancel()
         pending = nil
-        guard let view, let store, !store.sourceEditor.session.hasActiveConflict,
+        guard let view, view.pendingPositionRestore == nil, let store, !store.sourceEditor.session.hasActiveConflict,
               let position = MarkdownViewport.capture(in: view) else { return }
         let visible = view.visibleRect
         store.reportEditorReadingPosition(characterOffset: position.offset,
-                                          scrollFraction: visible.minY / max(1, view.frame.height - visible.height))
+                                          scrollFraction: visible.minY / max(1, view.frame.height - visible.height),
+                                          lineY: position.y)
     }
 
     func reveal(_ selection: EditorSelection) {

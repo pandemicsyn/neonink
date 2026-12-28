@@ -3270,7 +3270,7 @@ public final class AppStore {
 
     /// Live and Source use UTF-16 source coordinates. Record a bounded snippet
     /// only for the saved revision. Draft text belongs in the recovery store.
-    func reportEditorReadingPosition(characterOffset: Int, scrollFraction: Double) {
+    func reportEditorReadingPosition(characterOffset: Int, scrollFraction: Double, lineY: CGFloat? = nil) {
         guard !readingPositionUnresolved, sourceEditor.isEditing, let id = currentDocumentID,
               let sessionID = sourceEditor.session.documentID,
               sessionID == id || (renamedReadingDocument == id && loadedDocument?.id == sessionID) else { return }
@@ -3280,6 +3280,9 @@ public final class AppStore {
         let snippet = sourceEditor.session.hasUnsavedChanges ? "" : UTF16TextUtilities.safeSubstring(in: text, range: range)
         currentLiveAnchor = ReadingAnchor(snippet: snippet, characterOffset: start, scrollFraction: scrollFraction)
         currentLiveAnchor.coordinateSpace = .editor
+        if let lineY, !sourceEditor.session.hasUnsavedChanges, let revision = sourceEditor.session.baseRevision {
+            currentLiveAnchor.viewport = .init(revision: revision, length: text.length, lineY: lineY)
+        }
         persistCurrentAnchor(for: id)
     }
 

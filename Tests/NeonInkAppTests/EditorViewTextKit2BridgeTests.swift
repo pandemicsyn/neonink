@@ -19,6 +19,36 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
 
     // MARK: - TextKit 2 Configuration & Accessibility
 
+    func testInitialPositionWaitsForNonemptyLayoutAndHonorsCancellation() async {
+        let view = MarkdownSourceTextView.makeTextKit2Editor()
+        let scroll = NSScrollView()
+        scroll.documentView = view
+        func layout() async {
+            view.needsLayout = true
+            view.layoutSubtreeIfNeeded()
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+        var calls = 0
+        view.pendingPositionRestore = { calls += 1 }
+        await layout()
+        XCTAssertTrue(view.visibleRect.isEmpty)
+        XCTAssertEqual(calls, 0)
+
+        scroll.setFrameSize(NSSize(width: 600, height: 400))
+        view.setFrameSize(scroll.contentSize)
+        await layout()
+        XCTAssertEqual(calls, 1)
+        XCTAssertNil(view.pendingPositionRestore)
+        view.pendingPositionRestore = { XCTFail("Cancelled restoration ran") }
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+        view.pendingPositionRestore = nil
+        await layout()
+        XCTAssertEqual(calls, 1)
+    }
+
     func testEditorFocusWaitsForWindowAndHonorsCancellation() async {
         let view = MarkdownSourceTextView.makeTextKit2Editor(accessibilityLabel: "New note")
         let scroll = NSScrollView()
