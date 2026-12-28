@@ -274,11 +274,20 @@ public extension SearchIndex {
         return MarkdownRecordExtractor.hasCheckedTask(loaded.source)
     }
 
-    /// APFS may return the other normalization of a path previously stored in SQLite.
-    private static func alternateSpellings(_ path: String) -> [String] {
-        guard !path.utf8.allSatisfy({ $0 < 128 }) else { return [] }
-        return [path.precomposedStringWithCanonicalMapping, path.decomposedStringWithCanonicalMapping]
-            .filter { !$0.utf8.elementsEqual(path.utf8) }
+    /// APFS can return mixed normalization even within one path. On a
+    /// Unicode addition or deletion, stream just the covering index once
+    /// for the batch. Replacements and ASCII names keep exact point lookups.
+    private func alternateSpellings(of paths: Set<String>, in libraryID: UUID) throws -> [String] {
+        let unicode = paths.filter { !$0.utf8.allSatisfy { $0 < 128 } }
+        guard !unicode.isEmpty else { return [] }
+        var alternatives: [String] = []
+        try database.readCancellable("SELECT path FROM documents WHERE library = ?", bindings: [.text(libraryID.uuidString)]) { row in
+            let stored = SearchDatabase.text(row, 0)
+            if let position = unicode.firstIndex(of: stored), !unicode[position].utf8.elementsEqual(stored.utf8) {
+                alternatives.append(stored)
+            }
+        }
+        return alternatives
     }
 
     /// Incrementally updates or deletes a single document inside `library`, converging backlinks
@@ -310,7 +319,7 @@ public extension SearchIndex {
         func deleteAndRefreshBacklinks(_ targetPath: String) throws -> Bool {
             try commit {
                 try eraseInTransaction(libraryID: library.id, relativePath: targetPath)
-                for spelling in Self.alternateSpellings(targetPath) {
+                for spelling in try alternateSpellings(of: [targetPath], in: library.id) {
                     try eraseInTransaction(libraryID: library.id, relativePath: spelling)
                 }
                 if targetPath != relativePath {
@@ -405,7 +414,7 @@ public extension SearchIndex {
 
         try commit {
             if wasNewlyAdded {
-                for spelling in Self.alternateSpellings(canonicalPath) {
+                for spelling in try alternateSpellings(of: [canonicalPath], in: library.id) {
                     try eraseInTransaction(libraryID: library.id, relativePath: spelling)
                 }
             }
@@ -612,7 +621,9 @@ public extension SearchIndex {
         progress.update(libraryID: library.id, completed: 0, total: items.count)
         let paths = Set(items.map(\.relativePath))
         var obsoleteSpellings: [String] = []
-        let lookup = replacements.map { Array($0.delta.paths) + $0.delta.additions.flatMap(Self.alternateSpellings) }
+        let lookup = try replacements.map { batch in
+            try Array(batch.delta.paths) + alternateSpellings(of: batch.delta.additions, in: library.id)
+        }
         let existing = try indexedDocuments(for: library.id, paths: lookup) { stored in
             // Swift folds canonically equivalent Unicode names. SQLite keys are
             // byte-exact, so erase the old spelling before inserting the new one.

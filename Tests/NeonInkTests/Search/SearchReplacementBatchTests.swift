@@ -769,6 +769,28 @@ struct SearchReplacementBatchTests {
         }
     }
 
+    @Test func `direct sync reconciles mixed Unicode spellings across path components`() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let path = "Café/Résumé.md"
+        let mixed = "Cafe\u{301}/Résume\u{301}.md"
+        let file = try writeUTF8("Original", to: path, in: root)
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        try await index.syncDocument(relativePath: path, in: library)
+        let db = try SearchDatabase(url: index.databaseURL)
+        try db.run("UPDATE documents SET path = ?", [mixed])
+        try writeUTF8("Revised", to: path, in: root)
+        try await index.syncDocument(relativePath: path, in: library)
+        #expect(try await index.documentCount() == 1)
+        #expect(try await index.search("Revised", in: [library]).count == 1)
+        try db.run("UPDATE documents SET path = ?", [mixed])
+        try FileManager.default.removeItem(at: file)
+        try await index.syncDocument(relativePath: path, in: library)
+        #expect(try await index.documentCount() == 0)
+    }
+
     @Test func `an older snapshot cannot erase a newer addition and current exclusions win`() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
