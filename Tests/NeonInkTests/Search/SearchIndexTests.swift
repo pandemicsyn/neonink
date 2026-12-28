@@ -355,6 +355,25 @@ struct SearchIndexTests {
         }
     }
 
+    @Test func `a contending opener reads the marker published before the lock is released`() async throws {
+        try await withIndex { _, url in
+            let marker = url.appendingPathExtension("rebuilding")
+            var lock = Darwin.open(marker.appendingPathExtension("lock").path, O_RDWR | O_EXLOCK | O_NONBLOCK)
+            try #require(lock >= 0)
+            defer { if lock >= 0 { Darwin.close(lock) } }
+            let replacement = UUID()
+            let observed = try SearchDatabase.withRecoveryLock(at: url, waitForRetry: {
+                // Complete the other writer at the first contention, without racing a timer.
+                try Data(replacement.uuidString.utf8).write(to: marker, options: .atomic)
+                Darwin.close(lock)
+                lock = -1
+            }) { directory, marker in
+                try SearchDatabase.recoveryID(in: directory, marker: marker)
+            }
+            #expect(observed == replacement)
+        }
+    }
+
     @Test func `recovery publication and completion respect the same writer lock`() async throws {
         try await withIndex { _, url in
             let older = try SearchIndex.recreate(databaseURL: url)
@@ -364,15 +383,26 @@ struct SearchIndexTests {
                 let lock = Darwin.open(marker.appendingPathExtension("lock").path, O_RDWR | O_EXLOCK | O_NONBLOCK)
                 try #require(lock >= 0)
                 defer { Darwin.close(lock) }
-                await #expect(throws: POSIXError.self) { try await older.rebuild([]) }
-                #expect(throws: POSIXError.self) { try SearchDatabase.discardCorruptDatabase(at: url) }
+                #expect(throws: POSIXError(.EAGAIN)) { _ = try SearchIndex(databaseURL: url) }
+                await #expect(throws: POSIXError(.EAGAIN)) { try await older.rebuild([]) }
+                #expect(throws: POSIXError.self) { try SearchDatabase.discardCorruptDatabase(at: url, expecting: older.databaseIdentity) }
                 #expect(try Data(contentsOf: marker) == original)
             }
             let newer = try SearchIndex.recreate(databaseURL: url)
             let replacement = try Data(contentsOf: marker)
             #expect(replacement != original)
             let oldID = try #require(UUID(uuidString: String(decoding: original, as: UTF8.self)))
-            #expect(throws: POSIXError.self) { _ = try SearchDatabase.pendingRecovery(at: url, completing: oldID) }
+            #expect(throws: POSIXError(.ESTALE)) {
+                try SearchDatabase.completeRecovery(at: url, expecting: newer.databaseIdentity, id: oldID)
+            }
+            let currentID = try #require(UUID(uuidString: String(decoding: replacement, as: UTF8.self)))
+            #expect(throws: POSIXError(.ESTALE)) {
+                try SearchDatabase.completeRecovery(at: url, expecting: older.databaseIdentity, id: currentID)
+            }
+            #expect(throws: POSIXError(.ESTALE)) {
+                try SearchDatabase.discardCorruptDatabase(at: url, expecting: older.databaseIdentity)
+            }
+            #expect(LibraryFileSystem.fileIdentity(of: url) == newer.databaseIdentity)
             #expect(try Data(contentsOf: marker) == replacement)
             try await newer.rebuild([])
             #expect(try !SearchIndex(databaseURL: url).didRecoverFromCorruption)

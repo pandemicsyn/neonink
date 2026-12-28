@@ -541,7 +541,6 @@ public actor SearchIndexCoordinator {
     }
 
     private var index: SearchIndex?
-    private var openedDatabaseIdentity: FilesystemIdentity?
     private var didReportInitialRecovery: Bool = false
     private var requiresRebuildAfterRecovery: Bool = false
 
@@ -579,7 +578,6 @@ public actor SearchIndexCoordinator {
     ) {
         self.databaseURL = databaseURL
         self.index = initialIndex
-        self.openedDatabaseIdentity = initialIndex != nil ? LibraryFileSystem.fileIdentity(of: databaseURL) : nil
         self.requiresRebuildAfterRecovery = initialIndex?.didRecoverFromCorruption ?? false
         self.incrementalBatchLimit = max(1, incrementalBatchLimit)
         self.onProgress = onProgress
@@ -611,7 +609,6 @@ public actor SearchIndexCoordinator {
         if let index { return index }
         let opened = try SearchIndex(databaseURL: databaseURL)
         index = opened
-        openedDatabaseIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
         if opened.didRecoverFromCorruption { requiresRebuildAfterRecovery = true }
         return opened
     }
@@ -774,11 +771,12 @@ public actor SearchIndexCoordinator {
                         self.requiresRebuildAfterRecovery = false
                     } catch let dbError as SearchDatabaseError where dbError.isCorruption {
                         // Release every reference to the live handle before unlinking & recreating.
+                        guard let identity = targetIndex?.databaseIdentity else { throw dbError }
                         targetIndex = nil
                         invalidateCorruptIndex()
-                        let recreated = try SearchIndex.recreate(databaseURL: databaseURL)
+                        try SearchDatabase.discardCorruptDatabase(at: databaseURL, expecting: identity)
+                        let recreated = try SearchIndex(databaseURL: databaseURL)
                         self.index = recreated
-                        self.openedDatabaseIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
                         self.didReportInitialRecovery = true
                         let retryLibraries = librariesToBuild.filter { !removedLibraryIDs.contains($0.id) }
                         lastSummary = try await recreated.rebuild(libraries: retryLibraries, onProgress: onProgress)
@@ -847,6 +845,7 @@ public actor SearchIndexCoordinator {
                                 }
                             }
 
+                            let drainIdentity = index?.databaseIdentity
                             do {
                                 try await drainLibrary(libID, allowDuringRebuildDrain: true)
                                 drainedAnyLibraryInCycle = true
@@ -861,7 +860,8 @@ public actor SearchIndexCoordinator {
                             } catch let dbError as SearchDatabaseError where dbError.isCorruption && drainCorruptionRecoveriesRemaining > 0 {
                                 drainCorruptionRecoveriesRemaining -= 1
                                 invalidateCorruptIndex()
-                                try SearchDatabase.discardCorruptDatabase(at: databaseURL)
+                                guard let drainIdentity else { throw dbError }
+                                try SearchDatabase.discardCorruptDatabase(at: databaseURL, expecting: drainIdentity)
                                 needsCorruptionRetry = true
                                 break
                             }
@@ -1054,7 +1054,6 @@ public actor SearchIndexCoordinator {
 
     private func invalidateOpenIndex() {
         self.index = nil
-        self.openedDatabaseIdentity = nil
     }
 
     private func invalidateCorruptIndex() {
@@ -1126,7 +1125,7 @@ public actor SearchIndexCoordinator {
         let currentIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
         if let existing = index,
            let currentIdentity,
-           currentIdentity == openedDatabaseIdentity {
+           currentIdentity == existing.databaseIdentity {
             // Keep existing live connection and rebuild transactionally without unlinking!
             return existing
         }

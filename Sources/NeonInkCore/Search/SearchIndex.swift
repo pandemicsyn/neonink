@@ -100,6 +100,7 @@ public actor SearchIndex {
     public nonisolated let databaseURL: URL
     public nonisolated let didRecoverFromCorruption: Bool
 
+    nonisolated let databaseIdentity: FilesystemIdentity
     let database: SearchDatabase
     private var pendingRecoveryID: UUID?
     var lastMembership: Membership?
@@ -132,7 +133,7 @@ public actor SearchIndex {
     }
 
     public static func recreate(databaseURL: URL) throws -> SearchIndex {
-        try SearchDatabase.discardCorruptDatabase(at: databaseURL)
+        try SearchDatabase.discardCorruptDatabase(at: databaseURL, expecting: LibraryFileSystem.fileIdentity(of: databaseURL))
         return try SearchIndex(databaseURL: databaseURL)
     }
 
@@ -155,10 +156,11 @@ public actor SearchIndex {
 
     public init(databaseURL: URL) throws {
         self.databaseURL = databaseURL
-        self.database = try Self.openAndInitializeDatabase(at: databaseURL)
-        let recoveryID = try SearchDatabase.pendingRecovery(at: databaseURL)
-        self.pendingRecoveryID = recoveryID
-        self.didRecoverFromCorruption = recoveryID != nil
+        let opened = try Self.openAndInitializeDatabase(at: databaseURL)
+        self.database = opened.database
+        self.databaseIdentity = opened.identity
+        self.pendingRecoveryID = opened.recoveryID
+        self.didRecoverFromCorruption = opened.recoveryID != nil
     }
 
     public func upsert(_ record: SearchRecord) throws {
@@ -690,7 +692,8 @@ public actor SearchIndex {
         synchronizedLibraries.removeAll()
         // Only a committed, full rebuild makes the replacement safe to reuse on launch.
         if let pendingRecoveryID {
-            self.pendingRecoveryID = try SearchDatabase.pendingRecovery(at: databaseURL, completing: pendingRecoveryID)
+            try SearchDatabase.completeRecovery(at: databaseURL, expecting: databaseIdentity, id: pendingRecoveryID)
+            self.pendingRecoveryID = nil
         }
     }
 
@@ -880,21 +883,38 @@ public actor SearchIndex {
 
     // MARK: - Open & Recovery
 
-    private static func openAndInitializeDatabase(at databaseURL: URL) throws -> SearchDatabase {
-        let original = LibraryFileSystem.fileIdentity(of: databaseURL)
+    private struct Opened {
+        let database: SearchDatabase
+        let identity: FilesystemIdentity
+        let recoveryID: UUID?
+    }
+
+    private static func openAndInitializeDatabase(at url: URL, retry: Bool = true) throws -> Opened {
+        var original: FilesystemIdentity?
         do {
-            return try openAndPrepareSchema(at: databaseURL, verifyExisting: original != nil)
+            let opened = try SearchDatabase.withRecoveryLock(at: url) { directory, marker in
+                let recoveryID = try SearchDatabase.recoveryID(in: directory, marker: marker)
+                original = LibraryFileSystem.fileIdentity(of: url)
+                let db = try SearchDatabase(url: url)
+                guard let identity = LibraryFileSystem.fileIdentity(of: url), original == nil || original == identity else {
+                    throw POSIXError(.ESTALE)
+                }
+                // Do not expose a new, unversioned database to another opener.
+                if original == nil { try prepareSchema(db, verifyExisting: false) }
+                return Opened(database: db, identity: identity, recoveryID: recoveryID)
+            }
+            // Keep potentially long integrity checks outside the marker lock.
+            if original != nil { try prepareSchema(opened.database, verifyExisting: true) }
+            guard opened.identity == LibraryFileSystem.fileIdentity(of: url) else { throw POSIXError(.ESTALE) }
+            return opened
         } catch let error as SearchDatabaseError where error.isCorruption {
-            // Only discard the corrupt cache we tried to open. A concurrently replaced file
-            // or a non-regular entry is never a safe recovery target.
-            guard let original, original == LibraryFileSystem.fileIdentity(of: databaseURL) else { throw error }
-            try SearchDatabase.discardCorruptDatabase(at: databaseURL)
-            return try openAndPrepareSchema(at: databaseURL, verifyExisting: false)
+            guard retry, let original else { throw error }
+            try SearchDatabase.discardCorruptDatabase(at: url, expecting: original)
+            return try openAndInitializeDatabase(at: url, retry: false)
         }
     }
 
-    private static func openAndPrepareSchema(at databaseURL: URL, verifyExisting: Bool) throws -> SearchDatabase {
-        let db = try SearchDatabase(url: databaseURL)
+    private static func prepareSchema(_ db: SearchDatabase, verifyExisting: Bool) throws {
         try db.run("PRAGMA foreign_keys = ON")
 
         // Refresh Unicode path keys, heading boundaries and task and attachment facts together.
@@ -985,7 +1005,5 @@ public actor SearchIndex {
             }
             try db.run("CREATE INDEX IF NOT EXISTS link_candidates_by_target ON link_candidates(candidate_target)")
         }
-
-        return db
     }
 }
