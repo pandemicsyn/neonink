@@ -63,7 +63,7 @@ extension AppStore {
             let notes = try await Task.detached(priority: .userInitiated) {
                 try preview.apply(stateURL: state, openNote: nil)
             }.value
-            return tagRenameResult(preview, notes: notes)
+            return await tagRenameResult(preview, notes: notes)
         }
         let skipped = preview.leftAlone
         try checkReady(preview.library, skipping: skipped)
@@ -82,11 +82,18 @@ extension AppStore {
             }.value
         }
         scanLibrary(id: id)
-        return tagRenameResult(preview, notes: result)
+        return await tagRenameResult(preview, notes: result)
     }
 
-    private func tagRenameResult(_ preview: TagRenamePreview, notes: LinkImpact.MoveResult) -> TagRenameResult {
-        let outcome = updateTagCollections(preview, notes: notes)
+    private func tagRenameResult(_ preview: TagRenamePreview, notes: LinkImpact.MoveResult) async -> TagRenameResult {
+        var covered = true
+        if !preview.rows.isEmpty, notes.remaining.isEmpty, preview.unfinished.isEmpty,
+           preview.collections.contains(where: { $0.change != nil && $0.search.scope == .allLibraries }) {
+            covered = await Task.detached(priority: .userInitiated) {
+                (try? preview.stillCoversLibrary()) == true
+            }.value
+        }
+        let outcome = covered ? updateTagCollections(preview, notes: notes) : .conflict
         return TagRenameResult(notes: notes, collections: outcome,
                                updated: preview.rewritten(notes).keys.map(\.relativePath).sorted(), searches: savedSearches)
     }

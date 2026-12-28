@@ -1057,6 +1057,49 @@ final class TagRenameTests: XCTestCase {
         }
     }
 
+    func testAllLibrariesRechecksCoverageAfterWrites() async throws {
+        for path in ["New.md", "Existing.md"] {
+            let f = try Fixture()
+            defer { f.cleanup() }
+            for note in ["A.md", "B.md"] { try f.write(note, "#travel") }
+            try f.write("Existing.md", "No tag")
+            let search = SavedSearch(name: "All", query: "tag:travel")
+            let store = try await workspace(f, searches: [search])
+            defer { store.shutdownMonitoring() }
+            let plan = try await store.previewTagRename(rename, in: f.library)
+            XCTAssertNotNil(plan.collections.first?.change)
+            let file = f.file(path)
+            let result = try await store.applyTagRename(plan) { note in
+                if note == "B.md" { try Data("#travel".utf8).write(to: file) }
+            }
+            XCTAssertEqual(result.collections, .conflict)
+            XCTAssertEqual(result.updated, ["A.md", "B.md"])
+            XCTAssertEqual(try f.read("A.md"), "#trips")
+            XCTAssertEqual(try f.read("B.md"), "#trips")
+            XCTAssertEqual(try f.read(path), "#travel")
+            XCTAssertEqual(store.savedSearches, [search])
+        }
+    }
+
+    func testVaultEnabledDuringRenameRequiresNewHiddenPreview() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("A.md", "#travel")
+        try f.write("B.md", "%% #travel %%")
+        let plan = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state)
+        XCTAssertEqual(plan.rows.map(\.hiddenCount), [0, 0])
+        let result = try plan.apply(stateURL: f.state, openNote: nil) { path in
+            if path == "B.md" { try FileManager.default.createDirectory(at: f.file(".obsidian"), withIntermediateDirectories: false) }
+        }
+        XCTAssertEqual(result.remaining, ["B.md"])
+        XCTAssertEqual(try f.read("A.md"), "#trips")
+        XCTAssertEqual(try f.read("B.md"), "%% #travel %%")
+        let retry = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state, retry: plan.retry(result))
+        XCTAssertEqual(retry.rows.map(\.hiddenCount), [1])
+        XCTAssertTrue(try retry.apply(stateURL: f.state, openNote: nil).remaining.isEmpty)
+        XCTAssertEqual(try f.read("B.md"), "%% #trips %%")
+    }
+
     func testPartialWritesDeferCollections() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
