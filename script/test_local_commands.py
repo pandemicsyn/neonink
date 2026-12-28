@@ -27,7 +27,13 @@ if [ "$t" = swift ] && [ -n "$STUB_ENV_LOG" ]; then
 fi
 wait_for_runners() {{
   if [ -n "$STUB_READY" ]; then
-    [ "$t" = xcrun ] && trap '' TERM
+    if [ "$t" = swift ]; then
+      echo $$ > "$STUB_READY"
+      sh -c 'trap "" TERM; echo $$ > "$STUB_READY"; exec sleep 30' &
+      wait
+      exit
+    fi
+    trap '' TERM
     echo $$ > "$STUB_READY"
     exec sleep 30
   fi
@@ -213,6 +219,10 @@ class LocalCommandsTests(unittest.TestCase):
                 out, err = proc.communicate(timeout=10)
             except subprocess.TimeoutExpired:
                 try:
+                    # Let the wrapper stop runners in their own sessions.
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    proc.wait(timeout=7)
+                except subprocess.TimeoutExpired:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
@@ -388,6 +398,16 @@ class LocalCommandsTests(unittest.TestCase):
         self.assertEqual(proc.wait(timeout=8), 143)
         self.assertEqual(waiting.wait(timeout=5), 0)
         self.assertRaises(ProcessLookupError, os.kill, worker, 0)
+
+    def test_group_cleanup_retries_darwin_exit_races_and_waits_after_kill(self):
+        with patch.object(sys, "platform", "darwin"), patch.object(os, "killpg") as send, \
+                patch.object(subprocess, "Popen") as proc:
+            send.side_effect = [PermissionError, PermissionError, None, PermissionError, ProcessLookupError]
+            swift_work.stop_swift_group(proc, grace=0)
+            self.assertEqual([call.args[1] for call in send.call_args_list], [
+                signal.SIGTERM, signal.SIGKILL, signal.SIGKILL, 0, 0,
+            ])
+            proc.wait.assert_called_once_with()
 
     def test_cancellation_during_launch_cleans_up_new_session(self):
         with patch.object(subprocess, "Popen") as launch:
@@ -609,22 +629,23 @@ class LocalCommandsTests(unittest.TestCase):
         res = self.run_cmd("test", "--skip-build")
         self.assertEqual((res.returncode, "falling back" in res.stderr, self.invs()), (0, True, [serial]))
 
-    def test_nested_signal_during_child_snapshot_preserves_first_exit_code(self):
-        # Bound the test even if the handler deadlocks. Interrupt list(active)
-        # while the main thread still owns the child registry lock.
+    def test_nested_signal_preserves_first_exit_code(self):
+        # Interrupt the first handler just before it returns.
         probe = """
 import signal
+import sys
 from unittest.mock import patch
 from test_local_commands import TEST_MOD
 
-def snapshot(items):
-    del TEST_MOD.list
-    signal.raise_signal(signal.SIGTERM)
-    return list(items)
+def nested(frame, event, arg):
+    if event == "return" and frame.f_code.co_name == "stop_children":
+        sys.setprofile(None)
+        signal.raise_signal(signal.SIGTERM)
 
 def interrupt(*args):
-    TEST_MOD.list = snapshot
+    sys.setprofile(nested)
     signal.raise_signal(signal.SIGINT)
+    assert sys.getprofile() is None
     return []
 
 with patch.object(TEST_MOD, "ThreadPoolExecutor") as pool:
@@ -652,8 +673,8 @@ with patch.object(TEST_MOD, "ThreadPoolExecutor") as pool:
         )
         self.addCleanup(lambda: (proc.kill(), proc.wait()) if proc.poll() is None else None)
         pids = []
-        # 4 XCTest shards + 1 Swift Testing runner = 5 concurrent child processes.
-        while len(pids) < 5:
+        # Four shards, the Swift Testing runner and its TERM-resistant helper.
+        while len(pids) < 6:
             self.assertTrue(select.select([fd], [], [], 5)[0], "Runners did not start")
             pids.extend(int(pid) for pid in os.read(fd, 256).splitlines())
         # Only this checkout has to wait for the workers using its test bundles.

@@ -91,22 +91,28 @@ def checkout_lock(root: Path):
         yield
 
 
-def stop_swift_group(proc):
-    # The SwiftPM leader can exit before its compilers. Reap it and
-    # check for remaining group members throughout the grace period.
-    deadline = time.monotonic() + 5
+def stop_swift_group(proc, grace=5):
+    """Stop a dedicated session, including workers that outlive its leader."""
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
-        while time.monotonic() < deadline:
-            # Darwin can report EPERM for a group with only an exiting
-            # leader. Probe descendants once the leader has been reaped.
-            if proc.poll() is not None:
-                os.killpg(proc.pid, 0)
-            time.sleep(0.05)
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    proc.wait()
+        for sig, timeout in ((signal.SIGTERM, grace), (signal.SIGKILL, 1)):
+            deadline = time.monotonic() + timeout
+            pending = sig
+            while True:
+                proc.poll()
+                try:
+                    os.killpg(proc.pid, pending)
+                    pending = 0  # Probe until the whole group disappears.
+                except ProcessLookupError:
+                    return
+                except PermissionError:
+                    # Darwin can report EPERM while the last member exits.
+                    if sys.platform != "darwin":
+                        raise
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.05)
+    finally:
+        proc.wait()
 
 
 def run_swift(cmd, root: Path, on_line=None) -> int:
