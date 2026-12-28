@@ -624,7 +624,7 @@ public final class AppStore {
     ) {
         let loadResult = persistence.launchState()
         workspaceError = loadResult == .invalid ? WorkspaceUnavailable() : nil
-        noteDrafts = NoteDrafts(state: persistence.fileURL, preserveOriginal: loadResult == .invalid || loadResult == .missing)
+        noteDrafts = NoteDrafts(state: persistence.fileURL)
         self.persistence = persistence
         checkpoints = LibraryCheckpointStore(persistence: persistence)
         readingPositions = ReadingPositions(persistence: persistence)

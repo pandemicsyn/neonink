@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Darwin
 import NeonInkCore
 import os
@@ -20,7 +21,7 @@ struct NoteLocation: Codable, Hashable, Sendable {
     }
 }
 
-struct NoteBuffer: Codable, Identifiable, Sendable, Equatable {
+struct NoteBuffer: Codable, Identifiable, Sendable {
     var id: UUID
     var location: NoteLocation?
     var parent: LibraryRootIdentity?
@@ -28,11 +29,6 @@ struct NoteBuffer: Codable, Identifiable, Sendable, Equatable {
     var text = ""
     var name = ""
     var selection = EditorSelection()
-
-    func matchesRecovery(_ other: Self) -> Bool {
-        // Swift String equality normalizes Unicode. Keep distinct source bytes.
-        self == other && text.utf8.elementsEqual(other.text.utf8) && name.utf8.elementsEqual(other.name.utf8)
-    }
 
     var untouched: Bool { text.isEmpty && name.isEmpty }
 
@@ -195,7 +191,14 @@ final class NoteDrafts {
     private let queue = DispatchQueue(label: "NeonInk.NoteRecovery", qos: .utility)
     private var pending: Task<Void, Never>?
     var items: [NoteDraft] = [] {
-        didSet { if !restoring { schedule() } }
+        didSet {
+            guard !restoring else { return }
+            for removed in oldValue where !items.contains(where: { $0 === removed }) {
+                discarded.insert(RecoveryKey(removed.buffer))
+                if let original = origins.removeValue(forKey: removed.id) { discarded.insert(original) }
+            }
+            schedule()
+        }
     }
 
     struct RecoveryNotice: Identifiable, Equatable, Sendable {
@@ -231,12 +234,31 @@ final class NoteDrafts {
 
     private var restoring = false
     private static let copyUnavailable = "We can’t keep a copy of your unsaved notes. Save each note or copy its text before quitting."
-    private var protectedFile = false
+    private var unavailable = false
+    private var changedFile = false
+    private var protectedFile: Bool { unavailable || (changedFile && needsFlush) }
     private var recoveryRead: Task<Recovery, Never>?
     private var cleanupWarningShown = false
 
-    /// A queued write must compare with the last successful write, even if its
-    /// main-actor completion was superseded. Each reopen starts a new baseline.
+    /// Remember the original identity even after splitting a conflict or removing
+    /// a note. Do not retain discarded text or compare transient editor state.
+    private struct RecoveryKey: Hashable {
+        let id: UUID
+        let location: NoteLocation?
+        let text: SHA256.Digest
+        let name: SHA256.Digest
+
+        init(_ record: NoteBuffer) {
+            id = record.id
+            location = record.location
+            text = SHA256.hash(data: Data(record.text.utf8))
+            name = SHA256.hash(data: Data(record.name.utf8))
+        }
+    }
+
+    @ObservationIgnored private var discarded = Set<RecoveryKey>()
+    @ObservationIgnored private var origins: [UUID: RecoveryKey] = [:]
+
     private struct FileVersion: Equatable, Sendable {
         let inode: ino_t
         let bytes: Data
@@ -262,15 +284,15 @@ final class NoteDrafts {
 
     /// A queued write must compare with the last successful write, even if its
     /// main-actor completion was superseded. Each reopen starts a new baseline.
-    private var baseline = OSAllocatedUnfairLock(initialState: Baseline())
+    @ObservationIgnored private var baseline = OSAllocatedUnfairLock(initialState: Baseline())
 
-    init(state: URL, preserveOriginal: Bool = false) {
+    init(state: URL) {
         file = state.appendingPathExtension("notes")
-        restore(Self.readRecovery(file), preserveOriginal: preserveOriginal)
+        restore(Self.readRecovery(file))
     }
 
     private enum Recovery: Sendable {
-        case records([NoteBuffer], FileVersion?)
+        case records([NoteBuffer], Baseline)
         case preserved(URL)
         case unavailable
     }
@@ -281,58 +303,67 @@ final class NoteDrafts {
     }
 
     private nonisolated static func readRecovery(_ file: URL) -> Recovery {
-        do {
-            guard let version = try FileVersion.read(file) else { return .records([], nil) }
-            if let records = try? JSONDecoder().decode([NoteBuffer].self, from: version.bytes) {
-                return .records(records, version)
-            }
-            let backup = file.appendingPathExtension(UUID().uuidString)
-            var error: NSError?
-            var recovery = Recovery.unavailable
-            NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: file, options: .forMoving, error: &error) { url in
-                guard (try? FileVersion.read(url)) == version else { return }
-                do {
+        var error: NSError?
+        var recovery = Recovery.unavailable
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: file, options: [], error: &error) { url in
+            do {
+                guard let version = try FileVersion.read(url) else {
+                    recovery = .records([], Baseline())
+                    return
+                }
+                guard let records = try? JSONDecoder().decode([NoteBuffer].self, from: version.bytes) else {
+                    let backup = url.appendingPathExtension(UUID().uuidString)
                     try FileManager.default.moveItem(at: url, to: backup)
                     recovery = .preserved(backup)
-                } catch { return }
-            }
-            return recovery
-        } catch { return .unavailable }
+                    return
+                }
+                // A current registry can coexist with an older notes file. Preserve
+                // fields the current encoder drops, independent of registry age.
+                let original = try JSONSerialization.jsonObject(with: version.bytes) as? NSArray
+                let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(records)) as? NSArray
+                recovery = .records(records, Baseline(version: version, preserveOriginal: original != encoded))
+            } catch { return }
+        }
+        return recovery
     }
 
-    private nonisolated static func preserve(_ data: Data, at url: URL) throws {
-        let fd = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        try handle.write(contentsOf: data)
-        try handle.synchronize()
-        try handle.close()
-    }
-
-    private func restore(_ recovery: Recovery, preserveOriginal: Bool) {
+    private func restore(_ recovery: Recovery) {
         restoring = true
         defer { restoring = false }
+        changedFile = false
         switch recovery {
-        case .records(let records, let version):
-            protectedFile = false
-            var seen = Dictionary(grouping: items.map(\.buffer), by: \.id)
+        case .records(let records, var source):
+            unavailable = false
+            var seen = Set(items.map { RecoveryKey($0.buffer) })
+            for item in items {
+                guard let original = origins[item.id], original.id != item.id else { continue }
+                var buffer = item.buffer
+                buffer.id = original.id
+                seen.insert(RecoveryKey(buffer))
+            }
+            var ids = Set(items.map(\.id))
             var conflict = false
+            var skippedDiscard = false
             for var record in records {
+                let key = RecoveryKey(record)
+                if discarded.contains(key) {
+                    skippedDiscard = true
+                    continue
+                }
+                guard seen.insert(key).inserted else { continue }
                 if record.parent == nil { record.requiresChoice = true }
-                if let prior = seen[record.id] {
-                    if prior.contains(where: record.matchesRecovery) { continue }
+                if !ids.insert(record.id).inserted {
                     conflict = true
-                    seen[record.id, default: []].append(record)
                     record.id = UUID()
                     record.requiresChoice = true
-                } else {
-                    seen[record.id] = [record]
                 }
+                origins[record.id] = key
                 let item = NoteDraft(record)
                 item.owner = self
                 items.append(item)
             }
-            baseline = OSAllocatedUnfairLock(initialState: Baseline(version: version, preserveOriginal: preserveOriginal || conflict))
+            if conflict, !skippedDiscard { source.preserveOriginal = true }
+            baseline = OSAllocatedUnfairLock(initialState: source)
             if conflict {
                 launchNotice = RecoveryNotice(
                     title: "Note recovery",
@@ -340,7 +371,7 @@ final class NoteDrafts {
                 )
             }
         case .preserved(let backup):
-            protectedFile = false
+            unavailable = false
             baseline = OSAllocatedUnfairLock(initialState: Baseline())
             let verifiedURL = Self.isVerifiedRegularFile(backup) ? backup : nil
             launchNotice = RecoveryNotice(
@@ -358,7 +389,7 @@ final class NoteDrafts {
                     revealURL: nil
                 )
             }
-            protectedFile = true
+            unavailable = true
             recoveryError = Self.copyUnavailable
         }
     }
@@ -458,18 +489,24 @@ final class NoteDrafts {
     private nonisolated static func write(_ data: Data?, to url: URL, expected: inout Baseline) throws -> WriteResult {
         let current = try FileVersion.read(url)
         guard current == expected.version else { return .changed }
+        var backup: URL?
+        defer {
+            if let backup { _ = Darwin.unlink(backup.path) }
+        }
         if let current, expected.preserveOriginal {
-            try preserve(current.bytes, at: url.appendingPathExtension(UUID().uuidString))
-            expected.preserveOriginal = false
+            let destination = url.appendingPathExtension(UUID().uuidString)
+            try AppStateFileStorage.writeAtomically(current.bytes, to: destination, noClobber: true)
+            backup = destination
             guard try FileVersion.read(url) == current else { return .changed }
         }
         if let data {
-            try data.write(to: url, options: .atomic)
+            try AppStateFileStorage.writeAtomically(data, to: url, noClobber: current == nil)
+            backup = nil
             guard let written = try FileVersion.read(url), written.bytes == data else { return .changed }
             expected = Baseline(version: written)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         } else if current != nil {
             try FileManager.default.removeItem(at: url)
+            backup = nil
             expected = Baseline()
         }
         return .saved
@@ -480,7 +517,8 @@ final class NoteDrafts {
         let success = result == .saved
         dirty = !success
         if result == .changed {
-            protectedFile = true
+            if !needsFlush { dirty = false }
+            changedFile = needsFlush
             launchNotice = RecoveryNotice(
                 title: "Note recovery",
                 message: needsFlush
@@ -489,7 +527,7 @@ final class NoteDrafts {
                 detailPath: file.path
             )
         }
-        if !success, !needsFlush, !protectedFile, !cleanupWarningShown, launchNotice == nil {
+        if result == .failed, !needsFlush, !protectedFile, !cleanupWarningShown, launchNotice == nil {
             launchNotice = RecoveryNotice(
                 title: "Note cleanup",
                 message: "We couldn’t remove an old recovery copy. You might see it again the next time you open Neon Ink, even if you saved or discarded it."
@@ -520,7 +558,8 @@ final class NoteDrafts {
         let recovery = await read.value
         guard recoveryRead == read else { return }
         recoveryRead = nil
-        restore(recovery, preserveOriginal: true)
+        guard protectedFile else { return }
+        restore(recovery)
         if !protectedFile { recoveryError = nil }
     }
 
