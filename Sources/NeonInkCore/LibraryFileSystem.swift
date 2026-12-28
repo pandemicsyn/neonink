@@ -149,7 +149,6 @@ public extension LibraryFileSystem {
 
         // A combining mark may share a Swift Character with a separator.
         let components = cleaned.unicodeScalars.split(separator: "/").map(String.init)
-        guard !components.isEmpty else { return false }
 
         // Hidden files and directories are always excluded, matching FileManager `.skipsHiddenFiles`.
         if components.contains(where: { $0.unicodeScalars.first == "." }) {
@@ -301,7 +300,6 @@ public extension LibraryFileSystem {
             return .internalAnchor(fragment: fragment)
         }
 
-        // Check scheme safely
         let strippedControl = String(trimmed.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
         if let url = URL(string: strippedControl), let scheme = url.scheme?.lowercased(), !scheme.isEmpty {
             if ["http", "https", "mailto"].contains(scheme) {
@@ -310,7 +308,6 @@ public extension LibraryFileSystem {
             return .blocked(reason: "Blocked unsupported link scheme: \(scheme)")
         }
 
-        // Split relative path and optional #fragment / ?query
         let parts = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
         let rawPath = String(parts[0])
         let pathWithoutQuery = rawPath.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? rawPath

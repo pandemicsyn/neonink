@@ -390,7 +390,6 @@ public struct ReviewInspectorView: View {
         )
 
         return VStack(alignment: .leading, spacing: 8) {
-            // Explicit Audience Segmented Control (Private by Default)
             HStack(spacing: 6) {
                 audienceSelector(
                     selected: draft.audience,
@@ -429,7 +428,6 @@ public struct ReviewInspectorView: View {
                 .accessibilityLabel("Collapse editor")
             }
 
-            // Explicit Audience Clarity Caption
             HStack(spacing: 5) {
                 Image(systemName: draft.audience == .privateNote ? "lock.fill" : "person.2")
                     .font(.caption2)
@@ -454,7 +452,6 @@ public struct ReviewInspectorView: View {
             quoteComparison(draft, selection: activeSelection, document: document)
                 .disabled(isInFlight)
 
-            // Multi-line Note / Comment Input
             ReviewInlineTextEditor(
                 text: bodyBinding,
                 placeholder: draft.audience == .privateNote

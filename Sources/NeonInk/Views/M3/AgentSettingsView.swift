@@ -306,7 +306,6 @@ struct AgentSettingsView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Streamable HTTP · MCP \(MCPServerConfiguration.protocolVersion)").font(.headline)
 
-                // Endpoint row
                 HStack(alignment: .center, spacing: 12) {
                     Text("Server URL")
                         .font(.subheadline)
@@ -343,7 +342,6 @@ struct AgentSettingsView: View {
                     .accessibilityLabel("Copy Server URL")
                 }
 
-                // Port row
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .center, spacing: 12) {
                         Text("Port")
@@ -394,7 +392,6 @@ struct AgentSettingsView: View {
 
                 Divider()
 
-                // Launch at Login row
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Launch at Login")

@@ -290,24 +290,6 @@ public struct PassageParagraphJumpTarget: Equatable, Sendable {
             clearHighlightAfterSeconds: clearHighlightAfterSeconds
         )
     }
-
-    public init(
-        paragraphText: String,
-        headingPath: [String] = [],
-        fallbackScrollFraction: Double? = nil,
-        highlightRole: PassageHighlightRole? = .jumpTarget,
-        clearHighlightAfterSeconds: TimeInterval? = 2.0
-    ) {
-        self.init(
-            sourceText: nil,
-            sourceUTF16Range: nil,
-            paragraphText: paragraphText,
-            headingPath: headingPath,
-            fallbackScrollFraction: fallbackScrollFraction,
-            highlightRole: highlightRole,
-            clearHighlightAfterSeconds: clearHighlightAfterSeconds
-        )
-    }
 }
 
 /// Resolved target range in rendered Markdown (or source text) for a post-edit paragraph jump.

@@ -112,9 +112,6 @@ package struct EditorSourceChange {
             }
             let maxStep = min(oldLen - oldSuffixEnd, newLen - newSuffixEnd)
             let step = min(delta, maxStep)
-            guard step > 0 else {
-                break
-            }
             oldSuffixEnd += step
             newSuffixEnd += step
         }

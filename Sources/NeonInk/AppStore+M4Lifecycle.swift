@@ -2,7 +2,6 @@ import Foundation
 import NeonInkCore
 import NeonInkKit
 
-@MainActor
 extension AppStore {
     private func discardEditorSave(_ saved: EditorSaveReceipt, for id: DocumentID) {
         guard pendingEditorSaves[id] === saved else { return }
@@ -142,7 +141,6 @@ extension AppStore {
     }
 }
 
-@MainActor
 extension AppStore {
     private struct M4SnapshotDelta {
         var renames: [DocumentID: DocumentID]

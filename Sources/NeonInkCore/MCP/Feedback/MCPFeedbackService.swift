@@ -783,9 +783,6 @@ public struct MCPFeedbackService: Sendable {
             // The reply is now durably persisted in SharedCommentStore. Notify listeners
             // immediately so local UI state refreshes even if a post-commit check fails.
             onReplyCommitted?(documentID)
-            guard updated.id == threadID, updated.documentID == documentID else {
-                throw MCPFeedbackError.storageUnavailable
-            }
             return updated
         } catch let cancellation as CancellationError {
             throw cancellation

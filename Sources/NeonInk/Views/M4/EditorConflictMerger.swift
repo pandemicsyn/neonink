@@ -36,7 +36,6 @@ public struct EditorConflictDiffSnapshot: Equatable, Sendable {
         self.isIncompleteComparison = incomplete
         self.canMergeHunks = result.summary.hasChanges
             && !result.summary.hasLineEndingOnlyChanges
-            && !result.hunks.isEmpty
             && !incomplete
     }
 
@@ -104,9 +103,6 @@ public enum EditorConflictMerger {
     /// Returns an empty string for removal-only hunks so unchanged context lines are not copied.
     public static func diskCopyText(for hunk: DiffHunk) -> String {
         let addedLines = hunk.lines.filter { $0.kind == .added }
-        guard !addedLines.isEmpty else {
-            return ""
-        }
         return addedLines.map(\.text).joined(separator: "\n")
     }
 
@@ -224,14 +220,6 @@ public enum EditorConflictMerger {
         diskEntries: [UTF16TextUtilities.LineEntry],
         precedingLineDelta: Int
     ) -> ValidatedHunkRange? {
-        guard hasValidHunkHeader(
-            hunk,
-            priorLineCount: draftEntries.count,
-            currentLineCount: diskEntries.count
-        ) else {
-            return nil
-        }
-
         var actualPriorCount = 0
         var actualCurrentCount = 0
         var actualAddedCount = 0
@@ -316,10 +304,8 @@ public enum EditorConflictMerger {
         }
 
         guard priorStart >= 0,
-              priorEnd >= priorStart,
               priorEnd <= draftEntries.count,
               diskStart >= 0,
-              diskEnd >= diskStart,
               diskEnd <= diskEntries.count else {
             return nil
         }

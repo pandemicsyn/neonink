@@ -33,25 +33,23 @@ final class NeonInkLayoutManager: NSLayoutManager {
         let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
         drawQuoteRules(in: visibleCharRange, at: origin)
 
-        if !codeBlockRanges.isEmpty {
-            for charRange in codeBlockRanges {
-                let intersection = NSIntersectionRange(charRange, visibleCharRange)
-                guard intersection.length > 0 else { continue }
-                let glyphRange = self.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
-                guard glyphRange.length > 0 else { continue }
-                var rect = boundingRect(forGlyphRange: glyphRange, in: textContainer)
-                rect.origin.x = origin.x + 2
-                rect.origin.y += origin.y - 6
-                rect.size.width = max(rect.width, textContainer.containerSize.width - 4)
-                rect.size.height += 12
+        for charRange in codeBlockRanges {
+            let intersection = NSIntersectionRange(charRange, visibleCharRange)
+            guard intersection.length > 0 else { continue }
+            let glyphRange = self.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+            guard glyphRange.length > 0 else { continue }
+            var rect = boundingRect(forGlyphRange: glyphRange, in: textContainer)
+            rect.origin.x = origin.x + 2
+            rect.origin.y += origin.y - 6
+            rect.size.width = max(rect.width, textContainer.containerSize.width - 4)
+            rect.size.height += 12
 
-                let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
-                codeBackgroundColor.setFill()
-                path.fill()
-                codeBorderColor.withAlphaComponent(0.6).setStroke()
-                path.lineWidth = 1
-                path.stroke()
-            }
+            let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
+            codeBackgroundColor.setFill()
+            path.fill()
+            codeBorderColor.withAlphaComponent(0.6).setStroke()
+            path.lineWidth = 1
+            path.stroke()
         }
     }
 }
@@ -1682,10 +1680,6 @@ extension SelectableReaderView.Coordinator: PassageSurfaceAdapter {
                 continue
             }
             let safe = UTF16TextUtilities.safeRange(item.utf16Range, in: fullText)
-            guard safe.length > 0 else {
-                skippedCount += 1
-                continue
-            }
             validHighlights.append(
                 PassageHighlight(
                     id: item.id,

@@ -84,7 +84,6 @@ final class EditorAttachmentController {
     /// image’s own address. A URL alone without matching metadata may be text.
     static func accepts(_ board: NSPasteboard) -> Bool {
         guard board.availableType(from: types) != nil, let items = board.pasteboardItems, !items.isEmpty else { return false }
-        if items.allSatisfy({ $0.types.contains(.fileURL) }) { return true }
         return !items.contains { item in
             guard !item.types.contains(.fileURL), let string = item.string(forType: .string) else { return false }
             if item.availableType(from: images) != nil, let address = item.string(forType: .URL),

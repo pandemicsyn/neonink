@@ -256,7 +256,6 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
         old.stopLoading()
         old.navigationDelegate = nil
         old.configuration.userContentController.removeAllContentRuleLists()
-        old.configuration.userContentController.removeAllUserScripts()
         webView = nil
     }
 
@@ -549,7 +548,6 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
         const applySize = (w, h) => {
             svg.setAttribute('width', String(w)); svg.setAttribute('height', String(h));
             svg.style.cssText = `display:block;max-width:none;max-height:none;width:${w}px;height:${h}px;`;
-            void root.offsetWidth;
         };
         const fit = Math.min(1, innerMaxW / nw, innerMaxH / nh);
         const sw = Math.max(1, nw * fit), sh = Math.max(1, nh * fit);

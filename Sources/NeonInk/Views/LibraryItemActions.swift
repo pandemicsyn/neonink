@@ -499,12 +499,6 @@ extension AppStore {
                 informativeText: "\(lead)\n\n\(reasonSentence)",
                 technicalDetails: "Path: \(detail.offendingPath)\nReason: \(technicalReason)"
             )
-        case let stale as LinkImpact.StalePreview:
-            let unchanged = command == .rename ? "Nothing was renamed." : "Nothing moved."
-            return ItemErrorPresentation(
-                title: title,
-                informativeText: "“\(stale.path)” changed. \(unchanged) Check the links again and reselect any updates."
-            )
         default:
             return ItemErrorPresentation(title: title, informativeText: error.localizedDescription)
         }

@@ -17,7 +17,6 @@ package struct TagRenamePreview: Sendable {
         package let id: String
         package let count: Int
         package let hiddenCount: Int
-        /// The first changes when a note has too many to keep.
         package let edits: [TagRename.LinePair]
         fileprivate let revision: String
         fileprivate let inode: UInt64

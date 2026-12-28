@@ -835,17 +835,12 @@ public actor SearchIndexCoordinator {
                                 break
                             }
                             if removedLibraryIDs.contains(libID) {
-                                pendingWorkByLibrary.removeValue(forKey: libID)
                                 continue
                             }
                             if activeLibraryWorkers.contains(libID) {
                                 await waitForActiveWorker(libID)
                                 if !pendingRebuildRequests.isEmpty {
                                     break
-                                }
-                                if removedLibraryIDs.contains(libID) {
-                                    pendingWorkByLibrary.removeValue(forKey: libID)
-                                    continue
                                 }
                                 if pendingWorkByLibrary[libID] == nil {
                                     continue
@@ -921,9 +916,7 @@ public actor SearchIndexCoordinator {
                 break
             }
 
-            isRunningRebuildPass = false
             isRebuilding = false
-            pendingRebuildRequests.removeAll()
             lastRebuildResult = .success(lastSummary)
             resumeRebuildWaiters(with: .success(lastSummary))
             return lastSummary
@@ -1120,10 +1113,6 @@ public actor SearchIndexCoordinator {
     private func waitForActiveWorker(_ libraryID: UUID) async {
         guard activeLibraryWorkers.contains(libraryID) else { return }
         await withCheckedContinuation { continuation in
-            if !activeLibraryWorkers.contains(libraryID) {
-                continuation.resume()
-                return
-            }
             workerWaitersByLibrary[libraryID, default: []].append(continuation)
         }
     }
@@ -1168,10 +1157,6 @@ public actor SearchIndexCoordinator {
         var claimed: PendingLibraryWork?
         do {
             while shouldContinueDraining(), let work = pendingWorkByLibrary.removeValue(forKey: libraryID) {
-                guard !removedLibraryIDs.contains(libraryID) else {
-                    pendingWorkByLibrary.removeValue(forKey: libraryID)
-                    break
-                }
                 if work.includesQueuedRequest { claimed = work }
                 let activeIndex = try openIndex().index
                 if !allowDuringRebuildDrain && requiresRebuildAfterRecovery {
@@ -1185,7 +1170,6 @@ public actor SearchIndexCoordinator {
                 )
                 claimed = nil
                 if removedLibraryIDs.contains(libraryID) {
-                    pendingWorkByLibrary.removeValue(forKey: libraryID)
                     try await activeIndex.removeLibrary(libraryID)
                     break
                 }

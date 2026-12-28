@@ -185,8 +185,6 @@ struct ReaderContainerView: View {
                     findRevision: 0,
                     scrollTarget: nil,
                     scrollRequestRevision: 0,
-                    passageSelectionController: nil,
-                    mermaidSnapshotService: nil,
                     onContentWidthChange: { width in
                         guard store.isPresentingWhatsNew else { return }
                         store.startWhatsNewRender(for: loaded, contentWidth: width)

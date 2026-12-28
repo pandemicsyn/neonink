@@ -32,14 +32,6 @@ public struct ReviewInspectorPartition: Equatable, Sendable {
     public var isEmpty: Bool {
         activeItems.isEmpty && resolvedThreads.isEmpty
     }
-
-    public init(
-        activeItems: [ReviewAnnotationItem],
-        resolvedThreads: [ReviewSharedThreadItem]
-    ) {
-        self.activeItems = activeItems
-        self.resolvedThreads = resolvedThreads
-    }
 }
 
 /// Pure presentation helpers for filtering, quote truncation, and version-header capabilities.
@@ -394,16 +386,6 @@ public struct ReviewNoteEditDraft: Equatable, Sendable {
     public var originalBody: String
     public var pendingOperationID: UUID?
 
-    public init(
-        body: String,
-        originalBody: String,
-        pendingOperationID: UUID? = nil
-    ) {
-        self.body = body
-        self.originalBody = originalBody
-        self.pendingOperationID = pendingOperationID
-    }
-
     var hasUnsavedChanges: Bool { body != originalBody }
 }
 
@@ -432,22 +414,12 @@ public struct ReviewReplyDraft: Equatable, Sendable {
 public struct ReviewReattachDraft: Equatable, Sendable {
     public let target: ReviewAnnotationTarget
     public var pendingOperationID: UUID?
-
-    public init(target: ReviewAnnotationTarget, pendingOperationID: UUID? = nil) {
-        self.target = target
-        self.pendingOperationID = pendingOperationID
-    }
 }
 
 /// Explicit delete confirmation state scoped to one annotation within a document.
 public struct ReviewDeleteConfirmation: Equatable, Sendable {
     public let target: ReviewAnnotationTarget
     public var pendingOperationID: UUID?
-
-    public init(target: ReviewAnnotationTarget, pendingOperationID: UUID? = nil) {
-        self.target = target
-        self.pendingOperationID = pendingOperationID
-    }
 }
 
 public enum ReviewVersionActionKind: Sendable, Equatable {
@@ -942,7 +914,6 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
         state: ReviewInspectorState
     ) -> Bool {
         guard let document = state.document,
-              document.availability.isAvailable,
               state.activeSelectionForCurrentDocument != nil,
               let reattach = bucket(for: document.documentID).activeReattach,
               reattach.target == target,

@@ -48,8 +48,12 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         XCTAssertEqual(page3.documents.count, 1)
         XCTAssertFalse(page3.hasMore)
 
-        let allPagedPaths = (page1.documents + page2.documents + page3.documents).map(\.path)
-        XCTAssertEqual(Set(allPagedPaths).count, 5)
+        let pagedIDs = (page1.documents + page2.documents + page3.documents).map { DocumentID(libraryID: $0.libraryID, relativePath: $0.path) }
+        let alpha = ["docs-extra/x.md", "docs/a1.md", "docs/sub/a2.md", "reports/bench.html"].map { DocumentID(libraryID: libA.id, relativePath: $0) }
+        let beta = [DocumentID(libraryID: libB.id, relativePath: "notes.md")]
+        XCTAssertEqual(pagedIDs, libA.id.uuidString < libB.id.uuidString ? alpha + beta : beta + alpha)
+        let reversed = try MCPReadService.listDocuments(in: [libB, libA])
+        XCTAssertEqual(reversed.documents.map { DocumentID(libraryID: $0.libraryID, relativePath: $0.path) }, pagedIDs)
     }
 
     func testQuotedSourceAndNumericTagParents() throws {

@@ -394,9 +394,6 @@ public struct MCPReviewQueue: Sendable {
             guard shouldEnrich else {
                 return false
             }
-
-            try writeJSONAtomically(makeAttempt(), to: pendingURL)
-            return true
         }
 
         try writeJSONAtomically(makeAttempt(), to: pendingURL)

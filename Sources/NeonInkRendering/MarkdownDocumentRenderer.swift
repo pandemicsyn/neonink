@@ -185,7 +185,6 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
     }
 
     public func activeHeading(atCharacterOffset offset: Int) -> RenderedHeading? {
-        guard !headings.isEmpty else { return nil }
         let clamped = max(0, offset)
         var active: RenderedHeading?
         for heading in headings {
@@ -268,7 +267,6 @@ public enum MarkdownDocumentRenderer {
     )
 
     private static let listMarkerRegex: NSRegularExpression = {
-        // Matches bullet, task checkbox, or ordered list prefix at the start of any line.
         try! NSRegularExpression(
             pattern: #"^[ \t]*(• |☑ |☐ |\d+\. )"#,
             options: [.anchorsMatchLines]
@@ -543,7 +541,6 @@ public enum MarkdownDocumentRenderer {
                 hasEmbeddedFiles = true
             }
 
-            // Ensure comfortable breathing room when a non-table block follows a table.
             if previousWasTable && !isTable {
                 applyMinimumTopSpacing(baseSize * 0.65, toFirstParagraphOf: blockAttr)
             }
@@ -743,7 +740,6 @@ public enum MarkdownDocumentRenderer {
         snapshot: ResolvedThemeSnapshot
     ) {
         let fullRange = NSRange(location: 0, length: attr.length)
-        guard fullRange.length > 0 else { return }
 
         let colors = snapshot.colors
         let baseSize = CGFloat(snapshot.typography.fontSize)
@@ -847,9 +843,6 @@ public enum MarkdownDocumentRenderer {
             attr.deleteCharacters(in: NSRange(location: attr.length - 1, length: 1))
         }
 
-        let fullRange = NSRange(location: 0, length: attr.length)
-        guard fullRange.length > 0 else { return }
-
         if labelLength > 0 && labelLength <= attr.length {
             let labelRange = NSRange(location: 0, length: labelLength)
             // MarkdownKit supplies the language label's own semibold font.
@@ -917,14 +910,12 @@ public enum MarkdownDocumentRenderer {
     ) {
         let codeFont = mkTheme.typography.codeBlock.font
         var trailingNewlineAttrs: [NSAttributedString.Key: Any] = [.font: codeFont]
-        if attr.length > 0 {
-            let lastRange = (attr.string as NSString).paragraphRange(for: NSRange(location: attr.length - 1, length: 0))
-            if let mutable = (attr.attribute(.paragraphStyle, at: lastRange.location, effectiveRange: nil) as? NSParagraphStyle)?
-                .mutableCopy() as? NSMutableParagraphStyle {
-                mutable.paragraphSpacing = 0
-                attr.addAttribute(.paragraphStyle, value: mutable, range: lastRange)
-                trailingNewlineAttrs[.paragraphStyle] = mutable
-            }
+        let lastRange = (attr.string as NSString).paragraphRange(for: NSRange(location: attr.length - 1, length: 0))
+        if let mutable = (attr.attribute(.paragraphStyle, at: lastRange.location, effectiveRange: nil) as? NSParagraphStyle)?
+            .mutableCopy() as? NSMutableParagraphStyle {
+            mutable.paragraphSpacing = 0
+            attr.addAttribute(.paragraphStyle, value: mutable, range: lastRange)
+            trailingNewlineAttrs[.paragraphStyle] = mutable
         }
         let lines = max(1, attr.string.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count)
         let lineH = max(14, ceil((codeFont.ascender - codeFont.descender + codeFont.leading) * max(1.25, CGFloat(snapshot.typography.lineSpacingMultiple) * 0.9)))
@@ -949,7 +940,6 @@ public enum MarkdownDocumentRenderer {
         mkTheme: MarkdownKit.Theme
     ) {
         let fullRange = NSRange(location: 0, length: attr.length)
-        guard fullRange.length > 0 else { return }
 
         let colors = snapshot.colors
         let barColor = snapshot.useExtendedPalette ? colors.blockquoteBar.nsColor : colors.accent.nsColor
@@ -995,14 +985,10 @@ public enum MarkdownDocumentRenderer {
 
     private static func tintListMarkers(in attr: NSMutableAttributedString, color: NSColor) {
         let fullRange = NSRange(location: 0, length: attr.length)
-        guard fullRange.length > 0 else { return }
-
         let matches = listMarkerRegex.matches(in: attr.string, options: [], range: fullRange)
         for match in matches {
             let markerRange = match.range(at: 1)
-            if markerRange.location != NSNotFound && markerRange.length > 0 {
-                attr.addAttribute(.foregroundColor, value: color, range: markerRange)
-            }
+            attr.addAttribute(.foregroundColor, value: color, range: markerRange)
         }
     }
 
@@ -1011,8 +997,6 @@ public enum MarkdownDocumentRenderer {
         snapshot: ResolvedThemeSnapshot
     ) {
         let fullRange = NSRange(location: 0, length: attr.length)
-        guard fullRange.length > 0 else { return }
-
         let baseSize = CGFloat(snapshot.typography.fontSize)
         let style = NSMutableParagraphStyle()
         style.paragraphSpacingBefore = baseSize * 0.45
@@ -1065,8 +1049,6 @@ public enum MarkdownDocumentRenderer {
         linkColor: NSColor
     ) {
         let fullRange = NSRange(location: 0, length: attr.length)
-        guard fullRange.length > 0 else { return }
-
         attr.enumerateAttribute(.link, in: fullRange, options: []) { value, range, _ in
             guard value != nil else { return }
             if let href = (value as? URL)?.absoluteString, href.hasPrefix(ReaderNoteToken.prefix) {
@@ -1087,7 +1069,6 @@ public enum MarkdownDocumentRenderer {
         _ spacing: CGFloat,
         toFirstParagraphOf attr: NSMutableAttributedString
     ) {
-        guard attr.length > 0 else { return }
         let nsString = attr.string as NSString
         let firstParaRange = nsString.paragraphRange(for: NSRange(location: 0, length: 0))
         let existing = (attr.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
@@ -1102,9 +1083,6 @@ public enum MarkdownDocumentRenderer {
     }
 
     private static func makeBlockSeparator(matchingEndOf fullText: NSAttributedString) -> NSAttributedString {
-        guard fullText.length > 0 else {
-            return NSAttributedString(string: "\n")
-        }
         let lastIndex = fullText.length - 1
         var attrs: [NSAttributedString.Key: Any] = [:]
         if let font = fullText.attribute(.font, at: lastIndex, effectiveRange: nil) {

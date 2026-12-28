@@ -465,7 +465,6 @@ public final class AppStore {
 
     @ObservationIgnored var whatsNewRenderTask: Task<Void, Never>?
     @ObservationIgnored var whatsNewContentWidth: CGFloat?
-    @ObservationIgnored var activeWhatsNewRenderToken: UInt64 = 0
 
     public var shouldShowWhatsNewSidebarEntry: Bool {
         guard let pending = whatsNewUpgradeState.pendingWhatsNewVersion,
@@ -2531,10 +2530,6 @@ public final class AppStore {
             libraryLabels: (documentScope == .favorites || activeCollection != nil) && !listFilterQuery.isEmpty
                 ? Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, libraryLabel(for: $0.id)) }) : [:]
         )
-    }
-
-    public var duplicateFileNamesInVisibleList: Set<String> {
-        WorkspaceDocumentList.duplicateFileNames(in: visibleDocuments)
     }
 
     /// A rescan or a delayed open can change the location underneath a draft.

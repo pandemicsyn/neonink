@@ -730,7 +730,6 @@ public extension SearchIndex {
     private func normalizeRelativePath(_ relativePath: String) -> String {
         let components = relativePath
             .split(separator: "/")
-            .map(String.init)
             .filter { !$0.isEmpty && $0 != "." }
         return components.joined(separator: "/")
     }

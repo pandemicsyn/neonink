@@ -129,8 +129,6 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
 struct ValidatedState: Decodable {
     let snapshot: AppStateSnapshot
 
-    private enum CodingKeys: CodingKey { case schemaVersion, libraries }
-
     static func accepts(_ snapshot: AppStateSnapshot) -> Bool {
         snapshot.schemaVersion == AppStateSnapshot.currentSchemaVersion
             && Set(snapshot.libraries.map(\.id)).count == snapshot.libraries.count

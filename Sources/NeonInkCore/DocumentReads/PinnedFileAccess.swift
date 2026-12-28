@@ -9,16 +9,6 @@ enum PinnedFileAccess {
         var afterOpenDirectory: (@Sendable (String) -> Void)?
         var afterOpenFile: (@Sendable (String) -> Void)?
         var realPathForFD: (@Sendable (Int32) -> String?)?
-
-        init(
-            afterOpenDirectory: (@Sendable (String) -> Void)? = nil,
-            afterOpenFile: (@Sendable (String) -> Void)? = nil,
-            realPathForFD: (@Sendable (Int32) -> String?)? = nil
-        ) {
-            self.afterOpenDirectory = afterOpenDirectory
-            self.afterOpenFile = afterOpenFile
-            self.realPathForFD = realPathForFD
-        }
     }
 
     struct DiscoveredFile: Equatable, Sendable {
@@ -147,9 +137,6 @@ enum PinnedFileAccess {
         }
 
         let components = LibraryFileSystem.pathComponents(candidate)
-        guard !components.isEmpty else {
-            throw DocumentReadError.invalidPath("Path must not be empty.")
-        }
 
         for component in components {
             if component.isEmpty {
@@ -185,20 +172,18 @@ enum PinnedFileAccess {
 
         var currentFD = rootSlashFD
 
-        if !components.isEmpty {
-            let lastIndex = components.count - 1
-            for (index, component) in components.enumerated() {
-                let isLeaf = index == lastIndex
-                let flags: Int32 = isLeaf
-                    ? (O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                    : (O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                let nextFD = LocalFileAccess.openat(currentFD, component, flags)
-                _ = Darwin.close(currentFD)
-                if nextFD < 0 {
-                    throw DocumentReadError.libraryUnavailable(libraryID: library.id)
-                }
-                currentFD = nextFD
+        let lastIndex = components.count - 1
+        for (index, component) in components.enumerated() {
+            let isLeaf = index == lastIndex
+            let flags: Int32 = isLeaf
+                ? (O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                : (O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            let nextFD = LocalFileAccess.openat(currentFD, component, flags)
+            _ = Darwin.close(currentFD)
+            if nextFD < 0 {
+                throw DocumentReadError.libraryUnavailable(libraryID: library.id)
             }
+            currentFD = nextFD
         }
 
         var st = stat()

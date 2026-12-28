@@ -827,19 +827,6 @@ public enum DocumentDiffEngine {
         let n = pEnd - pStart
         let m = cEnd - cStart
 
-        if n == 0 {
-            for c in cStart..<cEnd {
-                ops.append(.insert(current: c))
-            }
-            return false
-        }
-        if m == 0 {
-            for p in pStart..<pEnd {
-                ops.append(.delete(prior: p))
-            }
-            return false
-        }
-
         // Trim local common prefix/suffix inside gap
         var localPrefix = 0
         let localMin = min(n, m)

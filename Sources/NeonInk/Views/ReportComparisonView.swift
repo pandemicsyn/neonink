@@ -186,7 +186,6 @@ final class ReportPairHost: NSView {
             pane.isolation.onStateChange = { state in
                 if case .failed = state { onFailure() }
             }
-            pane.isolation.onNavigationDidFail = { _ in onFailure() }
             pane.start()
         }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .leftMouseDragged, .leftMouseUp, .keyDown]) { [weak self] event in
@@ -216,7 +215,6 @@ final class ReportPairHost: NSView {
         monitor = nil
         for pane in panes {
             pane.isolation.onStateChange = nil
-            pane.isolation.onNavigationDidFail = nil
             pane.isolation.invalidate()
         }
     }

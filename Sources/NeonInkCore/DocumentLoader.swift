@@ -74,10 +74,7 @@ public struct DocumentPresentationState: Equatable, Sendable {
         if document.canRenderIsolatedHTML {
             return .isolatedHTML
         }
-        if document.canRenderRichMarkdown {
-            return .richMarkdown
-        }
-        return .source(isForcedFallback: true)
+        return .richMarkdown
     }
 
     public func canToggleSourceView(for document: LoadedDocument?) -> Bool {

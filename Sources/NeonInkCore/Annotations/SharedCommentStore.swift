@@ -579,7 +579,6 @@ public actor SharedCommentStore {
         let sortedTombstones = AnnotationRecordSorting.sortTombstonesForStorage(contents.tombstones)
         let completedRenames = contents.completedRenames
         var payload = PersistedSharedCommentsFile(
-            schemaVersion: PersistedSharedCommentsFile.currentSchemaVersion,
             threads: sorted,
             tombstones: sortedTombstones
         )

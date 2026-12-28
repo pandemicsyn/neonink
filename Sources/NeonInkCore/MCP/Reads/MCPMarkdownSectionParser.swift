@@ -8,8 +8,6 @@ package enum MCPMarkdownSectionParser {
     struct UTF8Line: Sendable {
         let lineNumber: Int
         let startByte: Int
-        let contentEndByte: Int
-        let endByte: Int
         let text: String
     }
 
@@ -272,8 +270,6 @@ package enum MCPMarkdownSectionParser {
                     UTF8Line(
                         lineNumber: lineNumber,
                         startByte: lineStart,
-                        contentEndByte: contentEnd,
-                        endByte: cursor,
                         text: text
                     )
                 )
@@ -290,8 +286,6 @@ package enum MCPMarkdownSectionParser {
                 UTF8Line(
                     lineNumber: lineNumber,
                     startByte: lineStart,
-                    contentEndByte: count,
-                    endByte: count,
                     text: text
                 )
             )
@@ -374,8 +368,6 @@ package enum MCPMarkdownSectionParser {
         from rawStartIndex: Int,
         beforeUnderlineIndex endLineIndex: Int
     ) -> Int {
-        guard rawStartIndex + 1 < endLineIndex else { return rawStartIndex }
-
         let firstUTF8 = lines[rawStartIndex].text.utf8
         var firstNonSpace = firstUTF8.startIndex
         while firstNonSpace < firstUTF8.endIndex,
@@ -509,10 +501,8 @@ package enum MCPMarkdownSectionParser {
     ) -> Int? {
         var cursor = start
         if isAttributeLabel {
-            guard cursor < bytes.count && bytes[cursor] == 0x5E else { return nil } // '^'
             cursor += 1
         }
-        guard cursor < bytes.count && bytes[cursor] == 0x5B else { return nil } // '['
         cursor += 1
 
         let contentStart = cursor

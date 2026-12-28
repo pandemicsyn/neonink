@@ -36,7 +36,7 @@ final class ReviewSubmissionMetadataTests: XCTestCase {
     }
 
     func testMetadataSanitizesControlsVisualSpoofingBoundsUTF8AndCollapsesEmpties() {
-        let dirtyTitle = "  Plan\r\nUpdate\t\u{0000}\u{001B}[31m\u{202E}Rollback\u{200B}\u{FEFF}\u{E0041}  "
+        let dirtyTitle = "  Plan\r\nUpdate\t\u{0000}\u{001B}[31m\u{202E}Rollback\u{180E}\u{200B}\u{FEFF}\u{E0041}  "
         let dirtyMessage = "  First line\r\nSecond line\rThird\tline \u{0007}\u{007F}\u{0085}\u{2066}spoof\u{2069}\u{2028}\u{2029}\u{3164}  "
         let dirtyAgent = "  Codex\nCLI\u{200F}\u{00AD}  "
 

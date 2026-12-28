@@ -3,7 +3,6 @@ import NeonInkCore
 import NeonInkKit
 import NeonInkMCP
 
-@MainActor
 public extension AppStore {
     /// Starts observing the shared durable MCP review request queue so the open app wakes up
     /// directly in-process when a review request is submitted — even if no file inside any
@@ -231,7 +230,6 @@ public extension AppStore {
     }
 }
 
-@MainActor
 extension AppStore {
     /// Builds a live MCP tool handler wired to this app store's `MCPAccessStore` and shared
     /// `MCPReviewQueue` so in-process review submissions wake the inbox directly without retaining

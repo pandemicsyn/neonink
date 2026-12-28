@@ -218,7 +218,6 @@ public enum ThemeJSONCodec {
             }
         }
 
-        // Validate name.
         guard let rawName = root["name"] else {
             return .failure(.missingField("name"))
         }
@@ -236,7 +235,6 @@ public enum ThemeJSONCodec {
             return .failure(.invalidName("Theme name cannot contain control characters."))
         }
 
-        // Validate appearance.
         guard let rawAppearance = root["appearance"] else {
             return .failure(.missingField("appearance"))
         }
@@ -247,7 +245,6 @@ public enum ThemeJSONCodec {
             return .failure(.invalidAppearance(appearanceString))
         }
 
-        // Validate basePalette.
         guard let rawBasePalette = root["basePalette"] else {
             return .failure(.missingField("basePalette"))
         }
@@ -258,7 +255,6 @@ public enum ThemeJSONCodec {
             return .failure(.unknownBasePalette(basePaletteID))
         }
 
-        // Validate colors dictionary (named color overrides).
         guard let rawColors = root["colors"] else {
             return .failure(.missingField("colors"))
         }

@@ -434,8 +434,6 @@ public enum EditorMarkdownFormatter {
             )
         }
 
-        guard !lines.isEmpty else { return nil }
-
         let startLineIndex = UTF16TextUtilities.lineIndex(forUTF16Offset: selection.location, in: lines) ?? 0
         let rawEndOffset: Int
         if selection.length > 0 {
@@ -531,8 +529,6 @@ public enum EditorMarkdownFormatter {
                 endDelta += delta
             } else if selEnd > lineStart {
                 endDelta += (lineStart + effectiveNewPrefixLen) - selEnd
-            } else if selEnd == lineStart && coveredLines.count == 1 && selection.length == 0 {
-                endDelta += effectiveNewPrefixLen
             }
         }
 
@@ -585,7 +581,6 @@ public enum EditorMarkdownFormatter {
             return ATXHeadingAnalysis(level: nil, prefixUTF16Length: 0)
         }
 
-        // Only consume one canonical separator space/tab (or all spaces between # and text)
         return ATXHeadingAnalysis(
             level: hashCount,
             prefixUTF16Length: leadingSpaces + hashCount + whitespaceCount

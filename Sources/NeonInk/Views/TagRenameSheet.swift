@@ -409,11 +409,9 @@ struct TagRenameSheet: View {
             KeyboardActionButton(title: "Compare Full Note") { compare(row, in: plan) }.fixedSize().disabled(applying)
         }
         .controlSize(.small)
-        if row.edits.indices.contains(position) {
-            FittingHeight(least: 56, most: 150) {
-                ScrollView { pair(row.edits[position], of: row) }
-            }.background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
-        }
+        FittingHeight(least: 56, most: 150) {
+            ScrollView { pair(row.edits[position], of: row) }
+        }.background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
     }
 
     private func pair(_ edit: TagRename.LinePair, of row: TagRenamePreview.Row) -> some View {

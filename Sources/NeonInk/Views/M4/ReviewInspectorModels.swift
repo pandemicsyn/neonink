@@ -439,18 +439,6 @@ public struct ReviewThreadMessageItem: Identifiable, Equatable, Hashable, Sendab
     public let author: ReviewMessageAuthor
     public let body: String
     public let timestampLabel: String
-
-    public init(
-        id: UUID,
-        author: ReviewMessageAuthor,
-        body: String,
-        timestampLabel: String
-    ) {
-        self.id = id
-        self.author = author
-        self.body = body
-        self.timestampLabel = timestampLabel
-    }
 }
 
 /// Explicitly shared comment thread between human reviewer and authorized agents.
@@ -763,18 +751,6 @@ public struct ReviewEditPrivateNoteRequest: Equatable, Hashable, Sendable {
     public let documentID: String
     public let noteID: UUID
     public let body: String
-
-    public init(
-        operationID: UUID,
-        documentID: String,
-        noteID: UUID,
-        body: String
-    ) {
-        self.operationID = operationID
-        self.documentID = documentID
-        self.noteID = noteID
-        self.body = body
-    }
 }
 
 public struct ReviewReplyRequest: Equatable, Hashable, Sendable {
@@ -782,18 +758,6 @@ public struct ReviewReplyRequest: Equatable, Hashable, Sendable {
     public let documentID: String
     public let threadID: UUID
     public let body: String
-
-    public init(
-        operationID: UUID,
-        documentID: String,
-        threadID: UUID,
-        body: String
-    ) {
-        self.operationID = operationID
-        self.documentID = documentID
-        self.threadID = threadID
-        self.body = body
-    }
 }
 
 public struct ReviewReattachRequest: Equatable, Hashable, Sendable {
@@ -802,20 +766,6 @@ public struct ReviewReattachRequest: Equatable, Hashable, Sendable {
     public let target: ReviewAnnotationTarget
     public let selectionID: String
     public let revision: ReviewRevisionToken
-
-    public init(
-        operationID: UUID,
-        documentID: String,
-        target: ReviewAnnotationTarget,
-        selectionID: String,
-        revision: ReviewRevisionToken
-    ) {
-        self.operationID = operationID
-        self.documentID = documentID
-        self.target = target
-        self.selectionID = selectionID
-        self.revision = revision
-    }
 }
 
 /// Concise, explicit actions emitted by `ReviewInspectorView` to an external controller.

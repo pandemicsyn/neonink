@@ -504,7 +504,6 @@ public enum ReadingAnchorRemapper {
         in nsString: NSString,
         near hint: Int, options: NSString.CompareOptions
     ) -> [NSRange] {
-        guard !snippet.isEmpty, nsString.length > 0 else { return [] }
         var results: [NSRange] = []
         var cursor = 0
         while cursor < nsString.length && results.count < maxCandidateMatches {
@@ -550,7 +549,6 @@ public enum ReadingAnchorRemapper {
             let end = min(current.utf16Length, projectedOffset + radius)
             searchWindows.append(NSRange(location: start, length: end - start))
         }
-        // Only scan full document if small enough or if scoped windows found nothing
         var found: [NSRange] = []
         var seenLocations: Set<Int> = []
 
@@ -630,7 +628,6 @@ public enum ReadingAnchorRemapper {
         }
 
         let normString = String(normChars)
-        guard !normString.isEmpty else { return [] }
 
         var results: [NSRange] = []
         var searchStart = normString.startIndex
@@ -883,13 +880,11 @@ public enum ReadingAnchorRemapper {
             headingMatch: headingMatch,
             projection: projection
         )
-        guard !candidateBlocks.isEmpty else { return nil }
 
         var scoredBlocks: [(range: NSRange, score: Double)] = []
         for block in candidateBlocks {
             let blockText = UTF16TextUtilities.safeSubstring(in: currentNS, range: block.utf16Range)
             let blockTokens = UTF16TextUtilities.normalizedTokens(blockText)
-            guard !blockTokens.isEmpty else { continue }
             var sim = UTF16TextUtilities.tokenSimilarity(queryTokens, blockTokens)
             guard sim >= 0.45 else { continue }
 
@@ -1178,7 +1173,6 @@ public enum ReadingAnchorRemapper {
         searchRange: NSRange
     ) -> Int? {
         let safeRange = UTF16TextUtilities.safeRange(searchRange, in: nsString)
-        guard safeRange.length > 0, !snippet.isEmpty else { return nil }
         var cursor = safeRange.location
         let rangeEnd = NSMaxRange(safeRange)
         var ordinal = 0

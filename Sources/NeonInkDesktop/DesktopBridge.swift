@@ -77,7 +77,6 @@ public actor DesktopBridge {
         config.connectionProxyDictionary = [:]
         config.urlCredentialStorage = nil
         config.urlCache = nil
-        // Research may include several 30-second provider operations.
         config.timeoutIntervalForRequest = 180
         config.timeoutIntervalForResource = 300
         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)

@@ -76,9 +76,6 @@ enum LinkImpactPresentation {
         let gerund = rename ? "renaming" : "moving"
         switch row.kind {
         case .broken:
-            if row.before.isEmpty {
-                return "This link is already broken and still won’t open."
-            }
             if row.replacement != nil {
                 return "Without an update, this link won’t open."
             }

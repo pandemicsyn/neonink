@@ -484,8 +484,6 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         let modeString = useNativeOverlay ? "overlay" : ((dict["mode"] as? String) ?? "css")
         let mode: PassageHighlightMode
         switch modeString {
-        case "css":
-            mode = .cssCustomHighlight
         case "overlay":
             mode = .overlayRects
         case "degraded":

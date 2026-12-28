@@ -31,7 +31,6 @@ extension ReviewInboxController {
                 }
                 // A superseding refresh shares the same monitor registration.
                 if !isCurrent() || !isRegistered(id) { await monitor.stopMonitoring(libraryID: id) }
-                guard !Task.isCancelled, isCurrent() else { return }
             }
             guard !Task.isCancelled, isCurrent() else { return }
             await drain()

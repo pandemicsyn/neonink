@@ -51,9 +51,6 @@ struct ReaderLandscapePreview: View {
             peak: palette.peak.swiftUIColor, forest: palette.forest.swiftUIColor,
             paused: paused, intensity: intensity, speed: speed
         )
-        .clipped()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }
 

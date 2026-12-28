@@ -428,7 +428,6 @@ public actor SearchIndex {
         if trimmed.isEmpty {
             return ("", [])
         }
-        // Adjust highlight offsets if leading whitespace was trimmed
         let leadingTrimmedUTF16: Int = {
             var count = 0
             for ch in output {
@@ -551,7 +550,6 @@ public actor SearchIndex {
         let modified: Int64?
 
         func matches(_ scanned: DocumentSnapshot, maxFileBytes: Int) -> Bool {
-            guard scanned.fileVersion != nil else { return false }
             let expected = scanned.item.fileSize > maxFileBytes ? excerptSourceRevision : revision
             return expected == scanned.revision
         }

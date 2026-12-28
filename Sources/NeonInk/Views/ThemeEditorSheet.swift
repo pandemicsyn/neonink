@@ -496,12 +496,10 @@ struct ThemeEditorSheet: View {
         let quoteTextColor = (previewExtendedPalette ? colors.blockquoteText : colors.mutedText).swiftUIColor
 
         return VStack(alignment: .leading, spacing: 14) {
-            // H1
             Text("Neon Ink Reader Spec")
                 .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(h1Color)
 
-            // Prose paragraph with bold, underlined link, and inline code
             VStack(alignment: .leading, spacing: 8) {
                 sampleProseText(colors: colors)
                     .font(.system(size: 13.5))
@@ -528,7 +526,6 @@ struct ThemeEditorSheet: View {
                 }
             }
 
-            // H2 + list item
             VStack(alignment: .leading, spacing: 6) {
                 Text("Syntax & Structured Content")
                     .font(.system(size: 16, weight: .semibold))
@@ -550,13 +547,10 @@ struct ThemeEditorSheet: View {
                 }
             }
 
-            // Fenced Code Block
             sampleCodeBlock(colors: colors)
 
-            // Compact 2-column Markdown Table
             sampleTable(colors: colors)
 
-            // Blockquote
             HStack(spacing: 10) {
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(quoteBarColor)
@@ -567,7 +561,6 @@ struct ThemeEditorSheet: View {
             }
             .fixedSize(horizontal: false, vertical: true)
 
-            // Review Comment Callout Box
             reviewCommentCallout(colors: colors, barColor: quoteBarColor)
         }
         .padding(18)
@@ -646,7 +639,6 @@ struct ThemeEditorSheet: View {
 
     private func sampleTable(colors: ThemePaletteColors) -> some View {
         VStack(spacing: 0) {
-            // Header row
             HStack(spacing: 0) {
                 Text("Surface")
                     .font(.system(size: 11.5, weight: .semibold))
@@ -766,7 +758,6 @@ struct ThemeEditorSheet: View {
             get: { resolvedColors[role].swiftUIColor },
             set: { newColor in
                 invalidEntries[role] = nil
-                selectedRole = role
                 let hex = HexColor(nsColor: NSColor(newColor))
                 setColor(hex, for: role)
             }

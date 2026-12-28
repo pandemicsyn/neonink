@@ -443,7 +443,6 @@ public actor PrivateNoteStore {
         let sortedTombstones = AnnotationRecordSorting.sortTombstonesForStorage(contents.tombstones)
         let completedRenames = contents.completedRenames
         var payload = PersistedPrivateNotesFile(
-            schemaVersion: PersistedPrivateNotesFile.currentSchemaVersion,
             notes: sorted,
             tombstones: sortedTombstones
         )

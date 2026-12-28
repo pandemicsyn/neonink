@@ -15,7 +15,6 @@ struct TagRenamePresentation {
         plan.unfinished.isEmpty && plan.collections.contains { $0.change != nil }
     }
 
-    /// A stale plan or a retry can hold both. Nothing changes until every note is done.
     var changesNothing: Bool { plan.rows.isEmpty && !updatesCollections }
 
     var finished: Bool {

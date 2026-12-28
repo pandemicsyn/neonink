@@ -370,9 +370,6 @@ public enum SourceTextCodec {
     }
 
     private static func dominantLineEnding(lfCount: Int, crlfCount: Int, crCount: Int) -> SourceLineEnding {
-        if crlfCount == 0 && lfCount == 0 && crCount == 0 {
-            return .lf
-        }
         if crlfCount > lfCount && crlfCount >= crCount {
             return .crlf
         }

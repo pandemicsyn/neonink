@@ -156,13 +156,6 @@ public enum MCPReadService {
             }
         }
 
-        allPending.sort { lhs, rhs in
-            if lhs.library.id != rhs.library.id {
-                return lhs.library.id.uuidString < rhs.library.id.uuidString
-            }
-            return lhs.file.relativePath < rhs.file.relativePath
-        }
-
         let totalCount = allPending.count
         let clampedOffset = max(0, offset)
         let clampedLimit = max(0, limit)
@@ -828,7 +821,6 @@ public enum MCPReadService {
             score += 25
         }
 
-        // Check headings for best section match
         var matchedSection: MCPOutlineSection?
         var bestHeadingScore = 0
         for section in parsed.sections {
@@ -849,7 +841,6 @@ public enum MCPReadService {
         }
         score += bestHeadingScore
 
-        // Find best matching line for snippet & enclosing section
         let (bestLine, lineBonus) = scoreMatchingLines(
             parsed.lines.lazy.map { (lineNumber: $0.lineNumber, text: $0.text) },
             foldedBody: foldedText,

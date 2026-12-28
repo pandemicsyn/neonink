@@ -448,7 +448,6 @@ enum HTMLRecordExtractor {
             let next = scalars.index(after: index)
             if next == end {
                 appendVisibleText("<")
-                index = end
                 break
             }
 
@@ -679,7 +678,6 @@ enum HTMLRecordExtractor {
                 continue
             }
 
-            // Read attribute name
             let nameStart = cursor
             while cursor < end {
                 let c = scalars[cursor]

@@ -558,9 +558,6 @@ actor MCPHTTPRouter {
     }
 
     private static func isDisallowedClientNameScalar(_ scalar: UnicodeScalar) -> Bool {
-        if scalar.value < 0x20 || scalar.value == 0x7F {
-            return true
-        }
         switch scalar.properties.generalCategory {
         case .control, .format, .lineSeparator, .paragraphSeparator, .surrogate, .privateUse, .unassigned:
             return true

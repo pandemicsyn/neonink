@@ -71,7 +71,6 @@ final class EditorConflictDiffScheduler {
             }
             guard !Task.isCancelled else { return }
             let pair = EditorConflictDiffPair(draftText: draftText, diskText: diskText)
-            guard !Task.isCancelled else { return }
             guard let result = try? DocumentDiffEngine.diff(
                 prior: pair.draftText,
                 current: pair.diskText,
@@ -109,12 +108,10 @@ public struct EditorConflictView: View {
     public let isSaving: Bool
     public let conflict: EditorConflictState
     public let themeSnapshot: ResolvedThemeSnapshot
-    public let pendingCommand: EditorCommandRequest?
     public let onReturnToReaderShortcut: () -> Void
     public let onSaveAfterReview: (() -> Void)?
     public let onUseDiskVersion: (() -> Void)?
     @State private var undoController: EditorUndoController
-    private let onCommandHandled: ((Int) -> Void)?
 
     @State private var displayMode: EditorConflictDisplayMode = .sideBySideDiff
     @State private var cursor = ChangeCursor()
@@ -138,9 +135,7 @@ public struct EditorConflictView: View {
         isSaving: Bool = false,
         conflict: EditorConflictState,
         themeSnapshot: ResolvedThemeSnapshot,
-        pendingCommand: EditorCommandRequest? = nil,
         undoController: EditorUndoController? = nil,
-        onCommandHandled: ((Int) -> Void)? = nil,
         onReturnToReaderShortcut: @escaping () -> Void = {},
         onSaveAfterReview: (() -> Void)? = nil,
         onUseDiskVersion: (() -> Void)? = nil
@@ -154,9 +149,7 @@ public struct EditorConflictView: View {
         self.isSaving = isSaving
         self.conflict = conflict
         self.themeSnapshot = themeSnapshot
-        self.pendingCommand = pendingCommand
         self._undoController = State(initialValue: undoController ?? EditorUndoController())
-        self.onCommandHandled = onCommandHandled
         self.onReturnToReaderShortcut = onReturnToReaderShortcut
         self.onSaveAfterReview = onSaveAfterReview
         self.onUseDiskVersion = onUseDiskVersion
@@ -302,7 +295,6 @@ public struct EditorConflictView: View {
             displayMode = .sideBySideDiff
         }
         .onChange(of: documentID) { _, newDocumentID in
-            hasConfirmedReview = false
             undoController.resetIfNeeded(
                 documentID: newDocumentID,
                 undoResetRevision: undoResetRevision,
@@ -623,9 +615,7 @@ public struct EditorConflictView: View {
                 themeSnapshot: themeSnapshot,
                 centerColumnWidth: false,
                 accessibilityLabel: "Your changes, editable Markdown source",
-                pendingCommand: pendingCommand,
                 undoController: undoController,
-                onCommandHandled: onCommandHandled,
                 // Never unconditionally overwrite during conflict on Cmd+S.
                 onSaveShortcut: {},
                 onReturnToReaderShortcut: onReturnToReaderShortcut
@@ -688,7 +678,6 @@ public struct EditorConflictView: View {
     }
 
     private var diskLineCount: Int {
-        guard !conflict.diskText.isEmpty else { return 1 }
         let index = diskLineIndexCache.lineIndex(for: conflict.diskText)
         return conflict.diskText.utf8.last == 0x0A ? max(1, index.lineCount - 1) : index.lineCount
     }
@@ -932,7 +921,6 @@ public struct EditorConflictView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .accessibilityLabel("Edit Text")
                     }
                 }
             } else {

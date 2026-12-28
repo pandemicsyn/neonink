@@ -608,8 +608,6 @@ public final class DocumentReviewController {
             revisionSnapshot = await revisionReviewStore.reviewSnapshot(for: freshReviewState)
         }
 
-        guard stillCurrent() else { return nil }
-
         return (revisionSnapshot, warnings)
     }
 
@@ -919,7 +917,6 @@ public final class DocumentReviewController {
                       presentationMode: store.presentationMode,
                       format: loaded.format
                   ),
-                  surface == expectedSurface,
                   bridgeIdentityMatches(
                       surface: surface,
                       documentURL: documentURL,
@@ -2035,7 +2032,6 @@ public final class DocumentReviewController {
         }
 
         guard snapshot.documentGeneration == tracked.passageGeneration,
-              snapshot.surface == expectedSurface,
               bridgeIdentityMatches(
                   surface: snapshot.surface,
                   documentURL: snapshot.documentURL,

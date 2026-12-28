@@ -225,7 +225,6 @@ enum PassageHTMLBridgeScripts {
       }
 
       function isSelectionTrusted(liveRange) {
-        if (!state.pageScriptsEnabled) return true;
         if (hasRecentTrustedGesture()) return true;
         if (
           state.lastNonEmptyRange &&
@@ -377,7 +376,6 @@ enum PassageHTMLBridgeScripts {
       function flushImmediatelyIfPending() {
         if (state.debounceTimer !== null) {
           clearTimeout(state.debounceTimer);
-          state.debounceTimer = null;
         }
         flushSelectionChange();
       }
@@ -391,7 +389,6 @@ enum PassageHTMLBridgeScripts {
         try {
           const ancestor = range.commonAncestorContainer;
           if (!ancestor) return true;
-          if (target === ancestor) return true;
           if (nodeContains.call(target, ancestor)) return true;
           if (nodeContains.call(ancestor, target)) return true;
           return false;
@@ -764,7 +761,7 @@ enum PassageHTMLBridgeScripts {
         const root = getDocRoot();
         if (!root) {
           state.hasShadowDOM = false;
-          return { visibleText: "", utf16Length: 0, segments: [], rangeStart: null, rangeEnd: null, hasShadowDOM: false };
+          return { visibleText: "", utf16Length: 0, segments: [], rangeStart: null, rangeEnd: null };
         }
 
         const chunks = [];
@@ -1060,8 +1057,7 @@ enum PassageHTMLBridgeScripts {
           utf16Length: visLen,
           segments: segments || [],
           rangeStart: selStart,
-          rangeEnd: selEnd,
-          hasShadowDOM: hasShadowDOM
+          rangeEnd: selEnd
         };
       }
 
@@ -1142,7 +1138,7 @@ enum PassageHTMLBridgeScripts {
           const collapsed = docCreateRange.call(document);
           collapsed.setStart(startSeg.node, startNodeOffset);
           collapsed.setEnd(startSeg.node, startNodeOffset);
-          return { range: collapsed, resolvedStart: start, resolvedLength: 0 };
+          return { range: collapsed };
         }
 
         // Binary search for the last segment starting strictly before `end`.
@@ -1161,15 +1157,13 @@ enum PassageHTMLBridgeScripts {
           const collapsed = docCreateRange.call(document);
           collapsed.setStart(startSeg.node, startNodeOffset);
           collapsed.setEnd(startSeg.node, startNodeOffset);
-          return { range: collapsed, resolvedStart: start, resolvedLength: 0 };
+          return { range: collapsed };
         }
         const endSeg = segments[endSegIndex];
 
         let endNodeOffset;
         if (end >= endSeg.visEnd) {
           endNodeOffset = endSeg.nodeEnd;
-        } else if (end <= endSeg.visStart) {
-          endNodeOffset = endSeg.nodeStart;
         } else if ((endSeg.nodeEnd - endSeg.nodeStart) === (endSeg.visEnd - endSeg.visStart)) {
           endNodeOffset = endSeg.nodeStart + (end - endSeg.visStart);
         } else {
@@ -1181,8 +1175,6 @@ enum PassageHTMLBridgeScripts {
         range.setEnd(endSeg.node, endNodeOffset);
         return {
           range: range,
-          resolvedStart: start,
-          resolvedLength: end - start,
           startSegIndex: startSegIndex,
           endSegIndex: endSegIndex,
           startNodeOffset: startNodeOffset,
@@ -1715,9 +1707,6 @@ enum PassageHTMLBridgeScripts {
 
       function renderOverlayRects(specs, palette) {
         removeOwnedOverlay();
-        if (!specs || specs.length === 0) {
-          return { ok: true };
-        }
         const host = getDocRoot();
         if (!host) {
           return { ok: false, reason: "Document body unavailable for highlight overlays." };
@@ -2124,14 +2113,12 @@ enum PassageHTMLBridgeScripts {
             }
             return {
               visibleText: walked.visibleText,
-              utf16Length: walked.utf16Length,
               selectionSource: "none"
             };
           }
 
           return {
             visibleText: walked.visibleText,
-            utf16Length: walked.utf16Length,
             selectionSource: selectionSource,
             rangeStart: walked.rangeStart,
             rangeLength: walked.rangeEnd - walked.rangeStart
@@ -2228,7 +2215,6 @@ enum PassageHTMLBridgeScripts {
 
           if (useNative) {
             state.highlightRevision = typeof highlightRevision === "number" ? highlightRevision : 0;
-            state.nativeRectsSequence = 0;
             if (appliedCount === 0) return { mode: "overlay", appliedCount: 0, skippedOutOfBoundsCount: skippedCount, rects: [], sequence: 0 };
             refreshSpecTextEntries(resolvedSpecs);
             state.activeHighlightSpecs = resolvedSpecs;

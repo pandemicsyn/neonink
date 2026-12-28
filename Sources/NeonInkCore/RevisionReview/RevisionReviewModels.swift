@@ -57,12 +57,7 @@ public struct RevisionReviewRetentionPolicy: Codable, Equatable, Hashable, Senda
     /// Optional maximum age (in seconds) for retained snapshots; `nil` disables age expiry.
     public let maxSnapshotAge: TimeInterval?
 
-    public static let `default` = RevisionReviewRetentionPolicy(
-        maxBytesPerDocument: 512 * 1024,
-        maxTotalBytes: 32 * 1024 * 1024,
-        maxSnapshotCount: 500,
-        maxSnapshotAge: nil
-    )
+    public static let `default` = RevisionReviewRetentionPolicy()
 
     public init(
         maxBytesPerDocument: Int = 512 * 1024,

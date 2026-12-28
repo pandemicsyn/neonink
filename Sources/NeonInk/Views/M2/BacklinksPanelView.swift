@@ -15,7 +15,6 @@ final class BacklinkNavigation {
 }
 
 /// Themed backlinks inspector panel showing documents that link to the currently open document.
-/// Designed to match `ReaderContainerView`'s right-hand `outlinePanel` styling.
 public struct BacklinksPanelView: View {
     private let targetDocumentID: DocumentID?
     private let targetDocumentTitle: String?

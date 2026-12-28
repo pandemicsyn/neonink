@@ -48,7 +48,6 @@ public enum UTF16TextUtilities {
     /// Snaps a UTF-16 insertion offset (`0 ... nsString.length`) to a valid boundary.
     public static func snapToInsertionBoundary(_ offset: Int, in nsString: NSString) -> Int {
         let length = nsString.length
-        guard length > 0 else { return 0 }
         if offset <= 0 { return 0 }
         if offset >= length { return length }
         let composedRange = nsString.rangeOfComposedCharacterSequence(at: offset)
@@ -414,7 +413,6 @@ public struct AnchorDocumentSnapshot: Sendable {
 
     /// Returns the active heading at or immediately preceding `utf16Offset`.
     public func activeHeading(atUTF16Offset offset: Int) -> AnchorHeadingEntry? {
-        guard !headings.isEmpty else { return nil }
         let clamped = max(0, offset)
         var low = 0
         var high = headings.count - 1
@@ -451,12 +449,10 @@ public struct AnchorDocumentSnapshot: Sendable {
         let start = min(max(0, headings[index].utf16Range.location), utf16Length)
         let level = headings[index].level
         var end = utf16Length
-        if index + 1 < headings.count {
-            for candidate in headings[(index + 1)...] {
-                if candidate.level <= level {
-                    end = min(max(start, candidate.utf16Range.location), utf16Length)
-                    break
-                }
+        for candidate in headings[(index + 1)...] {
+            if candidate.level <= level {
+                end = min(max(start, candidate.utf16Range.location), utf16Length)
+                break
             }
         }
         return NSRange(location: start, length: max(0, end - start))
@@ -645,7 +641,6 @@ public enum SourceHeadingExtractor {
         let fullRange = NSRange(location: 0, length: totalLength)
         let ignoredRanges = htmlIgnoredBlockRegex.matches(in: text, options: [], range: fullRange).map(\.range)
         let headingMatches = htmlHeadingRegex.matches(in: text, options: [], range: fullRange)
-        guard !headingMatches.isEmpty else { return [] }
 
         var results: [AnchorHeadingEntry] = []
         var stack: [(level: Int, title: String)] = []
@@ -664,7 +659,6 @@ public enum SourceHeadingExtractor {
                 }
             }
 
-            guard match.numberOfRanges >= 3 else { continue }
             let levelStr = nsString.substring(with: match.range(at: 1))
             let level = Int(levelStr) ?? 1
             let innerHTML = nsString.substring(with: match.range(at: 2))
@@ -701,7 +695,6 @@ public enum SourceHeadingExtractor {
     /// Groups non-empty consecutive lines into paragraph/block entries with UTF-16 ranges.
     public static func extractParagraphBlocks(from text: String) -> [AnchorBlockEntry] {
         let (lines, _) = UTF16TextUtilities.splitLines(text)
-        guard !lines.isEmpty else { return [] }
 
         var blocks: [AnchorBlockEntry] = []
         var currentStart: Int?
@@ -719,7 +712,6 @@ public enum SourceHeadingExtractor {
                 )
             )
             currentStart = nil
-            firstNonEmptyText = ""
         }
 
         for line in lines {
