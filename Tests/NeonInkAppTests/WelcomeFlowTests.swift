@@ -76,6 +76,8 @@ final class WelcomeFlowTests: XCTestCase {
         try Self.betaUnfiledNotes(library: lib).write(to: recoveryFile)
         try Data(#"[{"id":"unreadable"#.utf8).write(to: recoveryBackup)
         let before = try directorySnapshot(at: legacy)
+        let pathsBefore = try Set(FileManager.default.subpathsOfDirectory(atPath: legacy.path))
+        XCTAssertTrue(pathsBefore.isSuperset(of: ["state.json", "state.json.notes"]), "Paths must be relative")
 
         let persistence = PersistenceStore(fileURL: WorkspaceLocation.stateURL(in: root))
         let store = launch(persistence)
@@ -118,7 +120,11 @@ final class WelcomeFlowTests: XCTestCase {
         for (path, data) in before {
             XCTAssertEqual(after[path], data, path)
         }
-        let unexpected = after.keys.filter { before[$0] == nil && !$0.contains("Workspace-v3/") }
+        // Snapshot keys can keep a /private prefix, so compare paths that are relative to the older workspace.
+        let pathsAfter = try Set(FileManager.default.subpathsOfDirectory(atPath: legacy.path))
+        XCTAssertTrue(pathsAfter.contains("Workspace-v3/state.json"))
+        let unexpected = pathsAfter.subtracting(pathsBefore)
+            .filter { $0 != "Workspace-v3" && !$0.hasPrefix("Workspace-v3/") }
         XCTAssertEqual(unexpected, [], "Setup must not write beside the older workspace")
     }
 

@@ -782,16 +782,22 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
             }
         )
 
-        let finished = expectation(description: "Scan finished without a FIFO writer")
+        // An expectation can be waited on once, so each bounded wait gets its own.
+        let finished = (0..<3).map { XCTestExpectation(description: "Scan finished, wait \($0)") }
         let scan = Task {
             let result = await scanner.scanSnapshot(for: library)
-            finished.fulfill()
+            for expectation in finished { expectation.fulfill() }
             return result
         }
-        await fulfillment(of: [finished], timeout: 5)
-        // Opening and closing a writer releases a scanner stuck on the FIFO, so a failure can't hang the suite.
-        let writer = Darwin.open(targetNote.path, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
-        if writer >= 0 { _ = Darwin.close(writer) }
+        guard await XCTWaiter().fulfillment(of: [finished[0]], timeout: 5) == .completed else {
+            // Keep a writer open to release a blocked open, then close it to end a blocked read.
+            // Never await the scan here, because it may still be stuck.
+            let writer = Darwin.open(targetNote.path, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+            _ = await XCTWaiter().fulfillment(of: [finished[1]], timeout: 2)
+            if writer >= 0 { _ = Darwin.close(writer) }
+            _ = await XCTWaiter().fulfillment(of: [finished[2]], timeout: 2)
+            return XCTFail("Scanner blocked on a FIFO swapped mid-scan")
+        }
 
         let snapshot = try await scan.value.get()
         try swap.requireCompletedOnce()

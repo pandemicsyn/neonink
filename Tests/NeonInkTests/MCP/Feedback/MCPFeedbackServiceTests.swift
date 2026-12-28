@@ -95,24 +95,6 @@ final class MCPFeedbackServiceTests: XCTestCase {
         return thread
     }
 
-    private func acquireExclusiveLock(at lockFileURL: URL) throws -> Int32 {
-        while true {
-            let fd = Darwin.open(
-                lockFileURL.path,
-                O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_EXLOCK,
-                mode_t(0o600)
-            )
-            if fd >= 0 {
-                return fd
-            }
-            if errno == EINTR {
-                continue
-            }
-            XCTFail("Failed to acquire exclusive lock on \(lockFileURL.path): errno=\(errno)")
-            throw POSIXError(.EIO)
-        }
-    }
-
     private static func isExclusivelyLockedByAnotherDescriptor(_ lockFileURL: URL) -> Bool {
         let probeFD = Darwin.open(
             lockFileURL.path,
@@ -1393,23 +1375,17 @@ final class MCPFeedbackServiceTests: XCTestCase {
 
         // 1. Full revocation while replyTask is waiting on SharedCommentStore's write lock.
         do {
-            let lockFD = try acquireExclusiveLock(at: lockURL)
-            var lockClosed = false
-            defer {
-                if !lockClosed {
-                    _ = Darwin.close(lockFD)
-                }
-            }
+            let lock = try HeldWriteLock(at: lockURL)
+            defer { lock.release() }
 
-            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let reachedLock = XCTestExpectation(description: "Reply reached the write lock")
             let sawLockHeldInRecheck = OSAllocatedUnfairLock(initialState: false)
             let service = MCPFeedbackService(
                 accessStore: accessStore,
                 commentStore: commentStore,
                 hooks: MCPFeedbackHooks(
                     beforeStoreReply: {
-                        enteredWaitContinuation.yield(())
-                        enteredWaitContinuation.finish()
+                        reachedLock.fulfill()
                     },
                     beforeCommitReauthorize: {
                         let held = Self.isExclusivelyLockedByAnotherDescriptor(lockURL)
@@ -1424,27 +1400,20 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 threadID: thread.id,
                 body: "Must abort after revocation while waiting."
             )
-            let replyTask = Task {
-                defer { enteredWaitContinuation.finish() }
-                return try await service.replyToComment(request)
+            let replyTask = PendingReply {
+                try await service.replyToComment(request)
             }
 
-            var reachedWriteWait = false
-            for await _ in enteredWaitStream {
-                reachedWriteWait = true
-                break
-            }
-            XCTAssertTrue(reachedWriteWait)
+            try await replyTask.wait(for: reachedLock, holding: lock)
 
             // Revoke grant while replyTask is waiting for SharedCommentStore's write lock.
             try accessStore.revokeAccess(for: lib.id)
 
             // Release the write lock so replyTask enters SharedCommentStore.reply's lock body.
-            _ = Darwin.close(lockFD)
-            lockClosed = true
+            lock.release()
 
             do {
-                _ = try await replyTask.value
+                _ = try await replyTask.value()
                 XCTFail("Expected accessDenied after revocation while waiting on write lock")
             } catch let error as MCPFeedbackError {
                 XCTAssertEqual(error, .accessDenied)
@@ -1458,21 +1427,15 @@ final class MCPFeedbackServiceTests: XCTestCase {
         // 2. Downgrade (.readWrite -> .readOnly) while waiting on SharedCommentStore's write lock.
         try accessStore.setAccessLevel(.readWrite, for: lib.id)
         do {
-            let lockFD = try acquireExclusiveLock(at: lockURL)
-            var lockClosed = false
-            defer {
-                if !lockClosed {
-                    _ = Darwin.close(lockFD)
-                }
-            }
+            let lock = try HeldWriteLock(at: lockURL)
+            defer { lock.release() }
 
-            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let reachedLock = XCTestExpectation(description: "Reply reached the write lock")
             let service = MCPFeedbackService(
                 accessStore: accessStore,
                 commentStore: commentStore,
                 hooks: MCPFeedbackHooks(beforeStoreReply: {
-                    enteredWaitContinuation.yield(())
-                    enteredWaitContinuation.finish()
+                    reachedLock.fulfill()
                 })
             )
             let request = MCPReplyToCommentRequest(
@@ -1482,24 +1445,17 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 threadID: thread.id,
                 body: "Must abort after downgrade while waiting."
             )
-            let replyTask = Task {
-                defer { enteredWaitContinuation.finish() }
-                return try await service.replyToComment(request)
+            let replyTask = PendingReply {
+                try await service.replyToComment(request)
             }
 
-            var reachedWriteWait = false
-            for await _ in enteredWaitStream {
-                reachedWriteWait = true
-                break
-            }
-            XCTAssertTrue(reachedWriteWait)
+            try await replyTask.wait(for: reachedLock, holding: lock)
 
             try accessStore.setAccessLevel(.readOnly, for: lib.id)
-            _ = Darwin.close(lockFD)
-            lockClosed = true
+            lock.release()
 
             do {
-                _ = try await replyTask.value
+                _ = try await replyTask.value()
                 XCTFail("Expected writeAccessRequired after downgrade while waiting on write lock")
             } catch let error as MCPFeedbackError {
                 XCTAssertEqual(error, .writeAccessRequired)
@@ -1511,16 +1467,11 @@ final class MCPFeedbackServiceTests: XCTestCase {
         // 3. Endpoint lifetime termination while waiting on SharedCommentStore's write lock.
         try accessStore.setAccessLevel(.readWrite, for: lib.id)
         do {
-            let lockFD = try acquireExclusiveLock(at: lockURL)
-            var lockClosed = false
-            defer {
-                if !lockClosed {
-                    _ = Darwin.close(lockFD)
-                }
-            }
+            let lock = try HeldWriteLock(at: lockURL)
+            defer { lock.release() }
 
             let endpointActive = OSAllocatedUnfairLock(initialState: true)
-            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let reachedLock = XCTestExpectation(description: "Reply reached the write lock")
             let service = MCPFeedbackService(
                 accessStore: accessStore,
                 commentStore: commentStore,
@@ -1530,8 +1481,7 @@ final class MCPFeedbackServiceTests: XCTestCase {
                     }
                 },
                 hooks: MCPFeedbackHooks(beforeStoreReply: {
-                    enteredWaitContinuation.yield(())
-                    enteredWaitContinuation.finish()
+                    reachedLock.fulfill()
                 })
             )
             let request = MCPReplyToCommentRequest(
@@ -1541,24 +1491,17 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 threadID: thread.id,
                 body: "Must abort after endpoint stops while waiting."
             )
-            let replyTask = Task {
-                defer { enteredWaitContinuation.finish() }
-                return try await service.replyToComment(request)
+            let replyTask = PendingReply {
+                try await service.replyToComment(request)
             }
 
-            var reachedWriteWait = false
-            for await _ in enteredWaitStream {
-                reachedWriteWait = true
-                break
-            }
-            XCTAssertTrue(reachedWriteWait)
+            try await replyTask.wait(for: reachedLock, holding: lock)
 
             endpointActive.withLock { $0 = false }
-            _ = Darwin.close(lockFD)
-            lockClosed = true
+            lock.release()
 
             do {
-                _ = try await replyTask.value
+                _ = try await replyTask.value()
                 XCTFail("Expected CancellationError after endpoint stop while waiting on write lock")
             } catch is CancellationError {
                 // Expected.
@@ -1603,21 +1546,15 @@ final class MCPFeedbackServiceTests: XCTestCase {
         // 1. Human edits file on disk while replyTask waits on SharedCommentStore's write lock -> staleRevision.
         let rev2: String
         do {
-            let lockFD = try acquireExclusiveLock(at: lockURL)
-            var lockClosed = false
-            defer {
-                if !lockClosed {
-                    _ = Darwin.close(lockFD)
-                }
-            }
+            let lock = try HeldWriteLock(at: lockURL)
+            defer { lock.release() }
 
-            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let reachedLock = XCTestExpectation(description: "Reply reached the write lock")
             let service = MCPFeedbackService(
                 accessStore: accessStore,
                 commentStore: commentStore,
                 hooks: MCPFeedbackHooks(beforeStoreReply: {
-                    enteredWaitContinuation.yield(())
-                    enteredWaitContinuation.finish()
+                    reachedLock.fulfill()
                 })
             )
             let request = MCPReplyToCommentRequest(
@@ -1627,24 +1564,17 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 threadID: thread.id,
                 body: "Reply against rev1 while human edits to rev2."
             )
-            let replyTask = Task {
-                defer { enteredWaitContinuation.finish() }
-                return try await service.replyToComment(request)
+            let replyTask = PendingReply {
+                try await service.replyToComment(request)
             }
 
-            var reachedWriteWait = false
-            for await _ in enteredWaitStream {
-                reachedWriteWait = true
-                break
-            }
-            XCTAssertTrue(reachedWriteWait)
+            try await replyTask.wait(for: reachedLock, holding: lock)
 
             rev2 = try writeUTF8("# Migration\n\nVersion 2 edited while waiting.\n", to: "plan.md", in: libRoot)
-            _ = Darwin.close(lockFD)
-            lockClosed = true
+            lock.release()
 
             do {
-                _ = try await replyTask.value
+                _ = try await replyTask.value()
                 XCTFail("Expected staleRevision after concurrent disk edit while waiting on write lock")
             } catch let error as MCPFeedbackError {
                 XCTAssertEqual(error, .staleRevision(expectedRevision: rev1, currentRevision: rev2))
@@ -1656,21 +1586,15 @@ final class MCPFeedbackServiceTests: XCTestCase {
         // 2. File edited AND access revoked while waiting -> accessDenied, NEVER leaks rev3!
         let rev3: String
         do {
-            let lockFD = try acquireExclusiveLock(at: lockURL)
-            var lockClosed = false
-            defer {
-                if !lockClosed {
-                    _ = Darwin.close(lockFD)
-                }
-            }
+            let lock = try HeldWriteLock(at: lockURL)
+            defer { lock.release() }
 
-            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let reachedLock = XCTestExpectation(description: "Reply reached the write lock")
             let service = MCPFeedbackService(
                 accessStore: accessStore,
                 commentStore: commentStore,
                 hooks: MCPFeedbackHooks(beforeStoreReply: {
-                    enteredWaitContinuation.yield(())
-                    enteredWaitContinuation.finish()
+                    reachedLock.fulfill()
                 })
             )
             let request = MCPReplyToCommentRequest(
@@ -1680,25 +1604,18 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 threadID: thread.id,
                 body: "Must not leak rev3 after revoke."
             )
-            let replyTask = Task {
-                defer { enteredWaitContinuation.finish() }
-                return try await service.replyToComment(request)
+            let replyTask = PendingReply {
+                try await service.replyToComment(request)
             }
 
-            var reachedWriteWait = false
-            for await _ in enteredWaitStream {
-                reachedWriteWait = true
-                break
-            }
-            XCTAssertTrue(reachedWriteWait)
+            try await replyTask.wait(for: reachedLock, holding: lock)
 
             rev3 = try writeUTF8("# Migration\n\nSecret Version 3.\n", to: "plan.md", in: libRoot)
             try accessStore.revokeAccess(for: lib.id)
-            _ = Darwin.close(lockFD)
-            lockClosed = true
+            lock.release()
 
             do {
-                _ = try await replyTask.value
+                _ = try await replyTask.value()
                 XCTFail("Expected accessDenied when revoked alongside file edit while waiting")
             } catch let error as MCPFeedbackError {
                 XCTAssertEqual(error, .accessDenied)
@@ -1711,21 +1628,15 @@ final class MCPFeedbackServiceTests: XCTestCase {
         // 3. Path added to library exclusions while waiting on write lock -> excludedPath, zero persistence.
         try accessStore.setAccessLevel(.readWrite, for: lib.id)
         do {
-            let lockFD = try acquireExclusiveLock(at: lockURL)
-            var lockClosed = false
-            defer {
-                if !lockClosed {
-                    _ = Darwin.close(lockFD)
-                }
-            }
+            let lock = try HeldWriteLock(at: lockURL)
+            defer { lock.release() }
 
-            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let reachedLock = XCTestExpectation(description: "Reply reached the write lock")
             let service = MCPFeedbackService(
                 accessStore: accessStore,
                 commentStore: commentStore,
                 hooks: MCPFeedbackHooks(beforeStoreReply: {
-                    enteredWaitContinuation.yield(())
-                    enteredWaitContinuation.finish()
+                    reachedLock.fulfill()
                 })
             )
             let request = MCPReplyToCommentRequest(
@@ -1735,17 +1646,11 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 threadID: thread.id,
                 body: "Must abort when excluded while waiting."
             )
-            let replyTask = Task {
-                defer { enteredWaitContinuation.finish() }
-                return try await service.replyToComment(request)
+            let replyTask = PendingReply {
+                try await service.replyToComment(request)
             }
 
-            var reachedWriteWait = false
-            for await _ in enteredWaitStream {
-                reachedWriteWait = true
-                break
-            }
-            XCTAssertTrue(reachedWriteWait)
+            try await replyTask.wait(for: reachedLock, holding: lock)
 
             let excludedLib = LibraryRecord(
                 id: lib.id,
@@ -1754,11 +1659,10 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 exclusions: lib.exclusions + ["plan.md"]
             )
             try saveLibraries([excludedLib], to: stateURL)
-            _ = Darwin.close(lockFD)
-            lockClosed = true
+            lock.release()
 
             do {
-                _ = try await replyTask.value
+                _ = try await replyTask.value()
                 XCTFail("Expected excludedPath when path is excluded while waiting on write lock")
             } catch let error as MCPFeedbackError {
                 XCTAssertEqual(error, .excludedPath(path: "plan.md"))
@@ -1772,21 +1676,15 @@ final class MCPFeedbackServiceTests: XCTestCase {
 
         // 4. Thread deleted AND access revoked while waiting on write lock -> accessDenied (no threadNotFound leak).
         do {
-            let lockFD = try acquireExclusiveLock(at: lockURL)
-            var lockClosed = false
-            defer {
-                if !lockClosed {
-                    _ = Darwin.close(lockFD)
-                }
-            }
+            let lock = try HeldWriteLock(at: lockURL)
+            defer { lock.release() }
 
-            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let reachedLock = XCTestExpectation(description: "Reply reached the write lock")
             let service = MCPFeedbackService(
                 accessStore: accessStore,
                 commentStore: commentStore,
                 hooks: MCPFeedbackHooks(beforeStoreReply: {
-                    enteredWaitContinuation.yield(())
-                    enteredWaitContinuation.finish()
+                    reachedLock.fulfill()
                 })
             )
             let request = MCPReplyToCommentRequest(
@@ -1796,27 +1694,20 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 threadID: thread.id,
                 body: "Must fail closed as accessDenied even if thread disappeared."
             )
-            let replyTask = Task {
-                defer { enteredWaitContinuation.finish() }
-                return try await service.replyToComment(request)
+            let replyTask = PendingReply {
+                try await service.replyToComment(request)
             }
 
-            var reachedWriteWait = false
-            for await _ in enteredWaitStream {
-                reachedWriteWait = true
-                break
-            }
-            XCTAssertTrue(reachedWriteWait)
+            try await replyTask.wait(for: reachedLock, holding: lock)
 
             // Replace persisted threads with an empty valid file and revoke access before releasing lock.
             let emptiedBytes = Data("{\"schemaVersion\":1,\"threads\":[]}\n".utf8)
             try emptiedBytes.write(to: commentStore.storageFileURL, options: .atomic)
             try accessStore.revokeAccess(for: lib.id)
-            _ = Darwin.close(lockFD)
-            lockClosed = true
+            lock.release()
 
             do {
-                _ = try await replyTask.value
+                _ = try await replyTask.value()
                 XCTFail("Expected accessDenied rather than leaking threadNotFound after revocation")
             } catch let error as MCPFeedbackError {
                 XCTAssertEqual(error, .accessDenied)
@@ -1832,21 +1723,15 @@ final class MCPFeedbackServiceTests: XCTestCase {
 
         // 5. Library root directory swapped to a new inode with identical file bytes while waiting -> accessDenied.
         do {
-            let lockFD = try acquireExclusiveLock(at: lockURL)
-            var lockClosed = false
-            defer {
-                if !lockClosed {
-                    _ = Darwin.close(lockFD)
-                }
-            }
+            let lock = try HeldWriteLock(at: lockURL)
+            defer { lock.release() }
 
-            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let reachedLock = XCTestExpectation(description: "Reply reached the write lock")
             let service = MCPFeedbackService(
                 accessStore: accessStore,
                 commentStore: commentStore,
                 hooks: MCPFeedbackHooks(beforeStoreReply: {
-                    enteredWaitContinuation.yield(())
-                    enteredWaitContinuation.finish()
+                    reachedLock.fulfill()
                 })
             )
             let request = MCPReplyToCommentRequest(
@@ -1856,17 +1741,11 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 threadID: thread.id,
                 body: "Must abort when root directory inode swaps while waiting."
             )
-            let replyTask = Task {
-                defer { enteredWaitContinuation.finish() }
-                return try await service.replyToComment(request)
+            let replyTask = PendingReply {
+                try await service.replyToComment(request)
             }
 
-            var reachedWriteWait = false
-            for await _ in enteredWaitStream {
-                reachedWriteWait = true
-                break
-            }
-            XCTAssertTrue(reachedWriteWait)
+            try await replyTask.wait(for: reachedLock, holding: lock)
 
             let movedAside = workspace.appendingPathComponent("DocsSwappedAside", isDirectory: true)
             try FileManager.default.moveItem(at: libRoot, to: movedAside)
@@ -1874,11 +1753,10 @@ final class MCPFeedbackServiceTests: XCTestCase {
             let swappedRev = try writeUTF8("# Migration\n\nSecret Version 3.\n", to: "plan.md", in: libRoot)
             XCTAssertEqual(swappedRev, rev3)
 
-            _ = Darwin.close(lockFD)
-            lockClosed = true
+            lock.release()
 
             do {
-                _ = try await replyTask.value
+                _ = try await replyTask.value()
                 XCTFail("Expected accessDenied after library root inode swap while waiting on write lock")
             } catch let error as MCPFeedbackError {
                 XCTAssertEqual(error, .accessDenied)
@@ -2073,27 +1951,20 @@ final class MCPFeedbackServiceTests: XCTestCase {
 
         // 3. Privacy + concurrency: revocation while waiting on write lock for a FULL thread
         //    returns `.accessDenied` without disclosing thread existence or fullness.
-        let lockFD = try acquireExclusiveLock(at: commentStore.lockFileURL)
-        var lockClosed = false
-        defer {
-            if !lockClosed {
-                _ = Darwin.close(lockFD)
-            }
-        }
+        let lock = try HeldWriteLock(at: commentStore.lockFileURL)
+        defer { lock.release() }
 
-        let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+        let reachedLock = XCTestExpectation(description: "Reply reached the write lock")
         let lockWaitService = MCPFeedbackService(
             accessStore: accessStore,
             commentStore: commentStore,
             onReplyCommitted: { doc in serviceNotifications.withLock { $0.append(doc) } },
             hooks: MCPFeedbackHooks(beforeStoreReply: {
-                enteredWaitContinuation.yield(())
-                enteredWaitContinuation.finish()
+                reachedLock.fulfill()
             })
         )
-        let replyTask = Task {
-            defer { enteredWaitContinuation.finish() }
-            return try await lockWaitService.replyToComment(
+        let replyTask = PendingReply {
+            try await lockWaitService.replyToComment(
                 MCPReplyToCommentRequest(
                     libraryID: lib.id,
                     path: "rollout.md",
@@ -2104,19 +1975,13 @@ final class MCPFeedbackServiceTests: XCTestCase {
             )
         }
 
-        var reachedWait = false
-        for await _ in enteredWaitStream {
-            reachedWait = true
-            break
-        }
-        XCTAssertTrue(reachedWait)
+        try await replyTask.wait(for: reachedLock, holding: lock)
 
         try accessStore.revokeAccess(for: lib.id)
-        _ = Darwin.close(lockFD)
-        lockClosed = true
+        lock.release()
 
         do {
-            _ = try await replyTask.value
+            _ = try await replyTask.value()
             XCTFail("Expected accessDenied when revoked while waiting for full thread")
         } catch let error as MCPFeedbackError {
             XCTAssertEqual(error, .accessDenied)
@@ -2400,11 +2265,10 @@ final class MCPFeedbackServiceTests: XCTestCase {
 
         // 1. Unchanged file while waiting on write lock skips full SHA-256 re-hash inside lock.
         do {
-            let lockFD = try acquireExclusiveLock(at: lockURL)
-            var lockClosed = false
-            defer { if !lockClosed { _ = Darwin.close(lockFD) } }
+            let lock = try HeldWriteLock(at: lockURL)
+            defer { lock.release() }
 
-            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let reachedLock = XCTestExpectation(description: "Reply reached the write lock")
             let rehashCount = OSAllocatedUnfairLock(initialState: 0)
             let sawLockHeld = OSAllocatedUnfairLock(initialState: false)
             let service = MCPFeedbackService(
@@ -2412,8 +2276,7 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 commentStore: commentStore,
                 hooks: MCPFeedbackHooks(
                     beforeStoreReply: {
-                        enteredWaitContinuation.yield(())
-                        enteredWaitContinuation.finish()
+                        reachedLock.fulfill()
                     },
                     beforeCommitReauthorize: {
                         let held = Self.isExclusivelyLockedByAnotherDescriptor(lockURL)
@@ -2425,9 +2288,8 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 )
             )
 
-            let task = Task {
-                defer { enteredWaitContinuation.finish() }
-                return try await service.replyToComment(
+            let task = PendingReply {
+                try await service.replyToComment(
                     MCPReplyToCommentRequest(
                         libraryID: lib.id,
                         path: "plan.md",
@@ -2437,11 +2299,10 @@ final class MCPFeedbackServiceTests: XCTestCase {
                     )
                 )
             }
-            for await _ in enteredWaitStream { break }
-            _ = Darwin.close(lockFD)
-            lockClosed = true
+            try await task.wait(for: reachedLock, holding: lock)
+            lock.release()
 
-            let response = try await task.value
+            let response = try await task.value()
             XCTAssertEqual(response.reply.body, "Fast path unchanged reply.")
             XCTAssertTrue(sawLockHeld.withLock { $0 })
             if supportsWriteGenCount {
@@ -2451,19 +2312,17 @@ final class MCPFeedbackServiceTests: XCTestCase {
 
         // 2. Metadata-only mtime touch while waiting on lock still hits data-only fast path.
         do {
-            let lockFD = try acquireExclusiveLock(at: lockURL)
-            var lockClosed = false
-            defer { if !lockClosed { _ = Darwin.close(lockFD) } }
+            let lock = try HeldWriteLock(at: lockURL)
+            defer { lock.release() }
 
-            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let reachedLock = XCTestExpectation(description: "Reply reached the write lock")
             let rehashCount = OSAllocatedUnfairLock(initialState: 0)
             let service = MCPFeedbackService(
                 accessStore: accessStore,
                 commentStore: commentStore,
                 hooks: MCPFeedbackHooks(
                     beforeStoreReply: {
-                        enteredWaitContinuation.yield(())
-                        enteredWaitContinuation.finish()
+                        reachedLock.fulfill()
                     },
                     onInLockFullRehash: {
                         rehashCount.withLock { $0 += 1 }
@@ -2471,9 +2330,8 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 )
             )
 
-            let task = Task {
-                defer { enteredWaitContinuation.finish() }
-                return try await service.replyToComment(
+            let task = PendingReply {
+                try await service.replyToComment(
                     MCPReplyToCommentRequest(
                         libraryID: lib.id,
                         path: "plan.md",
@@ -2483,15 +2341,14 @@ final class MCPFeedbackServiceTests: XCTestCase {
                     )
                 )
             }
-            for await _ in enteredWaitStream { break }
+            try await task.wait(for: reachedLock, holding: lock)
             try FileManager.default.setAttributes(
                 [.modificationDate: Date(timeIntervalSince1970: 1_750_009_999)],
                 ofItemAtPath: docURL.path
             )
-            _ = Darwin.close(lockFD)
-            lockClosed = true
+            lock.release()
 
-            let response = try await task.value
+            let response = try await task.value()
             XCTAssertEqual(response.reply.body, "Fast path after metadata touch.")
             if supportsWriteGenCount {
                 XCTAssertEqual(rehashCount.withLock { $0 }, 0)
@@ -2500,19 +2357,17 @@ final class MCPFeedbackServiceTests: XCTestCase {
 
         // 3. Atomic rewrite with IDENTICAL bytes (new inode) triggers fallback re-hash and succeeds.
         do {
-            let lockFD = try acquireExclusiveLock(at: lockURL)
-            var lockClosed = false
-            defer { if !lockClosed { _ = Darwin.close(lockFD) } }
+            let lock = try HeldWriteLock(at: lockURL)
+            defer { lock.release() }
 
-            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let reachedLock = XCTestExpectation(description: "Reply reached the write lock")
             let rehashCount = OSAllocatedUnfairLock(initialState: 0)
             let service = MCPFeedbackService(
                 accessStore: accessStore,
                 commentStore: commentStore,
                 hooks: MCPFeedbackHooks(
                     beforeStoreReply: {
-                        enteredWaitContinuation.yield(())
-                        enteredWaitContinuation.finish()
+                        reachedLock.fulfill()
                     },
                     onInLockFullRehash: {
                         rehashCount.withLock { $0 += 1 }
@@ -2520,9 +2375,8 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 )
             )
 
-            let task = Task {
-                defer { enteredWaitContinuation.finish() }
-                return try await service.replyToComment(
+            let task = PendingReply {
+                try await service.replyToComment(
                     MCPReplyToCommentRequest(
                         libraryID: lib.id,
                         path: "plan.md",
@@ -2532,13 +2386,12 @@ final class MCPFeedbackServiceTests: XCTestCase {
                     )
                 )
             }
-            for await _ in enteredWaitStream { break }
+            try await task.wait(for: reachedLock, holding: lock)
             let rewrittenRev = try writeUTF8(originalText, to: "plan.md", in: libRoot)
             XCTAssertEqual(rewrittenRev, rev1)
-            _ = Darwin.close(lockFD)
-            lockClosed = true
+            lock.release()
 
-            let response = try await task.value
+            let response = try await task.value()
             XCTAssertEqual(response.reply.body, "Atomic rewrite with identical bytes.")
             XCTAssertEqual(rehashCount.withLock { $0 }, 1)
         }
@@ -2550,19 +2403,17 @@ final class MCPFeedbackServiceTests: XCTestCase {
         XCTAssertEqual(editedSameLengthText.utf8.count, originalText.utf8.count)
         let rev2: String
         do {
-            let lockFD = try acquireExclusiveLock(at: lockURL)
-            var lockClosed = false
-            defer { if !lockClosed { _ = Darwin.close(lockFD) } }
+            let lock = try HeldWriteLock(at: lockURL)
+            defer { lock.release() }
 
-            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let reachedLock = XCTestExpectation(description: "Reply reached the write lock")
             let rehashCount = OSAllocatedUnfairLock(initialState: 0)
             let service = MCPFeedbackService(
                 accessStore: accessStore,
                 commentStore: commentStore,
                 hooks: MCPFeedbackHooks(
                     beforeStoreReply: {
-                        enteredWaitContinuation.yield(())
-                        enteredWaitContinuation.finish()
+                        reachedLock.fulfill()
                     },
                     onInLockFullRehash: {
                         rehashCount.withLock { $0 += 1 }
@@ -2570,9 +2421,8 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 )
             )
 
-            let task = Task {
-                defer { enteredWaitContinuation.finish() }
-                return try await service.replyToComment(
+            let task = PendingReply {
+                try await service.replyToComment(
                     MCPReplyToCommentRequest(
                         libraryID: lib.id,
                         path: "plan.md",
@@ -2582,14 +2432,13 @@ final class MCPFeedbackServiceTests: XCTestCase {
                     )
                 )
             }
-            for await _ in enteredWaitStream { break }
+            try await task.wait(for: reachedLock, holding: lock)
             rev2 = try overwriteInPlaceSameInode(editedSameLengthText, at: docURL)
             XCTAssertNotEqual(rev2, rev1)
-            _ = Darwin.close(lockFD)
-            lockClosed = true
+            lock.release()
 
             do {
-                _ = try await task.value
+                _ = try await task.value()
                 XCTFail("Expected staleRevision after same-inode same-size in-place edit")
             } catch let error as MCPFeedbackError {
                 XCTAssertEqual(error, .staleRevision(expectedRevision: rev1, currentRevision: rev2))
@@ -2626,28 +2475,25 @@ final class MCPFeedbackServiceTests: XCTestCase {
 
         let bytesBeforeFallbackEdit = try Data(contentsOf: commentStore.storageFileURL)
         do {
-            let lockFD = try acquireExclusiveLock(at: lockURL)
-            var lockClosed = false
-            defer { if !lockClosed { _ = Darwin.close(lockFD) } }
+            let lock = try HeldWriteLock(at: lockURL)
+            defer { lock.release() }
 
-            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let reachedLock = XCTestExpectation(description: "Reply reached the write lock")
             let rehashCount = OSAllocatedUnfairLock(initialState: 0)
             let fallbackService = MCPFeedbackService(
                 accessStore: accessStore,
                 commentStore: commentStore,
                 hooks: MCPFeedbackHooks(
                     beforeStoreReply: {
-                        enteredWaitContinuation.yield(())
-                        enteredWaitContinuation.finish()
+                        reachedLock.fulfill()
                     },
                     onInLockFullRehash: { rehashCount.withLock { $0 += 1 } },
                     forceUnavailableWriteGenerationCount: true
                 )
             )
 
-            let task = Task {
-                defer { enteredWaitContinuation.finish() }
-                return try await fallbackService.replyToComment(
+            let task = PendingReply {
+                try await fallbackService.replyToComment(
                     MCPReplyToCommentRequest(
                         libraryID: lib.id,
                         path: "plan.md",
@@ -2657,13 +2503,12 @@ final class MCPFeedbackServiceTests: XCTestCase {
                     )
                 )
             }
-            for await _ in enteredWaitStream { break }
+            try await task.wait(for: reachedLock, holding: lock)
             let rev3 = try overwriteInPlaceSameInode("# Plan\n\nStep CCCC.\n", at: docURL)
-            _ = Darwin.close(lockFD)
-            lockClosed = true
+            lock.release()
 
             do {
-                _ = try await task.value
+                _ = try await task.value()
                 XCTFail("Expected staleRevision in unavailable-gen-count fallback")
             } catch let error as MCPFeedbackError {
                 XCTAssertEqual(error, .staleRevision(expectedRevision: rev2, currentRevision: rev3))
@@ -2880,5 +2725,71 @@ final class MCPFeedbackServiceTests: XCTestCase {
         )
         XCTAssertEqual(page.threads.map(\.threadID), expectedTieOrder)
         XCTAssertTrue(page.hasMore)
+    }
+}
+
+/// Holds the comment store's write lock until released. Acquisition gives up instead of blocking,
+/// in case an earlier failure left a reply holding the lock.
+private final class HeldWriteLock {
+    private var descriptor: Int32?
+
+    init(at url: URL) throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while true {
+            let fd = Darwin.open(
+                url.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_EXLOCK | O_NONBLOCK, mode_t(0o600)
+            )
+            if fd >= 0 {
+                descriptor = fd
+                return
+            }
+            let code = errno
+            guard code == EINTR || code == EWOULDBLOCK, ContinuousClock.now < deadline else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+            }
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+    }
+
+    func release() {
+        guard let descriptor else { return }
+        self.descriptor = nil
+        _ = Darwin.close(descriptor)
+    }
+}
+
+/// A reply running against a held write lock. Every wait is bounded, and an unfinished task is never awaited.
+private struct PendingReply {
+    struct TimedOut: Error {
+        let waitingFor: String
+    }
+
+    private let task: Task<MCPReplyToCommentResponse, any Error>
+    private let finished: XCTestExpectation
+
+    init(_ operation: @escaping @Sendable () async throws -> MCPReplyToCommentResponse) {
+        let finished = XCTestExpectation(description: "Reply finished")
+        self.finished = finished
+        task = Task {
+            defer { finished.fulfill() }
+            return try await operation()
+        }
+    }
+
+    /// Releases the lock before failing, so a reply stuck behind it can finish.
+    func wait(for reachedLock: XCTestExpectation, holding lock: HeldWriteLock) async throws {
+        guard await XCTWaiter().fulfillment(of: [reachedLock], timeout: 5) != .completed else { return }
+        lock.release()
+        task.cancel()
+        _ = try? await value()
+        throw TimedOut(waitingFor: reachedLock.expectationDescription)
+    }
+
+    func value() async throws -> MCPReplyToCommentResponse {
+        guard await XCTWaiter().fulfillment(of: [finished], timeout: 5) == .completed else {
+            task.cancel()
+            throw TimedOut(waitingFor: finished.expectationDescription)
+        }
+        return try await task.value
     }
 }
