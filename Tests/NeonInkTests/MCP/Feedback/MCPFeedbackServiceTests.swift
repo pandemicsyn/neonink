@@ -249,11 +249,14 @@ final class MCPFeedbackServiceTests: XCTestCase {
         )
         let replyRespData = try encoder.encode(replyResp)
         XCTAssertEqual(try decoder.decode(MCPReplyToCommentResponse.self, from: replyRespData), replyResp)
-        let replyRespObj = try XCTUnwrap(JSONSerialization.jsonObject(with: replyRespData) as? [String: Any])
+        var replyRespObj = try XCTUnwrap(JSONSerialization.jsonObject(with: replyRespData) as? [String: Any])
         XCTAssertEqual(
             Set(replyRespObj.keys),
-            Set(["library_id", "path", "format", "revision", "thread", "reply"])
+            Set(["library_id", "path", "format", "revision", "thread", "reply", "truncated"])
         )
+        XCTAssertEqual(replyRespObj.removeValue(forKey: "truncated") as? Bool, false)
+        let legacy = try JSONSerialization.data(withJSONObject: replyRespObj)
+        XCTAssertEqual(try decoder.decode(MCPReplyToCommentResponse.self, from: legacy), replyResp)
     }
 
     // MARK: - 2. Scoped Privacy & Same-Filename Isolation (Including PrivateNoteStore Isolation)
@@ -466,6 +469,12 @@ final class MCPFeedbackServiceTests: XCTestCase {
             commentStore: commentStore,
             limits: limits
         )
+
+        let unlimited = MCPFeedbackService(accessStore: accessStore, commentStore: commentStore,
+                                           limits: .init(maxThreadsLimit: .max))
+        let tail = try await unlimited.getComments(.init(libraryID: lib.id, path: "plan.md", includeResolved: true, limit: .max, offset: 1))
+        XCTAssertEqual(tail.threads.map(\.threadID), [t2.id, t3.id])
+        XCTAssertFalse(tail.hasMore)
 
         // Page 1 of all threads (limit 2, offset 0).
         let page1 = try await service.getComments(
@@ -698,6 +707,7 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 body: "Added rollback verification checklist."
             )
         )
+        XCTAssertFalse(replyResponse.truncated)
         XCTAssertEqual(replyResponse.libraryID, lib.id)
         XCTAssertEqual(replyResponse.path, "proposal.md")
         XCTAssertEqual(replyResponse.format, .markdown)
@@ -713,6 +723,20 @@ final class MCPFeedbackServiceTests: XCTestCase {
         XCTAssertEqual(reloaded?.messages.last?.author, .agent)
         XCTAssertEqual(reloaded?.messages.last?.body, "Added rollback verification checklist.")
         XCTAssertEqual(reloaded?.isResolved, false)
+
+        let bounded = MCPFeedbackService(accessStore: accessStore, commentStore: commentStore,
+                                         limits: .init(maxMessageBodyBytes: 64))
+        let longBody = String(repeating: "話", count: 32)
+        let capped = try await bounded.replyToComment(.init(libraryID: lib.id, path: "proposal.md", expectedRevision: rev,
+                                                            threadID: thread.id, body: longBody))
+        XCTAssertFalse(capped.thread.messagesTruncated)
+        XCTAssertLessThanOrEqual(capped.reply.body.utf8.count, 64)
+        XCTAssertTrue(capped.truncated)
+        let followUp = try await bounded.replyToComment(.init(libraryID: lib.id, path: "proposal.md", expectedRevision: rev,
+                                                              threadID: thread.id, body: "Done"))
+        XCTAssertTrue(followUp.truncated)
+        XCTAssertFalse(followUp.thread.messagesTruncated)
+        XCTAssertEqual(followUp.reply.body, "Done")
     }
 
     // MARK: - 5. Mismatched Document/Thread & Stale Revision Checks

@@ -397,6 +397,7 @@ public struct MCPReplyToCommentResponse: Equatable, Sendable {
     public let revision: String
     public let thread: MCPFeedbackThread
     public let reply: MCPFeedbackMessage
+    public let truncated: Bool
 
     public init(
         libraryID: UUID,
@@ -404,7 +405,8 @@ public struct MCPReplyToCommentResponse: Equatable, Sendable {
         format: DocumentFormat,
         revision: String,
         thread: MCPFeedbackThread,
-        reply: MCPFeedbackMessage
+        reply: MCPFeedbackMessage,
+        truncated: Bool = false
     ) {
         self.libraryID = libraryID
         self.path = path
@@ -412,6 +414,7 @@ public struct MCPReplyToCommentResponse: Equatable, Sendable {
         self.revision = revision
         self.thread = thread
         self.reply = reply
+        self.truncated = truncated
     }
 }
 
@@ -423,6 +426,7 @@ extension MCPReplyToCommentResponse: Codable {
         case revision
         case thread
         case reply
+        case truncated
     }
 
     public init(from decoder: Decoder) throws {
@@ -433,6 +437,7 @@ extension MCPReplyToCommentResponse: Codable {
         self.revision = try container.decode(String.self, forKey: .revision)
         self.thread = try container.decode(MCPFeedbackThread.self, forKey: .thread)
         self.reply = try container.decode(MCPFeedbackMessage.self, forKey: .reply)
+        self.truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -443,6 +448,7 @@ extension MCPReplyToCommentResponse: Codable {
         try container.encode(revision, forKey: .revision)
         try container.encode(thread, forKey: .thread)
         try container.encode(reply, forKey: .reply)
+        try container.encode(truncated, forKey: .truncated)
     }
 }
 

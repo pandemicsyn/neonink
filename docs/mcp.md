@@ -271,6 +271,8 @@ Include `meta.session` only when you know both the provider and the original cha
 
 For the same revision, you can update the title, message or agent independently. Omitting the session keeps the previous one. A new session replaces both values together. An automatic submission can fill in missing details but can’t replace a session you supplied in an explicit review request.
 
+When `request_review` returns `created: false`, Neon Ink already has the submission. The `status: "pending"` field is kept for compatibility. It doesn’t tell you whether the person has reviewed the revision. Repeating the same request leaves a reviewed revision out of the pending **Inbox**.
+
 Neon Ink stores `meta` in local app storage outside your library folders and treats every field as self-reported context. It never automatically launches external applications or executes shell commands from `meta`. For an existing request, a follow-up `request_review` call for that revision can add `meta` fields to the existing pending entry without creating a duplicate item.
 
 - **`codex`.** Neon Ink builds a `codex://threads/<uuid>` link from the thread UUID in `session.id` ([Codex app commands](https://developers.openai.com/codex/app/commands/)).
@@ -407,7 +409,7 @@ A `get_comments` response returns the live file revision, bounded thread context
 
 Neon Ink checks `expected_revision` against the live file and rechecks server state, write access, root identity, exclusions, canonical path and live file bytes inside the store lock right before saving. If the document changed on disk, the call returns `conflict` with `current_revision` so the agent can reread the document and threads before retrying. A missing `thread_id`, or one belonging to another document or library, returns `not_found` without disclosing whether that thread exists elsewhere.
 
-A successful call returns `library_id`, canonical `path`, `format`, the verified `revision`, the updated `thread` (with up to 50 recent messages) and the appended `reply` message. The following `reply_to_comment` arguments answer a question on an HTML benchmark report using synthetic IDs.
+A successful call returns `library_id`, canonical `path`, `format`, the verified `revision`, the updated `thread` (with up to 50 recent messages) and the appended `reply` message. As with `get_comments`, `truncated` is `true` if Neon Ink shortened a quote or message body or omitted older messages. The following `reply_to_comment` arguments answer a question on an HTML benchmark report using synthetic IDs.
 
 ```json
 {

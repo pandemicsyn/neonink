@@ -77,10 +77,10 @@ final class DesktopBridgeTests: XCTestCase {
         let release = DispatchSemaphore(value: 0)
         let started = AsyncStream<Void>.makeStream()
         let responses = AsyncStream<Data>.makeStream()
-        let first = Mutex(true)
+        let lookups = Mutex(0)
         let sent = Mutex<[String]>([])
         let bridge = DesktopBridge(connection: {
-            if first.withLock({ initial in defer { initial = false }; return initial }) {
+            if lookups.withLock({ count in count += 1; return count }) == 1 {
                 started.continuation.yield(())
                 if release.wait(timeout: .now() + 5) == .timedOut { XCTFail("Ping blocked behind Keychain") }
             }
@@ -93,18 +93,26 @@ final class DesktopBridgeTests: XCTestCase {
         var replies = responses.stream.makeAsyncIterator()
         await bridge.receive(Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n".utf8))
         _ = await events.next()
+        let queued = AsyncStream<Void>.makeStream()
+        await bridge.observeQueuedLookupsForTesting { queued.continuation.yield(()) }
+        var enqueued = queued.stream.makeAsyncIterator()
+        await bridge.receive(Data("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}\n".utf8))
+        _ = await enqueued.next()
         await bridge.receive(Data("""
+        {"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}
         {"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}
         {"jsonrpc":"2.0","method":"ping","id":2}
 
         """.utf8))
         let ping = await replies.next()
         XCTAssertTrue(String(decoding: ping ?? Data(), as: UTF8.self).contains("\"id\":2"))
-        release.signal()
         await bridge.receive(Data("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"create_document\"}}\n".utf8))
+        _ = await enqueued.next()
+        release.signal()
         let timeout = await replies.next()
         XCTAssertTrue(String(decoding: timeout ?? Data(), as: UTF8.self).contains("before trying again"))
         await bridge.finish()
+        XCTAssertEqual(lookups.withLock { $0 }, 2)
         XCTAssertEqual(sent.withLock { $0 }, ["tools/call"])
     }
 

@@ -78,6 +78,36 @@ class FeedTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "1.0.0-beta.3"):
                 appcast.extract_release_notes("1.0.0-beta.3", notes_path=notes)
 
+    def test_malformed_prerelease_cannot_supply_stable_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            notes = Path(tmp) / "notes.md"
+            for heading in ("1.0 beta", "1.0 rc", "1.0-Alpha", "1.0.0-beta.1x", "1.0 beta 1.2"):
+                with self.subTest(heading=heading):
+                    malformed = f"## {heading}\nPreview only.\n"
+                    notes.write_text(malformed)
+                    with self.assertRaisesRegex(SystemExit, "Missing release notes section"):
+                        appcast.extract_release_notes("1.0.0", notes)
+                    notes.write_text(malformed + "## 1.0 - first stable\nStable.")
+                    self.assertEqual(appcast.extract_release_notes("1.0.0", notes), "Stable.")
+                    self.assertIsNone(appcast.parse_version_key(heading))
+
+    def test_annotations_can_start_with_stage_names(self):
+        for heading, version in (("1.0 beta 1 - beta fixes", "1.0.0-beta.1"),
+                                 ("1.0 - alpha-sorted notes", "1.0.0"),
+                                 ("1.0 - rc feedback", "1.0.0"),
+                                 ("1.0 alphabetically", "1.0.0")):
+            with self.subTest(heading=heading):
+                self.assertEqual(appcast.parse_version_key(heading), appcast.parse_version_key(version))
+
+    def test_fenced_headings_do_not_start_or_end_release_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            notes = Path(tmp) / "notes.md"
+            for marker in ("`", "~"):
+                fence = marker * 4
+                example = f"{fence}markdown\n{marker * 3}\n## Example\n{fence}\n- More changes."
+                notes.write_text(f"{fence}\n## 1.0\nFake.\n{fence}\n## 1.0\n{example}\n## 0.9\nOld.")
+                self.assertEqual(appcast.extract_release_notes("1.0.0", notes), example)
+
     def test_isolated_signer_follows_the_lockfile(self):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run") as run:
             root = Path(tmp)
@@ -205,7 +235,7 @@ class FeedTests(unittest.TestCase):
                 with patch.object(subprocess, "check_output", return_value=json.dumps(release)):
                     appcast.stage(xml.parent, xml.parent.name, "arm64")
 
-            # Model the live integer-build feed with the ephemeral signing key.
+            # Model the legacy beta 9 integer-build feed with the ephemeral signing key.
             staged = public / "updates" / feed.name
             legacy = ET.parse(staged)
             legacy.find("channel/item/" + appcast.SU + "version").text = "711"

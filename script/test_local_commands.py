@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+LIST_ARGS = "test list --disable-swift-testing --skip-build"
 BUILD_ARGS = "build --build-tests -Xswiftc -warnings-as-errors --jobs 3"
 CORE_BUNDLE = Path(".build/debug/NeonInkTests.xctest/Contents/MacOS/NeonInkTests")
 APP_BUNDLE = Path(".build/debug/NeonInkAppTests.xctest/Contents/MacOS/NeonInkAppTests")
@@ -25,22 +26,52 @@ t="${{0##*/}}"; printf '%s\\t%s\\t%s\\n' "$PWD" "$t" "$*" >> "$STUB_LOG"
 if [ "$t" = swift ] && [ -n "$STUB_ENV_LOG" ]; then
   printf '%s %s %s\\n' "$1" "${{CODEX_TOOL_CALL_ID-unset}}" "$DEVELOPER_DIR" >> "$STUB_ENV_LOG"
 fi
+wait_for_runners() {{
+  if [ -n "$STUB_READY" ]; then
+    if [ "$t" = swift ]; then
+      echo $$ > "$STUB_READY"
+      sh -c 'trap "" TERM; echo $$ > "$STUB_READY"; exec sleep 30' &
+      wait
+      exit
+    fi
+    trap '' TERM
+    echo $$ > "$STUB_READY"
+    exec sleep 30
+  fi
+  [ -n "$STUB_BARRIER" ] || return 0
+  : > "$STUB_BARRIER/w.$$" || exit 1
+  tries=100
+  while [ -d "$STUB_BARRIER" ] && [ "$tries" -gt 0 ]; do
+    set -- "$STUB_BARRIER"/w.*
+    [ "$#" -ge "$STUB_BARRIER_COUNT" ] && return 0
+    tries=$((tries - 1))
+    sleep 0.02
+  done
+  echo "runner barrier failed" >&2
+  exit 1
+}}
 case "$t:$1:$*" in
   format.sh:*) exit "${{STUB_FMT_RC:-0}}" ;;
   python3:*) exit "${{STUB_PY_RC:-0}}" ;;
+  swift:test:"{LIST_ARGS}")
+    [ -n "$STUB_BUILD_READY" ] && {{ echo $$ > "$STUB_BUILD_READY"; exec sleep 30; }}
+    echo "listing diagnostics" >&2
+    printf '%s' "$STUB_LIST"
+    exit "${{STUB_LIST_RC:-0}}" ;;
   xcrun:*)
-    [ -n "$STUB_READY" ] && {{ echo $$ > "$STUB_READY"; exec sleep 30; }}
-    if [ -n "$STUB_BARRIER" ]; then
-      : > "$STUB_BARRIER/w.$$"
-      while [ "$(ls -1 "$STUB_BARRIER" | wc -l | tr -d ' ')" -lt "$STUB_BARRIER_COUNT" ]; do :; done
-    fi
+    wait_for_runners
+    count=$(printf '%s' "$STUB_LIST" | awk -F/ -v suites=",$3," 'index(suites, "," $1 ",") {{ n++ }} END {{ print n+0 }}')
     case "$*" in
       *NeonInkAppTests.xctest*)
-        printf '%s\\n' "$STUB_APP_OUT"; exit "${{STUB_APP_RC:-0}}" ;;
+        printf '%s\\n' "${{STUB_APP_OUT:-Executed $count tests, with 1 test skipped and 0 failures}}"; exit "${{STUB_APP_RC:-0}}" ;;
       *)
-        printf '%s\\n' "$STUB_CORE_OUT"; exit "${{STUB_CORE_RC:-0}}" ;;
+        printf '%s\\n' "${{STUB_CORE_OUT:-Executed $count tests, with 0 failures}}"; exit "${{STUB_CORE_RC:-0}}" ;;
     esac ;;
   swift:build:*)
+    if [ -n "$STUB_WORKER" ]; then
+      sh -c 'trap "" TERM; echo $$ > "$STUB_BUILD_READY"; exec sleep 30' &
+      wait
+    fi
     [ -n "$STUB_BUILD_READY" ] && {{ echo $$ > "$STUB_BUILD_READY"; exec sleep 30; }}
     if [ "${{STUB_BUILD_RC:-0}}${{STUB_MK_BUNDLE:-1}}" = 01 ]; then
       mkdir -p "{CORE_BUNDLE.parent}" "{APP_BUNDLE.parent}"
@@ -49,11 +80,7 @@ case "$t:$1:$*" in
     fi
     exit "${{STUB_BUILD_RC:-0}}" ;;
   swift:test:*"--disable-xctest"*)
-    [ -n "$STUB_READY" ] && {{ echo $$ > "$STUB_READY"; exec sleep 30; }}
-    if [ -n "$STUB_BARRIER" ]; then
-      : > "$STUB_BARRIER/w.$$"
-      while [ "$(ls -1 "$STUB_BARRIER" | wc -l | tr -d ' ')" -lt "$STUB_BARRIER_COUNT" ]; do :; done
-    fi
+    wait_for_runners
     printf '%s\\n' "$STUB_ST_OUT"; exit "${{STUB_ST_RC:-0}}" ;;
   swift:test:*) printf 'serial ok\\n'; exit "${{STUB_SERIAL_RC:-0}}" ;;
 esac
@@ -135,6 +162,7 @@ class LocalCommandsTests(unittest.TestCase):
         cls._tmp.cleanup()
 
     def setUp(self):
+        self.listing = ""
         self.log.unlink(missing_ok=True)
         shutil.rmtree(self.repo / ".build", ignore_errors=True)
         shutil.rmtree(self.repo / "Tests", ignore_errors=True)
@@ -146,16 +174,15 @@ class LocalCommandsTests(unittest.TestCase):
 
     def make_test_sources(self):
         for target, suites in (
-            ("NeonInkTests", ("AlphaTests", "BetaTests", "GammaTests", "DeltaTests")),
-            ("NeonInkAppTests", ("OneTests", "TwoTests", "ThreeTests")),
+            ("NeonInkTests", {"AlphaTests": 6, "BetaTests": 6, "GammaTests": 6, "DeltaTests": 6}),
+            ("NeonInkAppTests", {"OneTests": 7, "TwoTests": 4, "ThreeTests": 3}),
         ):
             tdir = self.repo / "Tests" / target
             tdir.mkdir(parents=True, exist_ok=True)
-            for suite in suites:
-                (tdir / f"{suite}.swift").write_text(
-                    f"final class {suite}: XCTestCase {{\n    func testExample() {{}}\n}}\n",
-                    encoding="utf-8",
-                )
+            (tdir / "Tests.swift").touch()
+            self.listing += "".join(
+                f"{target}.{suite}/test{i}\n" for suite, count in suites.items() for i in range(count)
+            )
 
     def make_env(self, with_xcrun=True, **extra):
         real_py_dir = str(Path(sys.executable).resolve().parent)
@@ -173,11 +200,11 @@ class LocalCommandsTests(unittest.TestCase):
             "STUB_BARRIER": "",
             "STUB_BARRIER_COUNT": "0",
             "STUB_READY": "",
-            "STUB_APP_OUT": (
-                "Test Suite 'NeonInkAppTests.xctest' passed\n"
-                "Executed 7 tests, with 1 test skipped and 0 failures"
-            ),
-            "STUB_CORE_OUT": "Test Suite 'NeonInkTests.xctest' passed\nExecuted 12 tests, with 0 failures",
+            "STUB_LIST": self.listing,
+            "STUB_LIST_RC": "0",
+            "STUB_BUILD_READY": "",
+            "STUB_APP_OUT": "",
+            "STUB_CORE_OUT": "",
             "STUB_ST_OUT": "Test run with 4 tests in 1 suite passed after 0.01 seconds.",
         }
         env.pop("NEONINK_TEST_WORKERS", None)
@@ -191,15 +218,24 @@ class LocalCommandsTests(unittest.TestCase):
             if name in ("test", "build")
             else [str(self.repo / "script" / name), *args]
         )
-        return subprocess.run(
-            cmd,
-            cwd=self.cwd,
-            env=self.make_env(with_xcrun, **extra),
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
+        with subprocess.Popen(
+            cmd, cwd=self.cwd, env=self.make_env(with_xcrun, **extra),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        ) as proc:
+            try:
+                out, err = proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                try:
+                    # Let the wrapper stop runners in their own sessions.
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    proc.wait(timeout=7)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.communicate()
+                raise
+            return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
     def invs(self):
         return (
@@ -270,7 +306,7 @@ class LocalCommandsTests(unittest.TestCase):
             "build unset /custom/toolchain", "test unset /custom/toolchain",
         ] * 2)
 
-    def launch_helper(self, name, *args, hold=False, jobs=""):
+    def launch_helper(self, name, *args, hold=False, jobs="", **extra):
         root = self.repo.parent / name
         (root / "script").mkdir(parents=True, exist_ok=True)
         script = root / "script" / args[0]
@@ -284,7 +320,7 @@ class LocalCommandsTests(unittest.TestCase):
             self.addCleanup(os.close, fd)
         proc = subprocess.Popen(
             [sys.executable, str(script), *args[1:]], cwd=self.cwd,
-            env=self.make_env(NEONINK_BUILD_JOBS=jobs, STUB_BUILD_READY=ready if hold else ""),
+            env=self.make_env(NEONINK_BUILD_JOBS=jobs, STUB_BUILD_READY=ready if hold else "", **extra),
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
         self.addCleanup(proc.stderr.close)
@@ -360,6 +396,49 @@ class LocalCommandsTests(unittest.TestCase):
         self.assertEqual(successor.wait(timeout=5), 0)
         self.assertEqual(self.invs()[-1], (str(self.repo), "swift", "test --skip-build"))
 
+    def test_cancellation_stops_worker_even_if_swift_leader_exits(self):
+        proc, fd = self.launch_helper("repo", "build", hold=True, STUB_WORKER=1)
+        worker = self.build_started(fd)
+        waiting = self.launch_helper("repo", "build")
+        self.assert_waiting_for_checkout(waiting)
+        proc.terminate()
+        self.assertEqual(proc.wait(timeout=8), 143)
+        self.assertEqual(waiting.wait(timeout=5), 0)
+        self.assertRaises(ProcessLookupError, os.kill, worker, 0)
+
+    def test_group_cleanup_retries_darwin_exit_races_and_waits_after_kill(self):
+        with patch.object(sys, "platform", "darwin"), patch.object(os, "killpg") as send, \
+                patch.object(subprocess, "Popen") as proc:
+            send.side_effect = [PermissionError, PermissionError, None, PermissionError, ProcessLookupError]
+            swift_work.stop_swift_group(proc, grace=0)
+            self.assertEqual([call.args[1] for call in send.call_args_list], [
+                signal.SIGTERM, signal.SIGKILL, signal.SIGKILL, 0, 0,
+            ])
+            proc.wait.assert_called_once_with()
+
+    def test_cancellation_during_launch_cleans_up_new_session(self):
+        with patch.object(subprocess, "Popen") as launch:
+            def interrupt(*args, **kwargs):
+                signal.raise_signal(signal.SIGINT)
+                return launch.return_value
+
+            launch.side_effect = interrupt
+            with patch.object(swift_work, "stop_swift_group") as stop, self.assertRaises(SystemExit) as error:
+                swift_work.run_swift(["swift"], self.repo)
+            self.assertEqual(error.exception.code, 130)
+            stop.assert_called_once_with(launch.return_value)
+
+    def test_unreachable_runner_barrier_fails_and_reaps_stubs(self):
+        self.make_test_sources()
+        with tempfile.TemporaryDirectory() as barrier:
+            res = self.run_cmd("test", "--workers", "4", STUB_BARRIER=barrier, STUB_BARRIER_COUNT=6)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("runner barrier failed", res.stderr)
+            markers = list(Path(barrier).glob("w.*"))
+            self.assertEqual(len(markers), 5)
+            for marker in markers:
+                self.assertRaises(ProcessLookupError, os.kill, int(marker.suffix[1:]), 0)
+
     def test_sharded_split_covers_all_suites_and_runs_swift_testing_once(self):
         self.make_test_sources()
         barrier = self.log.parent / "barrier"
@@ -369,8 +448,9 @@ class LocalCommandsTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         inv = self.invs()
         self.assertEqual(inv[0], (str(self.repo), "swift", BUILD_ARGS))
-        xctest_calls = [args for _, tool, args in inv[1:] if tool == "xcrun"]
-        st_calls = [args for _, tool, args in inv[1:] if tool == "swift"]
+        self.assertEqual(inv[1], (str(self.repo), "swift", LIST_ARGS))
+        xctest_calls = [args for _, tool, args in inv[2:] if tool == "xcrun"]
+        st_calls = [args for _, tool, args in inv[2:] if tool == "swift"]
         self.assertEqual(len(xctest_calls), 4)
         self.assertEqual(st_calls, ["test --skip-build --disable-xctest"])
 
@@ -391,35 +471,63 @@ class LocalCommandsTests(unittest.TestCase):
                 "NeonInkTests.GammaTests",
             ],
         )
+        # The seven-method suite balances the four- and three-method suites together.
+        self.assertIn("NeonInkAppTests.OneTests", [call.split()[2] for call in xctest_calls])
         self.assertIn("PASS NeonInkTests (24 tests across 2 shards", res.stdout)
         self.assertIn("PASS NeonInkAppTests (14 tests, 2 skipped across 2 shards", res.stdout)
         self.assertIn("PASS Swift Testing (4 tests", res.stdout)
 
-    def test_suite_discovery_handles_subclasses_package_and_unsafe_fallbacks(self):
-        tdir = self.repo / "Tests" / "NeonInkTests"
-        tdir.mkdir(parents=True)
-        (tdir / "Base.swift").write_text("class SharedBase: XCTestCase {}\n", encoding="utf-8")
-        (tdir / "Child.swift").write_text(
-            "package final class ChildTests: SharedBase {\n    func testOne() {}\n}\n", encoding="utf-8"
+    def test_discovery_uses_listed_alias_and_inherited_methods_once(self):
+        self.make_bundles()
+        self.make_test_sources()
+        (self.repo / "Tests/NeonInkTests/Tests.swift").write_text(
+            "typealias Case = XCTestCase\nclass Alias: Case { func testBase() {} }\nclass Child: Alias {}\n"
         )
-        self.assertIsNone(TEST_MOD.discover_xctest_suites(self.repo / "Tests", "NeonInkTests"))
-        (tdir / "Base.swift").write_text("class SharedBase: XCTestCase {\n    func testShared() {}\n}\n", encoding="utf-8")
-        suites = TEST_MOD.discover_xctest_suites(self.repo / "Tests", "NeonInkTests")
-        self.assertIsNotNone(suites)
-        self.assertEqual([s for s, _ in suites], ["NeonInkTests.ChildTests", "NeonInkTests.SharedBase"])
+        listing = "NeonInkTests.Alias/testBase\nNeonInkTests.Child/testBase\nNeonInkAppTests.View/testLayout\n"
+        result = self.run_cmd("test", "--skip-build", STUB_LIST=listing)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.invs()
+        self.assertEqual(calls[0], (str(self.repo), "swift", LIST_ARGS))
+        selectors = [suite for _, tool, cmd in calls if tool == "xcrun" for suite in cmd.split()[2].split(",")]
+        self.assertCountEqual(selectors, ["NeonInkTests.Alias", "NeonInkTests.Child", "NeonInkAppTests.View"])
 
-        # @objc renamed, nested, or generic XCTestCase declarations trigger safe fallback.
-        for name, body in (
-            ("Renamed.swift", "@objc(CustomName)\nfinal class RenamedTests: XCTestCase {}\n"),
-            ("Nested.swift", "enum Outer {\n    final class NestedTests: XCTestCase {}\n}\n"),
-            ("Generic.swift", "final class GenericTests<T>: XCTestCase {}\n"),
+    def test_discovery_rejects_partial_ambiguous_or_failed_listings(self):
+        self.make_bundles()
+        self.make_test_sources()
+        for listing, code in (
+            ("", 0), ("NeonInkTests.One/testA\n", 0), (self.listing, 1),
+            (self.listing + "NeonInkTests.AlphaTests/test0\n", 0),
+            (self.listing + "ExtraTests.Other/testA\n", 0),
+            (self.listing + "Renamed/testA\n", 0),
+            (self.listing + "NeonInkTests.Outer.Nested/testA\n", 0),
+            (self.listing + "NeonInkTests.Foo,Bar/testA\n", 0),
+            (self.listing + "unexpected output\n", 0),
         ):
-            extra = tdir / name
-            extra.write_text(body, encoding="utf-8")
-            try:
-                self.assertIsNone(TEST_MOD.discover_xctest_suites(self.repo / "Tests", "NeonInkTests"), name)
-            finally:
-                extra.unlink()
+            with self.subTest(last_line=listing.splitlines()[-1:], code=code):
+                self.log.unlink(missing_ok=True)
+                result = self.run_cmd("test", "--skip-build", STUB_LIST=listing, STUB_LIST_RC=code)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.invs(), [
+                    (str(self.repo), "swift", LIST_ARGS), (str(self.repo), "swift", "test --skip-build"),
+                ])
+
+    def test_cancelled_discovery_never_starts_serial_tests(self):
+        self.make_bundles()
+        self.make_test_sources()
+        result = self.run_cmd("test", "--skip-build", STUB_LIST_RC=130)
+        self.assertEqual(result.returncode, 130)
+        self.assertEqual(self.invs(), [(str(self.repo), "swift", LIST_ARGS)])
+        self.log.unlink()
+        proc, fd = self.launch_helper("repo", "test", "--skip-build", hold=True)
+        self.stop_build(proc, self.build_started(fd))
+        self.assertEqual(self.invs(), [(str(self.repo), "swift", LIST_ARGS)])
+
+    def test_partial_filtered_shard_fails_even_with_a_passing_summary(self):
+        self.make_bundles()
+        self.make_test_sources()
+        res = self.run_cmd("test", "--skip-build", "--workers", "4", STUB_CORE_OUT="Executed 1 test, with 0 failures")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("executed 1 of 12 listed tests", res.stderr)
 
     def test_missing_filtered_summary_fails_even_when_xctest_exits_successfully(self):
         self.make_bundles()
@@ -454,7 +562,8 @@ class LocalCommandsTests(unittest.TestCase):
         kit.touch()
         source = self.repo / "Tests/NeonInkKitTests/KitTests.swift"
         source.parent.mkdir()
-        source.write_text("final class KitTests: XCTestCase { func testOne() {} }\n")
+        source.touch()
+        self.listing += "NeonInkKitTests.KitTests/testOne\n"
 
     def test_queued_bundle_runs_once_with_the_same_worker_limit(self):
         self.make_bundles()
@@ -478,19 +587,6 @@ class LocalCommandsTests(unittest.TestCase):
         self.assertTrue(all(cmd.startswith("xctest -XCTest ") for cmd in xctest_calls))
         self.assertEqual(sum("--disable-xctest" in args for _, _, args in self.invs()), 1)
 
-    def test_unknown_or_swift_testing_only_bundle_uses_one_swiftpm_pass(self):
-        self.make_bundles()
-        self.make_test_sources()
-        target = self.repo / "Tests/NeonInkTests"
-        shutil.rmtree(target)
-        target.mkdir()
-        for source in ("@Test func smoke() {}", "@objc(Renamed) final class Tests: XCTestCase {}"):
-            self.log.unlink(missing_ok=True)
-            (target / "Tests.swift").write_text(source)
-            res = self.run_cmd("test", "--skip-build")
-            self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertEqual(self.invs(), [(str(self.repo), "swift", "test --skip-build")])
-
     def test_failures_wait_for_all_workers_and_show_errors(self):
         self.make_bundles()
         self.make_test_sources()
@@ -504,11 +600,11 @@ class LocalCommandsTests(unittest.TestCase):
                 STUB_CORE_RC=core_rc,
                 STUB_APP_RC=app_rc,
                 STUB_ST_RC=st_rc,
-                STUB_CORE_OUT="core boom" if core_rc else "Executed 1 test, with 0 failures",
-                STUB_APP_OUT="app boom" if app_rc else "Executed 1 test, with 0 failures",
+                STUB_CORE_OUT="core boom" if core_rc else "",
+                STUB_APP_OUT="app boom" if app_rc else "",
                 STUB_ST_OUT="st boom",
             )
-            self.assertEqual((res.returncode, len(self.invs())), (want_rc, 3))
+            self.assertEqual((res.returncode, len(self.invs())), (want_rc, 4))
             if core_rc:
                 self.assertIn("core boom", res.stderr)
             if app_rc:
@@ -551,22 +647,23 @@ class LocalCommandsTests(unittest.TestCase):
         res = self.run_cmd("test", "--skip-build")
         self.assertEqual((res.returncode, "falling back" in res.stderr, self.invs()), (0, True, [serial]))
 
-    def test_nested_signal_during_child_snapshot_preserves_first_exit_code(self):
-        # Bound the test even if the handler deadlocks. Interrupt list(active)
-        # while the main thread still owns the child registry lock.
+    def test_nested_signal_preserves_first_exit_code(self):
+        # Interrupt the first handler just before it returns.
         probe = """
 import signal
+import sys
 from unittest.mock import patch
 from test_local_commands import TEST_MOD
 
-def snapshot(items):
-    del TEST_MOD.list
-    signal.raise_signal(signal.SIGTERM)
-    return list(items)
+def nested(frame, event, arg):
+    if event == "return" and frame.f_code.co_name == "stop_children":
+        sys.setprofile(None)
+        signal.raise_signal(signal.SIGTERM)
 
 def interrupt(*args):
-    TEST_MOD.list = snapshot
+    sys.setprofile(nested)
     signal.raise_signal(signal.SIGINT)
+    assert sys.getprofile() is None
     return []
 
 with patch.object(TEST_MOD, "ThreadPoolExecutor") as pool:
@@ -594,8 +691,8 @@ with patch.object(TEST_MOD, "ThreadPoolExecutor") as pool:
         )
         self.addCleanup(lambda: (proc.kill(), proc.wait()) if proc.poll() is None else None)
         pids = []
-        # 4 XCTest shards + 1 Swift Testing runner = 5 concurrent child processes.
-        while len(pids) < 5:
+        # Four shards, the Swift Testing runner and its TERM-resistant helper.
+        while len(pids) < 6:
             self.assertTrue(select.select([fd], [], [], 5)[0], "Runners did not start")
             pids.extend(int(pid) for pid in os.read(fd, 256).splitlines())
         # Only this checkout has to wait for the workers using its test bundles.
@@ -655,12 +752,33 @@ with patch.object(TEST_MOD, "ThreadPoolExecutor") as pool:
         (fmt_repo / "script" / "format.sh").chmod(0o755)
 
         cache_dir = self.repo.parent / "shared_cache"
-        cached_bin = cache_dir / f"swiftformat-{version}" / "swiftformat"
+        cached_bin = cache_dir / f"swiftformat-{version}-swiftformat_linux" / "swiftformat"
         cached_bin.parent.mkdir(parents=True, exist_ok=True)
         cached_bin.write_text('#!/bin/sh\nprintf "cached:%s:%s\\n" "$PWD" "$*"\n', encoding="utf-8")
         cached_bin.chmod(0o755)
 
-        env = {**os.environ, "NEONINK_TOOL_CACHE_DIR": str(cache_dir)}
+        tools = fmt_repo / "bin"
+        tools.mkdir()
+        for name, body in (
+            ("uname", '[ "$1" = -s ] && echo Linux || echo "$ARCH"'),
+            ("curl", "exit 99"),
+        ):
+            tool = tools / name
+            tool.write_text(f"#!/bin/sh\n{body}\n")
+            tool.chmod(0o755)
+        env = {
+            **os.environ, "PATH": f"{tools}:{os.environ['PATH']}",
+            "NEONINK_TOOL_CACHE_DIR": str(cache_dir), "ARCH": "x86_64",
+        }
+        arm_bin = cache_dir / f"swiftformat-{version}-swiftformat_linux_aarch64" / "swiftformat"
+        arm_bin.parent.mkdir()
+        arm_bin.write_text("#!/bin/sh\necho arm\n")
+        arm_bin.chmod(0o755)
+        arm = subprocess.run(
+            [str(fmt_repo / "script/format.sh"), "--lint"],
+            cwd=self.cwd, env={**env, "ARCH": "aarch64"}, capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(arm.stdout.strip(), "arm")
         res = subprocess.run(
             [str(fmt_repo / "script" / "format.sh"), "--lint"],
             cwd=self.cwd,
@@ -675,14 +793,14 @@ with patch.object(TEST_MOD, "ThreadPoolExecutor") as pool:
 
         # Falls back to an already-installed local .build/tools binary when shared cache is empty.
         empty_cache = self.repo.parent / "empty_cache"
-        local_bin = fmt_repo / ".build" / "tools" / f"swiftformat-{version}" / "swiftformat"
+        local_bin = fmt_repo / ".build" / "tools" / f"swiftformat-{version}-swiftformat_linux" / "swiftformat"
         local_bin.parent.mkdir(parents=True, exist_ok=True)
         local_bin.write_text('#!/bin/sh\nprintf "local:%s:%s\\n" "$PWD" "$*"\n', encoding="utf-8")
         local_bin.chmod(0o755)
         res2 = subprocess.run(
             [str(fmt_repo / "script" / "format.sh"), "--lint"],
             cwd=self.cwd,
-            env={**os.environ, "NEONINK_TOOL_CACHE_DIR": str(empty_cache)},
+            env={**env, "NEONINK_TOOL_CACHE_DIR": str(empty_cache)},
             capture_output=True,
             text=True,
             timeout=5,

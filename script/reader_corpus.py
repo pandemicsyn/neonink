@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import re
 import struct
@@ -126,21 +127,27 @@ def fingerprint(root):
     root = Path(root)
     if root.is_symlink() or not root.is_dir():
         raise ValueError(f"Expected a real directory at {root}")
+
+    def scan_error(error):
+        raise error
+
     files = []
     for library in ("Harbor", "Ridge"):
         lib_dir = root / library
         if lib_dir.is_symlink() or not lib_dir.is_dir():
             raise ValueError(f"Expected a real directory at {lib_dir}")
-        for path in lib_dir.rglob("*"):
-            relative = path.relative_to(root)
-            if path.is_symlink():
-                raise ValueError(f"Unexpected symlink at {relative}")
-            if path.is_dir():
-                continue
-            if not path.is_file():
-                raise ValueError(f"Unexpected non-file at {relative}")
-            if path.name != ".DS_Store":
-                files.append((relative, path))
+        for directory, subdirs, names in os.walk(lib_dir, onerror=scan_error):
+            for name in subdirs + names:
+                path = Path(directory) / name
+                relative = path.relative_to(root)
+                if path.is_symlink():
+                    raise ValueError(f"Unexpected symlink at {relative}")
+                if path.is_dir():
+                    continue
+                if not path.is_file():
+                    raise ValueError(f"Unexpected non-file at {relative}")
+                if path.name != ".DS_Store":
+                    files.append((relative, path))
     digest = hashlib.sha256()
     for relative, path in sorted(files):
         digest.update(relative.as_posix().encode() + b"\0")

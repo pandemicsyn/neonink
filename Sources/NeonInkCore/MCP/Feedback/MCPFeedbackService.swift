@@ -182,7 +182,7 @@ public struct MCPFeedbackService: Sendable {
         let totalCount = scopedThreads.count
         let pageSlice: ArraySlice<SharedCommentThread>
         if request.offset < totalCount {
-            let endIndex = min(totalCount, request.offset + request.limit)
+            let endIndex = request.offset + min(request.limit, totalCount - request.offset)
             pageSlice = scopedThreads[request.offset..<endIndex]
         } else {
             pageSlice = []
@@ -296,7 +296,7 @@ public struct MCPFeedbackService: Sendable {
         let projectedThread = projectThread(
             updatedThread,
             maxMessages: limits.defaultMessagesPerThread
-        ).thread
+        )
         let projectedReply = projectMessage(appendedRawMessage).message
 
         return MCPReplyToCommentResponse(
@@ -304,8 +304,9 @@ public struct MCPFeedbackService: Sendable {
             path: initialDocument.canonicalPath,
             format: initialDocument.format,
             revision: request.expectedRevision,
-            thread: projectedThread,
-            reply: projectedReply
+            thread: projectedThread.thread,
+            reply: projectedReply,
+            truncated: projectedThread.truncated
         )
     }
 

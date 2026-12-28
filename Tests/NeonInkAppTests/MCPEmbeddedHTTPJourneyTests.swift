@@ -2097,6 +2097,17 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 }
                 XCTAssertTrue(mdReviewed)
 
+                await store1.drainMCPReviewQueue()
+                // A duplicate must not disclose whether the person marked this revision reviewed.
+                let unchanged = try await client.callTool("request_review", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("plans/on-disk-draft.md"),
+                    "expected_revision": .string(diskDocRev)
+                ])
+                XCTAssertFalse(unchanged.isError)
+                XCTAssertEqual(unchanged.payload, dupReq.payload)
+                XCTAssertTrue(try store1.mcpReviewQueue.pendingRequests(forLibraryID: sharedLibraryID).isEmpty)
+
                 let dupAfterReviewed = try await client.callTool("request_review", arguments: [
                     "library_id": .string(sharedIDString),
                     "path": .string("plans/on-disk-draft.md"),

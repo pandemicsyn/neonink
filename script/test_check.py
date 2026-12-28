@@ -216,6 +216,8 @@ class CheckTests(unittest.TestCase):
             ("NeonInkCore/ReadingChanges/DocumentDiffEngine.swift", "DocumentDiffEngineTests"),
             ("NeonInk/Views/M2/FullTextSearchView.swift", "SearchIndexTests"),
             ("NeonInk/Views/M2/ReviewInboxView.swift", "ReviewInboxStoreTests"),
+            ("NeonInk/Views/ReaderTitleBar.swift", "ReaderToolbarTests"),
+            ("NeonInk/Views/M3/AgentClientSetupView.swift", "AgentSettingsLayoutTests"),
             ("NeonInk/Views/ReaderAurora.swift", "ReaderAuroraTests"),
             ("NeonInk/Views/AppearanceSettingsView.swift", "AppearanceSettingsViewTests"),
             ("NeonInkRendering/RenderedReadingAnchors.swift", "ReadingAnchorRemapperTests"),
@@ -260,6 +262,14 @@ class CheckTests(unittest.TestCase):
             "Tests/NeonInkTests/MultiSTTests.swift",
             "struct MultiSTTests { @Test func a() {} }\nstruct OtherSTTests { @Test func b() {} }\n",
         )
+        self._write(
+            "Tests/NeonInkTests/MixedTests.swift",
+            "final class MixedTests: XCTestCase {}\nstruct OtherTests { @Test func b() {} }\n",
+        )
+        self._write(
+            "Tests/NeonInkTests/QualifiedTests.swift",
+            "struct QualifiedTests { @Testing.Test func a() {} }\n@Testing.Test func loose() {}\n",
+        )
         self._write("Tests/NeonInkTests/FreeTests.swift", "@Test func loose() {}\n")
         self._write("Tests/NeonInkTests/ExtTests.swift", "extension SearchIndexTests { @Test func x() {} }\n")
         full = [((str(self.root / "script" / "test"),), self.root)]
@@ -274,6 +284,8 @@ class CheckTests(unittest.TestCase):
             ["Tests/NeonInkTests/WrongNameTests.swift"],
             ["Tests/NeonInkTests/MultiTests.swift"],
             ["Tests/NeonInkTests/MultiSTTests.swift"],
+            ["Tests/NeonInkTests/MixedTests.swift"],
+            ["Tests/NeonInkTests/QualifiedTests.swift"],
             ["Tests/NeonInkTests/FreeTests.swift"],
             ["Tests/NeonInkTests/ExtTests.swift"],
         ):

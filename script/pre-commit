@@ -95,12 +95,11 @@ def git_staged_entries(root: Path) -> list[StagedEntry] | None:
             ["git", "diff", "--cached", "--raw", "-z", "--no-renames"],
             cwd=root,
             capture_output=True,
-            text=True,
             check=False,
         )
     except OSError:
         return None
-    return parse_git_diff_raw_z(proc.stdout) if proc.returncode == 0 else None
+    return parse_git_diff_raw_z(os.fsdecode(proc.stdout)) if proc.returncode == 0 else None
 
 
 def git_unstaged_paths(root: Path) -> list[str]:
