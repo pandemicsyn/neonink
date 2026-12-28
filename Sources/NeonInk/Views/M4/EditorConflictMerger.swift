@@ -64,7 +64,7 @@ public struct EditorConflictDiffSnapshot: Equatable, Sendable {
     }
 }
 
-/// Deterministic helpers for comparing and merging "Your changes" with "On disk" in `EditorConflictView`.
+/// Deterministic helpers for comparing and merging "Your changes" with "Saved file" in `EditorConflictView`.
 public enum EditorConflictMerger {
     /// Evaluates authoritative `DocumentDiffResult` flags, summary totals, and hunk bounds in O(hunks)
     /// without rescanning full document text.
@@ -135,7 +135,7 @@ public enum EditorConflictMerger {
 
     private struct ValidatedHunkRange {
         let priorRange: Range<Int>
-        let diskRange: Range<Int>
+        let replacement: [String]
     }
 
     private static func applyValidatedDiskHunk(
@@ -162,11 +162,9 @@ public enum EditorConflictMerger {
         }
 
         var draftLineTexts = draftEntries.map(\.text)
-        let replacementTexts = diskEntries[validated.diskRange].map(\.text)
         let touchesEndOfDraft = validated.priorRange.upperBound == draftLineTexts.count
-        let touchesEndOfDisk = validated.diskRange.upperBound == diskEntries.count
 
-        draftLineTexts.replaceSubrange(validated.priorRange, with: replacementTexts)
+        draftLineTexts.replaceSubrange(validated.priorRange, with: validated.replacement)
 
         guard !draftLineTexts.isEmpty else {
             return ""
@@ -175,7 +173,7 @@ public enum EditorConflictMerger {
         let shouldKeepTrailingNewline: Bool
         if normalizedDraft.isEmpty {
             shouldKeepTrailingNewline = normalizedDisk.hasSuffix("\n")
-        } else if touchesEndOfDraft && touchesEndOfDisk {
+        } else if touchesEndOfDraft && hunk.lines.last?.kind != .context {
             shouldKeepTrailingNewline = normalizedDisk.hasSuffix("\n") || normalizedDraft.hasSuffix("\n")
         } else {
             shouldKeepTrailingNewline = normalizedDraft.hasSuffix("\n")
@@ -221,7 +219,7 @@ public enum EditorConflictMerger {
         precedingLineDelta: Int
     ) -> ValidatedHunkRange? {
         var actualPriorCount = 0
-        var actualCurrentCount = 0
+        var replacement: [String] = []
         var actualAddedCount = 0
         var actualRemovedCount = 0
         var expectedPriorLine = hunk.priorStartLine
@@ -241,7 +239,8 @@ public enum EditorConflictMerger {
                     return nil
                 }
                 actualPriorCount += 1
-                actualCurrentCount += 1
+                // Canonically equivalent context can have different UTF-8 bytes.
+                replacement.append(draftEntries[priorNum - 1].text)
                 expectedPriorLine += 1
                 expectedCurrentLine += 1
             case .removed:
@@ -263,14 +262,14 @@ public enum EditorConflictMerger {
                       diskEntries[currentNum - 1].text == line.text else {
                     return nil
                 }
-                actualCurrentCount += 1
+                replacement.append(diskEntries[currentNum - 1].text)
                 actualAddedCount += 1
                 expectedCurrentLine += 1
             }
         }
 
         guard actualPriorCount == hunk.priorLineCount,
-              actualCurrentCount == hunk.currentLineCount,
+              replacement.count == hunk.currentLineCount,
               actualAddedCount == hunk.addedCount,
               actualRemovedCount == hunk.removedCount else {
             return nil
@@ -334,7 +333,7 @@ public enum EditorConflictMerger {
 
         return ValidatedHunkRange(
             priorRange: priorStart..<priorEnd,
-            diskRange: diskStart..<diskEnd
+            replacement: replacement
         )
     }
 }

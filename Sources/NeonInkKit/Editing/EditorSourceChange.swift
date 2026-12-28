@@ -20,33 +20,99 @@ package struct EditorSourceChange {
         newEnd = prefix + change.replacement.utf16.count
     }
 
-    package func offset(_ original: Int, trailing: Bool = false) -> Int {
-        let position = max(0, min(original, old.length))
-        if position < prefix || (trailing && position == prefix) { return position }
-        if position >= oldEnd { return newEnd + position - oldEnd }
+    // Clean reloads run on the main actor. Skip ambiguous recovery rather
+    // than searching a partial window that could hide another occurrence.
+    private static let maxSnippetLength = 4_096
+    private var canSearchReplacement: Bool {
+        max(oldEnd, newEnd) - prefix <= 65_536 && newEnd > prefix
+    }
 
-        // Several disjoint edits can leave the paragraph in between unchanged.
-        let line = old.paragraphRange(for: NSRange(location: position, length: 0))
-        let projected = min(position, newEnd)
-        if line.length > 1 {
-            let snippet = old.substring(with: line)
-            let match = Self.nearest(snippet, in: new, to: max(0, projected - (position - line.location)))
-            if let match { return match + position - line.location }
+    package func offset(_ original: Int, trailing: Bool = false) -> Int {
+        let position = UTF16TextUtilities.snapToInsertionBoundary(original, in: old)
+        let mapped: Int
+        if position < prefix || (trailing && position == prefix) {
+            mapped = position
+        } else if position >= oldEnd {
+            mapped = newEnd + (position - oldEnd)
+        } else {
+            mapped = paragraphOffset(for: NSRange(location: position, length: 0)) ?? min(position, newEnd)
         }
-        return projected
+        return UTF16TextUtilities.snapToInsertionBoundary(mapped, in: new)
+    }
+
+    /// Several disjoint edits can leave a whole paragraph unchanged. A
+    /// substring at the end of another paragraph isn't the same anchor.
+    private func paragraphOffset(for range: NSRange) -> Int? {
+        guard canSearchReplacement else { return nil }
+        let line = old.paragraphRange(for: range)
+        guard line.length > 1, let match = survivingRange(line),
+              new.paragraphRange(for: match) == match else { return nil }
+        return match.location + (range.location - line.location)
+    }
+
+    /// A match in the unchanged prefix or suffix already belongs to another
+    /// occurrence. Within the replacement require a unique match on both sides.
+    private func survivingRange(_ range: NSRange) -> NSRange? {
+        guard canSearchReplacement, range.length <= Self.maxSnippetLength,
+              range.location >= prefix, NSMaxRange(range) <= oldEnd,
+              range.length <= newEnd - prefix else { return nil }
+        let snippet = old.substring(with: range)
+        func uniqueMatch(in text: NSString, end: Int) -> NSRange? {
+            let bounds = NSRange(location: prefix, length: end - prefix)
+            let first = text.range(of: snippet, options: .literal, range: bounds)
+            guard first.location != NSNotFound else { return nil }
+            // Include overlapping occurrences when checking uniqueness.
+            let next = first.location + 1
+            let rest = NSRange(location: next, length: end - next)
+            guard text.range(of: snippet, options: .literal, range: rest).location == NSNotFound else { return nil }
+            return first
+        }
+        guard uniqueMatch(in: old, end: oldEnd) == range,
+              let match = uniqueMatch(in: new, end: newEnd),
+              EditorSelection.safeRange(match, in: new) == match else { return nil }
+        return match
     }
 
     package func remap(_ selection: EditorSelection) -> EditorSelection {
-        let start = offset(selection.location)
-        let end = selection.isEmpty ? start : offset(selection.endLocation, trailing: true)
-        var range = NSRange(location: start, length: max(0, end - start))
-        // An insertion beginning with the same characters as the selection
-        // can make the common prefix end partway through that selection.
-        if !selection.isEmpty, selection.endLocation <= old.length, range.length != selection.length,
-           let match = Self.nearest(old.substring(with: selection.nsRange), in: new, to: start) {
-            range = NSRange(location: match, length: selection.length)
-        }
+        let selection = EditorSelection(EditorSelection.safeRange(selection.nsRange, in: old))
+        let range = remappedRange(selection)
         return EditorSelection(EditorSelection.safeRange(range, in: new))
+    }
+
+    private func remappedRange(_ selection: EditorSelection) -> NSRange {
+        let start = selection.location
+        let end = selection.endLocation
+        if selection.isEmpty { return NSRange(location: offset(start), length: 0) }
+        if end <= prefix { return selection.nsRange }
+        if start >= oldEnd { return NSRange(location: newEnd + (start - oldEnd), length: selection.length) }
+        if start >= prefix, end <= oldEnd {
+            if let match = survivingRange(selection.nsRange) { return match }
+            if let mapped = paragraphOffset(for: selection.nsRange) {
+                return NSRange(location: mapped, length: selection.length)
+            }
+            return NSRange(location: min(start, newEnd), length: 0)
+        }
+
+        // A shared prefix can make an insertion or deletion appear to cut
+        // through a surviving line. Only compare the part before the known suffix.
+        if prefix == oldEnd || (prefix == newEnd && start >= prefix && end > oldEnd) {
+            let lead = oldEnd - start
+            if lead <= newEnd, lead <= Self.maxSnippetLength {
+                let shifted = NSRange(location: newEnd - lead, length: selection.length)
+                let snippet = old.substring(with: NSRange(location: start, length: lead))
+                let candidate = NSRange(location: shifted.location, length: lead)
+                if EditorSelection.safeRange(shifted, in: new) == shifted,
+                   new.range(of: snippet, options: .literal, range: candidate) == candidate {
+                    return shifted
+                }
+            }
+        }
+
+        // Preserve surviving endpoints. If just one side was replaced, trim
+        // that side to the edit boundary instead of selecting unrelated text.
+        let lower = start < prefix ? start : newEnd
+        let upper = end > oldEnd ? newEnd + (end - oldEnd) : prefix
+        return NSRange(location: lower, length: upper - lower)
     }
 
     package static func nearest(_ snippet: String, in text: NSString, to offset: Int) -> Int? {

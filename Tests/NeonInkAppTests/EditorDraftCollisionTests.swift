@@ -797,6 +797,9 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         // Now edit and Save to disk: disk gets new content, hidden v1 draft stays intact and surfaces!
         let savedText = "# Spec\n\nNew saved content.\n"
         session.updateText(savedText)
+        try FileManager.default.removeItem(at: fileURL)
+        _ = await session.refreshFromDisk()
+        try Data(baseText.utf8).write(to: fileURL)
         let saveOutcome = await session.save()
         guard case .saved = saveOutcome else {
             return XCTFail("Expected save to disk to succeed, got \(saveOutcome)")

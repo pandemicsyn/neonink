@@ -44,7 +44,16 @@ enum PinnedDirectoryLookup: Equatable, Sendable {
 /// - Atomic `0o600` temp-file staging (`O_EXCL | O_NOFOLLOW`), `F_FULLFSYNC` with `fsync` fallback, atomic replace or
 ///   no-clobber (`RENAME_EXCL` with `linkat` fallback), and parent directory `fsync`.
 /// - Nonrecursive, regular-file-only directory enumeration and unlinking.
-enum AppStateFileStorage {
+package enum AppStateFileStorage {
+    package static func writeAtomically(_ data: Data, to url: URL, noClobber: Bool) throws {
+        guard let directory = try openBaseDirectory(at: url.deletingLastPathComponent(), createIfMissing: true) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        defer { Darwin.close(directory) }
+        try writeAtomically(data: data, inDirectoryFD: directory, targetName: url.lastPathComponent,
+                            targetPath: url.path, noClobber: noClobber, operation: "write app state")
+    }
+
     static func isCanonicalUUIDString(_ value: String) -> Bool {
         guard value.count == 36,
               let parsed = UUID(uuidString: value),

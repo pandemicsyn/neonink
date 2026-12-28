@@ -260,8 +260,8 @@ package actor MarkdownEditorDiskIO {
     }
 
     /// Reads an existing regular Markdown file within `library` via `HumanMarkdownReadService`,
-    /// always revalidating live library registration from `stateURL` (independent of MCP grants),
-    /// stable root identity, exclusions, macOS package policy, pinned-FD containment, bounded size,
+    /// rechecking registration in saved state or the standalone file’s captured root and path.
+    /// Both modes validate root identity, exclusions, package policy, pinned-FD containment, size,
     /// canonical filename/path, and strict UTF-8 decoding.
     func readRegularMarkdownFile(
         relativePath: String,
@@ -314,8 +314,8 @@ package actor MarkdownEditorDiskIO {
         SourceTextCodec.decode(rawData)
     }
 
-    /// Encodes `editedText` with `SourceTextCodec`, reauthorizes live library registration via
-    /// `PersistenceStore`, and commits atomically via `saveAction` (defaulting to
+    /// Encodes `editedText` with `SourceTextCodec`, rechecks registration in saved state or the
+    /// standalone file’s captured root and path, and commits atomically via `saveAction` (defaulting to
     /// `HumanMarkdownSaveService.save`) on a non-cooperative `DispatchQueue`.
     func encodeAndSave(
         library: LibraryRecord,
