@@ -25,13 +25,14 @@ final class MCPHTTPEndToEndTests: XCTestCase {
 
     private func withHTTPService<T>(
         stateURL: URL,
+        limits: MCPInputLimits = .default,
         agentSearch: MCPLiveToolHandler.AgentSearch? = nil,
         body: (MCPHTTPService, LoopbackMCPClient, EventRecorder, String) async throws -> T
     ) async throws -> T {
         let token = LoopbackMCPClient.makeBearerToken()
         XCTAssertGreaterThanOrEqual(token.utf8.count, 32)
         let recorder = EventRecorder()
-        let handler = MCPLiveToolHandler(stateURL: stateURL, agentSearch: agentSearch)
+        let handler = MCPLiveToolHandler(stateURL: stateURL, agentSearch: agentSearch, limits: limits)
         let service = MCPHTTPService(handler: handler, token: token) { event in
             recorder.record(event)
         }
@@ -47,6 +48,43 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             client.invalidate()
             await service.stop()
             throw error
+        }
+    }
+
+    func testServiceEnforcesLiveLimitsAndRejectsCommaCredentials() async throws {
+        let workspace = try makeTempWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace.baseDir) }
+        let invalid = MCPHTTPService(handler: .init(stateURL: workspace.stateURL), token: String(repeating: "A", count: 31) + ",")
+        do {
+            try await invalid.start(port: 0)
+            await invalid.stop()
+            XCTFail("The router cannot authenticate a comma-separated token")
+        } catch MCPHTTPService.StartError.invalidConfiguration {}
+
+        let limits = MCPInputLimits(maxMessageBytes: 1024, maxJSONDepth: 4, maxListLimit: 1)
+        try await withHTTPService(stateURL: workspace.stateURL, limits: limits) { _, client, _, _ in
+            let listing = try await client.postRaw(method: "tools/list")
+            let rpc = try JSONDecoder().decode(MCP.Value.self, from: listing.body)
+            let tools = try XCTUnwrap(rpc.objectValue?["result"]?.objectValue?["tools"]?.arrayValue)
+            let tool = try XCTUnwrap(tools.first { $0.objectValue?["name"]?.stringValue == "list_documents" })
+            let schema = try XCTUnwrap(tool.objectValue?["inputSchema"]?.objectValue?["properties"]?.objectValue)
+            XCTAssertEqual(schema["limit"]?.objectValue?["maximum"], .int(1))
+            let id = MCP.Value.string(workspace.readWriteLibrary.id.uuidString)
+            let denied = try await client.callTool("list_documents", arguments: ["library_id": id, "limit": .int(2)])
+            XCTAssertTrue(denied.isError)
+            XCTAssertEqual(denied.payload["error"]?.objectValue?["code"]?.stringValue, "invalid_arguments")
+            let accepted = try await client.callTool("list_documents", arguments: ["library_id": id, "limit": .int(1)])
+            XCTAssertFalse(accepted.isError)
+            XCTAssertEqual(accepted.payload["documents"]?.arrayValue?.count, 1)
+            XCTAssertEqual(accepted.payload["truncated"]?.boolValue, true)
+            let nested: [String: MCP.Value] = ["extra": .array([.array([.array([])])])]
+            let unauthorized = try await client.postRaw(method: "tools/list", params: nested, includeDefaultAuth: false)
+            XCTAssertEqual(unauthorized.statusCode, 401)
+            let deep = try await client.postRaw(method: "tools/list", params: nested)
+            XCTAssertEqual(deep.statusCode, 400)
+            XCTAssertTrue(deep.bodyText.contains("JSON nesting depth"))
+            let large = try await client.postRaw(method: "tools/list", params: ["extra": .string(String(repeating: "x", count: 1024))])
+            XCTAssertEqual(large.statusCode, 413)
         }
     }
 

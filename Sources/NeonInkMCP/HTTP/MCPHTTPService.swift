@@ -1,3 +1,4 @@
+import NeonInkCore
 import Synchronization
 
 /// A synchronous file operation can outlive its HTTP connection while waiting
@@ -24,7 +25,7 @@ public actor MCPHTTPService {
     }
 
     private let lifetime = MCPServiceLifetime()
-    private let listener = MCPHTTPListener()
+    private let listener: MCPHTTPListener
     private let router: MCPHTTPRouter
     private let validToken: Bool
     private var startup: Task<Int, Error>?
@@ -36,11 +37,12 @@ public actor MCPHTTPService {
         desktopToken: String? = nil,
         onEvent: @escaping MCPHTTPObserver = { _ in }
     ) {
-        validToken = token.utf8.count >= 32 && token.utf8.allSatisfy { (33...126).contains($0) }
+        listener = MCPHTTPListener(configuration: .init(maxBodyBytes: min(handler.limits.maxMessageBytes, MCPInputLimits.default.maxMessageBytes)))
+        validToken = token.utf8.count >= 32 && token.utf8.allSatisfy { (33...126).contains($0) && $0 != 0x2C }
             && (desktopToken.map(KeychainMCPTokenStore.isValidHeaderSafeToken) ?? true)
         var scoped = handler
         scoped.lifetime = lifetime
-        router = MCPHTTPRouter(handler: scoped, token: token, desktopToken: desktopToken, onEvent: onEvent)
+        router = MCPHTTPRouter(handler: scoped, limits: scoped.limits, token: token, desktopToken: desktopToken, onEvent: onEvent)
     }
 
     /// Port zero is used by isolated tests to request an ephemeral port.
