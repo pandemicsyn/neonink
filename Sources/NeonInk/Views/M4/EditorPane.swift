@@ -160,9 +160,7 @@ public struct EditorPane: View {
                     isSaving: state.saveState.isSaving,
                     conflict: conflict,
                     themeSnapshot: themeSnapshot,
-                    pendingCommand: pendingCommand,
                     undoController: undoController,
-                    onCommandHandled: acknowledgeFormattingCommand,
                     onReturnToReaderShortcut: triggerReturnToReader,
                     onSaveAfterReview: actions.onSaveAfterConflictReview,
                     onUseDiskVersion: actions.onUseDiskVersion

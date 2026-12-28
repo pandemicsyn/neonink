@@ -1108,7 +1108,6 @@ public final class EditorUndoController {
     ) -> MarkdownSourceTextView {
         let view = ensureTextView(accessibilityLabel: accessibilityLabel, themeSnapshot: themeSnapshot)
         view.delegate = coordinator
-        view.fallbackUndoManager = undoManager
         view.isEditable = isEditable
 
         if view.enclosingScrollView !== scrollView {
