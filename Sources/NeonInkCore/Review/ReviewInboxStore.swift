@@ -877,6 +877,11 @@ public actor ReviewInboxStore {
             queued.changedDocuments = Set(previous.changedDocuments).union(summary.changedDocuments).sorted { $0.relativePath < $1.relativePath }
             queued.stagedAuthorities = (previous.stagedAuthorities ?? [:]).merging(authorities) { _, latest in latest }
             queued.stagedPreviousRevisions = (previous.stagedPreviousRevisions ?? [:]).merging(former) { _, latest in latest }
+            // A later edit to Y must not move X's cutoff past an approval of X.
+            var dates: [String: Date] = [:]
+            for id in previous.changedDocuments { dates[id.relativePath] = previous.stagedAt(for: id) }
+            for id in summary.changedDocuments { dates[id.relativePath] = summary.renameStagedAt }
+            queued.stagedChangeDates = dates
             updates.dequeue = (summary.libraryID, priorID)
         }
         updates.enqueue = queued

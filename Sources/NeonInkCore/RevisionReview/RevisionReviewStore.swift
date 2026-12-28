@@ -824,6 +824,7 @@ public actor RevisionReviewStore {
         documentID: DocumentID,
         current: DocumentRevisionAuthority,
         format: DocumentFormat? = nil,
+        stagedAt: Date? = nil,
         at date: Date = Date()
     ) throws -> RevisionObservationResult {
         guard current.isValidRevision else {
@@ -841,6 +842,11 @@ public actor RevisionReviewStore {
         }
 
         if let observed = record.lastObservedAuthority {
+            // Recheck after the caller's lookup. A human may have approved a
+            // newer publication while an older queued receipt was suspended.
+            if let stagedAt, let approval = record.approval, approval.authority == observed, approval.approvedAt > stagedAt {
+                return .unchanged(observed)
+            }
             if isStale(current, relativeTo: observed) {
                 return .rejected(
                     .staleAuthority(documentID: documentID, provided: current, lastObserved: observed)

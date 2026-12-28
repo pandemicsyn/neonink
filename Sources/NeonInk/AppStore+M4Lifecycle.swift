@@ -684,7 +684,8 @@ extension AppStore {
                     _ = try await revisionReviewStore.observeRevision(
                         documentID: docID,
                         current: authority,
-                        format: docID.format
+                        format: docID.format,
+                        stagedAt: staged?.stagedAt(for: docID)
                     )
                 }
                 didMutate = true
@@ -714,12 +715,10 @@ extension AppStore {
             // by a revert can have the approved bytes again. Advance past that
             // approval once, without invalidating a newer decision on replay.
             let floor = prior.revisionGeneration
-            let advance: Bool
-            if repairingChange, let approved = metadata?.latestAuthorityApprovedAt, let stagedAt = staged?.renameStagedAt {
-                advance = approved <= stagedAt
-            } else {
-                advance = prior.revision != current.revision
+            if let approved = metadata?.latestAuthorityApprovedAt, let stagedAt = staged?.stagedAt(for: documentID), approved > stagedAt {
+                return nil
             }
+            let advance = prior.revision != current.revision || (repairingChange && metadata?.latestAuthorityApprovedAt != nil)
             let next = advance && floor < .max ? floor + 1 : floor
             return .init(revision: current.revision, revisionGeneration: max(next, current.revisionGeneration))
         }

@@ -528,6 +528,12 @@ public struct ReviewReconcileSummary: Codable, Equatable, Sendable {
     public internal(set) var renameStagedAt: Date?
     package var stagedAuthorities: [String: DocumentRevisionAuthority]?
     package var stagedPreviousRevisions: [String: String]?
+    /// Only coalesced edit-only receipts can contain more than one edit time.
+    package var stagedChangeDates: [String: Date]?
+    package func stagedAt(for id: DocumentID) -> Date? {
+        stagedChangeDates?[id.relativePath] ?? renameStagedAt
+    }
+
     package var importedFromWorkspace: Bool?
     /// Navigation may already be ahead of this Inbox (or behind a committed
     /// move). These are barriers for new scrolls, never instructions to move rows.

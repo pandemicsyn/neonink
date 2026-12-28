@@ -551,6 +551,76 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         }
     }
 
+    func testBlockedImportComparesAnApprovalWithTheLastEditToThatPath() async throws {
+        enum Scenario: CaseIterable { case importedAddition, unrelatedEdit, editAndRevert }
+        for scenario in Scenario.allCases {
+            let sample = try await fixture()
+            let folder = sample.library.rootURL
+            let id = scenario == .importedAddition ? DocumentID(libraryID: sample.library.id, relativePath: "New.md") : sample.second
+            let moved = DocumentID(libraryID: sample.library.id, relativePath: "Moved.md")
+            let backup = try await pause(sample, withFeedback: true)
+            do {
+                let store = sample.open()
+                defer { store.shutdownMonitoring() }
+                await store.ensureMonitoringEventLoopStarted().value
+                try FileManager.default.moveItem(at: folder.appending(path: sample.first.relativePath), to: folder.appending(path: moved.relativePath))
+                let prior = try await publish(sample, in: store, after: sample.initial)
+                if scenario == .importedAddition {
+                    try writeUTF8("New", to: id.relativePath, in: folder)
+                    _ = try await publish(sample, in: store, after: prior)
+                }
+                store.saveImmediately()
+            }
+            try resume(sample, backup: backup)
+            let threads = SharedCommentStore(stateURL: sample.persistence.fileURL).storageFileURL
+            let original = try Data(contentsOf: threads)
+            try Data("Unavailable".utf8).write(to: threads, options: .atomic)
+            let approved: DocumentRevisionAuthority
+            do {
+                let store = await restore(sample)
+                defer { store.shutdownMonitoring() }
+                let inbox = try XCTUnwrap(store.reviewInboxStore)
+                let head = await inbox.pendingRename(for: id.libraryID)
+                XCTAssertEqual(head?.renamedDocuments.first?.to, moved)
+                let before = try await scanSnapshot(for: sample.library)
+                try writeUTF8("Approved", to: id.relativePath, in: folder)
+                var prior = try await publish(sample, in: store, after: before)
+                try await assertCanApproveCurrent(id, in: store)
+                let row = await inbox.documentState(for: id)
+                approved = DocumentRevisionAuthority(reviewState: try XCTUnwrap(row))
+                if scenario == .editAndRevert {
+                    for text in ["Another edit", "Approved"] {
+                        try writeUTF8(text, to: id.relativePath, in: folder)
+                        prior = try await publish(sample, in: store, after: prior)
+                    }
+                }
+                if scenario != .importedAddition {
+                    try writeUTF8("Another note", to: moved.relativePath, in: folder)
+                    _ = try await publish(sample, in: store, after: prior)
+                    let pending = await inbox.pendingRenames(for: id.libraryID)
+                    XCTAssertEqual(Set(pending.last?.changedDocuments ?? []), [id, moved])
+                }
+                store.saveImmediately()
+            }
+            try original.write(to: threads, options: .atomic)
+            let restored = await restore(sample)
+            defer { restored.shutdownMonitoring() }
+            let pending = await restored.reviewInboxStore?.pendingRename(for: id.libraryID)
+            XCTAssertNil(pending)
+            let row = await restored.reviewInboxStore?.documentState(for: id)
+            let current = try XCTUnwrap(row)
+            XCTAssertEqual(current.currentRevision, approved.revision)
+            if scenario == .editAndRevert {
+                XCTAssertGreaterThan(current.revisionGeneration, approved.revisionGeneration)
+                try await assertCanApproveCurrent(id, in: restored)
+            } else {
+                XCTAssertEqual(DocumentRevisionAuthority(reviewState: current), approved, "\(scenario)")
+                let valid = await restored.revisionReviewStore?.isRevisionApproved(for: current)
+                XCTAssertEqual(valid, true, "\(scenario)")
+            }
+        }
+    }
+
     func testHeldSwapsKeepFeedbackWrittenBetweenAndAfterMoves() async throws {
         let sample = try await fixture()
         let backup = try await pause(sample)
