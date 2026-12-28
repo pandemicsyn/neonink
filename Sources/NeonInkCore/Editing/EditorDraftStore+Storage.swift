@@ -421,7 +421,7 @@ extension EditorDraftStore {
     }
 
     /// A beta key can mix normalization forms anywhere in the path. Discover those keys
-    /// once per library, on its first Unicode lookup, without decoding draft bodies.
+    /// once per library, on its first potentially ambiguous lookup, without decoding draft bodies.
     nonisolated func betaSlotIndex(for libraryID: UUID, inDirectoryFD dirFD: Int32) throws -> [DocumentID: Set<String>] {
         struct Header: Decodable { let documentID: DocumentID }
         var index: [DocumentID: Set<String>] = [:]
@@ -445,7 +445,9 @@ extension EditorDraftStore {
     /// Only after cycle recovery: a pending beta journal still owns its original filenames.
     /// Leave validation to the normal reader so a lone corrupt draft remains discardable.
     func migrateBetaSlot(for id: DocumentID, inDirectoryFD dirFD: Int32) -> EditorDraftInvalidReason? {
-        guard !id.relativePath.utf8.allSatisfy({ $0 < 128 }) else { return nil }
+        // Three non-ASCII scalars normalize to ASCII alone: the Kelvin sign,
+        // Greek question mark and Greek varia. Keep other ASCII lookups scan-free.
+        guard id.relativePath.utf8.contains(where: { $0 >= 128 || $0 == 0x4B || $0 == 0x3B || $0 == 0x60 }) else { return nil }
         if betaSlotsByLibrary[id.libraryID] == nil {
             do { betaSlotsByLibrary[id.libraryID] = try betaSlotIndex(for: id.libraryID, inDirectoryFD: dirFD) }
             catch { return .ambiguousDocument }
@@ -462,11 +464,19 @@ extension EditorDraftStore {
         }
         guard let source else { return nil }
         let target = Self.draftFileName(for: id)
-        guard Darwin.renameatx_np(dirFD, source, dirFD, target, UInt32(RENAME_EXCL)) == 0 else { return .ambiguousDocument }
+        guard (try? lockDraftDirectory(dirFD)) != nil, Darwin.renameatx_np(dirFD, source, dirFD, target, UInt32(RENAME_EXCL)) == 0 else { return .ambiguousDocument }
         metadataCacheByFileName.removeValue(forKey: source)
         do { try syncDirectoryDescriptor(dirFD) }
         catch { return .unreadableFile(error.localizedDescription) }
         return nil
+    }
+
+    /// The pinned descriptor owns the lock until close. Other stores must not
+    /// publish a save between recovery preflight and rename, or purge a live stage.
+    func lockDraftDirectory(_ dirFD: Int32) throws {
+        guard flock(dirFD, LOCK_EX | LOCK_NB) == 0 else {
+            throw EditorDraftStoreError.persistenceFailed(operation: "lock draft storage", underlyingDescription: Self.posixErrorDescription(errno))
+        }
     }
 
     func verifyTargetSlotWritable(named fileName: String, inDirectoryFD dirFD: Int32) throws {
@@ -475,6 +485,14 @@ extension EditorDraftStore {
             guard (st.st_mode & S_IFMT) == S_IFREG else {
                 let path = draftsDirectoryURL.appendingPathComponent(fileName, isDirectory: false).path
                 throw EditorDraftStoreError.unsafeTargetFile(path: path)
+            }
+            // Only replace the valid record inspected by save or rename planning.
+            // A concurrent replacement or an unreadable slot needs a fresh decision.
+            guard let cached = metadataCacheByFileName[fileName], cached.signature == FileStatSignature(st) else {
+                throw EditorDraftStoreError.invalidDraft(.ambiguousDocument)
+            }
+            if case .invalid(let reason) = cached.status {
+                throw EditorDraftStoreError.invalidDraft(reason)
             }
         } else {
             let err = errno
@@ -593,6 +611,7 @@ extension EditorDraftStore {
         let dirFD = try openSafeDraftsDirectoryForWrite()
         defer { _ = Darwin.close(dirFD) }
 
+        try lockDraftDirectory(dirFD)
         try verifyTargetSlotWritable(named: targetFileName, inDirectoryFD: dirFD)
 
         let tempFileName = ".draft.\(UUID().uuidString).tmp"
@@ -622,6 +641,7 @@ extension EditorDraftStore {
         }
         defer { _ = Darwin.close(dirFD) }
 
+        if Self.parseCanonicalDraftFileName(fileName) != nil { try lockDraftDirectory(dirFD) }
         var st = stat()
         if Darwin.fstatat(dirFD, fileName, &st, AT_SYMLINK_NOFOLLOW) != 0 {
             let err = errno

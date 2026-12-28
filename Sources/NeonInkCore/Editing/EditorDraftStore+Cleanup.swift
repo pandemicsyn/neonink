@@ -21,7 +21,8 @@ extension EditorDraftStore {
     /// `Drafts` directory, including corrupted or oversized canonical regular slots for that
     /// explicitly removed library.
     ///
-    /// Leaves drafts for other libraries, malformed/unrecognized/temporary files, symlinks, and
+    /// Also removes verified, unjournaled cycle backups and stages for this library.
+    /// Leaves drafts for other libraries, malformed/unrecognized files, other temps, symlinks, and
     /// directories untouched, preserves monotonic version floors for delayed writes, checks task
     /// cancellation, syncs the `Drafts` directory on mutation, and surfaces directory/slot safety
     /// or I/O errors.
@@ -131,6 +132,15 @@ extension EditorDraftStore {
         return removedCount
     }
 
+    private static func isCycleArtifact(_ name: String) -> Bool {
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 6, parts[0].isEmpty, parts[1] == "draft",
+              parts[2] == "backup" || parts[2] == "stage", parts[5] == "tmp",
+              let id = UUID(uuidString: String(parts[3])), id.uuidString.lowercased() == parts[3],
+              let index = Int(parts[4]), index >= 0, String(index) == parts[4] else { return false }
+        return true
+    }
+
     private func cleanupCanonicalDraftSlots(
         shouldRemoveLibrary: (UUID) -> Bool,
         retainedLibraryIDs: Set<UUID>?
@@ -148,20 +158,25 @@ extension EditorDraftStore {
         }
         defer { _ = Darwin.close(dirFD) }
 
+        try lockDraftDirectory(dirFD)
         if !hasCompletedStartupRecovery {
             recoverPendingCycleJournals(inDirectoryFD: dirFD, sweepStaleTemps: false)
         }
 
         let entries = try Self.listEntryNames(inDirectoryFD: dirFD, checkCancellation: true)
-        guard !entries.contains(where: Self.isSafeCycleJournalFileName) else {
+        guard hasCompletedStartupRecovery, !entries.contains(where: Self.isSafeCycleJournalFileName) else {
             throw EditorDraftStoreError.persistenceFailed(operation: "clean up drafts", underlyingDescription: "A renamed file still needs recovery.")
         }
-        var candidateSlots: [(fileName: String, libraryID: UUID)] = []
+        var candidateSlots: [(fileName: String, libraryID: UUID?)] = []
         for entry in entries {
             try Task.checkCancellation()
             if entry.hasPrefix(".rename-"), let id = UUID(uuidString: String(entry.dropFirst(8))),
                entry == ".rename-" + id.uuidString, shouldRemoveLibrary(id) {
                 try removeRegularDraftFile(named: entry, fullPath: draftsDirectoryURL.appendingPathComponent(entry).path)
+                continue
+            }
+            if retainedLibraryIDs == nil, Self.isCycleArtifact(entry) {
+                candidateSlots.append((entry, nil))
                 continue
             }
             guard let slotLibraryID = Self.parseCanonicalDraftFileName(entry),
@@ -200,6 +215,7 @@ extension EditorDraftStore {
             }
 
             guard (st.st_mode & S_IFMT) == S_IFREG else {
+                if candidate.libraryID == nil { continue }
                 metadataCacheByFileName.removeValue(forKey: fileName)
                 if firstError == nil {
                     firstError = EditorDraftStoreError.unsafeTargetFile(path: slotURL.path)
@@ -207,27 +223,37 @@ extension EditorDraftStore {
                 continue
             }
 
-            let probe = try probeCleanupSlotForVersionFloor(
-                inDirectoryFD: dirFD,
-                fileName: fileName,
-                slotLibraryID: candidate.libraryID,
-                entryStat: st,
-                retainedLibraryIDs: retainedLibraryIDs
-            )
-            switch probe {
-            case .skipMissing:
-                metadataCacheByFileName.removeValue(forKey: fileName)
-                continue
-            case .skipRetainedMismatch:
-                continue
-            case .unsafeNonRegular:
-                metadataCacheByFileName.removeValue(forKey: fileName)
-                if firstError == nil {
-                    firstError = EditorDraftStoreError.unsafeTargetFile(path: slotURL.path)
+            if let slotLibraryID = candidate.libraryID {
+                let probe = try probeCleanupSlotForVersionFloor(
+                    inDirectoryFD: dirFD,
+                    fileName: fileName,
+                    slotLibraryID: slotLibraryID,
+                    entryStat: st,
+                    retainedLibraryIDs: retainedLibraryIDs
+                )
+                switch probe {
+                case .skipMissing:
+                    metadataCacheByFileName.removeValue(forKey: fileName)
+                    continue
+                case .skipRetainedMismatch:
+                    continue
+                case .unsafeNonRegular:
+                    metadataCacheByFileName.removeValue(forKey: fileName)
+                    if firstError == nil {
+                        firstError = EditorDraftStoreError.unsafeTargetFile(path: slotURL.path)
+                    }
+                    continue
+                case .safeToUnlink:
+                    break
                 }
-                continue
-            case .safeToUnlink:
-                break
+
+            } else {
+                // Orphans carry no library prefix. Only explicit removal and a
+                // fully validated payload establish authority to delete one.
+                guard case .loaded(let draft) = readDraftFile(inDirectoryFD: dirFD, fileName: fileName,
+                                                              expectedDocumentID: nil, expectedSlotFileName: nil, recordMetrics: false),
+                    shouldRemoveLibrary(draft.documentID.libraryID) else { continue }
+                recordHighWater(draft.version, for: draft.documentID)
             }
 
             var preUnlinkStat = stat()
@@ -253,6 +279,9 @@ extension EditorDraftStore {
                 continue
             }
 
+            guard FileStatSignature(preUnlinkStat) == FileStatSignature(st) else {
+                throw EditorDraftStoreError.persistenceFailed(operation: "clean up drafts", underlyingDescription: "A draft changed during removal.")
+            }
             if Darwin.unlinkat(dirFD, fileName, 0) != 0 {
                 let err = errno
                 if err == ENOENT {
@@ -305,7 +334,8 @@ extension EditorDraftStore {
                 recordHighWater(summary.version, for: summary.documentID)
                 return .safeToUnlink
             case .invalid:
-                return .safeToUnlink
+                // A bad body can still have a readable owner and version.
+                break
             }
         }
 

@@ -3,7 +3,7 @@ import Foundation
 
 extension EditorDraftStore {
     struct CycleRenameJournal: Codable, Equatable, Sendable {
-        static let currentSchemaVersion = 1
+        static let currentSchemaVersion = 2
 
         struct Entry: Codable, Equatable, Sendable {
             let oldDocumentID: DocumentID
@@ -12,6 +12,8 @@ extension EditorDraftStore {
             let tempFileName: String
             let backupFileName: String
             let relocatedVersion: UInt64
+            let originalDigest: String?
+            let stagedDigest: String?
         }
 
         let schemaVersion: Int
@@ -203,6 +205,7 @@ extension EditorDraftStore {
         hasCompletedStartupRecovery = false
         let entries: [String]
         do {
+            try lockDraftDirectory(dirFD)
             entries = try Self.listEntryNames(inDirectoryFD: dirFD, checkCancellation: false)
         } catch {
             return
@@ -223,95 +226,98 @@ extension EditorDraftStore {
         }
     }
 
+    private func cycleFile(_ name: String, inDirectoryFD dirFD: Int32) throws -> Data? {
+        try AppStateFileStorage.readBoundedRegularFile(inDirectoryFD: dirFD, name: name,
+                                                       fullPath: draftsDirectoryURL.appendingPathComponent(name).path, maxBytes: maxDraftFileBytes)?.data
+    }
+
+    private func cycleDigest(_ name: String, inDirectoryFD dirFD: Int32) throws -> String {
+        guard let data = try cycleFile(name, inDirectoryFD: dirFD) else {
+            throw EditorDraftStoreError.persistenceFailed(operation: "stage draft rename", underlyingDescription: "Missing recovery file.")
+        }
+        return DocumentRevisionHasher.sha256Hex(data: data)
+    }
+
+    private struct CycleRecord {
+        let draft: EditorDraft
+        let digest: String
+    }
+
+    private func cycleRecord(_ name: String, for entry: CycleRenameJournal.Entry, inDirectoryFD dirFD: Int32) throws -> CycleRecord? {
+        guard let data = try cycleFile(name, inDirectoryFD: dirFD) else { return nil }
+        let draft = try JSONDecoder().decode(EditorDraft.self, from: data)
+        if let reason = validateDraft(draft, expectedDocumentID: entry.newDocumentID, expectedFileName: entry.targetFileName,
+                                      allowValidatedBaseCache: false, recordMetrics: false) {
+            throw EditorDraftStoreError.invalidDraft(reason)
+        }
+        return CycleRecord(draft: draft, digest: DocumentRevisionHasher.sha256Hex(data: data))
+    }
+
+    /// Older journals have no payload digests. Require the original source backup
+    /// and compare every field carried across the rename, including exact text bytes.
+    private func matchesLegacyMove(_ moved: EditorDraft, from source: CycleRenameJournal.Entry, inDirectoryFD dirFD: Int32) throws -> Bool {
+        guard let original = try cycleRecord(source.backupFileName, for: source, inDirectoryFD: dirFD)?.draft else { return false }
+        return moved.relocatedFrom == (original.relocatedFrom ?? source.newDocumentID)
+            && moved.createdAt == original.createdAt && moved.baseRawData == original.baseRawData
+            && moved.encodingProfile == original.encodingProfile && moved.baseFilesystemIdentity == original.baseFilesystemIdentity
+            && moved.selection == original.selection && moved.editedText.utf8.elementsEqual(original.editedText.utf8)
+            && (moved.renameReceipt == nil || moved.renameReceipt?.sourceVersion == original.version)
+    }
+
     private func recoverSingleCycleJournal(
         _ journal: CycleRenameJournal,
         journalFileName: String,
-        inDirectoryFD dirFD: Int32
+        inDirectoryFD dirFD: Int32,
+        forceRollback: Bool = false
     ) -> Bool {
-        // Verify every referenced existing file is strictly a regular file before touching anything.
-        for entry in journal.entries {
-            for candidate in [entry.targetFileName, entry.tempFileName, entry.backupFileName] {
-                var st = stat()
-                if Darwin.fstatat(dirFD, candidate, &st, AT_SYMLINK_NOFOLLOW) == 0 {
-                    guard (st.st_mode & S_IFMT) == S_IFREG else {
-                        return false
-                    }
-                } else if errno != ENOENT {
-                    return false
-                }
-            }
-        }
-
-        // Validate every slot before overwriting any. A newer draft belongs to a later edit
-        // and cannot be replaced by either side of this transaction.
+        // Validate the whole permutation before changing any target, including on
+        // runtime rollback. A version alone never identifies a staged payload.
+        let byDestination = Dictionary(uniqueKeysWithValues: journal.entries.map { ($0.newDocumentID, $0) })
         var pending: [CycleRenameJournal.Entry] = []
-        var canRollForward = true
-        for entry in journal.entries {
-            let target = readDraftFile(inDirectoryFD: dirFD, fileName: entry.targetFileName,
-                                       expectedDocumentID: entry.newDocumentID, expectedSlotFileName: entry.targetFileName, recordMetrics: false)
-            if case .loaded(let draft) = target {
-                guard draft.version <= entry.relocatedVersion else { return false }
-                if draft.version == entry.relocatedVersion { continue }
-            } else if case .invalid(.unreadableFile) = target {
-                return false
-            }
-            if case .loaded(let staged) = readDraftFile(inDirectoryFD: dirFD, fileName: entry.tempFileName,
-                                                        expectedDocumentID: entry.newDocumentID, expectedSlotFileName: entry.targetFileName, recordMetrics: false),
-                staged.version == entry.relocatedVersion {
-                pending.append(entry)
-            } else {
-                canRollForward = false
-            }
-        }
+        var restore: [CycleRenameJournal.Entry] = []
+        var rollback = forceRollback
+        do {
+            for entry in journal.entries {
+                let backup = try cycleRecord(entry.backupFileName, for: entry, inDirectoryFD: dirFD)
+                let target = try cycleRecord(entry.targetFileName, for: entry, inDirectoryFD: dirFD)
+                let stage = try cycleRecord(entry.tempFileName, for: entry, inDirectoryFD: dirFD)
+                if let backup {
+                    guard backup.draft.version < entry.relocatedVersion,
+                          journal.schemaVersion == 1 || backup.digest == entry.originalDigest else { return false }
+                } else {
+                    // A previous rollback may have consumed this backup.
+                    guard let target, target.digest == entry.originalDigest else { return false }
+                    rollback = true
+                }
 
-        if canRollForward {
+                let committed = target?.draft.version == entry.relocatedVersion
+                if !committed, let target {
+                    guard target.digest == (entry.originalDigest ?? backup?.digest) else { return false }
+                }
+                if let moved = stage ?? (committed ? target : nil) {
+                    guard moved.draft.version == entry.relocatedVersion else { return false }
+                    if journal.schemaVersion == 1 {
+                        guard let source = byDestination[entry.oldDocumentID],
+                              try matchesLegacyMove(moved.draft, from: source, inDirectoryFD: dirFD) else { return false }
+                    } else if moved.digest != entry.stagedDigest { return false }
+                    if committed {
+                        guard target?.digest == moved.digest else { return false }
+                    } else { pending.append(entry) }
+                } else { rollback = true }
+                if committed || target == nil { restore.append(entry) }
+            }
+        } catch { return false }
+
+        if rollback {
+            for entry in restore {
+                guard Darwin.renameat(dirFD, entry.backupFileName, dirFD, entry.targetFileName) == 0 else { return false }
+            }
+        } else {
             for entry in pending {
-                guard Darwin.renameat(dirFD, entry.tempFileName, dirFD, entry.targetFileName) == 0 else {
-                    return rollbackCycle(journal, journalFileName: journalFileName, inDirectoryFD: dirFD)
-                }
-            }
-            return finalizeRecovery(journal, journalFileName: journalFileName, inDirectoryFD: dirFD, committed: true)
-        }
-        return rollbackCycle(journal, journalFileName: journalFileName, inDirectoryFD: dirFD)
-    }
-
-    private func rollbackCycle(_ journal: CycleRenameJournal, journalFileName: String, inDirectoryFD dirFD: Int32) -> Bool {
-        var validBackups: [CycleRenameJournal.Entry] = []
-        for entry in journal.entries {
-            var backupStat = stat()
-            if Darwin.fstatat(dirFD, entry.backupFileName, &backupStat, AT_SYMLINK_NOFOLLOW) == 0 {
-                guard (backupStat.st_mode & S_IFMT) == S_IFREG,
-                      case .loaded = readDraftFile(
-                          inDirectoryFD: dirFD,
-                          fileName: entry.backupFileName,
-                          expectedDocumentID: entry.newDocumentID,
-                          expectedSlotFileName: entry.targetFileName,
-                          recordMetrics: false
-                      ) else {
-                    return false
-                }
-                validBackups.append(entry)
-            } else if errno == ENOENT {
-                guard case .loaded(let restored) = readDraftFile(
-                    inDirectoryFD: dirFD,
-                    fileName: entry.targetFileName,
-                    expectedDocumentID: entry.newDocumentID,
-                    expectedSlotFileName: entry.targetFileName,
-                    recordMetrics: false
-                ), restored.version < entry.relocatedVersion else {
-                    return false
-                }
-            } else {
-                return false
+                guard Darwin.renameat(dirFD, entry.tempFileName, dirFD, entry.targetFileName) == 0 else { return false }
             }
         }
-
-        for entry in validBackups {
-            guard Darwin.renameat(dirFD, entry.backupFileName, dirFD, entry.targetFileName) == 0 else {
-                return false
-            }
-        }
-        return finalizeRecovery(journal, journalFileName: journalFileName, inDirectoryFD: dirFD, committed: false)
+        return finalizeRecovery(journal, journalFileName: journalFileName, inDirectoryFD: dirFD, committed: !rollback)
     }
 
     private func finalizeRecovery(
@@ -361,7 +367,7 @@ extension EditorDraftStore {
             return nil
         }
 
-        guard journal.schemaVersion == CycleRenameJournal.currentSchemaVersion,
+        guard journal.schemaVersion == 1 || journal.schemaVersion == CycleRenameJournal.currentSchemaVersion,
               UUID(uuidString: journal.journalID) != nil,
               fileName == ".draft.cycle-journal.\(journal.journalID).json",
               !journal.entries.isEmpty else {
@@ -376,6 +382,8 @@ extension EditorDraftStore {
         var destinations = Set<DocumentID>()
         for (index, entry) in journal.entries.enumerated() {
             guard entry.relocatedVersion >= 1,
+                  journal.schemaVersion == 1 ? (entry.originalDigest == nil && entry.stagedDigest == nil)
+                  : (entry.originalDigest != nil && entry.stagedDigest != nil),
                   isValidRelativePath(entry.oldDocumentID.relativePath),
                   isValidRelativePath(entry.newDocumentID.relativePath),
                   parseCanonicalDraftFileName(entry.targetFileName) != nil,
@@ -584,6 +592,7 @@ extension EditorDraftStore {
         let dirFD = try openSafeDraftsDirectoryForWrite()
         defer { _ = Darwin.close(dirFD) }
 
+        try lockDraftDirectory(dirFD)
         let cycleKeys = Self.sortDocumentIDs(activeMoves.keys)
         let journalID = UUID().uuidString.lowercased()
         let journalTempName = ".draft.cycle-journal.\(journalID).tmp"
@@ -640,14 +649,16 @@ extension EditorDraftStore {
             journal = CycleRenameJournal(
                 schemaVersion: CycleRenameJournal.currentSchemaVersion,
                 journalID: journalID,
-                entries: staged.map {
+                entries: try staged.map {
                     CycleRenameJournal.Entry(
                         oldDocumentID: $0.oldID,
                         newDocumentID: $0.newID,
                         targetFileName: $0.targetFileName,
                         tempFileName: $0.tempFileName,
                         backupFileName: $0.backupFileName,
-                        relocatedVersion: $0.draft.version
+                        relocatedVersion: $0.draft.version,
+                        originalDigest: try cycleDigest($0.backupFileName, inDirectoryFD: dirFD),
+                        stagedDigest: try cycleDigest($0.tempFileName, inDirectoryFD: dirFD)
                     )
                 }
             )
@@ -711,7 +722,7 @@ extension EditorDraftStore {
                 toName: entry.targetFileName
             )
             if renameError != 0 {
-                hasCompletedStartupRecovery = rollbackCycle(journal, journalFileName: journalFileName, inDirectoryFD: dirFD)
+                hasCompletedStartupRecovery = recoverSingleCycleJournal(journal, journalFileName: journalFileName, inDirectoryFD: dirFD, forceRollback: true)
                 throw EditorDraftStoreError.persistenceFailed(
                     operation: "rename staged cycle draft",
                     underlyingDescription: Self.posixErrorDescription(renameError)
