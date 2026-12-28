@@ -91,6 +91,23 @@ struct SearchIndexTests {
         }
     }
 
+    @Test func `literal separators are source text and only real matches are highlighted`() async throws {
+        try await withIndex { index, _ in
+            let body = "Start 🖋 \u{1E}Other\u{1F} needle"
+            for heading in ["\u{1E}Other", "\u{1E}Other\u{1F}"] {
+                try await index.upsert(SearchRecord(libraryID: a, relativePath: path, revision: "1", title: "Title",
+                                                    headings: [heading], body: body, outboundLinks: []))
+                let hits = try await index.searchWithSnippets("needle", allowedLibraryIDs: [a])
+                let hit = try #require(hits.first)
+                #expect(hit.matchedHeading == nil)
+                #expect(hit.matchedHeadingSlug == nil)
+                #expect(hit.snippet == body)
+                let range = (body as NSString).range(of: "needle")
+                #expect(hit.highlights == [.init(location: range.location, length: range.length)])
+            }
+        }
+    }
+
     @Test func `replaces terms and links then deletes`() async throws {
         try await withIndex { index, url in
             try await index.upsert(record(a))

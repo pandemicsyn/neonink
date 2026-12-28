@@ -287,8 +287,11 @@ public actor SearchIndex {
             return try filterResults(plan)
         }
 
-        let startMarker = "\u{1E}"
-        let endMarker = "\u{1F}"
+        // Literal record separators can occur in indexed text. Give only this
+        // query's FTS insertions a shared nonce, bounded by grapheme breaks.
+        let nonce = UUID().uuidString
+        let startMarker = "\u{1E}\(nonce)\u{1E}"
+        let endMarker = "\u{1F}\(nonce)\u{1F}"
         let bindings: [SQLiteBinding] = [.text(startMarker), .text(endMarker)] + plan.bindings
 
         var matches: [SearchSnippetResult] = []
@@ -394,26 +397,22 @@ public actor SearchIndex {
         var output = ""
         var highlights: [SearchSnippetHighlight] = []
         var currentUTF16Offset = 0
-        var highlightStartUTF16: Int?
-
-        let startChar = startMarker.first
-        let endChar = endMarker.first
-
-        for ch in collapsed {
-            if ch == startChar {
-                highlightStartUTF16 = currentUTF16Offset
-            } else if ch == endChar {
-                if let start = highlightStartUTF16, currentUTF16Offset > start {
-                    highlights.append(
-                        SearchSnippetHighlight(location: start, length: currentUTF16Offset - start)
-                    )
-                }
-                highlightStartUTF16 = nil
-            } else {
-                output.append(ch)
-                currentUTF16Offset += ch.utf16.count
+        var remaining = collapsed[...]
+        while let start = remaining.range(of: startMarker, options: .literal),
+              let end = remaining[start.upperBound...].range(of: endMarker, options: .literal) {
+            let prefix = remaining[..<start.lowerBound]
+            let match = remaining[start.upperBound..<end.lowerBound]
+            output.append(contentsOf: prefix)
+            currentUTF16Offset += prefix.utf16.count
+            if !match.isEmpty {
+                let length = match.utf16.count
+                highlights.append(SearchSnippetHighlight(location: currentUTF16Offset, length: length))
+                output.append(contentsOf: match)
+                currentUTF16Offset += length
             }
+            remaining = remaining[end.upperBound...]
         }
+        output.append(contentsOf: remaining)
 
         let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
