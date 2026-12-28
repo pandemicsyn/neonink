@@ -658,8 +658,10 @@ final class AgentUILogicTests: XCTestCase {
         repliedAgain.isInverted = true
 
         // Cleanup stays suspended until the test opens the gate, so only the timeout can reply.
+        let timeout = Duration.milliseconds(60)
+        let start = ContinuousClock.now
         let started = coordinator.beginBoundedTermination(
-            timeout: .milliseconds(60),
+            timeout: timeout,
             cleanup: {
                 entered.fulfill()
                 await gate.wait()
@@ -668,13 +670,15 @@ final class AgentUILogicTests: XCTestCase {
                 completed.fulfill()
             },
             reply: {
+                XCTAssertGreaterThanOrEqual(start.duration(to: .now), timeout)
                 finishedAtReply.append(cleanupFinished)
                 (finishedAtReply.count == 1 ? replied : repliedAgain).fulfill()
             }
         )
 
         XCTAssertTrue(started)
-        await fulfillment(of: [entered, replied], timeout: 5)
+        // Leave scheduling headroom while catching a fallback to the three-second default.
+        await fulfillment(of: [entered, replied], timeout: 1)
         XCTAssertEqual(finishedAtReply, [false], "The timeout must reply while cleanup is still suspended")
         XCTAssertFalse(cleanupFinished)
 
